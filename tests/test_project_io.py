@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import h5py
+import numpy as np
+import xarray as xr
+
+from pyAthina.experiment import Experiment, SAVED_ROI_VIEW_METADATA_KEY
+from pyAthina.io import load_stack_auto
+from pyAthina.models import ImageStack
+from pyAthina.project_io import (
+    PROJECT_FORMAT,
+    load_experiment_hdf5,
+    save_experiment_hdf5,
+)
+
+
+class ProjectIOTests(unittest.TestCase):
+    def test_processing_experiment_copy_does_not_modify_source_file(self) -> None:
+        original = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.npy"
+            project = Path(directory) / "experiment.h5"
+            np.save(source, original)
+
+            experiment = Experiment()
+            item = experiment.add_stack(load_stack_auto(source))
+            item.stack.data[:] = -5.0
+            experiment.rename_item(item.item_id, "processed alias")
+            save_experiment_hdf5(experiment, project)
+
+            np.testing.assert_array_equal(np.load(source), original)
+            restored = load_experiment_hdf5(project).get(item.item_id)
+            np.testing.assert_array_equal(restored.stack.data, -5.0)
+            self.assertEqual(restored.name, "processed alias")
+            self.assertEqual(restored.stack.source_path, str(source))
+
+    def test_round_trip_preserves_tree_stacks_and_metadata(self) -> None:
+        experiment = Experiment()
+        experiment.metadata["GlobalDriftReference"] = {
+            "point_physical": (1.25, 2.5),
+            "axis_units": {"x": "um", "y": "um"},
+        }
+        experiment.metadata[SAVED_ROI_VIEW_METADATA_KEY] = {
+            "x_range": (2.0, 4.0),
+            "y_range": (5.0, 8.0),
+            "axis_units": {"x": "um", "y": "um"},
+        }
+        analysis = experiment.create_folder("Analysis")
+        aligned = experiment.create_folder(
+            "Aligned",
+            parent_id=analysis.folder_id,
+        )
+        experiment.set_current_folder(aligned.folder_id)
+
+        raw_data = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
+        raw_array = xr.DataArray(
+            raw_data,
+            dims=("z", "y", "x"),
+            coords={
+                "z": xr.DataArray(
+                    [10.0, 20.0],
+                    dims=("z",),
+                    attrs={"long_name": "energy", "units": "eV"},
+                ),
+                "y": xr.DataArray(
+                    [1.0, 2.0, 3.0],
+                    dims=("y",),
+                    attrs={"long_name": "height", "units": "um"},
+                ),
+                "x": xr.DataArray(
+                    [-2.0, -1.0, 0.0, 1.0],
+                    dims=("x",),
+                    attrs={"long_name": "position", "units": "um"},
+                ),
+            },
+            attrs={
+                "LoadedData": [
+                    (0, "/data/run/frame_0.dat"),
+                    (1, "/data/run/frame_1.dat"),
+                ],
+                "raw_bytes": b"\x01\x02\x03",
+                "calibration": np.array([1.5, 2.5], dtype=np.float64),
+            },
+            name="intensity",
+        )
+        item = experiment.add_stack(
+            ImageStack.from_xarray(
+                raw_array,
+                name="run",
+                source_path="/data/run",
+            )
+        )
+        item.added_utc = "2026-01-02T03:04:05+00:00"
+
+        processed_array = raw_array.copy(deep=True)
+        processed_array.data = raw_data + 100.0
+        processed_array.attrs["alignment_shifts"] = np.array(
+            [[0.0, 0.0], [1.25, -0.5]],
+            dtype=np.float64,
+        )
+        processed = ImageStack.from_xarray(
+            processed_array,
+            name="run [aligned]",
+            source_path="/data/run",
+        )
+        experiment.update_stack(item.item_id, processed)
+        experiment.rename_item(item.item_id, "renamed run")
+        item.kind = "processed"
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.h5"
+            save_experiment_hdf5(experiment, path)
+            restored = load_experiment_hdf5(path)
+
+            with h5py.File(path, "r") as h5:
+                self.assertEqual(h5.attrs["pyathina_format"], PROJECT_FORMAT)
+                self.assertIn("folders", h5)
+                self.assertIn("datasets", h5)
+
+        self.assertEqual(restored.current_folder_id, aligned.folder_id)
+        self.assertEqual(
+            restored.metadata["GlobalDriftReference"],
+            {
+                "point_physical": (1.25, 2.5),
+                "axis_units": {"x": "um", "y": "um"},
+            },
+        )
+        self.assertEqual(
+            restored.metadata[SAVED_ROI_VIEW_METADATA_KEY],
+            {
+                "x_range": (2.0, 4.0),
+                "y_range": (5.0, 8.0),
+                "axis_units": {"x": "um", "y": "um"},
+            },
+        )
+        restored_item = restored.get(item.item_id)
+        self.assertIsNotNone(restored_item)
+        self.assertEqual(restored_item.parent_id, aligned.folder_id)
+        self.assertEqual(restored_item.name, "renamed run")
+        self.assertEqual(restored_item.kind, "processed")
+        self.assertEqual(
+            restored_item.added_utc,
+            "2026-01-02T03:04:05+00:00",
+        )
+        np.testing.assert_array_equal(restored_item.stack.data, raw_data + 100.0)
+        np.testing.assert_array_equal(restored_item.original_stack.data, raw_data)
+        np.testing.assert_allclose(restored_item.stack.z_coords, [10.0, 20.0])
+        self.assertEqual(restored_item.stack.axis_label("z"), "energy (eV)")
+        self.assertEqual(
+            restored_item.stack.data_array.attrs["LoadedData"],
+            [
+                (0, "/data/run/frame_0.dat"),
+                (1, "/data/run/frame_1.dat"),
+            ],
+        )
+        self.assertEqual(
+            restored_item.stack.data_array.attrs["raw_bytes"],
+            b"\x01\x02\x03",
+        )
+        np.testing.assert_allclose(
+            restored_item.stack.data_array.attrs["calibration"],
+            [1.5, 2.5],
+        )
+        np.testing.assert_allclose(
+            restored_item.stack.data_array.attrs["alignment_shifts"],
+            [[0.0, 0.0], [1.25, -0.5]],
+        )
+        self.assertEqual(restored_item.stack.source_path, "/data/run")
+
+    def test_backup_and_copy_round_trip_without_touching_source(self) -> None:
+        original = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "source.npy"
+            project_path = Path(directory) / "backup_project.h5"
+            np.save(source_path, original)
+
+            experiment = Experiment()
+            source = experiment.add_stack(load_stack_auto(source_path))
+            backup = experiment.create_backup(source.item_id)
+            copied = experiment.make_copy(source.item_id)
+            source.stack.data[:] = -3.0
+            save_experiment_hdf5(experiment, project_path)
+
+            restored = load_experiment_hdf5(project_path)
+            restored_source = restored.get(source.item_id)
+            restored_backup = restored.get(backup.item_id)
+            restored_copy = restored.get(copied.item_id)
+
+            self.assertIs(
+                restored.backup_for(restored_source.item_id),
+                restored_backup,
+            )
+            restored.restore_from_backup(restored_source.item_id)
+            np.testing.assert_array_equal(restored_source.stack.data, original)
+            np.testing.assert_array_equal(restored_copy.stack.data, original)
+            self.assertIsNone(restored.get(restored_backup.item_id))
+            self.assertIsNone(restored.backup_for(restored_source.item_id))
+            np.testing.assert_array_equal(np.load(source_path), original)
+
+
+if __name__ == "__main__":
+    unittest.main()

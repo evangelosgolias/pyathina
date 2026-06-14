@@ -1,0 +1,4199 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+import tifffile
+import xarray as xr
+from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt
+from PyQt6.QtGui import QDropEvent, QPixmap
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QGroupBox,
+    QMenu,
+    QMessageBox,
+)
+
+from pyAthina.analysis import get_analysis_metadata
+from pyAthina.app import MainWindow
+from pyAthina.experiment import (
+    COPY_METADATA_KEY,
+    PARENT_EXPERIMENT_METADATA_KEY,
+    SAVED_ROI_VIEW_METADATA_KEY,
+    STACKED_IMAGE_SOURCES_METADATA_KEY,
+    STACKED_IMAGES_METADATA_KEY,
+    Experiment,
+)
+from pyAthina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    LIST_OF_OPERATIONS_METADATA_KEY,
+    STACKED_DATA_METADATA_KEY,
+)
+from pyAthina.models import ImageStack
+from pyAthina.processing import line_slice_from_stack
+from pyAthina.profileviewer import SavedProfileWindow
+from pyAthina.project_io import save_experiment_hdf5
+from pyAthina.workspace import (
+    BackgroundRemovalDialog,
+    DatasetScalingDialog,
+    ExperimentSourceTree,
+    FlattenBackgroundDialog,
+    ThumbnailLabel,
+)
+from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
+
+
+class WorkspaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+
+    def tearDown(self) -> None:
+        for popup in (
+            self.window.z_profile_window,
+            self.window.line_profile_window,
+            self.window.line_slice_window,
+        ):
+            if popup is not None:
+                popup.close()
+        for display in list(self.window.stack_display_windows.values()):
+            display.close()
+        for viewer in list(self.window.saved_profile_windows.values()):
+            viewer.close()
+        self.window.close()
+        self.app.processEvents()
+
+    def test_browser_and_processing_are_separate_panels(self) -> None:
+        browser_tabs = self.window.workspace.tabs
+        processing_tabs = self.window.processing.tabs
+        self.assertEqual(
+            [
+                browser_tabs.tabText(index)
+                for index in range(browser_tabs.count())
+            ],
+            ["Loader", "Data Browser"],
+        )
+        self.assertEqual(
+            [
+                processing_tabs.tabText(index)
+                for index in range(processing_tabs.count())
+            ],
+            [
+                "Profilers",
+                "Drift Correction",
+                "Image operations",
+                "XMC(L)D",
+            ],
+        )
+        self.assertIs(self.window.centralWidget(), self.window.workspace)
+        self.assertIs(
+            self.window.processing_window.centralWidget(),
+            self.window.processing,
+        )
+        self.assertEqual(
+            self.window.processing.chk_alignment_roi.text(),
+            "Use ROI",
+        )
+        self.assertEqual(
+            self.window.processing.chk_profile_roi.text(),
+            "Set Rectangular ROI",
+        )
+        self.assertEqual(
+            self.window.processing.chk_line_roi.text(),
+            "Set Line ROI",
+        )
+        self.assertFalse(hasattr(self.window.processing, "spin_line_width"))
+        self.assertFalse(hasattr(self.window.processing, "btn_draw_line"))
+        self.assertEqual(
+            self.window.processing.chk_operations_roi.text(),
+            "Set Rectangular ROI",
+        )
+        self.assertEqual(
+            self.window.processing.btn_save_roi_view.text(),
+            "Save view",
+        )
+        self.assertEqual(
+            self.window.processing.btn_apply_roi_view.text(),
+            "Apply view",
+        )
+        self.assertEqual(
+            self.window.processing.btn_apply_roi_view_to_all.text(),
+            "Apply view to all",
+        )
+        self.assertFalse(
+            hasattr(self.window.workspace, "btn_load_folder_elsewhere")
+        )
+        self.assertFalse(
+            hasattr(self.window.workspace, "btn_load_elsewhere")
+        )
+        self.assertEqual(
+            self.window.workspace.btn_load_selected.text(),
+            "Load selected",
+        )
+        self.assertEqual(
+            self.window.workspace.btn_browse_experiment.text(),
+            "Browse experiment",
+        )
+        self.assertEqual(
+            self.window.workspace.btn_load_stack.text(),
+            "Load stack",
+        )
+        root_item = self.window.workspace.data_tree.topLevelItem(0)
+        self.assertEqual(root_item.text(0), "root")
+        self.assertTrue(root_item.font(0).bold())
+        menu_names = [
+            action.text()
+            for action in self.window.menuBar().actions()
+            if action.menu() is not None
+        ]
+        self.assertEqual(menu_names[:3], ["File", "Export", "Window"])
+        file_menu = self.window.menuBar().actions()[0].menu()
+        self.assertEqual(
+            [action.text() for action in file_menu.actions()],
+            [
+                "Create a new experiment",
+                "Open Experiment...",
+                "Save Experiment",
+                "Save Experiment As...",
+            ],
+        )
+        self.assertEqual(
+            [
+                action.text()
+                for action in self.window.export_menu.actions()
+            ],
+            ["Image/stack as TIFF...", "Profile as TXT..."],
+        )
+
+    def test_background_dialogs_default_to_all_stack_layers(self) -> None:
+        stack = ImageStack(np.zeros((3, 8, 9)), name="scope")
+        background = BackgroundRemovalDialog(stack)
+        background_with_roi = BackgroundRemovalDialog(
+            stack,
+            roi_available=True,
+        )
+        flatten = FlattenBackgroundDialog(stack)
+        try:
+            self.assertTrue(background.apply_all_layers())
+            self.assertFalse(background.use_roi())
+            self.assertTrue(background_with_roi.use_roi())
+            self.assertTrue(flatten.apply_all_layers())
+            self.assertEqual(background.polynomial_order(), 1)
+            self.assertEqual(flatten.array_size(), 15)
+            self.assertEqual(flatten.pass_count(), 1)
+        finally:
+            background.close()
+            background_with_roi.close()
+            flatten.close()
+
+    def test_export_menu_writes_selected_image_and_profile(self) -> None:
+        image_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 3 * 4, dtype=np.float64).reshape(2, 3, 4),
+                name="image export",
+            )
+        )
+        self.window.workspace.reveal_node("dataset", image_id)
+        self.window._update_export_actions()
+        self.assertTrue(self.window.action_export_image_tiff.isEnabled())
+        self.assertFalse(self.window.action_export_profile_txt.isEnabled())
+
+        profile = xr.DataArray(
+            [1.0, 2.0],
+            dims=("distance",),
+            coords={"distance": [0.0, 1.0]},
+            name="signal",
+        )
+        profile_item = self.window.experiment.add_profile(
+            profile,
+            name="saved profile",
+            kind="line profile",
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "image-output"
+            with patch(
+                "pyAthina.app.QFileDialog.getSaveFileName",
+                return_value=(str(image_path), "TIFF files (*.tiff)"),
+            ):
+                self.assertTrue(self.window.export_image_tiff_dialog())
+            exported_tiff = image_path.with_suffix(".tiff")
+            self.assertTrue(exported_tiff.is_file())
+            np.testing.assert_array_equal(
+                tifffile.imread(exported_tiff),
+                self.window.experiment.get(image_id).stack.data,
+            )
+
+            self.window._refresh_browser(select_id=profile_item.item_id)
+            self.window._update_export_actions()
+            self.assertFalse(self.window.action_export_image_tiff.isEnabled())
+            self.assertTrue(self.window.action_export_profile_txt.isEnabled())
+            profile_path = Path(directory) / "profile-output.txt"
+            with patch(
+                "pyAthina.app.QFileDialog.getSaveFileName",
+                return_value=(str(profile_path), "Text files (*.txt)"),
+            ):
+                self.assertTrue(self.window.export_profile_txt_dialog())
+            self.assertIn(
+                "distance\tsignal",
+                profile_path.read_text(encoding="utf-8"),
+            )
+
+    def test_double_clicking_loader_folder_does_not_request_load(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dat_folder = root / "run_01"
+            dat_folder.mkdir()
+            self.window.workspace.set_root_path(root)
+            self.app.processEvents()
+            index = self.window.workspace.file_model.index(str(dat_folder))
+            self.assertTrue(index.isValid())
+            requested = []
+            self.window.workspace.load_paths_requested.disconnect(
+                self.window.load_workspace_paths
+            )
+            self.window.workspace.load_paths_requested.connect(
+                lambda paths: requested.extend(paths)
+            )
+
+            self.window.workspace.file_tree.doubleClicked.emit(index)
+
+            self.assertEqual(requested, [])
+            self.assertTrue(
+                self.window.workspace.file_tree.expandsOnDoubleClick()
+            )
+
+    def test_double_clicking_loader_file_requests_single_file_load(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image_file = root / "frame.dat"
+            image_file.write_bytes(b"test")
+            self.window.workspace.set_root_path(root)
+            self.app.processEvents()
+            index = self.window.workspace.file_model.index(str(image_file))
+            self.assertTrue(index.isValid())
+            requested = []
+            self.window.workspace.load_paths_requested.disconnect(
+                self.window.load_workspace_paths
+            )
+            self.window.workspace.load_paths_requested.connect(
+                lambda paths: requested.append(paths)
+            )
+
+            self.window.workspace.file_tree.doubleClicked.emit(index)
+
+            self.assertEqual(requested, [[str(image_file)]])
+
+    def test_loader_back_forward_and_up_navigate_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = root / "child"
+            child.mkdir()
+
+            self.window.workspace.set_root_path(root)
+            self.window.workspace.set_root_path(child)
+            self.assertEqual(
+                Path(self.window.workspace.root_edit.text()),
+                child.resolve(),
+            )
+            self.assertTrue(self.window.workspace.btn_loader_back.isEnabled())
+
+            self.window.workspace.btn_loader_back.click()
+            self.assertEqual(
+                Path(self.window.workspace.root_edit.text()),
+                root.resolve(),
+            )
+            self.assertTrue(
+                self.window.workspace.btn_loader_forward.isEnabled()
+            )
+
+            self.window.workspace.btn_loader_forward.click()
+            self.assertEqual(
+                Path(self.window.workspace.root_edit.text()),
+                child.resolve(),
+            )
+
+            self.window.workspace.btn_loader_up.click()
+            self.assertEqual(
+                Path(self.window.workspace.root_edit.text()),
+                root.resolve(),
+            )
+
+    def test_loader_set_root_button_uses_selected_folder_without_dialog(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected = root / "selected"
+            selected.mkdir()
+            self.window.workspace.set_root_path(root)
+            self.app.processEvents()
+            index = self.window.workspace.file_model.index(str(selected))
+            self.assertTrue(index.isValid())
+            self.window.workspace.file_tree.selectionModel().select(
+                index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+            self.app.processEvents()
+            self.assertTrue(
+                self.window.workspace.btn_loader_set_root.isEnabled()
+            )
+
+            with patch(
+                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+            ) as choose_directory:
+                self.window.workspace.btn_loader_set_root.click()
+
+            choose_directory.assert_not_called()
+            self.assertEqual(
+                Path(self.window.workspace.root_edit.text()),
+                selected.resolve(),
+            )
+
+    def test_load_selected_imports_files_individually_and_stays_on_loader(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.npy"
+            second = Path(directory) / "second.npy"
+            np.save(first, np.zeros((3, 4), dtype=np.float32))
+            np.save(second, np.ones((3, 4), dtype=np.float32))
+            self.window.workspace.tabs.setCurrentIndex(0)
+
+            self.window.load_workspace_paths([str(first), str(second)])
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 2)
+            self.assertEqual(
+                [item.stack.n_images for item in items],
+                [1, 1],
+            )
+            self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+
+    def test_load_stack_combines_selected_files_and_stays_on_loader(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.npy"
+            second = Path(directory) / "second.npy"
+            np.save(first, np.zeros((3, 4), dtype=np.float32))
+            np.save(second, np.ones((3, 4), dtype=np.float32))
+            self.window.workspace.tabs.setCurrentIndex(0)
+
+            self.window.load_workspace_stack_paths(
+                [str(first), str(second)]
+            )
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].stack.n_images, 2)
+            self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+
+    def test_loader_folder_expansion_uses_natural_dat_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            later = folder / "frame10.dat"
+            earlier = folder / "frame2.dat"
+            later.write_bytes(b"")
+            earlier.write_bytes(b"")
+
+            expanded = self.window._expand_loader_paths([folder])
+
+            self.assertEqual(
+                [path.name for path in expanded],
+                ["frame2.dat", "frame10.dat"],
+            )
+
+    def test_browse_experiment_opens_separate_source_window(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.h5"
+            source = Experiment()
+            source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="browsed")
+            )
+            save_experiment_hdf5(source, path)
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileNames",
+                return_value=(
+                    [str(path)],
+                    "pyAthina experiments (*.h5 *.hdf5)",
+                ),
+            ):
+                self.window.workspace.btn_browse_experiment.click()
+
+            self.assertEqual(self.window.experiment.items(), [])
+            self.assertEqual(
+                len(self.window.experiment_browser_windows),
+                1,
+            )
+            browser = self.window.experiment_browser_windows[0]
+            self.assertEqual(browser.source_path, path.resolve())
+            root = browser.tree.topLevelItem(0)
+            self.assertEqual(root.text(0), "root")
+            self.assertEqual(root.child(0).text(0), "browsed")
+
+    def test_import_experiment_preserves_tree_and_resolves_conflicts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "parent.h5"
+            source = Experiment()
+            source_root_item = source.add_stack(
+                ImageStack(np.zeros((1, 3, 4)), name="scan")
+            )
+            processed = source_root_item.stack.copy(deep=True)
+            processed.data[:] = 5.0
+            source.update_stack(source_root_item.item_id, processed)
+            analysis = source.create_folder("Analysis")
+            source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="scan"),
+                parent_id=analysis.folder_id,
+            )
+            profile = xr.DataArray(
+                [1.0, 2.0],
+                dims=("distance",),
+                coords={"distance": [0.0, 1.0]},
+                attrs={"existing": "metadata"},
+            )
+            source.add_profile(
+                profile,
+                name="profile",
+                kind="line profile",
+                parent_id=analysis.folder_id,
+            )
+            save_experiment_hdf5(source, path)
+
+            destination = self.window.experiment.create_folder("Destination")
+            self.window.experiment.set_current_folder(destination.folder_id)
+            self.window.experiment.add_stack(
+                ImageStack(np.full((1, 3, 4), 9.0), name="scan")
+            )
+            self.window.experiment.create_folder(
+                "Analysis",
+                parent_id=destination.folder_id,
+            )
+
+            payload = {
+                "source_path": str(path),
+                "nodes": [
+                    {"type": "folder", "id": source.root_folder_id}
+                ],
+            }
+            self.window.import_experiment_nodes(
+                payload,
+                destination.folder_id,
+            )
+            self.window.import_experiment_nodes(
+                payload,
+                destination.folder_id,
+            )
+
+            root_items = self.window.experiment.items(destination.folder_id)
+            self.assertEqual(
+                [item.name for item in root_items],
+                ["scan", "scan_0", "scan_1"],
+            )
+            imported_root = root_items[1]
+            np.testing.assert_array_equal(imported_root.stack.data, 5.0)
+            np.testing.assert_array_equal(
+                imported_root.original_stack.data,
+                0.0,
+            )
+            self.assertEqual(
+                imported_root.stack.data_array.attrs[
+                    PARENT_EXPERIMENT_METADATA_KEY
+                ],
+                str(path.resolve()),
+            )
+            self.assertEqual(
+                imported_root.original_stack.data_array.attrs[
+                    PARENT_EXPERIMENT_METADATA_KEY
+                ],
+                str(path.resolve()),
+            )
+
+            child_folders = self.window.experiment.folders(
+                destination.folder_id
+            )
+            self.assertEqual(
+                [folder.name for folder in child_folders],
+                ["Analysis", "Analysis_0", "Analysis_1"],
+            )
+            first_import_folder = child_folders[1]
+            imported_children = self.window.experiment.items(
+                first_import_folder.folder_id
+            )
+            self.assertEqual(
+                [item.name for item in imported_children],
+                ["scan", "profile"],
+            )
+            imported_profile = imported_children[1]
+            self.assertEqual(
+                imported_profile.profile.attrs["existing"],
+                "metadata",
+            )
+            self.assertEqual(
+                imported_profile.profile.attrs[
+                    PARENT_EXPERIMENT_METADATA_KEY
+                ],
+                str(path.resolve()),
+            )
+
+    def test_dropping_source_folder_into_data_browser_imports_subtree(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dropped.hdf5"
+            source = Experiment()
+            source.add_stack(
+                ImageStack(np.zeros((1, 3, 4)), name="not-dropped")
+            )
+            source_folder = source.create_folder("Imported folder")
+            source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="dropped"),
+                parent_id=source_folder.folder_id,
+            )
+            save_experiment_hdf5(source, path)
+
+            destination = self.window.experiment.create_folder("Destination")
+            self.window._refresh_browser(select_id=destination.folder_id)
+            tree = self.window.workspace.data_tree
+            target = self.window.workspace._browser_nodes[
+                ("folder", destination.folder_id)
+            ]
+            self.window.show()
+            self.app.processEvents()
+            mime_data = QMimeData()
+            mime_data.setData(
+                ExperimentSourceTree.MIME_TYPE,
+                json.dumps(
+                    {
+                        "source_path": str(path),
+                        "nodes": [
+                            {
+                                "type": "folder",
+                                "id": source_folder.folder_id,
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+            )
+            event = QDropEvent(
+                QPointF(tree.visualItemRect(target).center()),
+                Qt.DropAction.CopyAction,
+                mime_data,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            tree.dropEvent(event)
+            self.app.processEvents()
+
+            self.assertTrue(event.isAccepted())
+            self.assertEqual(
+                self.window.experiment.items(destination.folder_id),
+                [],
+            )
+            imported_folder = self.window.experiment.folders(
+                destination.folder_id
+            )[0]
+            self.assertEqual(imported_folder.name, "Imported folder")
+            self.assertEqual(
+                [
+                    item.name
+                    for item in self.window.experiment.items(
+                        imported_folder.folder_id
+                    )
+                ],
+                ["dropped"],
+            )
+
+    def test_import_experiment_remaps_copy_source_id(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "copy-source.h5"
+            source = Experiment()
+            original = source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="source")
+            )
+            source.make_copy(original.item_id)
+            save_experiment_hdf5(source, path)
+
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [
+                        {"type": "folder", "id": source.root_folder_id}
+                    ],
+                },
+                self.window.experiment.root_folder_id,
+            )
+
+            imported_source, imported_copy = self.window.experiment.items()
+            self.assertEqual(
+                imported_copy.stack.data_array.attrs[COPY_METADATA_KEY][
+                    "source_item_id"
+                ],
+                imported_source.item_id,
+            )
+
+    def test_dropping_source_dataset_imports_into_current_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "single-item.h5"
+            source = Experiment()
+            source_folder = source.create_folder("Source folder")
+            source_item = source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="single"),
+                parent_id=source_folder.folder_id,
+            )
+            save_experiment_hdf5(source, path)
+
+            destination = self.window.experiment.create_folder("Destination")
+            self.window.set_current_data_folder(destination.folder_id)
+            tree = self.window.workspace.data_tree
+            self.window.show()
+            self.app.processEvents()
+            mime_data = QMimeData()
+            mime_data.setData(
+                ExperimentSourceTree.MIME_TYPE,
+                json.dumps(
+                    {
+                        "source_path": str(path),
+                        "nodes": [
+                            {
+                                "type": "dataset",
+                                "id": source_item.item_id,
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+            )
+            event = QDropEvent(
+                QPointF(5.0, float(tree.viewport().height() - 2)),
+                Qt.DropAction.CopyAction,
+                mime_data,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+
+            tree.dropEvent(event)
+            self.app.processEvents()
+
+            self.assertTrue(event.isAccepted())
+            imported = self.window.experiment.items(destination.folder_id)
+            self.assertEqual([item.name for item in imported], ["single"])
+            self.assertEqual(
+                imported[0].metadata[PARENT_EXPERIMENT_METADATA_KEY],
+                str(path.resolve()),
+            )
+
+    def test_browser_places_new_data_in_current_folder(self) -> None:
+        folder = self.window.experiment.create_folder("Session")
+        self.window.set_current_data_folder(folder.folder_id)
+
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="scan")
+        )
+
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(item.parent_id, folder.folder_id)
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.assertEqual(
+            tree_item.parent().data(0, Qt.ItemDataRole.UserRole),
+            folder.folder_id,
+        )
+        self.assertTrue(tree_item.parent().isExpanded())
+        self.assertFalse(tree_item.isHidden())
+        folder_item = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        self.assertFalse(folder_item.icon(0).isNull())
+
+    def test_folder_double_click_toggles_expansion(self) -> None:
+        folder = self.window.experiment.create_folder("Expandable")
+        self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((2, 8, 9)),
+                name="inside",
+            )
+        )
+        self.window._refresh_browser(select_id=folder.folder_id)
+        folder_item = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        folder_item.setExpanded(False)
+
+        self.window.workspace._handle_data_double_click(folder_item, 0)
+
+        self.assertTrue(folder_item.isExpanded())
+        self.assertEqual(
+            folder_item.childIndicatorPolicy(),
+            folder_item.ChildIndicatorPolicy.ShowIndicator,
+        )
+
+    def test_browser_move_signal_moves_dataset_to_folder(self) -> None:
+        folder = self.window.experiment.create_folder("Destination")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="scan")
+        )
+        original_parent = self.window.workspace._browser_items[item_id].parent()
+
+        self.window.workspace.move_item_requested.emit(
+            item_id,
+            folder.folder_id,
+        )
+
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(item.parent_id, folder.folder_id)
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.assertEqual(
+            tree_item.parent().data(0, Qt.ItemDataRole.UserRole),
+            folder.folder_id,
+        )
+        self.assertTrue(tree_item.parent().isExpanded())
+        self.assertIs(self.window.workspace.data_tree.currentItem(), tree_item)
+        self.assertNotIn(
+            item_id,
+            [
+                original_parent.child(index).data(
+                    0,
+                    Qt.ItemDataRole.UserRole,
+                )
+                for index in range(original_parent.childCount())
+            ],
+        )
+
+    def test_remove_button_removes_all_selected_with_one_warning(self) -> None:
+        item_ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(
+                    np.full((1, 3, 4), value, dtype=np.float64),
+                    name=f"selected_{value}",
+                )
+            )
+            for value in range(3)
+        ]
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[item_ids[0]])
+        for item_id in item_ids[1:]:
+            self.window.workspace._browser_items[item_id].setSelected(True)
+        self.assertEqual(
+            self.window.workspace.selected_item_ids(),
+            item_ids,
+        )
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.workspace.btn_remove.click()
+
+        question.assert_called_once()
+        self.assertIn(
+            "all 3 selected datasets",
+            question.call_args.args[2],
+        )
+        for item_id in item_ids:
+            self.assertIsNone(self.window.experiment.get(item_id))
+
+    def test_data_browser_type_uses_data_dimensionality(self) -> None:
+        image_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="image-data")
+        )
+        stack_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 4)), name="stack-data")
+        )
+        profile = xr.DataArray(
+            [1.0, 2.0, 3.0],
+            dims=("distance",),
+            coords={"distance": [0.0, 1.0, 2.0]},
+        )
+        line_item = self.window.experiment.add_profile(
+            profile,
+            name="line-data",
+            kind="line profile",
+        )
+        self.window._refresh_browser()
+
+        self.assertEqual(
+            self.window.workspace._browser_items[image_id].text(2),
+            "image",
+        )
+        self.assertEqual(
+            self.window.workspace._browser_items[stack_id].text(2),
+            "stack",
+        )
+        self.assertEqual(
+            self.window.workspace._browser_items[line_item.item_id].text(2),
+            "line",
+        )
+        self.assertEqual(self.window.experiment.get(image_id).kind, "loaded")
+        self.assertEqual(self.window.experiment.get(stack_id).kind, "loaded")
+
+    def test_xmcd_uses_selected_source_order_and_unique_names(self) -> None:
+        first_data = np.full((2, 3, 4), 6.0)
+        second_data = np.full((2, 3, 4), 2.0)
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(first_data, name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(second_data, name="second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (second_id, first_id)
+        with patch(
+            "pyAthina.app.XMCDSourceDialog",
+            return_value=dialog,
+        ):
+            self.window.processing.btn_calculate_xmcd.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "xmcd3d"
+        )
+        np.testing.assert_allclose(saved.stack.data, -0.5)
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "xmcd")
+        self.assertEqual(operation["sources"]["w1"]["name"], "second")
+        self.assertEqual(operation["sources"]["w2"]["name"], "first")
+        self.assertEqual(operation["formula"], "(w1-w2)/(w1+w2)")
+
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        dialog.source_ids.return_value = (first_id, second_id)
+        with patch(
+            "pyAthina.app.XMCDSourceDialog",
+            return_value=dialog,
+        ):
+            self.window.processing.btn_calculate_xmcd.click()
+        self.assertIsNotNone(
+            next(
+                (
+                    item
+                    for item in self.window.experiment.items()
+                    if item.name == "xmcd3d_0"
+                ),
+                None,
+            )
+        )
+
+    def test_single_image_xmcd_keeps_xmcd_name(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 6.0), name="image-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0), name="image-second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (first_id, second_id)
+
+        with patch(
+            "pyAthina.app.XMCDSourceDialog",
+            return_value=dialog,
+        ):
+            self.window.processing.btn_calculate_xmcd.click()
+
+        self.assertIsNotNone(
+            next(
+                (
+                    item
+                    for item in self.window.experiment.items()
+                    if item.name == "xmcd"
+                ),
+                None,
+            )
+        )
+
+    def test_interactive_xmcd_is_non_destructive_and_saves_state(self) -> None:
+        first_data = np.full((1, 7, 9), 5.0)
+        second_data = np.zeros((1, 7, 9))
+        second_data[0, 3, 2] = 2.0
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(first_data, name="ix-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(second_data, name="ix-second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (first_id, second_id)
+
+        with patch(
+            "pyAthina.app.XMCDSourceDialog",
+            return_value=dialog,
+        ):
+            self.window.processing.btn_interactive_xmcd.click()
+
+        interactive = self.window.interactive_xmcd_windows[-1]
+        interactive.spin_factor.setValue(2.0)
+        interactive.spin_drift.setValue(2)
+        QTest.keyClick(interactive, Qt.Key.Key_Right)
+        QTest.keyClick(interactive, Qt.Key.Key_Down)
+        self.assertEqual(interactive.drift_yx, (2.0, 2.0))
+        np.testing.assert_array_equal(
+            self.window.experiment.get(first_id).stack.data,
+            first_data,
+        )
+        np.testing.assert_array_equal(
+            self.window.experiment.get(second_id).stack.data,
+            second_data,
+        )
+
+        interactive.btn_save.click()
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "iXMCD"
+        )
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "interactive_xmcd")
+        self.assertEqual(operation["factor"], 2.0)
+        self.assertEqual(operation["drift_yx_px"], (2.0, 2.0))
+        self.assertEqual(operation["sources"]["w1"]["name"], "ix-first")
+        self.assertEqual(operation["sources"]["w2"]["name"], "ix-second")
+
+        interactive.btn_restore.click()
+        self.assertEqual(interactive.factor, 1.0)
+        self.assertEqual(interactive.spin_drift.value(), 1)
+        self.assertEqual(interactive.drift_yx, (0.0, 0.0))
+
+    def test_xmcd_validates_dimensions_and_interactive_single_images(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 4)), name="xmcd-stack")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 5)), name="xmcd-mismatch")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+
+        with patch("pyAthina.app.QMessageBox.warning") as warning:
+            self.window.processing.btn_calculate_xmcd.click()
+        self.assertIn("identical dimensions", warning.call_args.args[2])
+        self.assertFalse(
+            any(
+                item.name.startswith("xmcd")
+                and item.item_id not in {first_id, second_id}
+                for item in self.window.experiment.items()
+            )
+        )
+
+        matching_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 4)), name="xmcd-stack-2")
+        )
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[matching_id].setSelected(True)
+        with patch("pyAthina.app.QMessageBox.warning") as warning:
+            self.window.processing.btn_interactive_xmcd.click()
+        self.assertIn("two single images", warning.call_args.args[2])
+        self.assertEqual(self.window.interactive_xmcd_windows, [])
+
+    def test_xmcd_combinations_save_pairs_and_toggle_display(self) -> None:
+        data = np.stack(
+            [
+                np.full((3, 4), 6.0),
+                np.full((3, 4), 2.0),
+                np.full((3, 4), 3.0),
+            ]
+        )
+        stack = ImageStack.from_xarray(
+            xr.DataArray(
+                data,
+                dims=("z", "y", "x"),
+                coords={
+                    "z": xr.DataArray(
+                        [500.0, 502.0, 505.0],
+                        dims=("z",),
+                        attrs={"units": "eV"},
+                    ),
+                    "y": np.arange(3, dtype=np.float64),
+                    "x": np.arange(4, dtype=np.float64),
+                },
+            ),
+            name="comb-source",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[source_id]
+        )
+
+        self.window.processing.btn_xmcd_combinations.click()
+
+        result = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "xmcdcomb3d"
+        )
+        self.assertEqual(result.stack.n_images, 3)
+        pairs = result.stack.data_array.attrs[
+            XMCD_COMBINATION_PAIRS_METADATA_KEY
+        ]
+        self.assertEqual(
+            [pair["z_values"] for pair in pairs],
+            [(500.0, 502.0), (500.0, 505.0), (502.0, 505.0)],
+        )
+        operation = result.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "xmcd_combinations")
+        self.assertEqual(operation["pair_count"], 3)
+        self.assertEqual(operation["source"]["name"], "comb-source")
+
+        self.window.display_experiment_item(result.item_id)
+        display = self.window.stack_display_windows[result.item_id]
+        self.assertTrue(display.lbl_combination_pair.isHidden())
+        self.window.processing.btn_toggle_comb_metadata.click()
+        self.assertFalse(display.lbl_combination_pair.isHidden())
+        self.assertEqual(
+            display.lbl_combination_pair.text(),
+            "XMC(L)D pair: (500, 502) eV",
+        )
+        display.set_frame(2)
+        self.assertEqual(
+            display.lbl_combination_pair.text(),
+            "XMC(L)D pair: (502, 505) eV",
+        )
+        self.window.processing.btn_toggle_comb_metadata.click()
+        self.assertTrue(display.lbl_combination_pair.isHidden())
+
+    def test_xmcd_combinations_warns_above_one_hundred_layers(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((16, 2, 3)), name="large-combinations")
+        )
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[source_id]
+        )
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            self.window.processing.btn_xmcd_combinations.click()
+
+        question.assert_called_once()
+        self.assertIn("120 layers", question.call_args.args[2])
+        self.assertFalse(
+            any(
+                item.kind == "xmcd combinations"
+                for item in self.window.experiment.items()
+            )
+        )
+
+    def test_browser_make_stack_uses_selection_order_and_current_folder(
+        self,
+    ) -> None:
+        folder = self.window.experiment.create_folder("Stacks")
+        self.window.set_current_data_folder(folder.folder_id)
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 1.0), name="first")
+        )
+        prior = ImageStack(np.full((2, 3, 4), 2.0), name="prior")
+        prior.data_array.attrs[STACKED_IMAGES_METADATA_KEY] = [
+            "second",
+            "third",
+        ]
+        prior_id = self.window.add_stack_to_experiment(prior)
+        tree = self.window.workspace.data_tree
+        prior_node = self.window.workspace._browser_items[prior_id]
+        first_node = self.window.workspace._browser_items[first_id]
+
+        tree.setCurrentItem(prior_node)
+        first_node.setSelected(True)
+        self.assertEqual(
+            self.window.workspace.selected_item_ids(),
+            [prior_id, first_id],
+        )
+        self.assertTrue(self.window.workspace.btn_make_stack.isEnabled())
+
+        self.window.workspace.btn_make_stack.click()
+
+        stacked = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "ath_stack"
+        )
+        self.assertEqual(stacked.kind, "stack")
+        np.testing.assert_array_equal(stacked.stack.data[:2], 2.0)
+        np.testing.assert_array_equal(stacked.stack.data[2:], 1.0)
+        self.assertEqual(
+            stacked.stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY],
+            ["second", "third", "first"],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stacked.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        restored = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "ath_stack"
+        )
+        self.assertEqual(
+            restored.stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY],
+            ["second", "third", "first"],
+        )
+        self.assertEqual(
+            len(
+                restored.stack.data_array.attrs[
+                    STACKED_IMAGE_SOURCES_METADATA_KEY
+                ]
+            ),
+            restored.stack.n_images,
+        )
+
+    def test_browser_make_stack_reports_lateral_dimension_mismatch(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 4)), name="second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+
+        with patch("pyAthina.app.QMessageBox.critical") as critical:
+            self.window.workspace.btn_make_stack.click()
+
+        critical.assert_called_once()
+        self.assertIn(
+            "same lateral dimensions",
+            critical.call_args.args[2],
+        )
+        self.assertEqual(len(self.window.experiment), 2)
+
+    def test_stack_context_menu_uses_short_and_transient_names(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="second")
+        )
+        tree = self.window.workspace.data_tree
+        first_node = self.window.workspace._browser_items[first_id]
+        second_node = self.window.workspace._browser_items[second_id]
+        tree.setCurrentItem(first_node)
+        second_node.setSelected(True)
+        self.window.show()
+        self.app.processEvents()
+        captured: list[str] = []
+
+        def capture_actions(menu, *_args, **_kwargs) -> None:
+            captured.extend(action.text() for action in menu.actions())
+
+        with patch.object(QMenu, "exec", new=capture_actions):
+            self.window.workspace._show_data_context_menu(
+                tree.visualItemRect(first_node).center()
+            )
+
+        self.assertIn("Make stack", captured)
+        self.assertIn("Make transient stack", captured)
+        self.assertNotIn("Make stack from selected", captured)
+
+    def test_transient_stack_is_displayed_and_deleted_on_close(self) -> None:
+        self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="ath_tr_stack")
+        )
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0), name="second")
+        )
+
+        self.window.make_transient_stack_from_selected(
+            [first_id, second_id]
+        )
+
+        transient = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "transient stack"
+        )
+        self.assertEqual(transient.name, "ath_tr_stack_0")
+        self.assertIn(
+            transient.item_id,
+            self.window.stack_display_windows,
+        )
+        display = self.window.stack_display_windows[transient.item_id]
+
+        display.close()
+        self.app.processEvents()
+
+        self.assertIsNone(self.window.experiment.get(transient.item_id))
+        self.assertNotIn(
+            transient.item_id,
+            self.window.stack_display_windows,
+        )
+
+    def test_renamed_transient_stack_survives_display_close(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0), name="second")
+        )
+        self.window.make_transient_stack_from_selected(
+            [first_id, second_id]
+        )
+        transient = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "transient stack"
+        )
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("kept_stack", True),
+        ):
+            self.window.rename_experiment_item(transient.item_id)
+        self.window.stack_display_windows[transient.item_id].close()
+        self.app.processEvents()
+
+        kept = self.window.experiment.get(transient.item_id)
+        self.assertIsNotNone(kept)
+        self.assertEqual(kept.name, "kept_stack")
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("ath_tr_stack", True),
+        ):
+            self.window.rename_experiment_item(transient.item_id)
+        self.window.display_experiment_item(transient.item_id)
+        self.window.stack_display_windows[transient.item_id].close()
+        self.app.processEvents()
+
+        kept = self.window.experiment.get(transient.item_id)
+        self.assertIsNotNone(kept)
+        self.assertEqual(kept.name, "ath_tr_stack")
+
+    def test_transient_renamed_away_and_back_before_close_survives(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0), name="second")
+        )
+        self.window.make_transient_stack_from_selected(
+            [first_id, second_id]
+        )
+        transient = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "transient stack"
+        )
+        for name in ("ath_tr_stack_donotdelete", "ath_tr_stack"):
+            with patch(
+                "pyAthina.app.QInputDialog.getText",
+                return_value=(name, True),
+            ):
+                self.window.rename_experiment_item(transient.item_id)
+
+        self.window.stack_display_windows[transient.item_id].close()
+        self.app.processEvents()
+
+        kept = self.window.experiment.get(transient.item_id)
+        self.assertIsNotNone(kept)
+        self.assertEqual(kept.name, "ath_tr_stack")
+
+    def test_average_single_image_does_nothing(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="single")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        before_ids = [
+            item.item_id for item in self.window.experiment.items()
+        ]
+
+        self.assertFalse(
+            self.window.processing.btn_average_stack.isEnabled()
+        )
+        self.window.average_experiment_item(item_id)
+
+        self.assertEqual(
+            [item.item_id for item in self.window.experiment.items()],
+            before_ids,
+        )
+
+    def test_average_stack_saves_image_and_provenance(self) -> None:
+        folder = self.window.experiment.create_folder("Averages")
+        self.window.set_current_data_folder(folder.folder_id)
+        stack = ImageStack(
+            np.arange(3 * 2 * 4, dtype=np.float64).reshape(3, 2, 4),
+            name="scan",
+            source_path="/source/scan.dat",
+        )
+        stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY] = [
+            "first",
+            "second",
+            "third",
+        ]
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+
+        self.window.processing.btn_average_stack.click()
+        self.window.workspace.average_item_requested.emit(source_id)
+
+        averages = [
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.kind == "average"
+        ]
+        self.assertEqual(
+            [item.name for item in averages],
+            ["scan_avg", "scan_avg_0"],
+        )
+        np.testing.assert_allclose(
+            averages[0].stack.data[0],
+            np.mean(stack.data, axis=0),
+        )
+        self.assertEqual(
+            averages[0].stack.data_array.attrs[
+                STACKED_IMAGES_METADATA_KEY
+            ],
+            ["first", "second", "third"],
+        )
+        operation = averages[0].stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "average_stack")
+        self.assertEqual(operation["source"]["item_id"], source_id)
+        self.assertEqual(
+            operation["source"]["data_browser_path"],
+            "root/Averages/scan",
+        )
+        self.assertEqual(
+            averages[0].stack.data_array.attrs[
+                LIST_OF_OPERATIONS_METADATA_KEY
+            ],
+            ["average_stack"],
+        )
+
+    def test_flip_stack_is_in_place_and_reverses_layer_metadata(self) -> None:
+        stack = ImageStack(
+            np.arange(4 * 2 * 3, dtype=np.float64).reshape(4, 2, 3),
+            name="flip",
+        ).with_linear_axis_ranges(z_range=(10.0, 40.0))
+        stack.data_array.attrs[STACKED_DATA_METADATA_KEY] = [
+            "first",
+            "second",
+            "third",
+            "fourth",
+        ]
+        stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY] = [
+            "previous_operation"
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_flip_stack.click()
+
+        self.assertEqual(len(self.window.experiment), 2)
+        item = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, stack.data)
+        np.testing.assert_array_equal(item.stack.data, stack.data[::-1])
+        np.testing.assert_allclose(item.stack.z_coords, stack.z_coords[::-1])
+        self.assertEqual(
+            item.stack.data_array.attrs[STACKED_DATA_METADATA_KEY],
+            ["fourth", "third", "second", "first"],
+        )
+        self.assertEqual(
+            item.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["previous_operation", "reverse_stack"],
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["function"], "reverse_stack")
+
+    def test_image_binning_dialog_saves_px_dataset(self) -> None:
+        stack = ImageStack(
+            np.arange(4 * 6 * 8, dtype=np.float64).reshape(4, 6, 8),
+            name="pixels",
+        )
+        stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY] = [
+            "previous_operation"
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch("pyAthina.app.BinningDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.factors.return_value = (2, 3, 4)
+            self.window.processing.btn_bin_image.click()
+
+        binned = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "binned image"
+        )
+        self.assertEqual(binned.name, "pixels_px")
+        self.assertEqual(binned.stack.data.shape, (2, 2, 2))
+        self.assertEqual(
+            binned.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["previous_operation", "bin_stack"],
+        )
+        operation = binned.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["factors"], {"x": 4, "y": 3, "z": 2})
+
+    def test_image_resampling_dialog_saves_resampled_dataset(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4, dtype=np.float64).reshape(2, 3, 4),
+            name="sample",
+        ).with_linear_axis_ranges(
+            x_range=(1.0, 4.0),
+            y_range=(2.0, 6.0),
+            z_range=(10.0, 20.0),
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch("pyAthina.app.ResamplingDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.target_shape.return_value = (3, 5, 7)
+            dialog.interpolation_method.return_value = "cubic"
+            self.window.processing.btn_resample_image.click()
+
+        result = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "resampled image"
+        )
+        self.assertEqual(result.name, "sample_resampled")
+        self.assertEqual(result.stack.data.shape, (3, 5, 7))
+        self.assertEqual(
+            result.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["resample_stack"],
+        )
+        operation = result.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["interpolation"], "cubic")
+        np.testing.assert_allclose(
+            [result.stack.x_coords[0], result.stack.x_coords[-1]],
+            [1.0, 4.0],
+        )
+
+    def test_remove_background_updates_source_and_creates_backup(self) -> None:
+        y_grid, x_grid = np.indices((8, 10), dtype=np.float64)
+        original = np.stack(
+            [
+                4.0 + x_grid + 2.0 * y_grid,
+                9.0 - 0.5 * x_grid + y_grid,
+            ]
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="background")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.background_method.return_value = "surface"
+            dialog.polynomial_order.return_value = 1
+            dialog.apply_all_layers.return_value = True
+            dialog.use_roi.return_value = False
+            self.window.processing.btn_remove_background.click()
+
+        source = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        self.assertEqual(backup.name, "background_undo")
+        np.testing.assert_array_equal(backup.stack.data, original)
+        np.testing.assert_allclose(source.stack.data, 0.0, atol=1e-10)
+        self.assertEqual(source.kind, "processed")
+        self.assertEqual(
+            source.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["remove_background"],
+        )
+        operation = source.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["method"], "surface")
+        self.assertEqual(operation["polynomial_order"], 1)
+        self.assertEqual(operation["apply_to"], "all_layers")
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.assertTrue(
+            self.window.processing.btn_operations_restore.isEnabled()
+        )
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_operations_restore.styleSheet(),
+        )
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.processing.btn_operations_restore.click()
+        question.assert_not_called()
+        np.testing.assert_array_equal(source.stack.data, original)
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_operations_restore.styleSheet(),
+        )
+
+    def test_remove_background_can_fit_only_active_roi(self) -> None:
+        y_grid, x_grid = np.indices((9, 11), dtype=np.float64)
+        plane = 7.0 + 2.5 * x_grid - 1.25 * y_grid
+        image = plane.copy()
+        image[:, :2] += 1000.0
+        stack = ImageStack(image[np.newaxis, ...], name="roi-background")
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        roi_pixel = (2, 1, 7, 7)
+        roi_physical = stack.pixel_roi_to_physical(roi_pixel)
+        display.show_roi(True)
+        display.viewer.set_roi(*roi_physical)
+
+        with patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.background_method.return_value = "surface"
+            dialog.polynomial_order.return_value = 1
+            dialog.apply_all_layers.return_value = True
+            dialog.use_roi.return_value = True
+            self.window.processing.btn_remove_background.click()
+
+        source = self.window.experiment.get(item_id)
+        np.testing.assert_allclose(
+            source.stack.data[0, 1:8, 2:9],
+            0.0,
+            atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            source.stack.data[0, :, :2],
+            1000.0,
+            atol=1e-10,
+        )
+        operation = source.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["fit_roi"]["pixel"], roi_pixel)
+
+    def test_flatten_background_current_layer_creates_backup(self) -> None:
+        original = np.stack(
+            [
+                np.full((7, 9), 2.0),
+                np.full((7, 9), 5.0),
+                np.full((7, 9), 8.0),
+            ]
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="flatten")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.set_frame(1)
+        self.window._set_active_window(item_id)
+
+        with patch("pyAthina.app.FlattenBackgroundDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.array_size.return_value = 3
+            dialog.pass_count.return_value = 2
+            dialog.flattening_method.return_value = "median"
+            dialog.apply_all_layers.return_value = False
+            self.window.processing.btn_flatten_background.click()
+
+        source = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, original)
+        np.testing.assert_array_equal(source.stack.data[0], original[0])
+        np.testing.assert_allclose(source.stack.data[1], 0.0)
+        np.testing.assert_array_equal(source.stack.data[2], original[2])
+        operation = source.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["method"], "median")
+        self.assertEqual(operation["array_size"], 3)
+        self.assertEqual(operation["passes"], 2)
+        self.assertEqual(operation["apply_to"], "current_layer")
+        self.assertEqual(operation["current_layer"], 1)
+
+    def test_drawn_background_runs_when_line_is_finished(self) -> None:
+        x_profile = np.linspace(1.0, 4.0, 13) ** 2
+        original = np.broadcast_to(x_profile, (2, 8, 13)).copy()
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="drawn-background")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        with (
+            patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type,
+            patch("pyAthina.app.QMessageBox.information"),
+        ):
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.background_method.return_value = "drawn_profile"
+            dialog.polynomial_order.return_value = 2
+            dialog.apply_all_layers.return_value = True
+            dialog.use_roi.return_value = False
+            self.window.processing.btn_remove_background.click()
+
+        self.assertIsNotNone(self.window._pending_background_removal)
+        self.assertIsNone(self.window.experiment.backup_for(item_id))
+        display.viewer._set_line_roi_points(
+            QPointF(0.0, 3.0),
+            QPointF(12.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        self.window._on_display_line_finished(item_id)
+
+        source = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNone(self.window._pending_background_removal)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, original)
+        self.assertLess(float(np.max(np.abs(source.stack.data))), 1e-9)
+        self.assertFalse(np.array_equal(source.stack.data, original))
+        operation = source.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["method"], "drawn_profile")
+        self.assertEqual(operation["line_roi"]["type"], "line_roi")
+
+    def test_filter_and_edge_operations_create_and_reuse_backup(self) -> None:
+        original = np.zeros((2, 9, 11), dtype=np.float64)
+        original[:, 4, 5] = 100.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="filtered")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch("pyAthina.app.ImageFilterDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "gaussian"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.processing.btn_filter_image.click()
+
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, original)
+        filtered = self.window.experiment.get(item_id)
+        self.assertLess(filtered.stack.data[0, 4, 5], 100.0)
+
+        with patch("pyAthina.app.EdgeDetectionDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.edge_method.return_value = "sobel"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.thresholds.return_value = (50.0, 150.0)
+            dialog.apply_all_layers.return_value = True
+            self.window.processing.btn_detect_edges.click()
+
+        self.assertIs(
+            self.window.experiment.backup_for(item_id),
+            backup,
+        )
+        operation_names = filtered.stack.data_array.attrs[
+            LIST_OF_OPERATIONS_METADATA_KEY
+        ]
+        self.assertEqual(
+            operation_names,
+            ["apply_image_filter", "detect_image_edges"],
+        )
+
+    def test_insert_and_append_selected_images_update_provenance(self) -> None:
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.stack(
+                    [
+                        np.full((3, 4), 1.0),
+                        np.full((3, 4), 2.0),
+                    ]
+                ),
+                name="target",
+            )
+        )
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 3.0), name="first")
+        )
+        second_stack = ImageStack(
+            np.stack(
+                [
+                    np.full((3, 4), 4.0),
+                    np.full((3, 4), 5.0),
+                ]
+            ),
+            name="second",
+        )
+        second_stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY] = [
+            "second 0",
+            "second 1",
+        ]
+        second_id = self.window.add_stack_to_experiment(second_stack)
+        self.window.display_experiment_item(target_id)
+        display = self.window.stack_display_windows[target_id]
+        display.set_frame(1)
+        self.window._set_active_window(target_id)
+
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        self.window.processing.btn_insert_images.click()
+
+        target = self.window.experiment.get(target_id)
+        np.testing.assert_allclose(
+            target.stack.data[:, 0, 0],
+            [1.0, 3.0, 4.0, 5.0, 2.0],
+        )
+        self.assertEqual(
+            target.stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY],
+            ["target[0]", "first", "second 0", "second 1", "target[1]"],
+        )
+        self.assertEqual(
+            len(
+                target.stack.data_array.attrs[
+                    STACKED_IMAGE_SOURCES_METADATA_KEY
+                ]
+            ),
+            5,
+        )
+        backup = self.window.experiment.backup_for(target_id)
+        np.testing.assert_allclose(backup.stack.data[:, 0, 0], [1.0, 2.0])
+
+        tree.clearSelection()
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        self.window.processing.btn_append_images.click()
+        np.testing.assert_allclose(
+            target.stack.data[:, 0, 0],
+            [1.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0],
+        )
+        self.assertEqual(
+            len(
+                target.stack.data_array.attrs[
+                    STACKED_IMAGE_SOURCES_METADATA_KEY
+                ]
+            ),
+            target.stack.n_images,
+        )
+
+    def test_unpack_to_source_overwrites_referenced_layers(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 1.0), name="source one")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0), name="source two")
+        )
+        stacked = self.window.experiment.stack_items(
+            [first_id, second_id],
+            name="for unpack",
+        )
+        stacked.stack.data[:] = np.stack(
+            [
+                np.full((3, 4), 10.0),
+                np.full((3, 4), 20.0),
+            ]
+        )
+        self.window._refresh_browser(select_id=stacked.item_id)
+        self.window.display_experiment_item(stacked.item_id)
+        self.window._set_active_window(stacked.item_id)
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            self.window.processing.btn_unpack_to_source.click()
+
+        np.testing.assert_allclose(
+            self.window.experiment.get(first_id).stack.data,
+            10.0,
+        )
+        np.testing.assert_allclose(
+            self.window.experiment.get(second_id).stack.data,
+            20.0,
+        )
+        self.assertIsNone(self.window.experiment.backup_for(first_id))
+        self.assertEqual(
+            self.window.experiment.get(first_id).stack.data_array.attrs[
+                LIST_OF_OPERATIONS_METADATA_KEY
+            ][-1],
+            "unpack_to_source",
+        )
+
+    def test_remove_and_extract_images_update_provenance(self) -> None:
+        data = np.stack(
+            [
+                np.full((2, 3), value, dtype=np.float64)
+                for value in range(6)
+            ]
+        )
+        stack = ImageStack(data, name="layers")
+        stack.data_array.attrs["LoadedData"] = [
+            (index, f"/source/layer_{index + 1}.dat")
+            for index in range(6)
+        ]
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.slider.setValue(2)
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("2", True),
+        ):
+            self.window.processing.btn_remove_images.click()
+
+        source = self.window.experiment.get(source_id)
+        backup = self.window.experiment.backup_for(source_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, data)
+        np.testing.assert_allclose(
+            source.stack.data[:, 0, 0],
+            [0.0, 1.0, 4.0, 5.0],
+        )
+        self.assertEqual(
+            source.stack.data_array.attrs["LoadedData"],
+            [
+                (0, "/source/layer_1.dat"),
+                (1, "/source/layer_2.dat"),
+                (2, "/source/layer_5.dat"),
+                (3, "/source/layer_6.dat"),
+            ],
+        )
+        self.assertEqual(
+            source.stack.data_array.attrs[
+                IMAGE_OPERATIONS_METADATA_KEY
+            ][-1]["removed_layers"],
+            [2, 3],
+        )
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("1,3", True),
+        ):
+            self.window.processing.btn_extract_images.click()
+
+        extracted = next(
+            item
+            for item in self.window.experiment.items(
+                self.window.experiment.current_folder_id
+            )
+            if item.name == "layers_stck"
+        )
+        np.testing.assert_allclose(
+            extracted.stack.data[:, 0, 0],
+            [1.0, 5.0],
+        )
+        self.assertEqual(
+            extracted.stack.data_array.attrs["LoadedData"],
+            [
+                (0, "/source/layer_2.dat"),
+                (1, "/source/layer_6.dat"),
+            ],
+        )
+
+    def test_partition_roi_preserves_coordinates_and_trace_metadata(
+        self,
+    ) -> None:
+        folder = self.window.experiment.create_folder("Partitions")
+        self.window.set_current_data_folder(folder.folder_id)
+        stack = ImageStack(
+            np.arange(3 * 6 * 8, dtype=np.float64).reshape(3, 6, 8),
+            name="mapped",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 24.0),
+            y_range=(20.0, 35.0),
+            z_range=(100.0, 120.0),
+            axis_units={"x": "um", "y": "um", "z": "eV"},
+        )
+        stack.data_array.attrs[STACKED_DATA_METADATA_KEY] = [
+            "layer one",
+            "layer two",
+            "layer three",
+        ]
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.show_roi(True)
+        display.viewer.set_roi(13.0, 23.0, 7.0, 8.0)
+        display.slider.setValue(1)
+        roi_physical = display.viewer.get_roi_bounds()
+        roi_pixel = stack.physical_roi_to_pixel(roi_physical)
+        x0, y0, width, height = roi_pixel
+
+        self.window.processing.btn_partition_stack.click()
+        self.window.processing.btn_partition_image.click()
+
+        partition = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "mapped_roi"
+        )
+        current = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "mapped_roi_img"
+        )
+        np.testing.assert_allclose(
+            partition.stack.x_coords,
+            stack.x_coords[x0 : x0 + width],
+        )
+        np.testing.assert_allclose(
+            partition.stack.y_coords,
+            stack.y_coords[y0 : y0 + height],
+        )
+        self.assertEqual(partition.stack.n_images, 3)
+        self.assertEqual(current.stack.n_images, 1)
+        np.testing.assert_allclose(current.stack.z_coords, [stack.z_coords[1]])
+        self.assertEqual(
+            current.stack.data_array.attrs[STACKED_DATA_METADATA_KEY],
+            ["layer two"],
+        )
+        operation = current.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "partition_current_image")
+        self.assertEqual(operation["source_layer"], 1)
+        self.assertEqual(operation["roi"]["pixel"], roi_pixel)
+
+    def test_data_browser_sort_controls_sort_each_folder(self) -> None:
+        folder = self.window.experiment.create_folder("Sorted")
+        self.window.set_current_data_folder(folder.folder_id)
+        scan_10_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 5, 4)), name="scan_10")
+        )
+        scan_2_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="scan_2")
+        )
+        alpha_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 4, 4)), name="alpha")
+        )
+        items = {
+            item_id: self.window.experiment.get(item_id)
+            for item_id in (scan_10_id, scan_2_id, alpha_id)
+        }
+        items[scan_10_id].added_utc = "2026-01-03T00:00:00+00:00"
+        items[scan_2_id].added_utc = "2026-01-01T00:00:00+00:00"
+        items[alpha_id].added_utc = "2026-01-02T00:00:00+00:00"
+        items[scan_10_id].kind = "zeta"
+        items[scan_2_id].kind = "alpha"
+        items[alpha_id].kind = "middle"
+        items[scan_10_id].stack.data_array.attrs["timestamp"] = {
+            "value": "2025-01-02T00:00:00+00:00",
+            "units": "",
+        }
+        items[alpha_id].stack.data_array.attrs["timestamp"] = {
+            "value": "2025-01-01T00:00:00+00:00",
+            "units": "",
+        }
+        self.window._refresh_browser(select_id=folder.folder_id)
+
+        def names() -> list[str]:
+            node = self.window.workspace._browser_nodes[
+                ("folder", folder.folder_id)
+            ]
+            return [node.child(index).text(0) for index in range(node.childCount())]
+
+        self.assertEqual(names(), ["alpha", "scan_2", "scan_10"])
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[scan_10_id])
+        self.window.workspace._browser_items[alpha_id].setSelected(True)
+        self.assertEqual(
+            self.window.workspace.selected_item_ids(),
+            [scan_10_id, alpha_id],
+        )
+
+        sort = self.window.workspace.cmb_data_sort
+        sort.setCurrentIndex(sort.findData("acquisition"))
+        self.assertEqual(names(), ["alpha", "scan_10", "scan_2"])
+        self.assertEqual(
+            self.window.workspace.selected_item_ids(),
+            [scan_10_id, alpha_id],
+        )
+
+        sort.setCurrentIndex(sort.findData("added"))
+        self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
+
+        sort.setCurrentIndex(sort.findData("type"))
+        self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
+
+        sort.setCurrentIndex(sort.findData("frames"))
+        self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
+
+        sort.setCurrentIndex(sort.findData("dimensions"))
+        self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
+
+        sort.setCurrentIndex(sort.findData("insertion"))
+        self.assertEqual(names(), ["scan_10", "scan_2", "alpha"])
+        self.window.workspace.btn_sort_direction.click()
+        self.assertEqual(names(), ["alpha", "scan_2", "scan_10"])
+        self.assertEqual(
+            self.window.workspace.btn_sort_direction.text(),
+            "Descending",
+        )
+
+    def test_deferred_drop_refreshes_destination_after_drop_event(self) -> None:
+        folder = self.window.experiment.create_folder("Drop target")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="dropped")
+        )
+
+        self.window.workspace.data_tree._schedule_dataset_drop(
+            item_id,
+            folder.folder_id,
+        )
+        self.assertEqual(
+            self.window.experiment.get(item_id).parent_id,
+            self.window.experiment.root_folder_id,
+        )
+        self.app.processEvents()
+
+        item = self.window.experiment.get(item_id)
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.assertEqual(item.parent_id, folder.folder_id)
+        self.assertEqual(
+            tree_item.parent().data(0, Qt.ItemDataRole.UserRole),
+            folder.folder_id,
+        )
+        self.assertTrue(tree_item.parent().isExpanded())
+        self.assertIs(self.window.workspace.data_tree.currentItem(), tree_item)
+
+    def test_repeated_moves_update_non_current_folder_lists(self) -> None:
+        first = self.window.experiment.create_folder("First")
+        second = self.window.experiment.create_folder("Second")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="traveller")
+        )
+
+        self.window.move_experiment_item(item_id, first.folder_id)
+        first_tree = self.window.workspace._browser_nodes[
+            ("folder", first.folder_id)
+        ]
+        second_tree = self.window.workspace._browser_nodes[
+            ("folder", second.folder_id)
+        ]
+        self.assertEqual(first_tree.childCount(), 1)
+        self.assertEqual(second_tree.childCount(), 0)
+
+        self.window.move_experiment_item(item_id, second.folder_id)
+
+        self.assertEqual(first_tree.childCount(), 0)
+        self.assertEqual(second_tree.childCount(), 1)
+        self.assertEqual(
+            second_tree.child(0).data(0, Qt.ItemDataRole.UserRole),
+            item_id,
+        )
+        self.assertTrue(second_tree.isExpanded())
+        self.assertEqual(
+            self.window.experiment.current_folder_id,
+            self.window.experiment.root_folder_id,
+        )
+
+    def test_folder_drop_moves_whole_subtree(self) -> None:
+        source = self.window.experiment.create_folder("Source")
+        child = self.window.experiment.create_folder(
+            "Child",
+            parent_id=source.folder_id,
+        )
+        target = self.window.experiment.create_folder("Target")
+        self.window.experiment.set_current_folder(child.folder_id)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="nested")
+        )
+        self.window._refresh_browser(select_id=source.folder_id)
+        tree = self.window.workspace.data_tree
+        source_node = self.window.workspace._browser_nodes[
+            ("folder", source.folder_id)
+        ]
+        target_node = self.window.workspace._browser_nodes[
+            ("folder", target.folder_id)
+        ]
+        self.window.show()
+        self.app.processEvents()
+        target_rect = tree.visualItemRect(target_node)
+        mime_data = QMimeData()
+        mime_data.setData(
+            tree.FOLDER_MIME_TYPE,
+            source.folder_id.encode("utf-8"),
+        )
+        event = QDropEvent(
+            QPointF(target_rect.center()),
+            Qt.DropAction.MoveAction,
+            mime_data,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+
+        tree.dropEvent(event)
+        self.app.processEvents()
+
+        self.assertEqual(source.parent_id, target.folder_id)
+        self.assertEqual(child.parent_id, source.folder_id)
+        self.assertEqual(
+            self.window.experiment.get(item_id).parent_id,
+            child.folder_id,
+        )
+        moved_source = self.window.workspace._browser_nodes[
+            ("folder", source.folder_id)
+        ]
+        self.assertEqual(
+            moved_source.parent().data(0, Qt.ItemDataRole.UserRole),
+            target.folder_id,
+        )
+        self.assertEqual(
+            moved_source.child(0).data(0, Qt.ItemDataRole.UserRole),
+            child.folder_id,
+        )
+        self.assertEqual(
+            self.window.experiment.current_folder_id,
+            child.folder_id,
+        )
+
+    def test_physical_drop_event_updates_destination_list(self) -> None:
+        folder = self.window.experiment.create_folder("Physical drop")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="mouse moved")
+        )
+        tree = self.window.workspace.data_tree
+        source_item = self.window.workspace._browser_items[item_id]
+        target_item = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        self.window.show()
+        self.app.processEvents()
+        tree.setCurrentItem(source_item)
+        target_rect = tree.visualItemRect(target_item)
+        self.assertFalse(target_rect.isEmpty())
+        mime_data = QMimeData()
+        mime_data.setData(
+            tree.DATASET_MIME_TYPE,
+            item_id.encode("utf-8"),
+        )
+        event = QDropEvent(
+            QPointF(target_rect.center()),
+            Qt.DropAction.MoveAction,
+            mime_data,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+
+        tree.dropEvent(event)
+        self.app.processEvents()
+
+        self.assertEqual(
+            self.window.experiment.get(item_id).parent_id,
+            folder.folder_id,
+        )
+        target_item = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        self.assertEqual(target_item.childCount(), 1)
+        self.assertEqual(
+            target_item.child(0).data(0, Qt.ItemDataRole.UserRole),
+            item_id,
+        )
+        self.assertTrue(target_item.isExpanded())
+
+    def test_start_drag_uses_dataset_id_payload(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="dragged by mouse")
+        )
+        tree = self.window.workspace.data_tree
+        source_item = self.window.workspace._browser_items[item_id]
+        tree.setCurrentItem(source_item)
+        captured = {}
+
+        class FakeDrag:
+            def __init__(self, source) -> None:
+                captured["source"] = source
+
+            def setMimeData(self, mime_data) -> None:
+                captured["mime_data"] = mime_data
+
+            def setPixmap(self, pixmap) -> None:
+                captured["pixmap"] = pixmap
+
+            def exec(self, action) -> None:
+                captured["action"] = action
+
+        with patch("pyAthina.workspace.QDrag", FakeDrag):
+            tree.startDrag(Qt.DropAction.MoveAction)
+
+        mime_data = captured["mime_data"]
+        self.assertTrue(mime_data.hasFormat(tree.DATASET_MIME_TYPE))
+        self.assertEqual(
+            json.loads(
+                bytes(
+                    mime_data.data(tree.DATASET_MIME_TYPE)
+                ).decode("utf-8")
+            ),
+            [item_id],
+        )
+        self.assertEqual(captured["action"], Qt.DropAction.MoveAction)
+
+    def test_dragging_multiple_selected_datasets_moves_them_together(
+        self,
+    ) -> None:
+        folder = self.window.experiment.create_folder("Batch drop")
+        item_ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(
+                    np.full((1, 3, 4), value, dtype=np.float64),
+                    name=f"item_{value}",
+                )
+            )
+            for value in range(3)
+        ]
+        tree = self.window.workspace.data_tree
+        source = self.window.workspace._browser_items[item_ids[0]]
+        target = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        tree.setCurrentItem(source)
+        for item_id in item_ids[1:]:
+            self.window.workspace._browser_items[item_id].setSelected(True)
+        self.window.show()
+        self.app.processEvents()
+        captured = {}
+
+        class FakeDrag:
+            def __init__(self, _source) -> None:
+                pass
+
+            def setMimeData(self, mime_data) -> None:
+                captured["mime_data"] = mime_data
+
+            def setPixmap(self, _pixmap) -> None:
+                pass
+
+            def exec(self, _action) -> None:
+                pass
+
+        with patch("pyAthina.workspace.QDrag", FakeDrag):
+            tree.startDrag(Qt.DropAction.MoveAction)
+
+        payload = json.loads(
+            bytes(
+                captured["mime_data"].data(tree.DATASET_MIME_TYPE)
+            ).decode("utf-8")
+        )
+        self.assertEqual(payload, item_ids)
+        event = QDropEvent(
+            QPointF(tree.visualItemRect(target).center()),
+            Qt.DropAction.MoveAction,
+            captured["mime_data"],
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+
+        tree.dropEvent(event)
+        self.app.processEvents()
+
+        self.assertEqual(
+            [
+                self.window.experiment.get(item_id).parent_id
+                for item_id in item_ids
+            ],
+            [folder.folder_id] * 3,
+        )
+        moved_folder = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        self.assertEqual(moved_folder.childCount(), 3)
+
+    def test_start_drag_uses_folder_id_payload_except_for_root(self) -> None:
+        folder = self.window.experiment.create_folder("Dragged folder")
+        self.window._refresh_browser(select_id=folder.folder_id)
+        tree = self.window.workspace.data_tree
+        folder_item = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        tree.setCurrentItem(folder_item)
+        captured = {}
+
+        class FakeDrag:
+            def __init__(self, source) -> None:
+                captured["source"] = source
+
+            def setMimeData(self, mime_data) -> None:
+                captured["mime_data"] = mime_data
+
+            def setPixmap(self, pixmap) -> None:
+                captured["pixmap"] = pixmap
+
+            def exec(self, action) -> None:
+                captured["action"] = action
+
+        with patch("pyAthina.workspace.QDrag", FakeDrag):
+            tree.startDrag(Qt.DropAction.MoveAction)
+
+        mime_data = captured["mime_data"]
+        self.assertTrue(mime_data.hasFormat(tree.FOLDER_MIME_TYPE))
+        self.assertEqual(
+            bytes(mime_data.data(tree.FOLDER_MIME_TYPE)).decode("utf-8"),
+            folder.folder_id,
+        )
+        root_item = self.window.workspace._browser_nodes[
+            ("folder", self.window.experiment.root_folder_id)
+        ]
+        self.assertFalse(
+            bool(root_item.flags() & Qt.ItemFlag.ItemIsDragEnabled)
+        )
+
+    def test_sort_keeps_folders_before_datasets_in_both_directions(
+        self,
+    ) -> None:
+        parent = self.window.experiment.create_folder("Mixed")
+        self.window.experiment.create_folder(
+            "folder_2",
+            parent_id=parent.folder_id,
+        )
+        self.window.experiment.create_folder(
+            "folder_10",
+            parent_id=parent.folder_id,
+        )
+        self.window.experiment.set_current_folder(parent.folder_id)
+        self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 2, 2)), name="data_2")
+        )
+        self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 2, 2)), name="data_10")
+        )
+
+        def child_types() -> list[str]:
+            node = self.window.workspace._browser_nodes[
+                ("folder", parent.folder_id)
+            ]
+            return [
+                node.child(index).data(
+                    0,
+                    Qt.ItemDataRole.UserRole + 1,
+                )
+                for index in range(node.childCount())
+            ]
+
+        self.window._refresh_browser(select_id=parent.folder_id)
+        self.assertEqual(
+            child_types(),
+            ["folder", "folder", "dataset", "dataset"],
+        )
+        self.window.workspace.btn_sort_direction.click()
+        self.assertEqual(
+            child_types(),
+            ["folder", "folder", "dataset", "dataset"],
+        )
+
+    def test_main_window_saves_and_reopens_experiment(self) -> None:
+        folder = self.window.experiment.create_folder("Saved")
+        self.window.set_current_data_folder(folder.folder_id)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 8, 9)), name="stored")
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "project.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.window.experiment.remove(item_id)
+            self.assertTrue(self.window.open_experiment_file(path))
+
+        restored = self.window.experiment.get(item_id)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.parent_id, folder.folder_id)
+        np.testing.assert_array_equal(restored.stack.data, 1.0)
+        self.assertEqual(self.window.project_path.name, "project.h5")
+
+    def test_create_new_experiment_resets_project_and_display_state(
+        self,
+    ) -> None:
+        folder = self.window.experiment.create_folder("Old data")
+        self.window.experiment.set_current_folder(folder.folder_id)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 8, 9)), name="old")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window.project_path = Path("/tmp/old-experiment.h5")
+        self.window._saved_roi_view = {
+            "x_range": (1.0, 2.0),
+            "y_range": (3.0, 4.0),
+            "axis_units": {"x": "px", "y": "px"},
+        }
+        self.window.processing.set_roi_view_saved(True)
+        self.window._global_drift_reference = {
+            "point_physical": (1.0, 2.0),
+        }
+        self.window._manual_drift_states[item_id] = {"anchor": (1.0, 2.0)}
+
+        file_menu = self.window.menuBar().actions()[0].menu()
+        file_menu.actions()[0].trigger()
+        self.app.processEvents()
+
+        self.assertEqual(self.window.experiment.items(), [])
+        self.assertEqual(
+            [folder.name for folder in self.window.experiment.folders()],
+            ["root"],
+        )
+        self.assertIsNone(self.window.project_path)
+        self.assertIsNone(self.window.active_window_id)
+        self.assertEqual(self.window.stack_display_windows, {})
+        self.assertEqual(self.window._manual_drift_states, {})
+        self.assertIsNone(self.window._global_drift_reference)
+        self.assertIsNone(self.window._saved_roi_view)
+        self.assertFalse(
+            self.window.processing.btn_apply_roi_view.isEnabled()
+        )
+        self.assertEqual(
+            self.window.windowTitle(),
+            "pyAthina Data Browser",
+        )
+        self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            "Created a new experiment.",
+        )
+
+    def test_rename_dataset_preserves_source_metadata(self) -> None:
+        loaded_data = [
+            (0, "/source/frame_0.dat"),
+            (1, "/source/frame_1.dat"),
+        ]
+        stack = ImageStack(
+            np.ones((2, 8, 9)),
+            name="source-name",
+            source_path="/source",
+        )
+        stack.data_array.attrs["LoadedData"] = loaded_data
+        stack.data_array.attrs["source_files"] = [
+            path for _, path in loaded_data
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        item = self.window.experiment.get(item_id)
+        original_attrs = dict(item.stack.data_array.attrs)
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("experiment alias", True),
+        ):
+            self.window.rename_experiment_item(item_id)
+
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(item.name, "experiment alias")
+        self.assertEqual(item.stack.source_path, "/source")
+        self.assertEqual(item.stack.data_array.attrs, original_attrs)
+        self.assertEqual(
+            self.window.workspace._browser_items[item_id].text(0),
+            "experiment alias",
+        )
+
+    def test_browser_backup_restore_and_copy_workflow(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((2, 8, 9), dtype=np.float32),
+                name="scan",
+                source_path="/source/scan.dat",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        source = self.window.experiment.get(item_id)
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_operations_restore.styleSheet(),
+        )
+
+        self.window.workspace.backup_item_requested.emit(item_id)
+
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        self.assertEqual(backup.name, "scan_undo")
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_operations_restore.styleSheet(),
+        )
+        backup_tree_item = self.window.workspace._browser_items[
+            backup.item_id
+        ]
+        self.assertFalse(
+            bool(backup_tree_item.flags() & Qt.ItemFlag.ItemIsDragEnabled)
+        )
+        self.window.workspace.data_tree.setCurrentItem(backup_tree_item)
+        self.window.workspace._update_preview()
+        self.assertFalse(self.window.workspace.btn_rename.isEnabled())
+        self.assertFalse(self.window.workspace.btn_scaling.isEnabled())
+        self.window.display_experiment_item(backup.item_id)
+        self.assertIn(
+            backup.item_id,
+            self.window.stack_display_windows,
+        )
+        self.assertFalse(self.window.processing.btn_align.isEnabled())
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+
+        source.stack.data[:] = 7.0
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.workspace.restore_backup_requested.emit(
+                backup.item_id
+            )
+        question.assert_not_called()
+
+        np.testing.assert_array_equal(source.stack.data, 1.0)
+        self.assertEqual(source.name, "scan")
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertNotIn(
+            backup.item_id,
+            self.window.stack_display_windows,
+        )
+        self.assertNotIn(
+            backup.item_id,
+            self.window.workspace._browser_items,
+        )
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+        self.window.workspace.make_copy_requested.emit(item_id)
+        self.window.workspace.make_copy_requested.emit(item_id)
+        copies = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "copy"
+        ]
+        self.assertEqual([item.name for item in copies], ["scan_0", "scan_1"])
+        source.stack.data[:] = 3.0
+        np.testing.assert_array_equal(copies[0].stack.data, 1.0)
+
+    def test_rename_folder_updates_browser_path(self) -> None:
+        folder = self.window.experiment.create_folder("Before")
+        self.window._refresh_browser(select_id=folder.folder_id)
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("After", True),
+        ):
+            self.window.rename_experiment_folder(folder.folder_id)
+
+        self.assertEqual(folder.name, "After")
+        self.assertEqual(
+            self.window.experiment.folder_path(folder.folder_id),
+            "root/After",
+        )
+        self.assertEqual(
+            self.window.workspace._browser_nodes[
+                ("folder", folder.folder_id)
+            ].text(0),
+            "After",
+        )
+
+    def test_experiment_cannot_overwrite_imported_source_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.h5"
+            source.write_bytes(b"original source bytes")
+            stack = ImageStack(
+                np.ones((1, 3, 4)),
+                name="source",
+                source_path=str(source),
+            )
+            self.window.add_stack_to_experiment(stack)
+
+            with patch("pyAthina.app.QMessageBox.critical") as critical:
+                saved = self.window.save_experiment_file(source)
+
+            self.assertFalse(saved)
+            self.assertEqual(source.read_bytes(), b"original source bytes")
+            critical.assert_called_once()
+
+    def test_dataset_scaling_changes_coords_and_labels_only(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4),
+            name="scaled",
+        )
+
+        scaled = stack.with_linear_axis_ranges(
+            x_range=(-2.0, 2.0),
+            y_range=(10.0, 20.0),
+            z_range=(100.0, 200.0),
+            axis_labels={"x": "position", "y": "height", "z": "energy"},
+            axis_units={"x": "um", "y": "nm", "z": "eV"},
+        )
+
+        np.testing.assert_array_equal(scaled.data, stack.data)
+        np.testing.assert_allclose(scaled.x_coords, [-2.0, -2 / 3, 2 / 3, 2.0])
+        np.testing.assert_allclose(scaled.y_coords, [10.0, 15.0, 20.0])
+        np.testing.assert_allclose(scaled.z_coords, [100.0, 200.0])
+        self.assertEqual(scaled.axis_label("x"), "position (um)")
+        self.assertEqual(scaled.axis_label("z"), "energy (eV)")
+
+    def test_dataset_scaling_dialog_opens_for_image_stack(self) -> None:
+        dialog = DatasetScalingDialog(
+            ImageStack(np.zeros((2, 3, 4)), name="scaling dialog")
+        )
+        self.assertEqual(set(dialog._rows), {"z", "y", "x"})
+        dialog.close()
+
+    def test_dataset_scaling_button_updates_selected_image(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4),
+                name="image scaling",
+            )
+        )
+        item = self.window.experiment.get(item_id)
+        original = item.stack.data.copy()
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.window.workspace.data_tree.setCurrentItem(tree_item)
+        self.window.workspace._update_preview()
+        self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
+
+        with patch("pyAthina.app.DatasetScalingDialog") as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {
+                    "x": (-2.0, 2.0),
+                    "y": (10.0, 20.0),
+                    "z": (100.0, 200.0),
+                },
+                {"x": "position", "y": "height", "z": "energy"},
+                {"x": "um", "y": "nm", "z": "eV"},
+            )
+            self.window.workspace.btn_scaling.click()
+
+        np.testing.assert_array_equal(item.stack.data, original)
+        np.testing.assert_allclose(item.stack.x_coords, [-2.0, -2 / 3, 2 / 3, 2.0])
+        self.assertEqual(item.stack.axis_label("x"), "position (um)")
+        self.assertIn(
+            "with_linear_axis_ranges",
+            item.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+        )
+
+    def test_dataset_scaling_button_updates_selected_profile(self) -> None:
+        profile = xr.DataArray(
+            np.array([2.0, 4.0, 6.0]),
+            dims=("distance",),
+            coords={
+                "distance": xr.DataArray(
+                    [0.0, 1.0, 2.0],
+                    dims=("distance",),
+                    attrs={"long_name": "distance", "units": "px"},
+                )
+            },
+            attrs={
+                "pyathina_analysis": {
+                    "analysis_type": "line_profile",
+                    "source": {"name": "source"},
+                    "result": {"x_label": "distance (px)"},
+                }
+            },
+        )
+        item = self.window.experiment.add_profile(
+            profile,
+            name="saved profile",
+            kind="line profile",
+        )
+        self.window._refresh_browser(select_id=item.item_id)
+        self.window.display_experiment_item(item.item_id)
+        viewer = self.window.saved_profile_windows[item.item_id]
+        tree_item = self.window.workspace._browser_items[item.item_id]
+        self.window.workspace.data_tree.setCurrentItem(tree_item)
+        self.window.workspace._update_preview()
+        self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
+
+        with patch("pyAthina.app.DatasetScalingDialog") as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"distance": (-1.0, 1.0)},
+                {"distance": "position"},
+                {"distance": "um"},
+            )
+            self.window.workspace.btn_scaling.click()
+
+        np.testing.assert_array_equal(item.profile.values, [2.0, 4.0, 6.0])
+        np.testing.assert_allclose(
+            item.profile.coords["distance"].values,
+            [-1.0, 0.0, 1.0],
+        )
+        np.testing.assert_allclose(viewer._x, [-1.0, 0.0, 1.0])
+        self.assertIn(
+            "set_dataset_scaling",
+            item.profile.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+        )
+        self.assertEqual(
+            get_analysis_metadata(item)["result"]["x_label"],
+            "position (um)",
+        )
+
+    def test_image_display_starts_tight_and_a_restores_tight_fit(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((2, 20, 40)),
+                name="tight",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 10.0),
+                y_range=(0.0, 5.0),
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+
+        self.assertFalse(display.chk_lock_aspect.isChecked())
+        self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
+        rect = display.viewer._image_rect()
+        expected_x = [rect.left(), rect.right()]
+        expected_y = [rect.top(), rect.bottom()]
+        view_x, view_y = display.viewer.plot.vb.viewRange()
+        self.assertLessEqual(view_x[0], expected_x[0])
+        self.assertGreaterEqual(view_x[1], expected_x[1])
+        self.assertLessEqual(view_y[0], expected_y[0])
+        self.assertGreaterEqual(view_y[1], expected_y[1])
+        display.viewer.plot.vb.setRange(
+            xRange=(-10.0, 20.0),
+            yRange=(-10.0, 20.0),
+            padding=0.0,
+        )
+        QTest.keyClick(display, Qt.Key.Key_A)
+        self.app.processEvents()
+
+        view_x, view_y = display.viewer.plot.vb.viewRange()
+        self.assertLessEqual(view_x[0], expected_x[0])
+        self.assertGreaterEqual(view_x[1], expected_x[1])
+        self.assertLessEqual(view_y[0], expected_y[0])
+        self.assertGreaterEqual(view_y[1], expected_y[1])
+        self.assertLess(view_x[1] - view_x[0], 30.0)
+        self.assertLess(view_y[1] - view_y[0], 30.0)
+
+    def test_image_aspect_lock_can_be_disabled(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 20, 40)), name="aspect")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        display.chk_lock_aspect.setChecked(False)
+        self.app.processEvents()
+
+        self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
+        rect = display.viewer._image_rect()
+        view_x, view_y = display.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(
+            view_x,
+            [rect.left(), rect.right()],
+        )
+        np.testing.assert_allclose(
+            view_y,
+            [rect.top(), rect.bottom()],
+        )
+
+    def test_histogram_mean_three_sigma_button_sets_levels(self) -> None:
+        image = np.tile(
+            np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
+            (4, 1),
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.chk_lock_aspect.setChecked(False)
+        display.viewer.plot.vb.setRange(
+            xRange=(-0.5, 3.5),
+            yRange=(-0.5, 3.5),
+            padding=0.0,
+        )
+        QTest.qWait(60)
+
+        display.btn_hist_mean_sigma.click()
+
+        visible = image[:, :4]
+        mean = float(np.mean(visible))
+        sigma = float(np.std(visible))
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [mean - 3.0 * sigma, mean + 3.0 * sigma],
+        )
+        np.testing.assert_array_equal(
+            display.viewer.image_item._histogram_image,
+            visible,
+        )
+
+    def test_contrast_operations_use_roi_instead_of_visible_area(self) -> None:
+        image = np.tile(
+            np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
+            (4, 1),
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="roi-contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.show_roi(True)
+        display.viewer.set_roi(-0.5, -0.5, 4.0, 4.0)
+        display.viewer.plot.vb.setRange(
+            xRange=(3.5, 7.5),
+            yRange=(-0.5, 3.5),
+            padding=0.0,
+        )
+        QTest.qWait(60)
+        levels_before_roi_move = tuple(display.viewer.hist.getLevels())
+        display.viewer.set_roi(3.5, -0.5, 4.0, 4.0)
+        QTest.qWait(60)
+        self.assertEqual(
+            tuple(display.viewer.hist.getLevels()),
+            levels_before_roi_move,
+        )
+        display.viewer.set_roi(-0.5, -0.5, 4.0, 4.0)
+        QTest.qWait(60)
+
+        display.btn_auto_contrast.click()
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [0.0, 3.0],
+        )
+        roi_values = image[:, :4]
+        np.testing.assert_array_equal(
+            display.viewer.image_item._histogram_image,
+            roi_values,
+        )
+
+        display.btn_hist_mean_sigma.click()
+        mean = float(np.mean(roi_values))
+        sigma = float(np.std(roi_values))
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [mean - 3.0 * sigma, mean + 3.0 * sigma],
+        )
+
+    def test_shift_drag_draws_roi_and_shift_click_outside_clears_it(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 10, 10)), name="shift-roi")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.app.processEvents()
+
+        def viewport_point(x: float, y: float):
+            scene = display.viewer.plot.vb.mapViewToScene(QPointF(x, y))
+            return display.viewer.mapFromScene(scene)
+
+        start = viewport_point(1.0, 1.0)
+        end = viewport_point(6.0, 5.0)
+        QTest.mousePress(
+            display.viewer.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            start,
+        )
+        QTest.mouseMove(display.viewer.viewport(), end, delay=20)
+        QTest.mouseRelease(
+            display.viewer.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            end,
+        )
+        self.app.processEvents()
+
+        self.assertTrue(display.viewer.has_roi())
+        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
+        self.assertTrue(
+            self.window.processing.chk_operations_roi.isChecked()
+        )
+        np.testing.assert_allclose(
+            display.viewer.get_roi_bounds(),
+            [1.0, 1.0, 5.0, 4.0],
+            atol=0.1,
+        )
+
+        self.window.processing.chk_alignment_roi.setChecked(True)
+        outside = viewport_point(8.0, 8.0)
+        QTest.mouseClick(
+            display.viewer.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            outside,
+        )
+        self.app.processEvents()
+
+        self.assertFalse(display.viewer.has_roi())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+        self.assertFalse(
+            self.window.processing.chk_operations_roi.isChecked()
+        )
+        self.assertFalse(
+            self.window.processing.chk_alignment_roi.isChecked()
+        )
+
+    def test_saved_view_applies_visible_ranges_to_another_stack(
+        self,
+    ) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 12, 16)),
+                name="roi-source",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 30.0),
+                y_range=(10.0, 32.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        source_display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        source_display.viewer.plot.vb.setRange(
+            xRange=(4.0, 13.0),
+            yRange=(14.0, 21.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.assertFalse(source_display.viewer.has_roi())
+
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_save_roi_view.styleSheet(),
+        )
+        self.window.processing.btn_save_roi_view.click()
+
+        saved = self.window.experiment.metadata[
+            SAVED_ROI_VIEW_METADATA_KEY
+        ]
+        np.testing.assert_allclose(saved["x_range"], [4.0, 13.0])
+        np.testing.assert_allclose(saved["y_range"], [14.0, 21.0])
+        self.assertEqual(saved["axis_units"], {"x": "um", "y": "um"})
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_save_roi_view.styleSheet(),
+        )
+
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((3, 20, 24)),
+                name="roi-target",
+            ).with_linear_axis_ranges(
+                x_range=(-20.0, 50.0),
+                y_range=(-10.0, 45.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(target_id)
+        target_display = self.window.stack_display_windows[target_id]
+        self.window._set_active_window(target_id)
+        target_display.viewer.hist.setLevels(0.2, 0.8)
+        self.assertTrue(
+            self.window.processing.btn_apply_roi_view.isEnabled()
+        )
+
+        self.window.processing.btn_apply_roi_view.click()
+        QTest.qWait(60)
+
+        self.assertFalse(target_display.viewer.has_roi())
+        view_x, view_y = target_display.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(view_x, [4.0, 13.0])
+        np.testing.assert_allclose(view_y, [14.0, 21.0])
+        np.testing.assert_allclose(
+            target_display.viewer.hist.getLevels(),
+            [0.2, 0.8],
+        )
+        self.assertFalse(
+            self.window.processing.chk_operations_roi.isChecked()
+        )
+        self.assertFalse(
+            self.window.processing.chk_profile_roi.isChecked()
+        )
+
+        target_display.viewer.plot.vb.setRange(
+            xRange=(6.0, 8.0),
+            yRange=(16.0, 19.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.window.processing.btn_save_roi_view.click()
+        replacement = self.window.experiment.metadata[
+            SAVED_ROI_VIEW_METADATA_KEY
+        ]
+        np.testing.assert_allclose(replacement["x_range"], [6.0, 8.0])
+        np.testing.assert_allclose(replacement["y_range"], [16.0, 19.0])
+
+    def test_saved_roi_view_rejects_different_axis_units(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 8, 9)),
+                name="physical-roi",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        source_display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        source_display.viewer.plot.vb.setRange(
+            xRange=(1.0, 4.0),
+            yRange=(2.0, 6.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.window.processing.btn_save_roi_view.click()
+
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 8, 9)),
+                name="pixel-roi",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "px", "y": "px"},
+            )
+        )
+        self.window.display_experiment_item(target_id)
+        target_display = self.window.stack_display_windows[target_id]
+        self.window._set_active_window(target_id)
+
+        with patch.object(QMessageBox, "warning") as warning:
+            self.window.processing.btn_apply_roi_view.click()
+
+        warning.assert_called_once()
+        self.assertFalse(target_display.viewer.has_roi())
+
+    def test_saved_view_applies_to_all_compatible_displayed_windows(
+        self,
+    ) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 8, 9)),
+                name="view-source",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        source_display = self.window.stack_display_windows[source_id]
+        source_display.viewer.plot.vb.setRange(
+            xRange=(1.0, 4.0),
+            yRange=(2.0, 6.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.window.processing.btn_save_roi_view.click()
+
+        compatible_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((1, 12, 14)),
+                name="view-compatible",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        incompatible_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((1, 12, 14)),
+                name="view-incompatible",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "px", "y": "px"},
+            )
+        )
+        self.window.display_experiment_item(compatible_id)
+        self.window.display_experiment_item(incompatible_id)
+        compatible_display = self.window.stack_display_windows[compatible_id]
+        incompatible_display = self.window.stack_display_windows[
+            incompatible_id
+        ]
+        for display in (source_display, compatible_display):
+            display.viewer.plot.vb.setRange(
+                xRange=(5.0, 7.0),
+                yRange=(7.0, 9.0),
+                padding=0.0,
+                disableAutoRange=True,
+            )
+        incompatible_display.viewer.plot.vb.setRange(
+            xRange=(3.0, 5.0),
+            yRange=(4.0, 8.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+
+        self.assertTrue(
+            self.window.processing.btn_apply_roi_view_to_all.isEnabled()
+        )
+        self.window.processing.btn_apply_roi_view_to_all.click()
+
+        for display in (source_display, compatible_display):
+            view_x, view_y = display.viewer.plot.vb.viewRange()
+            np.testing.assert_allclose(view_x, [1.0, 4.0])
+            np.testing.assert_allclose(view_y, [2.0, 6.0])
+            self.assertFalse(display.viewer.has_roi())
+        incompatible_x, incompatible_y = (
+            incompatible_display.viewer.plot.vb.viewRange()
+        )
+        np.testing.assert_allclose(incompatible_x, [3.0, 5.0])
+        np.testing.assert_allclose(incompatible_y, [4.0, 8.0])
+        self.assertIn(
+            "Applied saved view to 2 displayed window(s).",
+            self.window.statusBar().currentMessage(),
+        )
+        self.assertIn(
+            "Skipped 1 with incompatible axis units.",
+            self.window.statusBar().currentMessage(),
+        )
+
+    def test_histogram_gradient_ticks_have_dark_outlines(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 5)), name="gradient-handles")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        self.assertEqual(len(display.viewer.hist.gradient.ticks), 2)
+        for tick in display.viewer.hist.gradient.ticks:
+            self.assertEqual(tick.pen.color().name(), "#202020")
+            self.assertGreaterEqual(tick.pen.widthF(), 1.5)
+
+    def test_display_defaults_to_unlocked_mean_three_sigma_contrast(self) -> None:
+        image = np.arange(20, dtype=np.float64).reshape(4, 5)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="default-contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        self.assertFalse(display.chk_lock_levels.isChecked())
+        self.assertEqual(display._contrast_mode, "mean_sigma")
+        mean = float(np.mean(image))
+        sigma = float(np.std(image))
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [mean - 3.0 * sigma, mean + 3.0 * sigma],
+        )
+
+    def test_auto_contrast_follows_visible_image_range(self) -> None:
+        image = np.tile(
+            np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
+            (4, 1),
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="auto-contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.chk_lock_aspect.setChecked(False)
+        display.btn_auto_contrast.click()
+        display.viewer.plot.vb.setRange(
+            xRange=(-0.5, 3.5),
+            yRange=(-0.5, 3.5),
+            padding=0.0,
+        )
+        QTest.qWait(60)
+
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [0.0, 3.0],
+        )
+        np.testing.assert_array_equal(
+            display.viewer.image_item._histogram_image,
+            image[:, :4],
+        )
+
+    def test_locked_contrast_preserves_levels_while_histogram_updates(self) -> None:
+        image = np.tile(
+            np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
+            (4, 1),
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="locked-contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.chk_lock_aspect.setChecked(False)
+        display.viewer.plot.vb.setRange(
+            xRange=(-0.5, 3.5),
+            yRange=(-0.5, 3.5),
+            padding=0.0,
+        )
+        QTest.qWait(60)
+        display.btn_hist_mean_sigma.click()
+        locked_levels = display.viewer.hist.getLevels()
+        display.chk_lock_levels.setChecked(True)
+
+        display.viewer.plot.vb.setRange(
+            xRange=(3.5, 7.5),
+            yRange=(-0.5, 3.5),
+            padding=0.0,
+        )
+        QTest.qWait(60)
+
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            locked_levels,
+        )
+        np.testing.assert_array_equal(
+            display.viewer.image_item._histogram_image,
+            image[:, 4:],
+        )
+
+    def test_line_profile_window_controls_average_width(self) -> None:
+        data = np.arange(2 * 12 * 14, dtype=np.float64).reshape(2, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="line-width")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_profile()
+        profile_window = self.window.line_profile_window
+        profile_window.spin_profile_width.setValue(5)
+        self.app.processEvents()
+
+        self.assertFalse(hasattr(profile_window, "chk_grid"))
+        self.assertFalse(hasattr(profile_window, "chk_symbols"))
+        self.assertEqual(self.window.line_profile_width, 5)
+        self.assertEqual(display.viewer.line_profile_width_px, 5)
+        self.assertEqual(profile_window._profile_width, 5)
+        self.assertTrue(display.viewer.line_profile_band.isVisible())
+        color = display.viewer.line_profile_band.brush().color()
+        self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
+        self.assertLess(color.alpha(), 255)
+
+    def test_save_line_profile_uses_current_folder_and_unique_name(self) -> None:
+        folder = self.window.experiment.create_folder("Profiles")
+        self.window.set_current_data_folder(folder.folder_id)
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 12 * 14, dtype=np.float64).reshape(
+                    2, 12, 14
+                ),
+                name="source",
+                source_path="/source/run",
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.line_profile_width = 5
+        self.window.plot_line_profile()
+        profile_window = self.window.line_profile_window
+        self.assertEqual(
+            profile_window.plot_widget.backgroundBrush().color().name(),
+            "#ffffff",
+        )
+        self.assertEqual(
+            profile_window.curve.opts["pen"].color().name(),
+            "#000000",
+        )
+
+        self.assertEqual(profile_window.btn_save_profile.text(), "Save profile")
+        self.assertFalse(hasattr(profile_window, "btn_export_txt"))
+        self.assertFalse(hasattr(profile_window, "btn_export_png"))
+        profile_window.btn_save_profile.click()
+        profile_window.btn_save_profile.click()
+
+        saved = [
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.kind == "line profile"
+        ]
+        self.assertEqual(
+            [item.name for item in saved],
+            ["source_lprof", "source_lprof_0"],
+        )
+        metadata = get_analysis_metadata(saved[0])
+        self.assertEqual(metadata["analysis_type"], "line_profile")
+        self.assertEqual(metadata["schema_version"], 2)
+        self.assertEqual(metadata["source"]["item_id"], source_id)
+        self.assertEqual(
+            metadata["source"],
+            {
+                "item_id": source_id,
+                "name": "source",
+                "data_browser_path": "root/Profiles/source",
+                "system_path": "/source/run",
+            },
+        )
+        self.assertEqual(metadata["geometry"]["type"], "line_roi")
+        self.assertEqual(metadata["geometry"]["width_px"], 5)
+        self.assertEqual(metadata["parameters"]["frame_index"], 0)
+        self.assertIsNone(saved[0].stack)
+        self.assertEqual(saved[0].profile.dims, ("distance",))
+        np.testing.assert_allclose(
+            saved[0].profile.values,
+            profile_window._y,
+        )
+        browser_item = self.window.workspace._browser_items[
+            saved[0].item_id
+        ]
+        self.assertEqual(browser_item.text(1), f"{saved[0].profile.size} points")
+
+        self.window.display_experiment_item(saved[0].item_id)
+
+        viewer = self.window.saved_profile_windows[saved[0].item_id]
+        self.assertIsInstance(viewer, SavedProfileWindow)
+        self.assertFalse(hasattr(viewer, "btn_save_profile"))
+        self.assertFalse(hasattr(viewer, "spin_profile_width"))
+        self.assertEqual(
+            viewer.plot_widget.backgroundBrush().color().name(),
+            "#ffffff",
+        )
+        self.assertEqual(
+            viewer.curve.opts["pen"].color().name(),
+            "#000000",
+        )
+        np.testing.assert_allclose(
+            viewer._x,
+            saved[0].profile.coords["distance"].values,
+        )
+        np.testing.assert_allclose(
+            viewer._y,
+            saved[0].profile.values,
+        )
+        static_profile = viewer._y.copy()
+        display.slider.setValue(1)
+        self.app.processEvents()
+        np.testing.assert_allclose(viewer._y, static_profile)
+
+    def test_save_z_and_plane_profiles_preserves_geometry_in_hdf5(self) -> None:
+        folder = self.window.experiment.create_folder("Analysis")
+        self.window.set_current_data_folder(folder.folder_id)
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(3 * 12 * 14, dtype=np.float64).reshape(
+                    3, 12, 14
+                ),
+                name="scan",
+                source_path="/source/scan.dat",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 13.0),
+                y_range=(0.0, 11.0),
+                z_range=(100.0, 120.0),
+                axis_units={"x": "um", "y": "um", "z": "eV"},
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+
+        display.show_roi(True)
+        display.viewer.set_roi(2.0, 3.0, 5.0, 4.0)
+        source_item = self.window.experiment.get(source_id)
+        expected_roi_px = source_item.stack.physical_roi_to_pixel(
+            (2.0, 3.0, 5.0, 4.0)
+        )
+        self.window.plot_z_profile()
+        z_window = self.window.z_profile_window
+        self.assertFalse(hasattr(z_window, "btn_export_txt"))
+        self.assertFalse(hasattr(z_window, "btn_export_png"))
+        z_window.btn_save_profile.click()
+
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 7.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.line_profile_width = 3
+        self.window.plot_line_slice()
+        plane_window = self.window.line_slice_window
+        self.assertFalse(hasattr(plane_window, "btn_export_txt"))
+        self.assertFalse(hasattr(plane_window, "btn_export_png"))
+        plane_window.btn_save_profile.click()
+
+        saved = self.window.experiment.items(folder.folder_id)
+        z_item = next(item for item in saved if item.kind == "z profile")
+        plane_item = next(
+            item for item in saved if item.kind == "plane profile"
+        )
+        self.assertEqual(z_item.name, "scan_zprof")
+        self.assertEqual(plane_item.name, "scan_pprof")
+        self.assertEqual(
+            get_analysis_metadata(z_item)["geometry"]["physical"],
+            (2.0, 3.0, 5.0, 4.0),
+        )
+        self.assertEqual(
+            get_analysis_metadata(plane_item)["geometry"]["width_px"],
+            3,
+        )
+        self.assertIsNone(z_item.stack)
+        self.assertEqual(z_item.profile.dims, ("z",))
+        self.assertEqual(plane_item.stack.n_images, 1)
+        self.assertEqual(
+            plane_item.stack.shape2d,
+            plane_window._slice_image.shape,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profiles.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+
+        restored_z = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.kind == "z profile"
+        )
+        restored_plane = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.kind == "plane profile"
+        )
+        z_metadata = get_analysis_metadata(restored_z)
+        plane_metadata = get_analysis_metadata(restored_plane)
+        self.assertEqual(
+            z_metadata["geometry"]["pixel"],
+            expected_roi_px,
+        )
+        np.testing.assert_allclose(
+            plane_metadata["geometry"]["start_physical"],
+            (2.0, 3.0),
+        )
+        self.assertEqual(
+            plane_metadata["geometry"]["axis_units"]["x"],
+            "um",
+        )
+        self.assertEqual(
+            plane_metadata["source"]["data_browser_path"],
+            "root/Analysis/scan",
+        )
+        self.assertEqual(
+            plane_metadata["source"]["system_path"],
+            "/source/scan.dat",
+        )
+        self.assertNotIn("axes", plane_metadata["source"])
+        self.assertNotIn("attrs", plane_metadata["source"])
+        self.window.display_experiment_item(restored_z.item_id)
+        viewer = self.window.saved_profile_windows[restored_z.item_id]
+        self.assertIsInstance(viewer, SavedProfileWindow)
+        self.assertFalse(hasattr(viewer, "btn_save_profile"))
+        self.assertFalse(hasattr(viewer, "current_index_line"))
+        np.testing.assert_allclose(viewer._y, restored_z.profile.values)
+
+    def test_line_slice_window_controls_averaging_width(self) -> None:
+        data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="slice-width")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_slice()
+        slice_window = self.window.line_slice_window
+        slice_window.spin_profile_width.setValue(5)
+        self.app.processEvents()
+
+        item = self.window.experiment.get(item_id)
+        start_xy, end_xy = display.viewer.get_line_profile_points()
+        start_px, end_px = item.stack.physical_line_to_pixel(
+            start_xy,
+            end_xy,
+        )
+        _, expected = line_slice_from_stack(
+            data,
+            start_px,
+            end_px,
+            width_px=5,
+        )
+        self.assertEqual(slice_window.spin_profile_width.value(), 5)
+        self.assertEqual(slice_window._profile_width, 5)
+        self.assertEqual(self.window.line_profile_width, 5)
+        self.assertEqual(display.viewer.line_profile_width_px, 5)
+        np.testing.assert_allclose(slice_window._slice_image, expected)
+
+    def test_line_roi_checkbox_starts_and_hides_line_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="line-roi")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.processing.chk_line_roi.setChecked(True)
+        self.assertTrue(display.viewer._line_draw_mode)
+
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.processing.chk_line_roi.setChecked(False)
+
+        self.assertFalse(display.viewer.has_line_profile_roi())
+        self.assertFalse(display.viewer.line_profile_band.isVisible())
+
+    def test_drift_use_roi_creates_and_removes_active_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.assertFalse(display.viewer.has_roi())
+        self.window.processing.chk_alignment_roi.setChecked(True)
+        self.assertTrue(display.viewer.has_roi())
+        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
+
+        self.window.processing.chk_alignment_roi.setChecked(False)
+        self.assertFalse(display.viewer.has_roi())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+
+    def test_drift_tab_splits_automatic_and_manual_sections(self) -> None:
+        titles = {
+            group.title()
+            for group in self.window.processing.findChildren(QGroupBox)
+        }
+        self.assertIn("Automatic drift correction", titles)
+        self.assertIn("Manual drift correction", titles)
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Linear Drift correction",
+        )
+        self.assertTrue(
+            self.window.processing.chk_manual_subpixel.isChecked()
+        )
+
+    def test_manual_subpixel_mode_controls_shift_rounding(self) -> None:
+        self.assertTrue(
+            self.window.processing.manual_subpixel_enabled()
+        )
+        np.testing.assert_allclose(
+            self.window._manual_shift_yx(
+                reference_pixel=(2.0, 3.0),
+                selected_pixel=(3.25, 4.5),
+            ),
+            (-1.5, -1.25),
+        )
+
+        self.window.processing.chk_manual_subpixel.setChecked(False)
+        self.assertFalse(
+            self.window.processing.manual_subpixel_enabled()
+        )
+        np.testing.assert_allclose(
+            self.window._manual_shift_yx(
+                reference_pixel=(2.0, 3.0),
+                selected_pixel=(3.25, 4.5),
+            ),
+            (-2.0, -1.0),
+        )
+
+    def test_manual_anchor_and_current_image_drift(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="manual")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_manual_drift.click()
+        self.assertTrue(display.viewer.vline.isVisible())
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_manual_drift.styleSheet(),
+        )
+        display.viewer.set_crosshair_position(3.0, 4.0)
+        display.viewer.vline.setPos(4.0)
+        self.assertEqual(display.viewer.crosshair_target.pos().x(), 4.0)
+        self.assertEqual(display.viewer.crosshair_target.pos().y(), 4.0)
+        display.viewer.crosshair_target.setPos(3.0, 4.0)
+        self.assertEqual(display.viewer.vline.value(), 3.0)
+        self.assertEqual(display.viewer.hline.value(), 4.0)
+        self.assertEqual(
+            display.viewer.vline.pen.color().name(),
+            "#d32f2f",
+        )
+        self.assertGreater(display.viewer.vline.pen.widthF(), 1.0)
+        self.window.processing.btn_set_manual_anchor.click()
+        self.assertTrue(display.viewer.anchor_marker.isVisible())
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_set_manual_anchor.styleSheet(),
+        )
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(7.0, 8.0)
+        self.window.processing.btn_drift_image.click()
+
+        item = self.window.experiment.get(item_id)
+        moved_y, moved_x = np.unravel_index(
+            np.argmax(item.stack.data[1]),
+            item.stack.data[1].shape,
+        )
+        self.assertEqual((moved_x, moved_y), (3, 4))
+        np.testing.assert_array_equal(item.stack.data[0], data[0])
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, data)
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "manual_drift_image")
+        self.assertTrue(operation["subpixel_correction"])
+        self.assertEqual(operation["shifts"][0]["layer"], 1)
+        np.testing.assert_allclose(
+            operation["shifts"][0]["shift_yx"],
+            [-4.0, -4.0],
+        )
+
+    def test_manual_cascade_and_click_to_advance(self) -> None:
+        data = np.zeros((4, 7, 9), dtype=np.float64)
+        data[:, 3, 4] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="cascade")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_set_manual_anchor.click()
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(4.0, 3.0)
+        self.window.processing.btn_cascade_drift.click()
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(int(np.argmax(item.stack.data[0])), 3 * 9 + 4)
+        for layer in range(1, 4):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+
+        self.window.processing.chk_click_drift.setChecked(True)
+        display.set_frame(0)
+        self.window._on_display_left_clicked(item_id, 4.0, 3.0)
+        self.assertEqual(display.current_index, 1)
+        self.assertEqual(
+            int(np.argmax(item.stack.data[0])),
+            3 * 9 + 2,
+        )
+        self.window.processing.chk_click_drift.setChecked(False)
+        current = display.current_index
+        self.window._on_display_left_clicked(item_id, 2.0, 3.0)
+        self.assertEqual(display.current_index, current)
+
+    def test_manual_quick_click_moves_selected_spot_to_anchor(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="quick-click-anchor")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(3.0, 4.0)
+        self.window.processing.btn_set_manual_anchor.click()
+        self.window.processing.chk_click_drift.setChecked(True)
+
+        display.set_frame(1)
+        self.window._on_display_left_clicked(item_id, 7.0, 8.0)
+
+        item = self.window.experiment.get(item_id)
+        moved_y, moved_x = np.unravel_index(
+            np.argmax(item.stack.data[1]),
+            item.stack.data[1].shape,
+        )
+        self.assertEqual((moved_x, moved_y), (3, 4))
+        self.assertEqual(
+            display.viewer.get_crosshair_position(),
+            (3.0, 4.0),
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "manual_click_drift")
+        np.testing.assert_allclose(
+            operation["shifts"][0]["shift_yx"],
+            [-4.0, -4.0],
+        )
+
+    def test_linear_manual_drift_resets_button_after_correction(self) -> None:
+        data = np.zeros((3, 7, 9), dtype=np.float64)
+        data[0, 3, 2] = 1.0
+        data[1, 3, 3] = 1.0
+        data[2, 3, 4] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="linear-manual")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+
+        self.window.processing.btn_linear_drift.click()
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Set the final position/layer",
+        )
+        self.assertTrue(
+            display.viewer.linear_reference_vline.isVisible()
+        )
+
+        display.set_frame(2)
+        display.viewer.set_crosshair_position(4.0, 3.0)
+        self.window.processing.btn_linear_drift.click()
+
+        item = self.window.experiment.get(item_id)
+        for layer in range(3):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Linear Drift correction",
+        )
+        self.assertFalse(
+            display.viewer.linear_reference_vline.isVisible()
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "linear_drift_correction",
+        )
+
+    def test_global_reference_drifts_another_whole_stack(self) -> None:
+        reference_data = np.zeros((1, 7, 9), dtype=np.float64)
+        reference_data[0, 3, 2] = 1.0
+        reference_id = self.window.add_stack_to_experiment(
+            ImageStack(reference_data, name="global-reference")
+        )
+        self.window.display_experiment_item(reference_id)
+        reference_display = self.window.stack_display_windows[reference_id]
+        self.window._set_active_window(reference_id)
+        self.window.processing.btn_manual_drift.click()
+        reference_display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_save_global_reference.click()
+
+        self.assertTrue(
+            reference_display.viewer.global_reference_marker.isVisible()
+        )
+        self.assertTrue(
+            self.window.processing.btn_show_global_reference.isChecked()
+        )
+
+        target_data = np.zeros((2, 7, 9), dtype=np.float64)
+        target_data[:, 3, 5] = 1.0
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(target_data, name="global-target")
+        )
+        self.window.display_experiment_item(target_id)
+        target_display = self.window.stack_display_windows[target_id]
+        self.window._set_active_window(target_id)
+        self.window.processing.btn_manual_drift.click()
+        target_display.viewer.set_crosshair_position(5.0, 3.0)
+        self.assertEqual(
+            self.window.processing.global_drift_scope(),
+            "stack",
+        )
+        self.window.processing.btn_global_reference_drift.click()
+
+        item = self.window.experiment.get(target_id)
+        for layer in range(2):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+        self.assertIsNotNone(self.window.experiment.backup_for(target_id))
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "global_reference_drift")
+        self.assertEqual(operation["scope"], "whole stack")
+        self.assertEqual(
+            operation["global_reference"]["source_name"],
+            "global-reference",
+        )
+
+    def test_global_reference_can_drift_only_current_image(self) -> None:
+        data = np.zeros((2, 7, 9), dtype=np.float64)
+        data[:, 3, 5] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="global-current-image")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_save_global_reference.click()
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(5.0, 3.0)
+        scope_index = self.window.processing.cmb_global_drift_scope.findData(
+            "image"
+        )
+        self.window.processing.cmb_global_drift_scope.setCurrentIndex(
+            scope_index
+        )
+        self.window.processing.btn_global_reference_drift.click()
+
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(int(np.argmax(item.stack.data[0])), 3 * 9 + 5)
+        self.assertEqual(int(np.argmax(item.stack.data[1])), 3 * 9 + 2)
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["scope"], "current image")
+        self.assertEqual(operation["shifts"][0]["layer"], 1)
+
+    def test_drift_correction_creates_backup_and_enables_restore(self) -> None:
+        original = np.arange(
+            2 * 12 * 14,
+            dtype=np.float64,
+        ).reshape(2, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="drift")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyAthina.app.AlignmentWorker",
+                return_value=fake_worker,
+            ),
+            patch(
+                "pyAthina.app.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        self.assertEqual(backup.name, "drift_undo")
+        np.testing.assert_array_equal(backup.stack.data, original)
+        self.assertTrue(self.window._alignment_running)
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        fake_thread.start.assert_called_once()
+
+        aligned = original + 100.0
+        self.window._on_alignment_finished(
+            aligned,
+            np.zeros((2, 2), dtype=np.float64),
+            np.repeat(np.eye(3)[np.newaxis, ...], 2, axis=0),
+            ["translation", "translation"],
+        )
+
+        source = self.window.experiment.get(item_id)
+        np.testing.assert_array_equal(source.stack.data, aligned)
+        self.assertEqual(source.name, "drift")
+        self.assertEqual(
+            source.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["align_stack_to_reference"],
+        )
+        self.assertEqual(source.kind, "processed")
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.restore_original_stack()
+        question.assert_not_called()
+
+        np.testing.assert_array_equal(source.stack.data, original)
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        self.assertIn(
+            "#c62828",
+            self.window.processing.btn_restore.styleSheet(),
+        )
+        self.window._cleanup_alignment_thread()
+
+    def test_alignment_worker_count_is_bounded_by_memory(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((3, 8, 9), dtype=np.float64),
+                name="memory-bounded-drift",
+            )
+        )
+        item = self.window.experiment.get(item_id)
+        current_bytes = self.window._experiment_image_storage_bytes()
+        output_bytes = item.stack.data.nbytes
+        frame_cost = 3 * item.stack.data[0].nbytes
+        total_memory = int(
+            (current_bytes + output_bytes + frame_cost + 1) / 0.75
+        )
+
+        with patch.object(
+            self.window,
+            "_total_physical_memory_bytes",
+            return_value=total_memory,
+        ):
+            workers = self.window._bounded_alignment_workers(item, 8)
+
+        self.assertEqual(workers, 1)
+
+    def test_alignment_refuses_when_output_exceeds_memory_budget(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((2, 8, 9), dtype=np.float64),
+                name="too-large-for-budget",
+            )
+        )
+        item = self.window.experiment.get(item_id)
+
+        with (
+            patch.object(
+                self.window,
+                "_total_physical_memory_bytes",
+                return_value=1,
+            ),
+            self.assertRaisesRegex(
+                MemoryError,
+                "too large for an in-memory correction",
+            ),
+        ):
+            self.window._bounded_alignment_workers(item, 8)
+
+    def test_drift_correction_reuses_existing_backup(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="repeat-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        existing = self.window.experiment.create_backup(item_id)
+        self.window._set_active_window(item_id)
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+
+        with (
+            patch(
+                "pyAthina.app.AlignmentWorker",
+                return_value=fake_worker,
+            ),
+            patch(
+                "pyAthina.app.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        backups = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "backup"
+        ]
+        self.assertEqual([item.item_id for item in backups], [existing.item_id])
+        with patch("pyAthina.app.QMessageBox.critical"):
+            self.window._on_alignment_failed("test failure")
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.window._cleanup_alignment_thread()
+
+    def test_image_window_can_shrink_horizontally(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 20, 40)), name="resizable")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+
+        self.assertLess(display.minimumSizeHint().width(), 400)
+        display.resize(320, 500)
+        self.app.processEvents()
+
+        self.assertLessEqual(display.width(), 340)
+
+    def test_thumbnail_label_uses_compact_preview_size(self) -> None:
+        label = ThumbnailLabel()
+        label.show()
+        label.set_preview(QPixmap(200, 100))
+        self.app.processEvents()
+
+        self.assertEqual(label.width(), 260)
+        self.assertEqual(label.height(), 130)
+        self.assertEqual(label.pixmap().size(), label.size())
+        label.close()
+
+    def test_last_activated_image_is_operation_target(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 9)), name="second")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+
+        self.window._set_active_window(first_id)
+        self.assertEqual(self.window.active_window_id, first_id)
+        self.assertEqual(
+            self.window.processing.lbl_profile_target.text(),
+            "Target: first",
+        )
+
+        self.window._set_active_window(second_id)
+        self.assertEqual(self.window.active_window_id, second_id)
+        self.assertEqual(
+            self.window.processing.lbl_drift_target.text(),
+            "Target: second",
+        )
+        self.assertEqual(self.window.processing.spin_reference.maximum(), 2)
+
+    def test_stack_layer_number_control_is_zero_based_and_synchronized(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((4, 8, 9)),
+                name="numbered",
+            ).with_linear_axis_ranges(z_range=(0.0, 0.25))
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        self.assertFalse(display.layer_controls.isHidden())
+        self.assertEqual(display.spin_layer.minimum(), 0)
+        self.assertEqual(display.spin_layer.maximum(), 3)
+        self.assertEqual(display.spin_layer.value(), 0)
+        display.spin_layer.setValue(3)
+        self.assertEqual(display.current_index, 3)
+        self.assertEqual(display.slider.value(), 3)
+        self.assertEqual(display.spin_layer.text(), "L: 3 (0.25)")
+        display.slider.setValue(1)
+        self.assertEqual(display.current_index, 1)
+        self.assertEqual(display.spin_layer.value(), 1)
+        self.assertEqual(display.spin_layer.text(), "L: 1 (0.0833333)")
+
+    def test_single_image_hides_layer_controls(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 8, 9)), name="single-image")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        self.assertTrue(display.layer_controls.isHidden())
+        self.assertTrue(display.lbl_frame.isHidden())
+
+    def test_z_profile_uses_active_display_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(3 * 12 * 14, dtype=np.float32).reshape(3, 12, 14),
+                name="profile",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+
+        self.window.plot_z_profile()
+
+        self.assertIsNotNone(self.window.z_profile_window)
+        self.assertEqual(self.window.z_profile_window._y.size, 3)
+        self.assertFalse(hasattr(self.window.z_profile_window, "chk_grid"))
+        self.assertFalse(hasattr(self.window.z_profile_window, "chk_symbols"))
+
+
+if __name__ == "__main__":
+    unittest.main()

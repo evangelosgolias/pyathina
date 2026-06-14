@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import xarray as xr
+
+from pyAthina.experiment import ExperimentItem
+from pyAthina.models import ImageStack
+
+
+ANALYSIS_METADATA_KEY = "pyathina_analysis"
+ANALYSIS_SCHEMA_VERSION = 2
+
+
+def get_analysis_metadata(
+    value: ExperimentItem | ImageStack | xr.DataArray,
+) -> dict[str, Any] | None:
+    if isinstance(value, ExperimentItem):
+        if value.profile is not None:
+            data_array = value.profile
+        elif value.stack is not None:
+            data_array = value.stack.data_array
+        else:
+            return None
+    elif isinstance(value, ImageStack):
+        data_array = value.data_array
+    else:
+        data_array = value
+    metadata = data_array.attrs.get(ANALYSIS_METADATA_KEY)
+    return deepcopy(metadata) if isinstance(metadata, dict) else None
+
+
+def _absolute_source_path(item: ExperimentItem) -> str | None:
+    stack = item.stack
+    if stack is None:
+        raise ValueError("Analysis sources must be image datasets.")
+    source_path = stack.source_path
+    if not source_path:
+        source_path = stack.data_array.attrs.get("source_filepath")
+    if not source_path:
+        return None
+    return str(Path(str(source_path)).expanduser().resolve())
+
+
+def source_metadata(
+    item: ExperimentItem,
+    *,
+    data_browser_path: str | None = None,
+) -> dict[str, Any]:
+    if item.stack is None:
+        raise ValueError("Analysis sources must be image datasets.")
+    return {
+        "item_id": item.item_id,
+        "name": item.name,
+        "data_browser_path": data_browser_path or item.name,
+        "system_path": _absolute_source_path(item),
+    }
+
+
+def rectangular_roi_metadata(
+    item: ExperimentItem,
+    roi_physical,
+    roi_pixel,
+) -> dict[str, Any]:
+    return {
+        "type": "rectangular_roi",
+        "physical": tuple(float(value) for value in roi_physical),
+        "pixel": tuple(int(value) for value in roi_pixel),
+        "axis_units": {
+            "x": item.stack.axis_units("x"),
+            "y": item.stack.axis_units("y"),
+        },
+    }
+
+
+def line_roi_metadata(
+    item: ExperimentItem,
+    start_physical,
+    end_physical,
+    start_pixel,
+    end_pixel,
+    width_px: int,
+) -> dict[str, Any]:
+    return {
+        "type": "line_roi",
+        "start_physical": tuple(float(value) for value in start_physical),
+        "end_physical": tuple(float(value) for value in end_physical),
+        "start_pixel": tuple(float(value) for value in start_pixel),
+        "end_pixel": tuple(float(value) for value in end_pixel),
+        "width_px": int(width_px),
+        "axis_units": {
+            "x": item.stack.axis_units("x"),
+            "y": item.stack.axis_units("y"),
+        },
+    }
+
+
+def analysis_metadata(
+    analysis_type: str,
+    item: ExperimentItem,
+    geometry: dict[str, Any],
+    *,
+    data_browser_path: str | None = None,
+    parameters: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": ANALYSIS_SCHEMA_VERSION,
+        "analysis_type": str(analysis_type),
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "source": source_metadata(
+            item,
+            data_browser_path=data_browser_path,
+        ),
+        "geometry": deepcopy(geometry),
+        "parameters": deepcopy(parameters or {}),
+        "result": deepcopy(result or {}),
+    }
+
+
+def line_profile_data_array(
+    distance,
+    profile,
+    *,
+    metadata: dict[str, Any],
+    distance_attrs: dict[str, Any],
+) -> xr.DataArray:
+    values = np.asarray(profile, dtype=np.float64)
+    return xr.DataArray(
+        values,
+        dims=("distance",),
+        coords={
+            "distance": xr.DataArray(
+                np.asarray(distance, dtype=np.float64),
+                dims=("distance",),
+                attrs=deepcopy(distance_attrs),
+            ),
+        },
+        attrs={
+            "analysis_type": "line_profile",
+            ANALYSIS_METADATA_KEY: deepcopy(metadata),
+        },
+        name="signal",
+    )
+
+
+def z_profile_data_array(
+    z_values,
+    profile,
+    *,
+    metadata: dict[str, Any],
+    z_attrs: dict[str, Any],
+) -> xr.DataArray:
+    values = np.asarray(profile, dtype=np.float64)
+    return xr.DataArray(
+        values,
+        dims=("z",),
+        coords={
+            "z": xr.DataArray(
+                np.asarray(z_values, dtype=np.float64),
+                dims=("z",),
+                attrs=deepcopy(z_attrs),
+            ),
+        },
+        attrs={
+            "analysis_type": "z_profile",
+            ANALYSIS_METADATA_KEY: deepcopy(metadata),
+        },
+        name="signal",
+    )
+
+
+def plane_profile_stack(
+    distance,
+    z_values,
+    plane,
+    *,
+    name: str,
+    source_path: str | None,
+    metadata: dict[str, Any],
+    distance_attrs: dict[str, Any],
+    z_attrs: dict[str, Any],
+) -> ImageStack:
+    image = np.asarray(plane, dtype=np.float64)
+    data_array = xr.DataArray(
+        image[np.newaxis, :, :],
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(
+                [0.0],
+                dims=("z",),
+                attrs={"long_name": "plane", "units": "index"},
+            ),
+            "y": xr.DataArray(
+                np.asarray(z_values, dtype=np.float64),
+                dims=("y",),
+                attrs=deepcopy(z_attrs),
+            ),
+            "x": xr.DataArray(
+                np.asarray(distance, dtype=np.float64),
+                dims=("x",),
+                attrs=deepcopy(distance_attrs),
+            ),
+        },
+        attrs={
+            "analysis_type": "plane_profile",
+            ANALYSIS_METADATA_KEY: deepcopy(metadata),
+        },
+        name="signal",
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=name,
+        source_path=source_path,
+    )

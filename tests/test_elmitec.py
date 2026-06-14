@@ -1,0 +1,521 @@
+from __future__ import annotations
+
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+import numpy as np
+
+from pyAthina.elmitec import build_elmitec_axis_info, read_elmitec_dat
+from pyAthina.io import (
+    list_dat_files_in_folder,
+    load_dat_folder,
+    load_stack_auto,
+    load_stacks_from_files,
+)
+
+
+def _standard_field(source: int, name: str, unit_code: str, value: float) -> bytes:
+    return (
+        bytes([source])
+        + f"{name}{unit_code}".encode("cp1252")
+        + b"\x00"
+        + struct.pack("<f", value)
+    )
+
+
+def _fov_field(text: str, calibration: float = 1.0) -> bytes:
+    return bytes([110]) + text.encode("cp1252") + b"\x00" + struct.pack("<f", calibration)
+
+
+def _exposure_field(
+    exposure_seconds: float,
+    averaging_control: int,
+    averaged_image_count: int,
+) -> bytes:
+    return (
+        bytes([104])
+        + struct.pack("<f", exposure_seconds)
+        + bytes([averaging_control, averaged_image_count])
+    )
+
+
+def _micrometers_field(x_value: float, y_value: float) -> bytes:
+    return bytes([100]) + struct.pack("<ff", x_value, y_value)
+
+
+def _fov_rotation_field(value: float) -> bytes:
+    return bytes([113]) + struct.pack("<f", value)
+
+
+def _file_header(
+    *,
+    width: int,
+    height: int,
+    images: int,
+    version: int = 8,
+    embedded_version6_recipe: bytes | None = None,
+) -> bytes:
+    raw = bytearray(104)
+    raw[:20] = b"UKSOFT2001".ljust(20, b"\x00")
+    struct.pack_into("<H", raw, 20, 104)
+    struct.pack_into("<H", raw, 22, version)
+    struct.pack_into("<H", raw, 24, 16)
+    struct.pack_into("<H", raw, 26, 14)
+    struct.pack_into("<H", raw, 28, 1000)
+    raw[30] = 2
+    raw[31] = 2
+    struct.pack_into("<H", raw, 40, width)
+    struct.pack_into("<H", raw, 42, height)
+    struct.pack_into("<H", raw, 44, images)
+    struct.pack_into("<H", raw, 46, 0)
+    if version == 6 and embedded_version6_recipe is not None:
+        raw[48:104] = embedded_version6_recipe[:56].ljust(56, b"\x00")
+    return bytes(raw)
+
+
+def _image_header(
+    *,
+    start_voltage: float,
+    include_unknown_tag: bool = False,
+    include_skip_marker: bool = False,
+    fov_text: str | list[str] | None = "5 um",
+) -> bytes:
+    raw = bytearray(288)
+    struct.pack_into("<H", raw, 0, 288)
+    struct.pack_into("<H", raw, 2, 7)
+    struct.pack_into("<h", raw, 4, 10)
+    struct.pack_into("<h", raw, 6, 4000)
+    struct.pack_into("<Q", raw, 8, 132537600000000000)
+    struct.pack_into("<H", raw, 22, 0)
+    struct.pack_into("<h", raw, 24, 1)
+    struct.pack_into("<H", raw, 26, 2)
+
+    metadata = (
+        _standard_field(38, "Start Voltage", "1", start_voltage)
+        + (b"\xff" if include_skip_marker else b"")
+        + _standard_field(39, "Focus", "B", 2.5)
+        + _standard_field(40, "Objective", "1", 12.0)
+        + _standard_field(41, "Obj.Stigm. A", "6", 1.25)
+        + _standard_field(42, "Obj.Stigm. B", "6", -0.75)
+        + _micrometers_field(1.5, 2.5)
+        + _exposure_field(0.25, 0xFF, 8)
+        + _fov_rotation_field(17.5)
+    )
+    fov_values = (
+        fov_text
+        if isinstance(fov_text, list)
+        else ([] if fov_text is None else [fov_text])
+    )
+    for value in fov_values:
+        metadata += _fov_field(value)
+    if include_unknown_tag:
+        metadata += bytes([117, 1, 2, 3, 4])
+    metadata += b"\xff"
+    raw[28 : 28 + len(metadata)] = metadata
+
+    raw[268] = 0b00010010
+    struct.pack_into("<H", raw, 270, 12)
+    raw[272] = 0
+    raw[273] = 25
+    struct.pack_into("<h", raw, 280, -3)
+    struct.pack_into("<H", raw, 284, 2)
+    struct.pack_into("<H", raw, 286, 3)
+    return bytes(raw)
+
+
+def _image_header_version4(*, start_voltage: float) -> bytes:
+    raw = bytearray(288)
+    struct.pack_into("<H", raw, 0, 288)
+    struct.pack_into("<H", raw, 2, 4)
+    struct.pack_into("<Q", raw, 8, 132537600000000000)
+    raw[16:24] = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+    struct.pack_into("<h", raw, 24, 1)
+    metadata = _standard_field(38, "Start Voltage", "1", start_voltage) + b"\xff"
+    raw[28 : 28 + len(metadata)] = metadata
+    return bytes(raw)
+
+
+def _write_fixture(
+    path: Path,
+    *,
+    include_unknown_tag: bool = False,
+) -> None:
+    frames = (
+        np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2"),
+        np.array([[11, 12, 13], [14, 15, 16]], dtype="<u2"),
+    )
+    with path.open("wb") as handle:
+        handle.write(_file_header(width=3, height=2, images=2))
+        for index, frame in enumerate(frames):
+            handle.write(
+                _image_header(
+                    start_voltage=700.0 + index,
+                    include_unknown_tag=include_unknown_tag and index == 0,
+                )
+            )
+            handle.write(frame.tobytes())
+
+
+def _write_single_frame(
+    path: Path,
+    *,
+    start_voltage: float,
+    values: np.ndarray,
+) -> None:
+    frame = np.asarray(values, dtype="<u2")
+    height, width = frame.shape
+    with path.open("wb") as handle:
+        handle.write(_file_header(width=width, height=height, images=1))
+        handle.write(_image_header(start_voltage=start_voltage))
+        handle.write(frame.tobytes())
+
+
+class ElmitecReaderTests(unittest.TestCase):
+    def test_reads_stack_metadata_units_orientation_and_axes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.dat"
+            _write_fixture(path)
+
+            parsed = read_elmitec_dat(path)
+            self.assertEqual(parsed.data.shape, (2, 2, 3))
+            np.testing.assert_array_equal(
+                parsed.data[0],
+                np.array([[4, 5, 6], [1, 2, 3]], dtype=np.uint16),
+            )
+            self.assertEqual(parsed.file_header["id"], "UKSOFT2001")
+            self.assertEqual(
+                parsed.image_metadata[0]["leem_parameters"]["Focus"]["units"],
+                "um",
+            )
+            self.assertEqual(
+                parsed.image_metadata[0]["desired_rotation_degrees"],
+                -3.25,
+            )
+            exposure = parsed.image_metadata[0]["leem_parameters"][
+                "Camera Exposure"
+            ]
+            self.assertEqual(exposure["averaging_state"], "sliding")
+            self.assertEqual(exposure["averaged_image_count"], 8)
+
+            axes = build_elmitec_axis_info(parsed)
+            np.testing.assert_allclose(axes["z"]["values"], [700.0, 701.0])
+            self.assertEqual(axes["z"]["label"], "Start Voltage")
+            self.assertEqual(axes["z"]["units"], "V")
+            np.testing.assert_allclose(
+                axes["x"]["values"],
+                [0.0, 2.5, 5.0],
+            )
+            np.testing.assert_allclose(axes["y"]["values"], [0.0, 5.0])
+            self.assertEqual(axes["x"]["units"], "µm")
+            self.assertEqual(axes["y"]["units"], "µm")
+
+            stack = load_stack_auto(path, dtype=np.uint16)
+            self.assertEqual(stack.data_array.dims, ("z", "y", "x"))
+            self.assertNotIn("elmitec_file_header", stack.data_array.attrs)
+            self.assertNotIn("elmitec_image_metadata", stack.data_array.attrs)
+            self.assertNotIn("elmitec_parser_warnings", stack.data_array.attrs)
+            self.assertNotIn("elmitec_recipe_hex", stack.data_array.attrs)
+            np.testing.assert_allclose(stack.z_coords, [700.0, 701.0])
+            np.testing.assert_allclose(stack.x_coords, [0.0, 2.5, 5.0])
+            np.testing.assert_allclose(stack.y_coords, [0.0, 5.0])
+            self.assertEqual(stack.axis_label("x"), "x (µm)")
+
+    def test_fov_is_converted_to_micrometers(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fov_nm.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1))
+                handle.write(
+                    _image_header(
+                        start_voltage=700.0,
+                        fov_text="2500 nm",
+                    )
+                )
+                handle.write(frame.tobytes())
+
+            stack = load_stack_auto(path, dtype=np.uint16)
+
+            np.testing.assert_allclose(stack.x_coords, [0.0, 1.25, 2.5])
+            np.testing.assert_allclose(stack.y_coords, [0.0, 2.5])
+            self.assertEqual(stack.axis_units("x"), "µm")
+            self.assertEqual(stack.axis_units("y"), "µm")
+
+    def test_single_dat_exposes_canonical_metadata_with_units(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "single_metadata.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            _write_single_frame(
+                path,
+                start_voltage=700.0,
+                values=frame,
+            )
+
+            stack = load_stack_auto(path, dtype=np.uint16)
+            attrs = stack.data_array.attrs
+
+            self.assertEqual(stack.name, "single_metadata")
+            self.assertEqual(attrs["source_filepath"], str(path))
+            self.assertEqual(
+                set(attrs),
+                {
+                    "source_filepath",
+                    "Start Voltage",
+                    "timestamp",
+                    "vertical_flip_applied",
+                    "Camera Exposure",
+                    "Micrometers X",
+                    "Micrometers Y",
+                    "Objective",
+                    "Obj.Stigm. A",
+                    "Obj.Stigm. B",
+                    "FOV",
+                    "FOV Rotation",
+                },
+            )
+            expected = {
+                "Start Voltage": (700.0, "V"),
+                "Camera Exposure": (0.25, "s"),
+                "Micrometers X": (1.5, "mm"),
+                "Micrometers Y": (2.5, "mm"),
+                "Objective": (12.0, "V"),
+                "Obj.Stigm. A": (1.25, "mV"),
+                "Obj.Stigm. B": (-0.75, "mV"),
+                "FOV": (5.0, "um"),
+                "FOV Rotation": (17.5, "degree"),
+            }
+            for name, (value, units) in expected.items():
+                self.assertAlmostEqual(attrs[name]["value"], value)
+                self.assertEqual(attrs[name]["units"], units)
+
+            self.assertTrue(attrs["timestamp"]["value"])
+            self.assertEqual(attrs["timestamp"]["units"], "")
+            self.assertEqual(attrs["timestamp"]["format"], "ISO 8601")
+            self.assertIs(
+                attrs["vertical_flip_applied"]["value"],
+                True,
+            )
+            self.assertEqual(
+                attrs["vertical_flip_applied"]["units"],
+                "",
+            )
+            self.assertEqual(stack.x_coords[0], 0.0)
+            self.assertEqual(stack.x_coords[-1], 5.0)
+            self.assertEqual(stack.y_coords[0], 0.0)
+            self.assertEqual(stack.y_coords[-1], 5.0)
+            self.assertEqual(stack.axis_units("x"), "µm")
+            self.assertEqual(stack.axis_units("y"), "µm")
+
+    def test_last_fov_metadata_entry_controls_scaling(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "repeated_fov.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1))
+                handle.write(
+                    _image_header(
+                        start_voltage=700.0,
+                        fov_text=["2 um", "8 um"],
+                    )
+                )
+                handle.write(frame.tobytes())
+
+            stack = load_stack_auto(path, dtype=np.uint16)
+
+            np.testing.assert_allclose(stack.x_coords, [0.0, 4.0, 8.0])
+            np.testing.assert_allclose(stack.y_coords, [0.0, 8.0])
+
+    def test_missing_fov_uses_image_size_in_pixels(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "no_fov.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1))
+                handle.write(
+                    _image_header(
+                        start_voltage=700.0,
+                        fov_text=None,
+                    )
+                )
+                handle.write(frame.tobytes())
+
+            stack = load_stack_auto(path, dtype=np.uint16)
+
+            np.testing.assert_allclose(stack.x_coords, [0.0, 1.5, 3.0])
+            np.testing.assert_allclose(stack.y_coords, [0.0, 2.0])
+            self.assertEqual(stack.axis_units("x"), "px")
+            self.assertEqual(stack.axis_units("y"), "px")
+
+    def test_unknown_variable_length_tag_is_retained_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unknown_tag.dat"
+            _write_fixture(path, include_unknown_tag=True)
+
+            parsed = read_elmitec_dat(path)
+            self.assertEqual(parsed.data.shape, (2, 2, 3))
+            self.assertTrue(parsed.warnings)
+            self.assertIn("source 117", parsed.warnings[0])
+            self.assertIn(
+                "unparsed_leem_data_hex",
+                parsed.image_metadata[0],
+            )
+
+    def test_skip_marker_does_not_discard_following_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "skip_marker.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1))
+                handle.write(
+                    _image_header(
+                        start_voltage=700.0,
+                        include_skip_marker=True,
+                    )
+                )
+                handle.write(frame.tobytes())
+
+            parsed = read_elmitec_dat(path)
+            parameters = parsed.image_metadata[0]["leem_parameters"]
+            self.assertIn("Start Voltage", parameters)
+            self.assertIn("Focus", parameters)
+
+    def test_version_9_uses_fixed_first_image_offset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "version9.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1, version=9))
+                handle.write(_image_header(start_voltage=700.0))
+                handle.seek(16384)
+                handle.write(frame.tobytes())
+
+            parsed = read_elmitec_dat(path)
+            np.testing.assert_array_equal(
+                parsed.data[0],
+                np.array([[4, 5, 6], [1, 2, 3]], dtype=np.uint16),
+            )
+            self.assertEqual(
+                parsed.image_metadata[0]["pixel_data_offset"],
+                16384,
+            )
+
+    def test_image_header_version_4_uses_obsolete_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image_header_v4.dat"
+            frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+            with path.open("wb") as handle:
+                handle.write(_file_header(width=3, height=2, images=1, version=5))
+                handle.write(_image_header_version4(start_voltage=12.5))
+                handle.write(frame.tobytes())
+
+            parsed = read_elmitec_dat(path)
+            metadata = parsed.image_metadata[0]
+            self.assertEqual(metadata["version"], 4)
+            self.assertEqual(metadata["attached_markup_size_raw"], 0)
+            self.assertEqual(
+                metadata["leem_parameters"]["Start Voltage"]["value"],
+                12.5,
+            )
+            np.testing.assert_array_equal(
+                parsed.data[0],
+                np.array([[4, 5, 6], [1, 2, 3]], dtype=np.uint16),
+            )
+
+    def test_file_header_version_6_uses_embedded_recipe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "file_header_v6.dat"
+            frames = (
+                np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2"),
+                np.array([[11, 12, 13], [14, 15, 16]], dtype="<u2"),
+            )
+            recipe = bytes(range(56))
+            with path.open("wb") as handle:
+                handle.write(
+                    _file_header(
+                        width=3,
+                        height=2,
+                        images=2,
+                        version=6,
+                        embedded_version6_recipe=recipe,
+                    )
+                )
+                for index, frame in enumerate(frames):
+                    handle.write(_image_header(start_voltage=700.0 + index))
+                    handle.write(frame.tobytes())
+
+            parsed = read_elmitec_dat(path)
+            self.assertEqual(parsed.recipe, recipe)
+            self.assertFalse(parsed.warnings)
+            self.assertEqual(parsed.data.shape, (2, 2, 3))
+
+    def test_dat_folder_loads_naturally_sorted_files_as_one_stack(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            frame_2 = np.array([[2, 3, 4], [5, 6, 7]], dtype=np.uint16)
+            frame_10 = np.array([[10, 11, 12], [13, 14, 15]], dtype=np.uint16)
+            _write_single_frame(
+                folder / "scan_10.DAT",
+                start_voltage=710.0,
+                values=frame_10,
+            )
+            _write_single_frame(
+                folder / "scan_2.dat",
+                start_voltage=702.0,
+                values=frame_2,
+            )
+            (folder / "notes.txt").write_text("ignored", encoding="utf-8")
+
+            files = list_dat_files_in_folder(folder)
+            self.assertEqual(
+                [path.name for path in files],
+                ["scan_2.dat", "scan_10.DAT"],
+            )
+
+            stack = load_dat_folder(folder, dtype=np.uint16)
+            self.assertEqual(stack.name, folder.name)
+            self.assertEqual(stack.data.shape, (2, 2, 3))
+            np.testing.assert_array_equal(stack.data[0], np.flipud(frame_2))
+            np.testing.assert_array_equal(stack.data[1], np.flipud(frame_10))
+            np.testing.assert_allclose(stack.z_coords, [702.0, 710.0])
+            self.assertEqual(stack.axis_label("z"), "Start Voltage (V)")
+            self.assertEqual(
+                [Path(path).name for path in stack.data_array.attrs["source_files"]],
+                ["scan_2.dat", "scan_10.DAT"],
+            )
+            self.assertEqual(
+                stack.data_array.attrs["LoadedData"],
+                [
+                    (0, str(folder / "scan_2.dat")),
+                    (1, str(folder / "scan_10.DAT")),
+                ],
+            )
+
+    def test_multi_file_stack_rejects_different_image_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            first = folder / "first.npy"
+            second = folder / "second.npy"
+            np.save(first, np.zeros((2, 3), dtype=np.float32))
+            np.save(second, np.zeros((2, 4), dtype=np.float32))
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "do not have the same image dimensions",
+            ):
+                load_stacks_from_files([second, first])
+
+    def test_single_selected_file_keeps_its_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "single.npy"
+            np.save(path, np.zeros((2, 3), dtype=np.float32))
+
+            stack = load_stacks_from_files([path])
+
+            self.assertEqual(stack.name, "single.npy")
+            self.assertEqual(stack.data.shape, (1, 2, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

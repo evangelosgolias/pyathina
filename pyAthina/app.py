@@ -1,0 +1,4678 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import QSettings, QTimer
+from PyQt6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QInputDialog,
+    QMainWindow,
+    QMessageBox,
+)
+
+from pyAthina.analysis import (
+    ANALYSIS_METADATA_KEY,
+    analysis_metadata,
+    get_analysis_metadata,
+    line_profile_data_array,
+    line_roi_metadata,
+    plane_profile_stack,
+    rectangular_roi_metadata,
+    source_metadata,
+    z_profile_data_array,
+)
+from pyAthina.experiment import (
+    BACKUP_METADATA_KEY,
+    COPY_METADATA_KEY,
+    GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
+    PARENT_EXPERIMENT_METADATA_KEY,
+    SAVED_ROI_VIEW_METADATA_KEY,
+    STACKED_IMAGE_SOURCES_METADATA_KEY,
+    STACKED_IMAGES_METADATA_KEY,
+    Experiment,
+    ExperimentItem,
+)
+from pyAthina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    apply_image_filter,
+    append_operation_name,
+    average_stack,
+    bin_stack,
+    crop_stack_to_roi,
+    detect_image_edges,
+    insert_stack_data,
+    layer_labels,
+    parse_layer_selection,
+    parse_remove_selection,
+    remove_background,
+    remove_background_by_flattening,
+    resample_stack,
+    reverse_stack,
+    remove_stack_layers,
+    select_stack_layers,
+)
+from pyAthina.io import (
+    list_dat_files_in_folder,
+    load_dat_folder,
+    load_stack_auto,
+    load_stacks_from_files,
+)
+from pyAthina.lineprofile import LineProfileWindow
+from pyAthina.lineslice import LineSliceWindow
+from pyAthina.models import ImageStack
+from pyAthina.processing import (
+    ALIGNMENT_METHOD_CORRELATION,
+    ALIGNMENT_METHOD_ECC,
+    ALIGNMENT_METHOD_PHASE,
+    apply_shift,
+    available_worker_count,
+    line_profile_from_image,
+    line_slice_from_stack,
+    normalize_alignment_roi,
+    roi_integrated_signal,
+    roi_mean_signal,
+)
+from pyAthina.profileviewer import SavedProfileWindow
+from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyAthina.theme import configure_plot_theme
+from pyAthina.text_export import export_profile_item_txt
+from pyAthina.tiff_export import export_image_item_tiff
+from pyAthina.workers import AlignmentWorker, create_alignment_thread
+from pyAthina.workspace import (
+    BackgroundRemovalDialog,
+    BinningDialog,
+    DatasetScalingDialog,
+    EdgeDetectionDialog,
+    ExperimentBrowserWindow,
+    FlattenBackgroundDialog,
+    ImageFilterDialog,
+    MetadataDialog,
+    ProcessingPanel,
+    ProcessingWindow,
+    ResamplingDialog,
+    StackDisplayWindow,
+    WorkspaceDock,
+    XMCDSourceDialog,
+)
+from pyAthina.xmcd import (
+    XMCD_COMBINATION_PAIRS_METADATA_KEY,
+    InteractiveXMCDWindow,
+    calculate_xmcd_combinations,
+    calculate_xmcd_stack,
+)
+from pyAthina.zprofile import ZProfileWindow
+
+
+class MainWindow(QMainWindow):
+    """Compact experiment controller for independent image windows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        configure_plot_theme()
+        self.setWindowTitle("pyAthina Data Browser")
+        self.resize(580, 820)
+
+        self.settings = QSettings("pyAthina", "pyAthina")
+        self.experiment = Experiment()
+        self.project_path: Path | None = None
+        self.stack_display_windows: dict[str, StackDisplayWindow] = {}
+        self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
+        self.experiment_browser_windows: list[
+            ExperimentBrowserWindow
+        ] = []
+        self.active_window_id: str | None = None
+
+        self.z_profile_window: ZProfileWindow | None = None
+        self.line_profile_window: LineProfileWindow | None = None
+        self.line_slice_window: LineSliceWindow | None = None
+        self.line_profile_width = 1
+
+        self._alignment_thread = None
+        self._alignment_worker = None
+        self._alignment_target_id: str | None = None
+        self._alignment_running = False
+        self._alignment_operation_details: dict = {}
+        self._transient_auto_delete_pending: set[str] = set()
+        self._pending_background_removal: dict | None = None
+        self._manual_drift_states: dict[str, dict] = {}
+        self._global_drift_reference: dict | None = None
+        self._global_reference_visible = False
+        self._saved_roi_view: dict | None = None
+        self.interactive_xmcd_windows: list[InteractiveXMCDWindow] = []
+        self._combination_metadata_visible = False
+
+        saved_root = self.settings.value("loader/root_path", str(Path.home()))
+        root_path = Path(str(saved_root)).expanduser()
+        if not root_path.is_dir():
+            root_path = Path.home()
+        self.workspace = WorkspaceDock(root_path, self)
+        self.workspace_dock = self.workspace
+        self.setCentralWidget(self.workspace)
+        self.processing = ProcessingPanel()
+        self.processing.set_worker_range(available_worker_count())
+        self.processing_window = ProcessingWindow(self.processing, self)
+        self._connect_workspace()
+        file_menu = self.menuBar().addMenu("File")
+        new_project = file_menu.addAction("Create a new experiment")
+        open_project = file_menu.addAction("Open Experiment...")
+        save_project = file_menu.addAction("Save Experiment")
+        save_project_as = file_menu.addAction("Save Experiment As...")
+        new_project.triggered.connect(self.create_new_experiment)
+        open_project.triggered.connect(self.open_experiment_dialog)
+        save_project.triggered.connect(self.save_experiment)
+        save_project_as.triggered.connect(self.save_experiment_as_dialog)
+        self.export_menu = self.menuBar().addMenu("Export")
+        self.action_export_image_tiff = self.export_menu.addAction(
+            "Image/stack as TIFF..."
+        )
+        self.action_export_profile_txt = self.export_menu.addAction(
+            "Profile as TXT..."
+        )
+        self.action_export_image_tiff.triggered.connect(
+            self.export_image_tiff_dialog
+        )
+        self.action_export_profile_txt.triggered.connect(
+            self.export_profile_txt_dialog
+        )
+        self.export_menu.aboutToShow.connect(self._update_export_actions)
+        window_menu = self.menuBar().addMenu("Window")
+        show_processing = window_menu.addAction("Image Processing")
+        show_processing.triggered.connect(self._show_processing_window)
+        self._refresh_browser()
+        self.statusBar().showMessage(
+            "Load data, display it, then use the last image window touched."
+        )
+        QTimer.singleShot(0, self._show_processing_window)
+
+    def _connect_workspace(self) -> None:
+        self.workspace.load_paths_requested.connect(self.load_workspace_paths)
+        self.workspace.load_stack_paths_requested.connect(
+            self.load_workspace_stack_paths
+        )
+        self.workspace.browse_experiment_requested.connect(
+            self.browse_experiment_dialog
+        )
+        self.workspace.import_experiment_nodes_requested.connect(
+            self.import_experiment_nodes
+        )
+        self.workspace.display_requested.connect(self.display_experiment_item)
+        self.workspace.remove_items_requested.connect(
+            self.remove_experiment_items
+        )
+        self.workspace.remove_folder_requested.connect(
+            self.remove_experiment_folder
+        )
+        self.workspace.rename_item_requested.connect(
+            self.rename_experiment_item
+        )
+        self.workspace.rename_folder_requested.connect(
+            self.rename_experiment_folder
+        )
+        self.workspace.create_folder_requested.connect(self.create_data_folder)
+        self.workspace.set_current_folder_requested.connect(
+            self.set_current_data_folder
+        )
+        self.workspace.show_metadata_requested.connect(self.show_item_metadata)
+        self.workspace.set_scaling_requested.connect(self.set_item_scaling)
+        self.workspace.average_item_requested.connect(
+            self.average_experiment_item
+        )
+        self.workspace.move_item_requested.connect(self.move_experiment_item)
+        self.workspace.move_items_requested.connect(
+            self.move_experiment_items
+        )
+        self.workspace.move_folder_requested.connect(
+            self.move_experiment_folder
+        )
+        self.workspace.backup_item_requested.connect(
+            self.backup_experiment_item
+        )
+        self.workspace.restore_backup_requested.connect(
+            self.restore_experiment_backup
+        )
+        self.workspace.make_copy_requested.connect(
+            self.make_experiment_copy
+        )
+        self.workspace.make_stack_requested.connect(
+            self.make_stack_from_selected
+        )
+        self.workspace.make_transient_stack_requested.connect(
+            self.make_transient_stack_from_selected
+        )
+        self.workspace.root_changed.connect(
+            lambda path: self.settings.setValue("loader/root_path", path)
+        )
+
+        self.processing.show_roi_toggled.connect(self.show_active_roi)
+        self.processing.line_roi_toggled.connect(self.show_active_line_roi)
+        self.processing.alignment_roi_toggled.connect(
+            self.show_alignment_roi
+        )
+        self.processing.z_profile_requested.connect(self.plot_z_profile)
+        self.processing.line_profile_requested.connect(self.plot_line_profile)
+        self.processing.line_slice_requested.connect(self.plot_line_slice)
+        self.processing.alignment_requested.connect(self.run_alignment)
+        self.processing.restore_requested.connect(self.restore_original_stack)
+        self.processing.manual_drift_enabled_toggled.connect(
+            self.set_manual_drift_enabled
+        )
+        self.processing.manual_anchor_requested.connect(
+            self.set_manual_drift_anchor
+        )
+        self.processing.manual_drift_image_requested.connect(
+            self.drift_current_image_manually
+        )
+        self.processing.manual_cascade_requested.connect(
+            self.cascade_manual_drift
+        )
+        self.processing.manual_click_drift_toggled.connect(
+            self.set_click_to_drift
+        )
+        self.processing.linear_drift_requested.connect(
+            self.linear_manual_drift
+        )
+        self.processing.save_global_reference_requested.connect(
+            self.save_global_drift_reference
+        )
+        self.processing.show_global_reference_toggled.connect(
+            self.show_global_drift_reference
+        )
+        self.processing.global_reference_drift_requested.connect(
+            self.drift_wrt_global_reference
+        )
+        self.processing.average_stack_requested.connect(
+            self.average_active_stack
+        )
+        self.processing.flip_stack_requested.connect(self.flip_active_stack)
+        self.processing.bin_image_requested.connect(self.bin_active_image)
+        self.processing.resample_image_requested.connect(
+            self.resample_active_image
+        )
+        self.processing.remove_background_requested.connect(
+            self.remove_active_background
+        )
+        self.processing.flatten_background_requested.connect(
+            self.flatten_active_background
+        )
+        self.processing.filter_image_requested.connect(
+            self.filter_active_image
+        )
+        self.processing.detect_edges_requested.connect(
+            self.detect_active_edges
+        )
+        self.processing.insert_images_requested.connect(
+            self.insert_selected_images
+        )
+        self.processing.append_images_requested.connect(
+            self.append_selected_images
+        )
+        self.processing.unpack_to_source_requested.connect(
+            self.unpack_active_stack_to_sources
+        )
+        self.processing.remove_images_requested.connect(
+            self.remove_active_images
+        )
+        self.processing.extract_images_requested.connect(
+            self.extract_active_images
+        )
+        self.processing.partition_stack_requested.connect(
+            self.partition_active_stack
+        )
+        self.processing.partition_image_requested.connect(
+            self.partition_active_image
+        )
+        self.processing.save_roi_view_requested.connect(
+            self.save_active_roi_view
+        )
+        self.processing.apply_roi_view_requested.connect(
+            self.apply_saved_roi_view
+        )
+        self.processing.apply_roi_view_to_all_requested.connect(
+            self.apply_saved_roi_view_to_all
+        )
+        self.processing.calculate_xmcd_requested.connect(
+            self.calculate_selected_xmcd
+        )
+        self.processing.interactive_xmcd_requested.connect(
+            self.open_interactive_xmcd
+        )
+        self.processing.xmcd_combinations_requested.connect(
+            self.calculate_xmcd_combinations
+        )
+        self.processing.combination_metadata_toggled.connect(
+            self.set_combination_metadata_visible
+        )
+
+    def _show_processing_window(self) -> None:
+        self.processing_window.show()
+        self.processing_window.raise_()
+
+    def create_new_experiment(self) -> None:
+        if self._alignment_running:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before creating a new "
+                "experiment.",
+            )
+            return
+        self._close_data_windows()
+        self.experiment = Experiment()
+        self.project_path = None
+        self.active_window_id = None
+        self._manual_drift_states.clear()
+        self._global_drift_reference = None
+        self._global_reference_visible = False
+        self._saved_roi_view = None
+        self._transient_auto_delete_pending.clear()
+        self._pending_background_removal = None
+        self.processing.set_roi_view_saved(False)
+        self.processing.set_active_target(None, None)
+        self._sync_manual_drift_controls(None, None)
+        self._refresh_browser(
+            select_id=self.experiment.current_folder_id
+        )
+        self._update_project_title()
+        self.workspace.tabs.setCurrentIndex(0)
+        self.statusBar().showMessage("Created a new experiment.")
+
+    def open_experiment_dialog(self) -> None:
+        initial = str(
+            self.settings.value(
+                "experiment/last_directory",
+                str(Path.home()),
+            )
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open pyAthina experiment",
+            initial,
+            "pyAthina experiment (*.h5 *.hdf5);;All files (*)",
+        )
+        if path:
+            self.open_experiment_file(path)
+
+    def browse_experiment_dialog(self) -> None:
+        initial = str(
+            self.settings.value(
+                "experiment/import_last_directory",
+                self.workspace.root_edit.text() or str(Path.home()),
+            )
+        )
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Browse pyAthina experiments",
+            initial,
+            "pyAthina experiments (*.h5 *.hdf5);;All files (*)",
+        )
+        for value in paths:
+            path = Path(value).expanduser().resolve()
+            try:
+                imported = load_experiment_hdf5(path)
+            except Exception as exc:
+                QMessageBox.critical(
+                    self,
+                    "Browse experiment error",
+                    f"{path.name}: {exc}",
+                )
+                continue
+            window = ExperimentBrowserWindow(imported, path, self)
+            window.closed.connect(
+                lambda closed: self.experiment_browser_windows.remove(closed)
+                if closed in self.experiment_browser_windows
+                else None
+            )
+            self.experiment_browser_windows.append(window)
+            window.show()
+            window.raise_()
+            self.settings.setValue(
+                "experiment/import_last_directory",
+                str(path.parent),
+            )
+            self.statusBar().showMessage(
+                f"Browsing experiment {path.name}"
+            )
+
+    def import_experiment_nodes(
+        self,
+        payload: object,
+        target_folder_id: str,
+    ) -> None:
+        if not isinstance(payload, dict):
+            return
+        source_path = Path(
+            str(payload.get("source_path", ""))
+        ).expanduser()
+        nodes = payload.get("nodes")
+        if not source_path.is_file() or not isinstance(nodes, list):
+            QMessageBox.warning(
+                self,
+                "Import experiment error",
+                "The dragged experiment data is no longer available.",
+            )
+            return
+        try:
+            imported = load_experiment_hdf5(source_path)
+            added_ids = self._merge_imported_experiment_nodes(
+                imported,
+                source_path=source_path,
+                target_folder_id=target_folder_id,
+                nodes=nodes,
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Import experiment error",
+                str(exc),
+            )
+            return
+        self._refresh_browser(
+            select_id=added_ids[-1] if added_ids else target_folder_id
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage(
+            f"Imported {len(added_ids)} dataset(s) from {source_path.name}."
+        )
+
+    def _merge_imported_experiment_nodes(
+        self,
+        imported: Experiment,
+        *,
+        source_path: Path,
+        target_folder_id: str,
+        nodes: list,
+    ) -> list[str]:
+        parent_experiment = str(source_path.resolve())
+        selected_folders = {
+            str(node.get("id"))
+            for node in nodes
+            if isinstance(node, dict)
+            and node.get("type") == "folder"
+            and imported.get_folder(str(node.get("id"))) is not None
+        }
+        selected_items = {
+            str(node.get("id"))
+            for node in nodes
+            if isinstance(node, dict)
+            and node.get("type") == "dataset"
+            and imported.get(str(node.get("id"))) is not None
+        }
+        if not selected_folders and not selected_items:
+            return []
+
+        def has_selected_ancestor(folder_id: str) -> bool:
+            folder = imported.get_folder(folder_id)
+            while folder is not None and folder.parent_id is not None:
+                if folder.parent_id in selected_folders:
+                    return True
+                folder = imported.get_folder(folder.parent_id)
+            return False
+
+        top_folders = {
+            folder_id
+            for folder_id in selected_folders
+            if not has_selected_ancestor(folder_id)
+        }
+        included_folders: set[str] = set()
+        for folder_id in top_folders:
+            included_folders.add(folder_id)
+            included_folders.update(
+                imported._descendant_folder_ids(folder_id)
+            )
+        selected_items = {
+            item_id
+            for item_id in selected_items
+            if imported.get(item_id).parent_id not in included_folders
+        }
+
+        folder_map: dict[str, str] = {}
+        if imported.root_folder_id in top_folders:
+            folder_map[imported.root_folder_id] = str(target_folder_id)
+        pending = [
+            folder
+            for folder in imported.folders()
+            if folder.folder_id in included_folders
+            and folder.folder_id != imported.root_folder_id
+        ]
+        while pending:
+            progressed = False
+            for folder in list(pending):
+                parent_id = (
+                    str(target_folder_id)
+                    if folder.folder_id in top_folders
+                    else folder_map.get(str(folder.parent_id))
+                )
+                if parent_id is None:
+                    continue
+                created = self.experiment.create_folder(
+                    self._unique_import_folder_name(
+                        folder.name,
+                        parent_id=parent_id,
+                    ),
+                    parent_id=parent_id,
+                )
+                folder_map[folder.folder_id] = created.folder_id
+                pending.remove(folder)
+                progressed = True
+            if not progressed:
+                raise ValueError(
+                    "Imported experiment has an invalid folder tree."
+                )
+
+        added_ids: list[str] = []
+        item_map: dict[str, str] = {}
+        source_items = [
+            item
+            for item in imported.items()
+            if item.item_id in selected_items
+            or item.parent_id in included_folders
+            or imported.root_folder_id in top_folders
+            and item.parent_id == imported.root_folder_id
+        ]
+        for source_item in source_items:
+            parent_id = folder_map.get(
+                source_item.parent_id,
+                str(target_folder_id),
+            )
+            if source_item.profile is not None:
+                profile = source_item.profile.copy(deep=True)
+                profile.attrs[PARENT_EXPERIMENT_METADATA_KEY] = (
+                    parent_experiment
+                )
+                item = self.experiment.add_profile(
+                    profile,
+                    name=source_item.name,
+                    kind=source_item.kind,
+                    parent_id=parent_id,
+                )
+            else:
+                assert source_item.stack is not None
+                assert source_item.original_stack is not None
+                stack = source_item.stack.copy(deep=True)
+                stack.data_array.attrs[
+                    PARENT_EXPERIMENT_METADATA_KEY
+                ] = parent_experiment
+                item = self.experiment.add_stack(
+                    stack,
+                    name=source_item.name,
+                    kind=source_item.kind,
+                    parent_id=parent_id,
+                )
+                original = source_item.original_stack.copy(deep=True)
+                original.name = item.name
+                original.data_array.attrs[
+                    PARENT_EXPERIMENT_METADATA_KEY
+                ] = parent_experiment
+                item.original_stack = original
+            added_ids.append(item.item_id)
+            item_map[source_item.item_id] = item.item_id
+
+        for item_id in added_ids:
+            item = self.experiment.get(item_id)
+            if item is None or item.stack is None:
+                continue
+            for stack in (item.stack, item.original_stack):
+                if stack is None:
+                    continue
+                for key in (BACKUP_METADATA_KEY, COPY_METADATA_KEY):
+                    metadata = stack.data_array.attrs.get(key)
+                    if not isinstance(metadata, dict):
+                        continue
+                    source_id = str(metadata.get("source_item_id", ""))
+                    if source_id in item_map:
+                        metadata["source_item_id"] = item_map[source_id]
+        return added_ids
+
+    def _unique_import_folder_name(
+        self,
+        proposed: str,
+        *,
+        parent_id: str,
+    ) -> str:
+        base = str(proposed).strip() or "Untitled"
+        used = {
+            folder.name.casefold()
+            for folder in self.experiment.folders(parent_id)
+        }
+        if base.casefold() not in used:
+            return base
+        number = 0
+        while f"{base}_{number}".casefold() in used:
+            number += 1
+        return f"{base}_{number}"
+
+    def open_experiment_file(self, path: str | Path) -> bool:
+        if self._alignment_running:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before opening a project.",
+            )
+            return False
+        try:
+            experiment = load_experiment_hdf5(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Open experiment error", str(exc))
+            return False
+        self._close_data_windows()
+        self.experiment = experiment
+        self._manual_drift_states.clear()
+        saved_reference = self.experiment.metadata.get(
+            GLOBAL_DRIFT_REFERENCE_METADATA_KEY
+        )
+        self._global_drift_reference = (
+            dict(saved_reference)
+            if isinstance(saved_reference, dict)
+            else None
+        )
+        saved_roi_view = self.experiment.metadata.get(
+            SAVED_ROI_VIEW_METADATA_KEY
+        )
+        self._saved_roi_view = (
+            dict(saved_roi_view)
+            if isinstance(saved_roi_view, dict)
+            else None
+        )
+        self.processing.set_roi_view_saved(
+            self._saved_roi_view is not None
+        )
+        self._global_reference_visible = False
+        self.project_path = Path(path).expanduser().resolve()
+        self.settings.setValue(
+            "experiment/last_directory",
+            str(self.project_path.parent),
+        )
+        self.active_window_id = None
+        self.processing.set_active_target(None, None)
+        self._refresh_browser(select_id=self.experiment.current_folder_id)
+        self._update_project_title()
+        self.workspace.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage(
+            f"Opened experiment {self.project_path.name}"
+        )
+        return True
+
+    def save_experiment(self) -> bool:
+        if self.project_path is None:
+            return self.save_experiment_as_dialog()
+        return self.save_experiment_file(self.project_path)
+
+    def save_experiment_as_dialog(self) -> bool:
+        initial = (
+            str(self.project_path)
+            if self.project_path is not None
+            else str(
+                Path(
+                    str(
+                        self.settings.value(
+                            "experiment/last_directory",
+                            str(Path.home()),
+                        )
+                    )
+                )
+                / "experiment.h5"
+            )
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save pyAthina experiment",
+            initial,
+            "pyAthina experiment (*.h5 *.hdf5);;All files (*)",
+        )
+        if not path:
+            return False
+        destination = Path(path)
+        if destination.suffix.lower() not in {".h5", ".hdf5"}:
+            destination = destination.with_suffix(".h5")
+        return self.save_experiment_file(destination)
+
+    def save_experiment_file(self, path: str | Path) -> bool:
+        destination_path = Path(path).expanduser().resolve()
+        if (
+            destination_path != self.project_path
+            and destination_path in self._source_data_paths()
+        ):
+            QMessageBox.critical(
+                self,
+                "Source data is read-only",
+                (
+                    "The experiment cannot be saved over an imported source "
+                    "data file. Choose a different .h5 filename."
+                ),
+            )
+            return False
+        try:
+            destination = save_experiment_hdf5(
+                self.experiment,
+                destination_path,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Save experiment error", str(exc))
+            return False
+        self.project_path = destination.resolve()
+        self.settings.setValue(
+            "experiment/last_directory",
+            str(self.project_path.parent),
+        )
+        self._update_project_title()
+        self.statusBar().showMessage(
+            f"Saved experiment to {self.project_path.name}"
+        )
+        return True
+
+    def _selected_experiment_item(self) -> ExperimentItem | None:
+        item_id = self.workspace.selected_item_id()
+        return self.experiment.get(item_id or "")
+
+    def _image_export_item(self) -> ExperimentItem | None:
+        selected = self._selected_experiment_item()
+        if selected is not None and selected.is_image:
+            return selected
+        active = self.experiment.get(self.active_window_id or "")
+        return active if active is not None and active.is_image else None
+
+    def _profile_export_item(self) -> ExperimentItem | None:
+        selected = self._selected_experiment_item()
+        if selected is not None and selected.profile is not None:
+            return selected
+        return None
+
+    def _update_export_actions(self) -> None:
+        self.action_export_image_tiff.setEnabled(
+            self._image_export_item() is not None
+        )
+        self.action_export_profile_txt.setEnabled(
+            self._profile_export_item() is not None
+        )
+
+    def _export_initial_path(
+        self,
+        item: ExperimentItem,
+        suffix: str,
+    ) -> Path:
+        default_directory = (
+            self.project_path.parent
+            if self.project_path is not None
+            else Path.home()
+        )
+        directory = Path(
+            str(
+                self.settings.value(
+                    "export/last_directory",
+                    str(default_directory),
+                )
+            )
+        ).expanduser()
+        if not directory.is_dir():
+            directory = default_directory
+        invalid = '\\/:*?"<>|'
+        safe_name = "".join(
+            "_" if character in invalid else character
+            for character in item.name
+        ).strip() or "dataset"
+        normalized_suffix = (
+            suffix if suffix.startswith(".") else f".{suffix}"
+        )
+        if not safe_name.lower().endswith(normalized_suffix.lower()):
+            safe_name += normalized_suffix
+        return directory / safe_name
+
+    def _choose_export_path(
+        self,
+        item: ExperimentItem,
+        title: str,
+        *,
+        suffix: str,
+        file_filter: str,
+        alternate_suffixes: tuple[str, ...] = (),
+    ) -> Path | None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            str(self._export_initial_path(item, suffix)),
+            file_filter,
+        )
+        if not path:
+            return None
+        destination = Path(path).expanduser()
+        normalized_suffix = (
+            suffix if suffix.startswith(".") else f".{suffix}"
+        )
+        accepted_suffixes = {
+            normalized_suffix.lower(),
+            *(
+                value.lower()
+                if value.startswith(".")
+                else f".{value.lower()}"
+                for value in alternate_suffixes
+            ),
+        }
+        if destination.suffix.lower() not in accepted_suffixes:
+            destination = destination.with_suffix(normalized_suffix)
+        return destination
+
+    def export_image_tiff_dialog(self) -> bool:
+        item = self._image_export_item()
+        if item is None:
+            QMessageBox.information(
+                self,
+                "No image selected",
+                "Select an image dataset or activate an image window first.",
+            )
+            return False
+        destination = self._choose_export_path(
+            item,
+            "Export image/stack as lossless TIFF",
+            suffix=".tiff",
+            file_filter="TIFF files (*.tif *.tiff);;All files (*)",
+            alternate_suffixes=(".tif",),
+        )
+        if destination is None:
+            return False
+        try:
+            export_image_item_tiff(item, destination)
+        except Exception as exc:
+            QMessageBox.critical(self, "Image export error", str(exc))
+            return False
+        self.settings.setValue(
+            "export/last_directory",
+            str(destination.parent),
+        )
+        self.statusBar().showMessage(
+            f"Exported {item.name} to {destination.name}"
+        )
+        return True
+
+    def export_profile_txt_dialog(self) -> bool:
+        item = self._profile_export_item()
+        if item is None:
+            QMessageBox.information(
+                self,
+                "No profile selected",
+                "Select a saved profile in the Data Browser first.",
+            )
+            return False
+        destination = self._choose_export_path(
+            item,
+            "Export profile as text",
+            suffix=".txt",
+            file_filter="Text files (*.txt);;All files (*)",
+        )
+        if destination is None:
+            return False
+        try:
+            export_profile_item_txt(item, destination)
+        except Exception as exc:
+            QMessageBox.critical(self, "Profile export error", str(exc))
+            return False
+        self.settings.setValue(
+            "export/last_directory",
+            str(destination.parent),
+        )
+        self.statusBar().showMessage(
+            f"Exported {item.name} to {destination.name}"
+        )
+        return True
+
+    def _source_data_paths(self) -> set[Path]:
+        source_paths: set[Path] = set()
+        source_suffixes = {
+            ".dat",
+            ".h5",
+            ".hdf5",
+            ".hdf",
+            ".npy",
+            ".tif",
+            ".tiff",
+        }
+        for item in self.experiment.items():
+            if not item.is_image:
+                metadata = get_analysis_metadata(item) or {}
+                source = metadata.get("source", {})
+                if isinstance(source, dict):
+                    source_path = (
+                        source.get("system_path")
+                        or source.get("source_path")
+                    )
+                    if source_path:
+                        path = Path(str(source_path)).expanduser()
+                        if path.suffix.lower() in source_suffixes:
+                            source_paths.add(path.resolve())
+                continue
+            assert item.stack is not None
+            assert item.original_stack is not None
+            for stack in (item.stack, item.original_stack):
+                if stack.source_path:
+                    path = Path(stack.source_path).expanduser()
+                    if path.suffix.lower() in source_suffixes:
+                        source_paths.add(path.resolve())
+                attrs = dict(stack.data_array.attrs)
+                for value in attrs.get("source_files", []):
+                    source_paths.add(Path(str(value)).expanduser().resolve())
+                for entry in attrs.get("LoadedData", []):
+                    if (
+                        isinstance(entry, (list, tuple))
+                        and len(entry) >= 2
+                    ):
+                        source_paths.add(
+                            Path(str(entry[1])).expanduser().resolve()
+                        )
+        return source_paths
+
+    def _update_project_title(self) -> None:
+        title = "pyAthina Data Browser"
+        if self.project_path is not None:
+            title += f" - {self.project_path.name}"
+        self.setWindowTitle(title)
+
+    def _close_data_windows(self) -> None:
+        for window in list(self.stack_display_windows.values()):
+            window.close()
+        self.stack_display_windows.clear()
+        for window in list(self.interactive_xmcd_windows):
+            window.close()
+        self.interactive_xmcd_windows.clear()
+        for window in list(self.saved_profile_windows.values()):
+            window.close()
+        self.saved_profile_windows.clear()
+        for attribute in (
+            "z_profile_window",
+            "line_profile_window",
+            "line_slice_window",
+        ):
+            window = getattr(self, attribute)
+            if window is not None:
+                window.close()
+                setattr(self, attribute, None)
+
+    def load_stack_files_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select image files to load as one stack",
+            "",
+            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.tif *.tiff *.dat);;"
+            "All files (*)",
+        )
+        if paths:
+            self._load_files(paths)
+
+    def load_dat_folder_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select folder containing DAT files",
+            "",
+        )
+        if folder:
+            self._load_dat_folder(folder)
+
+    def load_workspace_paths(self, paths: list[str]) -> None:
+        try:
+            files = self._expand_loader_paths(paths)
+            stacks = [load_stack_auto(path) for path in files]
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Load error",
+                str(exc),
+            )
+            return
+
+        last_item_id = None
+        for stack in stacks:
+            item = self.experiment.add_stack(stack)
+            last_item_id = item.item_id
+        self._refresh_browser(select_id=last_item_id)
+        self.statusBar().showMessage(
+            f"Added {len(stacks)} dataset(s) separately"
+        )
+
+    def load_workspace_stack_paths(self, paths: list[str]) -> None:
+        selected = [Path(path) for path in paths]
+        if len(selected) == 1 and selected[0].is_dir():
+            self._load_dat_folder(selected[0])
+            return
+        try:
+            files = self._expand_loader_paths(paths)
+        except Exception as exc:
+            QMessageBox.critical(self, "Load error", str(exc))
+            return
+        self._load_files(files)
+
+    @staticmethod
+    def _expand_loader_paths(paths: list[str | Path]) -> list[Path]:
+        files: list[Path] = []
+        seen: set[str] = set()
+        for value in paths:
+            path = Path(value)
+            if path.is_dir():
+                candidates = list_dat_files_in_folder(path)
+            elif path.is_file():
+                candidates = [path]
+            else:
+                raise ValueError(f"Selected path does not exist: {path}")
+            for candidate in candidates:
+                key = str(candidate.resolve())
+                if key not in seen:
+                    seen.add(key)
+                    files.append(candidate)
+        if not files:
+            raise ValueError("No image files were selected.")
+        return files
+
+    def _load_files(self, paths) -> None:
+        try:
+            stack = load_stacks_from_files(list(paths))
+        except Exception as exc:
+            QMessageBox.critical(self, "Load error", str(exc))
+            return
+        self.add_stack_to_experiment(stack)
+        self.statusBar().showMessage(
+            f"Added {stack.name} ({stack.n_images} frame(s))"
+        )
+
+    def _load_dat_folder(self, folder) -> None:
+        try:
+            stack = load_dat_folder(folder)
+        except Exception as exc:
+            QMessageBox.critical(self, "Load error", str(exc))
+            return
+        self.add_stack_to_experiment(stack)
+        self.statusBar().showMessage(
+            f"Added {stack.name} ({stack.n_images} frame(s))"
+        )
+
+    def add_stack_to_experiment(self, stack: ImageStack) -> str:
+        item = self.experiment.add_stack(stack)
+        self._refresh_browser(select_id=item.item_id)
+        return item.item_id
+
+    def create_data_folder(self, parent_id: str) -> None:
+        parent = self.experiment.get_folder(parent_id)
+        if parent is None:
+            return
+        name, accepted = QInputDialog.getText(
+            self,
+            "New data folder",
+            f"Folder name in {self.experiment.folder_path(parent.folder_id)}:",
+        )
+        if not accepted:
+            return
+        name = name.strip()
+        if not name:
+            QMessageBox.warning(
+                self,
+                "Folder name required",
+                "Enter a name for the new data folder.",
+            )
+            return
+        try:
+            folder = self.experiment.create_folder(
+                name,
+                parent_id=parent.folder_id,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Folder name already used", str(exc))
+            return
+        self._refresh_browser(select_id=folder.folder_id)
+        self.statusBar().showMessage(
+            f"Created data folder {self.experiment.folder_path(folder.folder_id)}"
+        )
+
+    def rename_experiment_item(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        previous_name = item.name
+        name, accepted = QInputDialog.getText(
+            self,
+            "Rename dataset",
+            "Dataset name:",
+            text=item.name,
+        )
+        if not accepted:
+            return
+        try:
+            item = self.experiment.rename_item(item.item_id, name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot rename dataset", str(exc))
+            return
+        if (
+            item.item_id in self._transient_auto_delete_pending
+            and self._is_transient_generated_name(previous_name)
+            and not self._is_transient_generated_name(item.name)
+        ):
+            self._transient_auto_delete_pending.discard(item.item_id)
+        display = self.stack_display_windows.get(item.item_id)
+        if display is not None:
+            display.setWindowTitle(item.name)
+        profile_viewer = self.saved_profile_windows.get(item.item_id)
+        if profile_viewer is not None:
+            profile_viewer.set_profile_name(item.name)
+        if self.active_window_id == item.item_id:
+            self.processing.set_active_target(
+                item,
+                display.current_index if display is not None else None,
+                backup_available=(
+                    self.experiment.backup_for(item.item_id) is not None
+                ),
+            )
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(
+            f"Renamed dataset to {item.name}. Source metadata is unchanged."
+        )
+
+    def rename_experiment_folder(self, folder_id: str) -> None:
+        folder = self.experiment.get_folder(folder_id)
+        if (
+            folder is None
+            or folder.folder_id == self.experiment.root_folder_id
+        ):
+            return
+        name, accepted = QInputDialog.getText(
+            self,
+            "Rename data folder",
+            "Folder name:",
+            text=folder.name,
+        )
+        if not accepted:
+            return
+        try:
+            folder = self.experiment.rename_folder(folder.folder_id, name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot rename folder", str(exc))
+            return
+        self._refresh_browser(select_id=folder.folder_id)
+        self.statusBar().showMessage(
+            f"Renamed data folder to "
+            f"{self.experiment.folder_path(folder.folder_id)}"
+        )
+
+    def set_current_data_folder(self, folder_id: str) -> None:
+        folder = self.experiment.get_folder(folder_id)
+        if folder is None:
+            return
+        self.experiment.set_current_folder(folder.folder_id)
+        self._refresh_browser(select_id=folder.folder_id)
+        self.statusBar().showMessage(
+            f"Current data folder: {self.experiment.folder_path(folder.folder_id)}"
+        )
+
+    def move_experiment_item(self, item_id: str, folder_id: str) -> None:
+        item = self.experiment.get(item_id)
+        folder = self.experiment.get_folder(folder_id)
+        if item is None or folder is None:
+            return
+        previous_parent = item.parent_id
+        previous_name = item.name
+        try:
+            item = self.experiment.move_item(
+                item.item_id,
+                folder.folder_id,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot move dataset", str(exc))
+            return
+        if item.parent_id == previous_parent:
+            return
+        display = self.stack_display_windows.get(item.item_id)
+        if display is not None and item.stack is not None:
+            display.set_stack(item.stack, item.name)
+        if not self.workspace.move_dataset_node(
+            item,
+            folder.folder_id,
+            self.active_window_id,
+        ):
+            self._refresh_browser(select_id=item.item_id)
+        rename_text = (
+            f" and renamed it to {item.name}"
+            if item.name != previous_name
+            else ""
+        )
+        self.statusBar().showMessage(
+            f"Moved {previous_name} to "
+            f"{self.experiment.folder_path(folder.folder_id)}{rename_text}"
+        )
+
+    def move_experiment_items(
+        self,
+        item_ids: list[str],
+        folder_id: str,
+    ) -> None:
+        ordered_ids = list(dict.fromkeys(str(value) for value in item_ids))
+        if len(ordered_ids) == 1:
+            self.move_experiment_item(ordered_ids[0], folder_id)
+            return
+        folder = self.experiment.get_folder(folder_id)
+        if folder is None:
+            return
+        moved: list[tuple[ExperimentItem, str]] = []
+        for item_id in ordered_ids:
+            item = self.experiment.get(item_id)
+            if item is None:
+                continue
+            previous_parent = item.parent_id
+            previous_name = item.name
+            try:
+                item = self.experiment.move_item(
+                    item.item_id,
+                    folder.folder_id,
+                )
+            except ValueError as exc:
+                QMessageBox.warning(self, "Cannot move dataset", str(exc))
+                continue
+            if item.parent_id == previous_parent:
+                continue
+            display = self.stack_display_windows.get(item.item_id)
+            if display is not None and item.stack is not None:
+                display.set_stack(item.stack, item.name)
+            moved.append((item, previous_name))
+        if not moved:
+            return
+        self._refresh_browser(select_id=moved[-1][0].item_id)
+        renamed = sum(
+            item.name != previous_name for item, previous_name in moved
+        )
+        suffix = (
+            f"; {renamed} renamed to keep names unique"
+            if renamed
+            else ""
+        )
+        self.statusBar().showMessage(
+            f"Moved {len(moved)} dataset(s) to "
+            f"{self.experiment.folder_path(folder.folder_id)}{suffix}"
+        )
+
+    def move_experiment_folder(
+        self,
+        folder_id: str,
+        parent_id: str,
+    ) -> None:
+        folder = self.experiment.get_folder(folder_id)
+        target = self.experiment.get_folder(parent_id)
+        if folder is None or target is None:
+            return
+        previous_parent = folder.parent_id
+        try:
+            folder = self.experiment.move_folder(
+                folder.folder_id,
+                target.folder_id,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot move folder", str(exc))
+            return
+        if folder.parent_id == previous_parent:
+            return
+        self._refresh_browser(select_id=folder.folder_id)
+        self.statusBar().showMessage(
+            f"Moved data folder to "
+            f"{self.experiment.folder_path(folder.folder_id)}"
+        )
+
+    def show_item_metadata(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        dialog = MetadataDialog(item, self)
+        dialog.exec()
+
+    def set_item_scaling(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None or item.kind == "backup":
+            return
+        dataset = item.stack if item.stack is not None else item.profile
+        if dataset is None:
+            return
+        dialog = DatasetScalingDialog(dataset, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        ranges, labels, units = dialog.scaling()
+        if item.stack is not None:
+            scaled_stack = item.stack.with_linear_axis_ranges(
+                x_range=ranges["x"],
+                y_range=ranges["y"],
+                z_range=ranges["z"],
+                axis_labels=labels,
+                axis_units=units,
+            )
+            self._record_image_operation(
+                scaled_stack,
+                item,
+                "set_dataset_scaling",
+                function_name="with_linear_axis_ranges",
+                axis_ranges=ranges,
+                axis_labels=labels,
+                axis_units=units,
+            )
+            item = self.experiment.update_stack(
+                item.item_id,
+                scaled_stack,
+                update_name=False,
+            )
+            display = self.stack_display_windows.get(item.item_id)
+            if display is not None:
+                display.set_stack(item.stack, item.name)
+        else:
+            assert item.profile is not None
+            profile = item.profile.copy(deep=True)
+            axis = profile.dims[0]
+            start, stop = ranges[axis]
+            size = int(profile.sizes[axis])
+            values = (
+                np.array([start], dtype=np.float64)
+                if size <= 1
+                else np.linspace(start, stop, size, dtype=np.float64)
+            )
+            coord_attrs = (
+                dict(profile.coords[axis].attrs)
+                if axis in profile.coords
+                else {}
+            )
+            label = labels[axis].strip()
+            if label:
+                coord_attrs["long_name"] = label
+            else:
+                coord_attrs.pop("long_name", None)
+            coord_attrs["units"] = units[axis].strip()
+            profile = profile.assign_coords(
+                {
+                    axis: xr.DataArray(
+                        values,
+                        dims=(axis,),
+                        attrs=coord_attrs,
+                    )
+                }
+            )
+            attrs = append_operation_name(
+                dict(profile.attrs),
+                "set_dataset_scaling",
+            )
+            metadata = get_analysis_metadata(profile)
+            x_label = self._profile_axis_label(profile)
+            if metadata is not None:
+                metadata.setdefault("result", {})["x_label"] = x_label
+                attrs[ANALYSIS_METADATA_KEY] = metadata
+            profile.attrs = attrs
+            item.profile = profile
+            viewer = self.saved_profile_windows.get(item.item_id)
+            if viewer is not None:
+                viewer.set_profile(
+                    profile.coords[axis].values,
+                    profile.values,
+                    x_label=x_label,
+                )
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(f"Updated scaling for {item.name}")
+
+    @staticmethod
+    def _profile_axis_label(profile: xr.DataArray) -> str:
+        axis = profile.dims[0]
+        coord = profile.coords.get(axis)
+        attrs = coord.attrs if coord is not None else {}
+        label = str(attrs.get("long_name", axis))
+        units = str(attrs.get("units", "")).strip()
+        return f"{label} ({units})" if units else label
+
+    def backup_experiment_item(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        if self._alignment_running and item_id == self._alignment_target_id:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before backing up this data.",
+            )
+            return
+        try:
+            backup = self.experiment.create_backup(item.item_id)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot create backup", str(exc))
+            return
+        self._refresh_browser(select_id=backup.item_id)
+        if self.active_window_id == item.item_id:
+            display = self.stack_display_windows.get(item.item_id)
+            self.processing.set_active_target(
+                item,
+                display.current_index if display is not None else None,
+                backup_available=True,
+            )
+        self.statusBar().showMessage(
+            f"Backed up {item.name} as {backup.name}."
+        )
+
+    def restore_experiment_backup(self, item_id: str) -> None:
+        selected = self.experiment.get(item_id)
+        if selected is None:
+            return
+        if selected.kind == "backup":
+            source = self.experiment.source_for_backup(selected.item_id)
+            backup = selected
+        else:
+            source = selected
+            backup = self.experiment.backup_for(selected.item_id)
+        if source is None or backup is None:
+            QMessageBox.warning(
+                self,
+                "No backup",
+                "No matching exact-name _undo backup exists.",
+            )
+            return
+        if self._alignment_running and source.item_id == self._alignment_target_id:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before restoring this data.",
+            )
+            return
+        try:
+            source, backup = self.experiment.restore_from_backup(
+                selected.item_id
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot restore backup", str(exc))
+            return
+        backup_window = self.stack_display_windows.pop(
+            backup.item_id,
+            None,
+        )
+        if backup_window is not None:
+            backup_window.close()
+        display = self.stack_display_windows.get(source.item_id)
+        if display is not None:
+            display.set_stack(source.stack, source.name)
+            display.viewer.show_crosshair(False, reset_position=False)
+            display.viewer.set_anchor_marker(None)
+            display.viewer.set_linear_reference(None)
+        self._manual_drift_states.pop(source.item_id, None)
+        self._refresh_browser(select_id=source.item_id)
+        if self.active_window_id == source.item_id and display is not None:
+            self.processing.set_active_target(
+                source,
+                display.current_index,
+                backup_available=False,
+            )
+            self._sync_manual_drift_controls(source, display)
+        else:
+            self._sync_processing_target()
+        self.processing.progress_align.setValue(0)
+        self.processing.progress_align.setFormat("Restored")
+        self.statusBar().showMessage(
+            f"Restored {source.name} from {backup.name} and deleted the backup."
+        )
+
+    def make_experiment_copy(self, item_id: str) -> None:
+        try:
+            copied = self.experiment.make_copy(item_id)
+        except (KeyError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot make copy", str(exc))
+            return
+        self._refresh_browser(select_id=copied.item_id)
+        self.statusBar().showMessage(f"Created independent copy {copied.name}.")
+
+    def make_stack_from_selected(self, item_ids: list[str]) -> None:
+        stacked = self._make_stack_from_selected(
+            item_ids,
+            name="ath_stack",
+            kind="stack",
+        )
+        if stacked is None:
+            return
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=stacked.item_id)
+        self.statusBar().showMessage(
+            f"Created {stacked.name} with "
+            f"{stacked.stack.n_images} frame(s)."
+        )
+
+    def make_transient_stack_from_selected(
+        self,
+        item_ids: list[str],
+    ) -> None:
+        stacked = self._make_stack_from_selected(
+            item_ids,
+            name="ath_tr_stack",
+            kind="transient stack",
+        )
+        if stacked is None:
+            return
+        self._transient_auto_delete_pending.add(stacked.item_id)
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=stacked.item_id)
+        self.display_experiment_item(stacked.item_id)
+        self.statusBar().showMessage(
+            f"Created transient {stacked.name} with "
+            f"{stacked.stack.n_images} frame(s)."
+        )
+
+    def _make_stack_from_selected(
+        self,
+        item_ids: list[str],
+        *,
+        name: str,
+        kind: str,
+    ) -> ExperimentItem | None:
+        try:
+            stacked = self.experiment.stack_items(
+                item_ids,
+                name=name,
+                kind=kind,
+                parent_id=self.experiment.current_folder_id,
+            )
+        except (KeyError, ValueError) as exc:
+            QMessageBox.critical(self, "Cannot create stack", str(exc))
+            return None
+        return stacked
+
+    def average_active_stack(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        self.average_experiment_item(item.item_id)
+
+    def average_experiment_item(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None or not item.is_image or item.kind == "backup":
+            QMessageBox.warning(
+                self,
+                "Cannot average dataset",
+                "Select a regular image or image stack.",
+            )
+            return
+        assert item.stack is not None
+        if item.stack.n_images <= 1:
+            return
+        labels = layer_labels(item.stack, source_name=item.name)
+        result = average_stack(item.stack)
+        self._record_image_operation(
+            result,
+            item,
+            "average_stack",
+            source_layers=list(range(item.stack.n_images)),
+            source_layer_names=labels,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_avg",
+            kind="average",
+        )
+        self.statusBar().showMessage(
+            f"Averaged {item.stack.n_images} layer(s) as {saved.name}."
+        )
+
+    def flip_active_stack(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        if item.stack.n_images < 2:
+            QMessageBox.information(
+                self,
+                "Cannot flip stack",
+                "The active dataset contains only one image.",
+            )
+            return
+        result = reverse_stack(item.stack, source_name=item.name)
+        self._record_image_operation(
+            result,
+            item,
+            "flip_stack",
+            function_name="reverse_stack",
+            source_layers=list(range(item.stack.n_images)),
+            result_layers=list(range(item.stack.n_images - 1, -1, -1)),
+        )
+        if not self._ensure_processing_backup(item, display):
+            return
+        item = self.experiment.update_stack(
+            item.item_id,
+            result,
+            update_name=False,
+        )
+        item.kind = "processed"
+        display.set_stack(item.stack, item.name)
+        self._refresh_browser(select_id=item.item_id)
+        self._sync_processing_target()
+        self.statusBar().showMessage(
+            f"Reversed the layer order of {item.name}."
+        )
+
+    def bin_active_image(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        assert item.stack is not None
+        dialog = BinningDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        factors = dialog.factors()
+        try:
+            result = bin_stack(
+                item.stack,
+                factors,
+                source_name=item.name,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot bin image", str(exc))
+            return
+        source_shape = tuple(int(value) for value in item.stack.data.shape)
+        target_shape = tuple(int(value) for value in result.data.shape)
+        self._record_image_operation(
+            result,
+            item,
+            "image_binning",
+            function_name="bin_stack",
+            factors={
+                "x": factors[2],
+                "y": factors[1],
+                "z": factors[0],
+            },
+            source_shape=source_shape,
+            target_shape=target_shape,
+            trimmed_shape=tuple(
+                target_shape[index] * factors[index]
+                for index in range(3)
+            ),
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_px",
+            kind="binned image",
+        )
+        self.statusBar().showMessage(
+            f"Binned {item.name} as {saved.name} ({target_shape})."
+        )
+
+    def resample_active_image(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        assert item.stack is not None
+        dialog = ResamplingDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        target_shape = dialog.target_shape()
+        method = dialog.interpolation_method()
+        try:
+            result = resample_stack(
+                item.stack,
+                target_shape,
+                method=method,
+                source_name=item.name,
+            )
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot resample image", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "image_resampling",
+            function_name="resample_stack",
+            interpolation=method,
+            source_shape=tuple(
+                int(value) for value in item.stack.data.shape
+            ),
+            target_shape=tuple(int(value) for value in target_shape),
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_resampled",
+            kind="resampled image",
+        )
+        self.statusBar().showMessage(
+            f"Resampled {item.name} as {saved.name} ({target_shape})."
+        )
+
+    def remove_active_background(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        dialog = BackgroundRemovalDialog(
+            item.stack,
+            self,
+            roi_available=display.viewer.has_roi(),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        method = dialog.background_method()
+        order = dialog.polynomial_order()
+        apply_all = dialog.apply_all_layers()
+        use_roi = dialog.use_roi()
+        fit_roi_physical = None
+        fit_roi_pixel = None
+        if use_roi:
+            if not display.viewer.has_roi():
+                QMessageBox.warning(
+                    self,
+                    "ROI required",
+                    "Draw or enable the rectangular ROI first.",
+                )
+                return
+            fit_roi_physical = display.viewer.get_roi_bounds()
+            fit_roi_pixel = item.stack.physical_roi_to_pixel(
+                fit_roi_physical
+            )
+        if (
+            method == "drawn_profile"
+            and not display.viewer.line_profile_is_defined()
+        ):
+            self._pending_background_removal = {
+                "item_id": item.item_id,
+                "order": order,
+                "apply_all": apply_all,
+                "fit_roi_physical": fit_roi_physical,
+                "fit_roi_pixel": fit_roi_pixel,
+            }
+            self.processing.chk_line_roi.setChecked(True)
+            display.raise_()
+            display.activateWindow()
+            QMessageBox.information(
+                self,
+                "Draw background line",
+                "Draw the background line in the active image window. "
+                "Background removal will run when the line is finished.",
+            )
+            return
+        self._apply_background_removal(
+            item,
+            display,
+            method=method,
+            order=order,
+            apply_all=apply_all,
+            fit_roi_physical=fit_roi_physical,
+            fit_roi_pixel=fit_roi_pixel,
+        )
+
+    def _apply_background_removal(
+        self,
+        item: ExperimentItem,
+        display: StackDisplayWindow,
+        *,
+        method: str,
+        order: int,
+        apply_all: bool,
+        fit_roi_physical=None,
+        fit_roi_pixel=None,
+    ) -> None:
+        assert item.stack is not None
+        line_points = None
+        line_details = None
+        if method == "drawn_profile":
+            if not display.viewer.has_line_profile_roi():
+                display.viewer.show_line_profile_roi()
+            start_physical, end_physical = (
+                display.viewer.get_line_profile_points()
+            )
+            start_pixel, end_pixel = item.stack.physical_line_to_pixel(
+                start_physical,
+                end_physical,
+            )
+            line_points = (start_pixel, end_pixel)
+            line_details = line_roi_metadata(
+                item,
+                start_physical,
+                end_physical,
+                start_pixel,
+                end_pixel,
+                1,
+            )
+
+        try:
+            result = remove_background(
+                item.stack,
+                method=method,
+                order=order,
+                line_points=line_points,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+                fit_roi=fit_roi_pixel,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot remove background",
+                str(exc),
+            )
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
+        details = {
+            "method": method,
+            "polynomial_order": order,
+            "apply_to": (
+                "all_layers" if apply_all else "current_layer"
+            ),
+            "current_layer": int(display.current_index),
+        }
+        if line_details is not None:
+            details["line_roi"] = line_details
+        if fit_roi_pixel is not None and fit_roi_physical is not None:
+            details["fit_roi"] = rectangular_roi_metadata(
+                item,
+                fit_roi_physical,
+                fit_roi_pixel,
+            )
+        self._record_image_operation(
+            result,
+            item,
+            "remove_background",
+            function_name="remove_background",
+            **details,
+        )
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Removed background from {item.name}; backup retained."
+        )
+
+    def flatten_active_background(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        dialog = FlattenBackgroundDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        size = dialog.array_size()
+        passes = dialog.pass_count()
+        method = dialog.flattening_method()
+        apply_all = dialog.apply_all_layers()
+        try:
+            result = remove_background_by_flattening(
+                item.stack,
+                size=size,
+                passes=passes,
+                method=method,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot flatten background",
+                str(exc),
+            )
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "remove_background_by_flattening",
+            function_name="remove_background_by_flattening",
+            method=method,
+            array_size=size,
+            passes=passes,
+            apply_to=(
+                "all_layers" if apply_all else "current_layer"
+            ),
+            current_layer=int(display.current_index),
+        )
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Flattened background in {item.name}; backup retained."
+        )
+
+    def filter_active_image(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        dialog = ImageFilterDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        method = dialog.filter_method()
+        size = dialog.matrix_size()
+        passes = dialog.pass_count()
+        sigma = dialog.sigma()
+        apply_all = dialog.apply_all_layers()
+        try:
+            result = apply_image_filter(
+                item.stack,
+                method=method,
+                size=size,
+                passes=passes,
+                sigma=sigma,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot filter image", str(exc))
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "apply_image_filter",
+            function_name="apply_image_filter",
+            method=method,
+            matrix_size=size,
+            passes=passes,
+            sigma=sigma,
+            apply_to=(
+                "all_layers" if apply_all else "current_layer"
+            ),
+            current_layer=int(display.current_index),
+        )
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Applied {method} filter to {item.name}; backup retained."
+        )
+
+    def detect_active_edges(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        dialog = EdgeDetectionDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        method = dialog.edge_method()
+        size = dialog.matrix_size()
+        passes = dialog.pass_count()
+        low, high = dialog.thresholds()
+        apply_all = dialog.apply_all_layers()
+        try:
+            result = detect_image_edges(
+                item.stack,
+                method=method,
+                size=size,
+                passes=passes,
+                threshold_low=low,
+                threshold_high=high,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot detect edges", str(exc))
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "detect_image_edges",
+            function_name="detect_image_edges",
+            method=method,
+            matrix_size=size,
+            passes=passes,
+            thresholds={"low": low, "high": high},
+            apply_to=(
+                "all_layers" if apply_all else "current_layer"
+            ),
+            current_layer=int(display.current_index),
+        )
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Applied {method} edge detection to {item.name}; "
+            "backup retained."
+        )
+
+    def insert_selected_images(self) -> None:
+        self._add_selected_images_to_active(append=False)
+
+    def append_selected_images(self) -> None:
+        self._add_selected_images_to_active(append=True)
+
+    def _add_selected_images_to_active(self, *, append: bool) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        target, display = context
+        assert target.stack is not None
+        selected = []
+        for item_id in self.workspace.selected_item_ids():
+            if item_id == target.item_id:
+                continue
+            candidate = self.experiment.get(item_id)
+            if candidate is not None and candidate.is_image:
+                selected.append(candidate)
+        if not selected:
+            QMessageBox.information(
+                self,
+                "No images selected",
+                "Select one or more image datasets in the Data Browser.",
+            )
+            return
+        insertion_index = (
+            target.stack.n_images if append else int(display.current_index)
+        )
+        target_labels, target_sources = self.experiment.layer_provenance(
+            target.item_id
+        )
+        added_labels: list[str] = []
+        added_sources: list[dict] = []
+        additions: list[ImageStack] = []
+        for candidate in selected:
+            assert candidate.stack is not None
+            labels, sources = self.experiment.layer_provenance(
+                candidate.item_id
+            )
+            additions.append(candidate.stack)
+            added_labels.extend(labels)
+            added_sources.extend(sources)
+        combined_labels = [
+            *target_labels[:insertion_index],
+            *added_labels,
+            *target_labels[insertion_index:],
+        ]
+        combined_sources = [
+            *target_sources[:insertion_index],
+            *added_sources,
+            *target_sources[insertion_index:],
+        ]
+        try:
+            result = insert_stack_data(
+                target.stack,
+                additions,
+                index=insertion_index,
+                stacked_images=combined_labels,
+                stacked_sources=combined_sources,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot edit stack", str(exc))
+            return
+        if not self._ensure_processing_backup(target, display):
+            return
+        operation = "append_images" if append else "insert_images"
+        self._record_image_operation(
+            result,
+            target,
+            operation,
+            function_name="insert_stack_data",
+            insertion_index=insertion_index,
+            inserted_item_ids=[
+                candidate.item_id for candidate in selected
+            ],
+            inserted_names=added_labels,
+        )
+        self._replace_active_processed_stack(target, display, result)
+        self.statusBar().showMessage(
+            f"{'Appended' if append else 'Inserted'} "
+            f"{len(added_labels)} layer(s) in {target.name}."
+        )
+
+    def unpack_active_stack_to_sources(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        stack_item, _ = context
+        assert stack_item.stack is not None
+        try:
+            assignments = self._validated_unpack_assignments(stack_item)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot unpack to source", str(exc))
+            return
+        answer = QMessageBox.question(
+            self,
+            "Unpack to source",
+            (
+                f"Overwrite {len(assignments)} source dataset(s) using "
+                f"{stack_item.stack.n_images} layer(s) from "
+                f"'{stack_item.name}'?\n\n"
+                "This operation does not create backups and cannot be undone."
+            ),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        for target_id, layer_assignments in assignments.items():
+            target = self.experiment.get(target_id)
+            assert target is not None and target.stack is not None
+            dtype = np.result_type(
+                target.stack.data.dtype,
+                stack_item.stack.data.dtype,
+            )
+            data = np.asarray(target.stack.data, dtype=dtype).copy()
+            for source_layer, target_layer in layer_assignments:
+                data[target_layer] = stack_item.stack.data[source_layer]
+            result = target.stack.copy(deep=True)
+            result.data[...] = data
+            self._record_image_operation(
+                result,
+                stack_item,
+                "unpack_to_source",
+                function_name="unpack_to_source",
+                target_item_id=target.item_id,
+                layer_mapping=[
+                    {
+                        "stack_layer": source_layer,
+                        "target_layer": target_layer,
+                    }
+                    for source_layer, target_layer in layer_assignments
+                ],
+            )
+            updated = self.experiment.update_stack(
+                target.item_id,
+                result,
+                update_name=False,
+            )
+            updated.kind = "processed"
+            window = self.stack_display_windows.get(updated.item_id)
+            if window is not None:
+                window.set_stack(updated.stack, updated.name)
+        self._refresh_browser(select_id=stack_item.item_id)
+        self._sync_processing_target()
+        self.statusBar().showMessage(
+            f"Unpacked {stack_item.stack.n_images} layer(s) to "
+            f"{len(assignments)} source dataset(s)."
+        )
+
+    def _validated_unpack_assignments(
+        self,
+        stack_item: ExperimentItem,
+    ) -> dict[str, list[tuple[int, int]]]:
+        assert stack_item.stack is not None
+        attrs = stack_item.stack.data_array.attrs
+        labels = attrs.get(STACKED_IMAGES_METADATA_KEY)
+        if not isinstance(labels, (list, tuple)):
+            raise ValueError("StackedImages metadata is missing.")
+        labels = list(labels)
+        if len(labels) != stack_item.stack.n_images:
+            raise ValueError(
+                "StackedImages count does not match the number of layers."
+            )
+        sources = attrs.get(STACKED_IMAGE_SOURCES_METADATA_KEY)
+        if not (
+            isinstance(sources, (list, tuple))
+            and len(sources) == stack_item.stack.n_images
+            and all(isinstance(entry, dict) for entry in sources)
+        ):
+            sources = self._resolve_legacy_unpack_sources(
+                stack_item,
+                labels,
+            )
+
+        assignments: dict[str, list[tuple[int, int]]] = {}
+        used_targets: set[tuple[str, int]] = set()
+        for stack_layer, (label, source) in enumerate(
+            zip(labels, sources)
+        ):
+            item_id = str(source.get("source_item_id", ""))
+            target = self.experiment.get(item_id)
+            if target is None or not target.is_image:
+                raise ValueError(
+                    f"Layer {stack_layer} source '{label}' was not found."
+                )
+            if target.item_id == stack_item.item_id:
+                raise ValueError(
+                    "A stack cannot unpack a layer back into itself."
+                )
+            assert target.stack is not None
+            target_layer = int(source.get("source_layer", 0))
+            if target_layer < 0 or target_layer >= target.stack.n_images:
+                raise ValueError(
+                    f"Layer {stack_layer} refers to an invalid source layer "
+                    f"in '{target.name}'."
+                )
+            target_key = (target.item_id, target_layer)
+            if target_key in used_targets:
+                raise ValueError(
+                    f"More than one stack layer points to "
+                    f"'{target.name}' layer {target_layer}."
+                )
+            used_targets.add(target_key)
+            if target.stack.shape2d != stack_item.stack.shape2d:
+                raise ValueError(
+                    f"Source '{target.name}' has incompatible lateral "
+                    "dimensions."
+                )
+            for axis in ("x", "y"):
+                if not np.allclose(
+                    getattr(target.stack, f"{axis}_coords"),
+                    getattr(stack_item.stack, f"{axis}_coords"),
+                    rtol=1e-9,
+                    atol=1e-12,
+                ):
+                    raise ValueError(
+                        f"Source '{target.name}' has incompatible {axis}-axis "
+                        "coordinates."
+                    )
+            assignments.setdefault(target.item_id, []).append(
+                (stack_layer, target_layer)
+            )
+        return assignments
+
+    def _resolve_legacy_unpack_sources(
+        self,
+        stack_item: ExperimentItem,
+        labels: list,
+    ) -> list[dict]:
+        sources = []
+        for layer, label in enumerate(labels):
+            matches = [
+                item
+                for item in self.experiment.items()
+                if item.item_id != stack_item.item_id
+                and item.is_image
+                and item.name == str(label)
+                and item.stack.n_images == 1
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"Layer {layer} source name '{label}' does not resolve "
+                    "to exactly one single-image dataset."
+                )
+            sources.append(
+                {
+                    "source_item_id": matches[0].item_id,
+                    "source_layer": 0,
+                }
+            )
+        return sources
+
+    def _ensure_processing_backup(
+        self,
+        item: ExperimentItem,
+        display: StackDisplayWindow,
+    ) -> bool:
+        backup = self.experiment.backup_for(item.item_id)
+        if backup is None:
+            try:
+                self.experiment.create_backup(item.item_id)
+            except ValueError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Cannot create processing backup",
+                    str(exc),
+                )
+                return False
+            self._refresh_browser(select_id=item.item_id)
+        self.processing.set_active_target(
+            item,
+            display.current_index,
+            backup_available=True,
+        )
+        return True
+
+    def _replace_active_processed_stack(
+        self,
+        item: ExperimentItem,
+        display: StackDisplayWindow,
+        result: ImageStack,
+    ) -> None:
+        updated = self.experiment.update_stack(
+            item.item_id,
+            result,
+            update_name=False,
+        )
+        updated.kind = "processed"
+        display.set_stack(updated.stack, updated.name)
+        self._refresh_browser(select_id=updated.item_id)
+        self._sync_processing_target()
+
+    def remove_active_images(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        value, accepted = QInputDialog.getText(
+            self,
+            "Remove image(s)",
+            (
+                "Enter a count, or 0-based layers/ranges such as "
+                "0,3,5-8 (layer indices are 0-based):"
+            ),
+        )
+        if not accepted:
+            return
+        try:
+            indices = parse_remove_selection(
+                value,
+                current_index=display.current_index,
+                n_images=item.stack.n_images,
+            )
+            labels = layer_labels(item.stack, source_name=item.name)
+            removed_names = [labels[index] for index in indices]
+            result = remove_stack_layers(
+                item.stack,
+                indices,
+                source_name=item.name,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot remove image(s)", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "remove_images",
+            function_name="remove_stack_layers",
+            removed_layers=list(indices),
+            removed_layer_names=removed_names,
+        )
+        if not self._ensure_processing_backup(item, display):
+            return
+        item = self.experiment.update_stack(
+            item.item_id,
+            result,
+            update_name=False,
+        )
+        item.kind = "processed"
+        display.set_stack(item.stack, item.name)
+        self._refresh_browser(select_id=item.item_id)
+        self._sync_processing_target()
+        self.statusBar().showMessage(
+            f"Removed {len(indices)} layer(s) from {item.name}."
+        )
+
+    def extract_active_images(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        assert item.stack is not None
+        value, accepted = QInputDialog.getText(
+            self,
+            "Extract image range",
+            "Enter 0-based layers/ranges such as 0,3,5-8:",
+        )
+        if not accepted:
+            return
+        try:
+            indices = parse_layer_selection(value, item.stack.n_images)
+            labels = layer_labels(item.stack, source_name=item.name)
+            result = select_stack_layers(
+                item.stack,
+                indices,
+                source_name=item.name,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot extract images", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "extract_images",
+            function_name="select_stack_layers",
+            source_layers=list(indices),
+            source_layer_names=[labels[index] for index in indices],
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_stck",
+            kind="extracted stack",
+        )
+        self.statusBar().showMessage(
+            f"Extracted {len(indices)} layer(s) as {saved.name}."
+        )
+
+    def partition_active_stack(self) -> None:
+        self._partition_active_roi(current_image_only=False)
+
+    def partition_active_image(self) -> None:
+        self._partition_active_roi(current_image_only=True)
+
+    def _partition_active_roi(self, *, current_image_only: bool) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        if not display.viewer.has_roi():
+            QMessageBox.information(
+                self,
+                "ROI required",
+                "Enable and position the rectangular ROI first.",
+            )
+            return
+        assert item.stack is not None
+        try:
+            roi_physical = display.viewer.get_roi_bounds()
+            roi_pixel = item.stack.physical_roi_to_pixel(roi_physical)
+            frame_index = (
+                int(display.current_index) if current_image_only else None
+            )
+            result = crop_stack_to_roi(
+                item.stack,
+                roi_pixel,
+                source_name=item.name,
+                frame_index=frame_index,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot partition ROI", str(exc))
+            return
+        operation = (
+            "partition_current_image"
+            if current_image_only
+            else "partition_stack"
+        )
+        details = {
+            "roi": rectangular_roi_metadata(
+                item,
+                roi_physical,
+                roi_pixel,
+            ),
+        }
+        if current_image_only:
+            details["source_layer"] = int(display.current_index)
+            suffix = "_roi_img"
+            kind = "ROI image"
+        else:
+            details["source_layers"] = list(
+                range(item.stack.n_images)
+            )
+            suffix = "_roi"
+            kind = "ROI stack"
+        self._record_image_operation(
+            result,
+            item,
+            operation,
+            function_name="crop_stack_to_roi",
+            **details,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}{suffix}",
+            kind=kind,
+        )
+        self.statusBar().showMessage(
+            f"Saved ROI partition as {saved.name}."
+        )
+
+    def _record_image_operation(
+        self,
+        stack: ImageStack,
+        source_item: ExperimentItem,
+        operation: str,
+        **details,
+    ) -> None:
+        function_name = str(details.pop("function_name", operation))
+        attrs = append_operation_name(
+            dict(stack.data_array.attrs),
+            function_name,
+        )
+        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+        if isinstance(history, dict):
+            history = [history]
+        elif not isinstance(history, list):
+            history = []
+        history = list(history)
+        history.append(
+            {
+                "operation": str(operation),
+                "function": function_name,
+                "source": source_metadata(
+                    source_item,
+                    data_browser_path=self.experiment.item_path(
+                        source_item.item_id
+                    ),
+                ),
+                **details,
+            }
+        )
+        attrs[IMAGE_OPERATIONS_METADATA_KEY] = history
+        stack.data_array.attrs = attrs
+
+    def calculate_selected_xmcd(self) -> None:
+        sources = self._select_xmcd_sources(interactive=False)
+        if sources is None:
+            return
+        w1_item, w2_item = sources
+        assert w1_item.stack is not None
+        assert w2_item.stack is not None
+        result_name = (
+            "xmcd3d"
+            if w1_item.stack.n_images > 1
+            else "xmcd"
+        )
+        result = calculate_xmcd_stack(
+            w1_item.stack,
+            w2_item.stack,
+            name=result_name,
+        )
+        self._record_xmcd_operation(
+            result,
+            operation="xmcd",
+            function_name="calculate_xmcd_stack",
+            w1_source=self._xmcd_source_metadata(w1_item),
+            w2_source=self._xmcd_source_metadata(w2_item),
+            formula="(w1-w2)/(w1+w2)",
+            factor=1.0,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=result_name,
+            kind="xmcd",
+        )
+        self.statusBar().showMessage(
+            f"Calculated XMCD as {saved.name}."
+        )
+
+    def calculate_xmcd_combinations(self) -> None:
+        selected_ids = self.workspace.selected_item_ids()
+        if len(selected_ids) != 1:
+            QMessageBox.information(
+                self,
+                "Select one image stack",
+                "Select exactly one image stack in the Data Browser.",
+            )
+            return
+        source = self.experiment.get(selected_ids[0])
+        if (
+            source is None
+            or not source.is_image
+            or source.stack is None
+            or source.stack.n_images < 2
+        ):
+            QMessageBox.warning(
+                self,
+                "Image stack required",
+                "XMC(L)D combinations require one image stack with at "
+                "least two layers.",
+            )
+            return
+        pair_count = (
+            source.stack.n_images * (source.stack.n_images - 1) // 2
+        )
+        if pair_count > 100:
+            answer = QMessageBox.question(
+                self,
+                "Large XMC(L)D combination stack",
+                (
+                    f"This operation will create {pair_count} layers from "
+                    f"{source.stack.n_images} source layers. Proceed?"
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        result = calculate_xmcd_combinations(
+            source.stack,
+            name="xmcdcomb3d",
+        )
+        self._record_image_operation(
+            result,
+            source,
+            "xmcd_combinations",
+            function_name="calculate_xmcd_combinations",
+            formula="(w1-w2)/(w1+w2)",
+            pair_count=int(pair_count),
+            pair_metadata_key=XMCD_COMBINATION_PAIRS_METADATA_KEY,
+        )
+        saved = self._save_derived_image(
+            result,
+            name="xmcdcomb3d",
+            kind="xmcd combinations",
+        )
+        self.statusBar().showMessage(
+            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}."
+        )
+
+    def set_combination_metadata_visible(self, visible: bool) -> None:
+        self._combination_metadata_visible = bool(visible)
+        for window in self.stack_display_windows.values():
+            window.set_combination_metadata_visible(
+                self._combination_metadata_visible
+            )
+
+    def open_interactive_xmcd(self) -> None:
+        sources = self._select_xmcd_sources(interactive=True)
+        if sources is None:
+            return
+        w1_item, w2_item = sources
+        assert w1_item.stack is not None
+        assert w2_item.stack is not None
+        w1_source = self._xmcd_source_metadata(w1_item)
+        w2_source = self._xmcd_source_metadata(w2_item)
+        try:
+            window = InteractiveXMCDWindow(
+                w1_item.stack,
+                w2_item.stack,
+                w1_name=w1_item.name,
+                w2_name=w2_item.name,
+                parent=self,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot start interactive XMCD",
+                str(exc),
+            )
+            return
+        window.save_requested.connect(
+            lambda window=window, w1_source=w1_source, w2_source=w2_source: (
+                self.save_interactive_xmcd(
+                    window,
+                    w1_source=w1_source,
+                    w2_source=w2_source,
+                )
+            )
+        )
+        window.closed.connect(
+            lambda window=window: self._remove_interactive_xmcd_window(
+                window
+            )
+        )
+        self.interactive_xmcd_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def save_interactive_xmcd(
+        self,
+        window: InteractiveXMCDWindow,
+        *,
+        w1_source: dict,
+        w2_source: dict,
+    ) -> None:
+        result = window.result_stack()
+        self._record_xmcd_operation(
+            result,
+            operation="interactive_xmcd",
+            function_name="calculate_xmcd_stack",
+            w1_source=w1_source,
+            w2_source=w2_source,
+            formula="(w1-f*w2)/(w1+f*w2)",
+            factor=window.factor,
+            drift_yx_px=window.drift_yx,
+        )
+        saved = self._save_derived_image(
+            result,
+            name="iXMCD",
+            kind="interactive xmcd",
+        )
+        self.statusBar().showMessage(
+            f"Saved interactive XMCD as {saved.name}."
+        )
+
+    def _select_xmcd_sources(
+        self,
+        *,
+        interactive: bool,
+    ) -> tuple[ExperimentItem, ExperimentItem] | None:
+        selected_ids = self.workspace.selected_item_ids()
+        selected = [
+            self.experiment.get(item_id)
+            for item_id in selected_ids
+        ]
+        if len(selected) != 2 or any(item is None for item in selected):
+            QMessageBox.information(
+                self,
+                "Select two datasets",
+                "Select exactly two image datasets in the Data Browser.",
+            )
+            return None
+        items = [item for item in selected if item is not None]
+        if any(not item.is_image for item in items):
+            QMessageBox.warning(
+                self,
+                "Image datasets required",
+                "Both selected datasets must be images or image stacks.",
+            )
+            return None
+        first, second = items
+        assert first.stack is not None
+        assert second.stack is not None
+        if first.stack.data.shape != second.stack.data.shape:
+            QMessageBox.warning(
+                self,
+                "Dimensions do not match",
+                "w1 and w2 must have identical dimensions.",
+            )
+            return None
+        if interactive and (
+            first.stack.n_images != 1
+            or second.stack.n_images != 1
+        ):
+            QMessageBox.warning(
+                self,
+                "Single images required",
+                "Interactive XMCD operates only on two single images.",
+            )
+            return None
+        dialog = XMCDSourceDialog(
+            items,
+            title=(
+                "Select interactive XMCD sources"
+                if interactive
+                else "Select XMC(L)D sources"
+            ),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        w1_id, w2_id = dialog.source_ids()
+        if w1_id == w2_id:
+            QMessageBox.warning(
+                self,
+                "Choose different datasets",
+                "w1 and w2 must be different selected datasets.",
+            )
+            return None
+        w1_item = self.experiment.get(w1_id)
+        w2_item = self.experiment.get(w2_id)
+        if w1_item is None or w2_item is None:
+            return None
+        return w1_item, w2_item
+
+    def _xmcd_source_metadata(self, item: ExperimentItem) -> dict:
+        return source_metadata(
+            item,
+            data_browser_path=self.experiment.item_path(item.item_id),
+        )
+
+    @staticmethod
+    def _record_xmcd_operation(
+        stack: ImageStack,
+        *,
+        operation: str,
+        function_name: str,
+        w1_source: dict,
+        w2_source: dict,
+        formula: str,
+        factor: float,
+        **details,
+    ) -> None:
+        attrs = append_operation_name(
+            dict(stack.data_array.attrs),
+            function_name,
+        )
+        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+        if isinstance(history, dict):
+            history = [history]
+        elif not isinstance(history, list):
+            history = []
+        history = list(history)
+        history.append(
+            {
+                "operation": str(operation),
+                "function": str(function_name),
+                "formula": str(formula),
+                "factor": float(factor),
+                "sources": {
+                    "w1": dict(w1_source),
+                    "w2": dict(w2_source),
+                },
+                **details,
+            }
+        )
+        attrs[IMAGE_OPERATIONS_METADATA_KEY] = history
+        stack.data_array.attrs = attrs
+
+    def _remove_interactive_xmcd_window(
+        self,
+        window: InteractiveXMCDWindow,
+    ) -> None:
+        if window in self.interactive_xmcd_windows:
+            self.interactive_xmcd_windows.remove(window)
+
+    def _save_derived_image(
+        self,
+        stack: ImageStack,
+        *,
+        name: str,
+        kind: str,
+    ) -> ExperimentItem:
+        stack.name = name
+        item = self.experiment.add_stack(
+            stack,
+            name=name,
+            kind=kind,
+            parent_id=self.experiment.current_folder_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=item.item_id)
+        return item
+
+    def display_experiment_item(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        if item.profile is not None:
+            self.display_saved_profile(item)
+            return
+        assert item.stack is not None
+        window = self.stack_display_windows.get(item_id)
+        if window is None:
+            window = StackDisplayWindow(
+                item.item_id,
+                item.stack,
+                item.name,
+                self,
+            )
+            window.closed.connect(self._on_display_closed)
+            window.activated.connect(self._set_active_window)
+            window.frame_changed.connect(self._on_display_frame_changed)
+            window.roi_changed.connect(self._on_display_roi_changed)
+            window.line_roi_changed.connect(self._on_display_line_changed)
+            window.line_roi_finished.connect(self._on_display_line_finished)
+            window.signals.left_clicked.connect(
+                lambda x, y, item_id=item.item_id: (
+                    self._on_display_left_clicked(item_id, x, y)
+                )
+            )
+            window.set_combination_metadata_visible(
+                self._combination_metadata_visible
+            )
+            self.stack_display_windows[item_id] = window
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        self._set_active_window(item_id)
+
+    def display_saved_profile(self, item: ExperimentItem) -> None:
+        profile = item.profile
+        metadata = get_analysis_metadata(item)
+        if profile is None or metadata is None:
+            return
+        window = self.saved_profile_windows.get(item.item_id)
+        if window is None:
+            axis_name = profile.dims[0]
+            result = metadata.get("result", {})
+            source = metadata.get("source", {})
+            profile_type = str(
+                metadata.get("analysis_type", item.kind)
+            ).replace("_", " ")
+            window = SavedProfileWindow(
+                item.item_id,
+                item.name,
+                profile.coords[axis_name].values,
+                profile.values,
+                x_label=str(result.get("x_label", axis_name)),
+                y_label=str(result.get("y_label", "Signal")),
+                profile_type=profile_type,
+                source_name=str(source.get("name", item.name)),
+                parent=self,
+            )
+            window.closed.connect(self._on_saved_profile_closed)
+            self.saved_profile_windows[item.item_id] = window
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def activate_experiment_item(self, item_id: str) -> None:
+        """Backward-compatible alias: display and activate the dataset."""
+        self.display_experiment_item(item_id)
+
+    def remove_experiment_item(self, item_id: str) -> None:
+        self.remove_experiment_items([item_id])
+
+    def remove_experiment_items(self, item_ids: list[str]) -> None:
+        ordered_ids = list(dict.fromkeys(str(item_id) for item_id in item_ids))
+        items = [
+            item
+            for item_id in ordered_ids
+            if (item := self.experiment.get(item_id)) is not None
+        ]
+        if not items:
+            return
+        selected_ids = {item.item_id for item in items}
+        if (
+            self._alignment_running
+            and self._alignment_target_id in selected_ids
+        ):
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before removing the "
+                "selected data.",
+            )
+            return
+        if len(items) == 1:
+            prompt = f"Remove '{items[0].name}' from this experiment?"
+        else:
+            names = "\n".join(f"- {item.name}" for item in items)
+            prompt = (
+                f"Remove all {len(items)} selected datasets from this "
+                f"experiment?\n\n{names}"
+            )
+        answer = QMessageBox.question(
+            self,
+            "Remove selected datasets",
+            prompt,
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        windows = [
+            self.stack_display_windows.pop(item.item_id, None)
+            for item in items
+        ]
+        profile_viewers = [
+            self.saved_profile_windows.pop(item.item_id, None)
+            for item in items
+        ]
+        for item in items:
+            self._transient_auto_delete_pending.discard(item.item_id)
+            self.experiment.remove(item.item_id)
+        for window in windows:
+            if window is not None:
+                window.close()
+        for viewer in profile_viewers:
+            if viewer is not None:
+                viewer.close()
+        if self.active_window_id in selected_ids:
+            self.active_window_id = None
+            self.processing.set_active_target(None, None)
+        else:
+            self._sync_processing_target()
+        self._refresh_browser()
+        self.statusBar().showMessage(
+            f"Removed {len(items)} dataset(s) from the experiment."
+        )
+
+    def remove_experiment_folder(self, folder_id: str) -> None:
+        folder = self.experiment.get_folder(folder_id)
+        if folder is None or folder.folder_id == self.experiment.root_folder_id:
+            return
+        item_ids = self.experiment.descendant_item_ids(folder.folder_id)
+        if self._alignment_running and self._alignment_target_id in item_ids:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before removing this folder.",
+            )
+            return
+        if self.experiment.folder_has_contents(folder.folder_id):
+            answer = QMessageBox.question(
+                self,
+                "Remove data folder",
+                (
+                    f"Remove '{folder.name}' and all of its contents from this "
+                    "experiment?"
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        removed_folders, removed_items = self.experiment.remove_folder(
+            folder.folder_id
+        )
+        for item in removed_items:
+            self._transient_auto_delete_pending.discard(item.item_id)
+            window = self.stack_display_windows.pop(item.item_id, None)
+            if window is not None:
+                window.close()
+            profile_viewer = self.saved_profile_windows.pop(
+                item.item_id, None
+            )
+            if profile_viewer is not None:
+                profile_viewer.close()
+        removed_ids = {item.item_id for item in removed_items}
+        if self.active_window_id in removed_ids:
+            self.active_window_id = None
+            self.processing.set_active_target(None, None)
+        else:
+            self._sync_processing_target()
+        self._refresh_browser(select_id=self.experiment.current_folder_id)
+        self.statusBar().showMessage(
+            f"Removed {len(removed_folders)} folder(s) and {len(removed_items)} dataset(s)."
+        )
+
+    def _on_display_closed(self, item_id: str) -> None:
+        self.stack_display_windows.pop(item_id, None)
+        item = self.experiment.get(item_id)
+        auto_delete_pending = (
+            item_id in self._transient_auto_delete_pending
+        )
+        self._transient_auto_delete_pending.discard(item_id)
+        remove_transient = (
+            auto_delete_pending
+            and item is not None
+            and item.kind == "transient stack"
+            and self._is_transient_generated_name(item.name)
+        )
+        if remove_transient:
+            removed = self.experiment.remove(item_id)
+            if self.active_window_id == item_id:
+                self.active_window_id = None
+                self.processing.set_active_target(None, None)
+            else:
+                self._sync_processing_target()
+            self._refresh_browser()
+            if removed is not None:
+                self.statusBar().showMessage(
+                    f"Deleted transient stack {removed.name}."
+                )
+            return
+        if self.active_window_id == item_id:
+            self.active_window_id = None
+            self.processing.set_active_target(None, None)
+            self._refresh_browser()
+
+    @staticmethod
+    def _is_transient_generated_name(name: str) -> bool:
+        return re.fullmatch(r"ath_tr_stack(?:_\d+)?", str(name)) is not None
+
+    def _on_saved_profile_closed(self, item_id: str) -> None:
+        self.saved_profile_windows.pop(item_id, None)
+
+    def _sync_processing_target(self) -> None:
+        item = self.experiment.get(self.active_window_id or "")
+        window = self.stack_display_windows.get(self.active_window_id or "")
+        if item is None or window is None or item.kind == "backup":
+            self.processing.set_active_target(None, None)
+            self._sync_manual_drift_controls(None, None)
+            return
+        self.processing.set_active_target(
+            item,
+            window.current_index,
+            backup_available=(
+                self.experiment.backup_for(item.item_id) is not None
+            ),
+        )
+        self._sync_manual_drift_controls(item, window)
+
+    def _set_active_window(self, item_id: str) -> None:
+        item = self.experiment.get(item_id)
+        window = self.stack_display_windows.get(item_id)
+        if item is None or window is None:
+            return
+        self.active_window_id = item_id
+        if item.kind == "backup":
+            self.processing.set_active_target(None, None)
+            self._sync_manual_drift_controls(None, None)
+            self._refresh_browser(select_id=item_id)
+            self.statusBar().showMessage(
+                f"Viewing protected backup: {item.name}"
+            )
+            return
+        self.processing.set_active_target(
+            item,
+            window.current_index,
+            backup_available=(
+                self.experiment.backup_for(item.item_id) is not None
+            ),
+        )
+        self._sync_manual_drift_controls(item, window)
+        if self._alignment_running:
+            self.processing.set_alignment_running(True)
+        if self.processing.chk_alignment_roi.isChecked():
+            window.show_roi(True)
+        self.processing.chk_profile_roi.blockSignals(True)
+        self.processing.chk_profile_roi.setChecked(window.viewer.has_roi())
+        self.processing.chk_profile_roi.blockSignals(False)
+        self.processing.chk_operations_roi.blockSignals(True)
+        self.processing.chk_operations_roi.setChecked(
+            window.viewer.has_roi()
+        )
+        self.processing.chk_operations_roi.blockSignals(False)
+        self.processing.chk_line_roi.blockSignals(True)
+        self.processing.chk_line_roi.setChecked(
+            window.viewer.has_line_profile_roi()
+        )
+        self.processing.chk_line_roi.blockSignals(False)
+        self._refresh_browser(select_id=item_id)
+        self.statusBar().showMessage(f"Operations target: {item.name}")
+
+    def _active_context(
+        self,
+        *,
+        show_message: bool = True,
+    ) -> tuple[ExperimentItem, StackDisplayWindow] | None:
+        item = self.experiment.get(self.active_window_id or "")
+        window = self.stack_display_windows.get(self.active_window_id or "")
+        if item is None or window is None:
+            if show_message:
+                QMessageBox.information(
+                    self,
+                    "No active image",
+                    "Display an image and bring its window to the front first.",
+                )
+            return None
+        if item.kind == "backup":
+            if show_message:
+                QMessageBox.information(
+                    self,
+                    "Backup is protected",
+                    "Make a copy of regular data for processing.",
+                )
+            return None
+        return item, window
+
+    def _refresh_browser(self, select_id: str | None = None) -> None:
+        self.workspace.refresh_experiment(
+            self.experiment,
+            self.active_window_id,
+        )
+        if select_id is not None:
+            if not self.workspace.reveal_node("dataset", select_id):
+                self.workspace.reveal_node("folder", select_id)
+        self._refresh_browser_preview()
+
+    def _refresh_browser_preview(self) -> None:
+        self.workspace._update_preview()
+
+    def show_active_roi(self, visible: bool) -> None:
+        context = self._active_context(show_message=visible)
+        if context is None:
+            if visible:
+                self.processing.chk_profile_roi.blockSignals(True)
+                self.processing.chk_profile_roi.setChecked(False)
+                self.processing.chk_profile_roi.blockSignals(False)
+                self.processing.chk_operations_roi.blockSignals(True)
+                self.processing.chk_operations_roi.setChecked(False)
+                self.processing.chk_operations_roi.blockSignals(False)
+            return
+        _, window = context
+        window.show_roi(visible)
+        for checkbox in (
+            self.processing.chk_profile_roi,
+            self.processing.chk_operations_roi,
+        ):
+            checkbox.blockSignals(True)
+            checkbox.setChecked(visible)
+            checkbox.blockSignals(False)
+        if not visible and self.processing.chk_alignment_roi.isChecked():
+            self.processing.chk_alignment_roi.blockSignals(True)
+            self.processing.chk_alignment_roi.setChecked(False)
+            self.processing.chk_alignment_roi.blockSignals(False)
+
+    def save_active_roi_view(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        visible_x, visible_y = display.viewer.plot.vb.viewRange()
+        x_range = tuple(sorted(float(value) for value in visible_x))
+        y_range = tuple(sorted(float(value) for value in visible_y))
+        if x_range[0] == x_range[1] or y_range[0] == y_range[1]:
+            QMessageBox.warning(
+                self,
+                "Invalid view",
+                "The saved view must have non-zero width and height.",
+            )
+            return
+        self._saved_roi_view = {
+            "x_range": x_range,
+            "y_range": y_range,
+            "axis_units": {
+                "x": item.stack.axis_units("x"),
+                "y": item.stack.axis_units("y"),
+            },
+            "source_item_id": item.item_id,
+            "source_name": item.name,
+        }
+        self.experiment.metadata[
+            SAVED_ROI_VIEW_METADATA_KEY
+        ] = dict(self._saved_roi_view)
+        self.processing.set_roi_view_saved(True)
+        self.statusBar().showMessage(
+            f"Saved view from {item.name}: "
+            f"x={x_range}, y={y_range}."
+        )
+
+    def apply_saved_roi_view(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        roi_view = self._saved_roi_view
+        if roi_view is None:
+            QMessageBox.information(
+                self,
+                "No saved view",
+                "Save a view before applying it.",
+            )
+            self.processing.set_roi_view_saved(False)
+            return
+        expected_units = dict(roi_view.get("axis_units", {}))
+        actual_units = {
+            "x": item.stack.axis_units("x"),
+            "y": item.stack.axis_units("y"),
+        }
+        if actual_units != expected_units:
+            QMessageBox.warning(
+                self,
+                "Incompatible view units",
+                "The target axes use different units from the saved "
+                f"view ({actual_units!r} instead of {expected_units!r}).",
+            )
+            return
+        try:
+            x_range = tuple(float(value) for value in roi_view["x_range"])
+            y_range = tuple(float(value) for value in roi_view["y_range"])
+        except (KeyError, TypeError, ValueError):
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return
+        if len(x_range) != 2 or len(y_range) != 2:
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return
+        display.apply_roi_view(x_range, y_range)
+        self.statusBar().showMessage(
+            f"Applied saved view to {item.name}."
+        )
+
+    def apply_saved_roi_view_to_all(self) -> None:
+        roi_view = self._saved_roi_view
+        if roi_view is None:
+            QMessageBox.information(
+                self,
+                "No saved view",
+                "Save a view before applying it.",
+            )
+            self.processing.set_roi_view_saved(False)
+            return
+        try:
+            x_range = tuple(float(value) for value in roi_view["x_range"])
+            y_range = tuple(float(value) for value in roi_view["y_range"])
+            expected_units = dict(roi_view["axis_units"])
+        except (KeyError, TypeError, ValueError):
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return
+        if len(x_range) != 2 or len(y_range) != 2:
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return
+
+        applied = 0
+        skipped = 0
+        for item_id, display in self.stack_display_windows.items():
+            item = self.experiment.get(item_id)
+            if item is None or item.stack is None:
+                continue
+            actual_units = {
+                "x": item.stack.axis_units("x"),
+                "y": item.stack.axis_units("y"),
+            }
+            if actual_units != expected_units:
+                skipped += 1
+                continue
+            display.apply_roi_view(x_range, y_range)
+            applied += 1
+
+        message = f"Applied saved view to {applied} displayed window(s)."
+        if skipped:
+            message += f" Skipped {skipped} with incompatible axis units."
+        self.statusBar().showMessage(message)
+
+    def show_alignment_roi(self, visible: bool) -> None:
+        context = self._active_context(show_message=visible)
+        if context is None:
+            if visible:
+                self.processing.chk_alignment_roi.blockSignals(True)
+                self.processing.chk_alignment_roi.setChecked(False)
+                self.processing.chk_alignment_roi.blockSignals(False)
+            return
+        _, window = context
+        window.show_roi(visible)
+        self.processing.chk_profile_roi.blockSignals(True)
+        self.processing.chk_profile_roi.setChecked(visible)
+        self.processing.chk_profile_roi.blockSignals(False)
+        self.processing.chk_operations_roi.blockSignals(True)
+        self.processing.chk_operations_roi.setChecked(visible)
+        self.processing.chk_operations_roi.blockSignals(False)
+
+    def show_active_line_roi(self, visible: bool) -> None:
+        context = self._active_context(show_message=visible)
+        if context is None:
+            if visible:
+                self.processing.chk_line_roi.blockSignals(True)
+                self.processing.chk_line_roi.setChecked(False)
+                self.processing.chk_line_roi.blockSignals(False)
+            return
+        _, display = context
+        if not visible:
+            display.viewer.hide_line_profile_roi()
+            return
+        display.set_line_width(self.line_profile_width)
+        if display.viewer.line_profile_is_defined():
+            display.viewer.show_line_profile_roi()
+            return
+        display.start_line_roi(self.line_profile_width)
+        self.statusBar().showMessage(
+            "Press and drag in the active image window to draw a line ROI."
+        )
+
+    def _ensure_z_profile_window(self) -> ZProfileWindow:
+        if self.z_profile_window is None:
+            self.z_profile_window = ZProfileWindow(self)
+            self.z_profile_window.save_requested.connect(
+                self.save_z_profile
+            )
+        return self.z_profile_window
+
+    def _ensure_line_profile_window(self) -> LineProfileWindow:
+        if self.line_profile_window is None:
+            self.line_profile_window = LineProfileWindow(self)
+            self.line_profile_window.profile_width_changed.connect(
+                self._on_line_profile_width_changed
+            )
+            self.line_profile_window.save_requested.connect(
+                self.save_line_profile
+            )
+        return self.line_profile_window
+
+    def _ensure_line_slice_window(self) -> LineSliceWindow:
+        if self.line_slice_window is None:
+            self.line_slice_window = LineSliceWindow(self)
+            self.line_slice_window.profile_width_changed.connect(
+                self._on_line_profile_width_changed
+            )
+            self.line_slice_window.save_requested.connect(
+                self.save_plane_profile
+            )
+        return self.line_slice_window
+
+    @staticmethod
+    def _distance_axis_attrs(item: ExperimentItem) -> dict:
+        x_unit = item.stack.axis_units("x")
+        y_unit = item.stack.axis_units("y")
+        unit = x_unit if x_unit == y_unit else x_unit or y_unit
+        return {"long_name": "distance", "units": unit}
+
+    def plot_z_profile(self, *, show_errors: bool = True) -> None:
+        context = self._active_context(show_message=show_errors)
+        if context is None:
+            return
+        item, display = context
+        if not display.viewer.has_roi():
+            if show_errors:
+                QMessageBox.information(
+                    self,
+                    "ROI required",
+                    "Enable and position the rectangular ROI first.",
+                )
+            return
+        try:
+            roi_phys = display.viewer.get_roi_bounds()
+            roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+            mode = str(
+                self.processing.cmb_zprofile_stat.currentData() or "sum"
+            )
+            if mode == "mean":
+                profile = roi_mean_signal(item.stack.data, roi_px)
+                y_label = "Mean gray value"
+                title = "Mean gray value vs z"
+                statistic = "mean gray value"
+                export_name = "mean_gray_value"
+            else:
+                profile = roi_integrated_signal(item.stack.data, roi_px)
+                y_label = "Summed ROI intensity"
+                title = "Summed ROI intensity vs z"
+                statistic = "summed intensity"
+                export_name = "summed_roi_intensity"
+        except Exception as exc:
+            if show_errors:
+                QMessageBox.critical(self, "Z profile error", str(exc))
+            return
+        profile_window = self._ensure_z_profile_window()
+        metadata = analysis_metadata(
+            "z_profile",
+            item,
+            rectangular_roi_metadata(item, roi_phys, roi_px),
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "statistic": mode,
+                "statistic_label": statistic,
+            },
+            result={
+                "x_label": item.stack.axis_label("z"),
+                "y_label": y_label,
+                "data_name": export_name,
+                "z_axis_attrs": dict(
+                    item.stack.data_array.coords["z"].attrs
+                ),
+            },
+        )
+        profile_window.set_profile(
+            profile,
+            item.stack.z_coords,
+            roi_phys,
+            item.name,
+            x_label=item.stack.axis_label("z"),
+            y_label=y_label,
+            title=title,
+            statistic_text=statistic,
+            export_column_name=export_name,
+            source_name=item.original_stack.name,
+            analysis_metadata=metadata,
+        )
+        profile_window.set_current_value(
+            item.stack.z_value(display.current_index)
+        )
+        profile_window.show()
+        profile_window.raise_()
+
+    def _on_line_profile_width_changed(self, width: int) -> None:
+        width = max(1, int(width))
+        self.line_profile_width = width
+        context = self._active_context(show_message=False)
+        if context is None:
+            return
+        _, display = context
+        display.set_line_width(width)
+        if (
+            self.line_profile_window is not None
+            and self.line_profile_window.isVisible()
+            and display.viewer.has_line_profile_roi()
+        ):
+            self.plot_line_profile(show_errors=False)
+        if (
+            self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+            and display.viewer.has_line_profile_roi()
+        ):
+            self.plot_line_slice(show_errors=False)
+
+    def plot_line_profile(self, *, show_errors: bool = True) -> None:
+        context = self._active_context(show_message=show_errors)
+        if context is None:
+            return
+        item, display = context
+        if not display.viewer.has_line_profile_roi():
+            if show_errors:
+                QMessageBox.information(
+                    self,
+                    "Line ROI required",
+                    "Draw a line ROI in the active image window first.",
+                )
+            return
+        width = int(self.line_profile_width)
+        display.set_line_width(width)
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+            start_px, end_px = item.stack.physical_line_to_pixel(
+                start_xy,
+                end_xy,
+            )
+            _, profile = line_profile_from_image(
+                item.stack.data[display.current_index],
+                start_px,
+                end_px,
+                width_px=width,
+            )
+            distance = item.stack.line_distance_axis(
+                start_xy,
+                end_xy,
+                profile.size,
+            )
+        except Exception as exc:
+            if show_errors:
+                QMessageBox.critical(self, "Line profile error", str(exc))
+            return
+        profile_window = self._ensure_line_profile_window()
+        metadata = analysis_metadata(
+            "line_profile",
+            item,
+            line_roi_metadata(
+                item,
+                start_xy,
+                end_xy,
+                start_px,
+                end_px,
+                width,
+            ),
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "frame_index": int(display.current_index),
+                "frame_value": item.stack.z_value(display.current_index),
+                "interpolation_order": 1,
+                "averaging": "mean across perpendicular line width",
+            },
+            result={
+                "x_label": item.stack.distance_label(),
+                "y_label": "Signal",
+                "distance_axis_attrs": self._distance_axis_attrs(item),
+                "frame_axis_attrs": dict(
+                    item.stack.data_array.coords["z"].attrs
+                ),
+            },
+        )
+        profile_window.set_profile(
+            distance,
+            profile,
+            frame_value=item.stack.z_value(display.current_index),
+            stack_name=item.name,
+            line_points=(start_xy, end_xy),
+            profile_width=width,
+            x_label=item.stack.distance_label(),
+            source_name=item.original_stack.name,
+            analysis_metadata=metadata,
+        )
+        profile_window.show()
+        profile_window.raise_()
+
+    def plot_line_slice(self, *, show_errors: bool = True) -> None:
+        context = self._active_context(show_message=show_errors)
+        if context is None:
+            return
+        item, display = context
+        if not display.viewer.has_line_profile_roi():
+            if show_errors:
+                QMessageBox.information(
+                    self,
+                    "Line ROI required",
+                    "Draw a line ROI in the active image window first.",
+                )
+            return
+        width = int(self.line_profile_width)
+        display.set_line_width(width)
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+            start_px, end_px = item.stack.physical_line_to_pixel(
+                start_xy,
+                end_xy,
+            )
+            _, slice_image = line_slice_from_stack(
+                item.stack.data,
+                start_px,
+                end_px,
+                width_px=width,
+            )
+            distance = item.stack.line_distance_axis(
+                start_xy,
+                end_xy,
+                slice_image.shape[1],
+            )
+        except Exception as exc:
+            if show_errors:
+                QMessageBox.critical(self, "Z-slice error", str(exc))
+            return
+        slice_window = self._ensure_line_slice_window()
+        metadata = analysis_metadata(
+            "plane_profile",
+            item,
+            line_roi_metadata(
+                item,
+                start_xy,
+                end_xy,
+                start_px,
+                end_px,
+                width,
+            ),
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "interpolation_order": 1,
+                "averaging": "mean across perpendicular line width",
+                "source_frames": int(item.stack.n_images),
+            },
+            result={
+                "x_label": item.stack.distance_label(),
+                "y_label": item.stack.axis_label("z"),
+                "distance_axis_attrs": self._distance_axis_attrs(item),
+                "z_axis_attrs": dict(
+                    item.stack.data_array.coords["z"].attrs
+                ),
+            },
+        )
+        slice_window.set_slice(
+            distance,
+            item.stack.z_coords,
+            slice_image,
+            stack_name=item.name,
+            line_points=(start_xy, end_xy),
+            profile_width=width,
+            x_label=item.stack.distance_label(),
+            y_label=item.stack.axis_label("z"),
+            source_name=item.original_stack.name,
+            analysis_metadata=metadata,
+        )
+        slice_window.set_current_value(
+            item.stack.z_value(display.current_index)
+        )
+        slice_window.show()
+        slice_window.raise_()
+
+    def _save_analysis_stack(
+        self,
+        stack: ImageStack,
+        *,
+        kind: str,
+    ) -> None:
+        item = self.experiment.add_stack(
+            stack,
+            name=stack.name,
+            kind=kind,
+            parent_id=self.experiment.current_folder_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(
+            f"Saved {kind} as {item.name} in "
+            f"{self.experiment.folder_path(item.parent_id)}"
+        )
+
+    def _save_line_analysis(
+        self,
+        profile: xr.DataArray,
+        *,
+        name: str,
+        kind: str,
+    ) -> None:
+        item = self.experiment.add_profile(
+            profile,
+            name=name,
+            kind=kind,
+            parent_id=self.experiment.current_folder_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(
+            f"Saved {kind} as {item.name} in "
+            f"{self.experiment.folder_path(item.parent_id)}"
+        )
+
+    def save_line_profile(self) -> None:
+        window = self.line_profile_window
+        if (
+            window is None
+            or window._x.size == 0
+            or window._y.size == 0
+            or not isinstance(window._analysis_metadata, dict)
+        ):
+            return
+        metadata = window._analysis_metadata
+        profile = line_profile_data_array(
+            window._x,
+            window._y,
+            metadata=metadata,
+            distance_attrs=metadata["result"]["distance_axis_attrs"],
+        )
+        self._save_line_analysis(
+            profile,
+            name=f"{window._source_name}_lprof",
+            kind="line profile",
+        )
+
+    def save_z_profile(self) -> None:
+        window = self.z_profile_window
+        if (
+            window is None
+            or window._x.size == 0
+            or window._y.size == 0
+            or not isinstance(window._analysis_metadata, dict)
+        ):
+            return
+        metadata = window._analysis_metadata
+        profile = z_profile_data_array(
+            window._x,
+            window._y,
+            metadata=metadata,
+            z_attrs=metadata["result"]["z_axis_attrs"],
+        )
+        self._save_line_analysis(
+            profile,
+            name=f"{window._source_name}_zprof",
+            kind="z profile",
+        )
+
+    def save_plane_profile(self) -> None:
+        window = self.line_slice_window
+        if (
+            window is None
+            or window._slice_image.size == 0
+            or not isinstance(window._analysis_metadata, dict)
+        ):
+            return
+        metadata = window._analysis_metadata
+        source = metadata["source"]
+        stack = plane_profile_stack(
+            window._distance,
+            window._z_values,
+            window._slice_image,
+            name=f"{window._source_name}_pprof",
+            source_path=(
+                source.get("system_path") or source.get("source_path")
+            ),
+            metadata=metadata,
+            distance_attrs=metadata["result"]["distance_axis_attrs"],
+            z_attrs=metadata["result"]["z_axis_attrs"],
+        )
+        self._save_analysis_stack(stack, kind="plane profile")
+
+    def _on_display_frame_changed(self, item_id: str, index: int) -> None:
+        if item_id != self.active_window_id:
+            return
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        self.processing.spin_reference.setMaximum(
+            max(0, item.stack.n_images - 1)
+        )
+        if self.z_profile_window is not None and self.z_profile_window.isVisible():
+            self.z_profile_window.set_current_value(item.stack.z_value(index))
+        if (
+            self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            self.line_slice_window.set_current_value(item.stack.z_value(index))
+        if (
+            self.line_profile_window is not None
+            and self.line_profile_window.isVisible()
+        ):
+            self.plot_line_profile(show_errors=False)
+
+    def _on_display_roi_changed(self, item_id: str) -> None:
+        if item_id == self.active_window_id:
+            display = self.stack_display_windows.get(item_id)
+            if display is not None:
+                visible = display.viewer.has_roi()
+                for checkbox in (
+                    self.processing.chk_profile_roi,
+                    self.processing.chk_operations_roi,
+                ):
+                    checkbox.blockSignals(True)
+                    checkbox.setChecked(visible)
+                    checkbox.blockSignals(False)
+                if (
+                    not visible
+                    and self.processing.chk_alignment_roi.isChecked()
+                ):
+                    self.processing.chk_alignment_roi.blockSignals(True)
+                    self.processing.chk_alignment_roi.setChecked(False)
+                    self.processing.chk_alignment_roi.blockSignals(False)
+        if (
+            item_id == self.active_window_id
+            and self.z_profile_window is not None
+            and self.z_profile_window.isVisible()
+        ):
+            self.plot_z_profile(show_errors=False)
+
+    def _on_display_line_changed(self, item_id: str) -> None:
+        if item_id != self.active_window_id:
+            return
+        if (
+            self.line_profile_window is not None
+            and self.line_profile_window.isVisible()
+        ):
+            self.plot_line_profile(show_errors=False)
+        if (
+            self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            self.plot_line_slice(show_errors=False)
+
+    def _on_display_line_finished(self, item_id: str) -> None:
+        if item_id == self.active_window_id:
+            self.statusBar().showMessage("Line ROI ready.")
+            self._on_display_line_changed(item_id)
+        pending = self._pending_background_removal
+        if pending is None or pending.get("item_id") != item_id:
+            return
+        self._pending_background_removal = None
+        item = self.experiment.get(item_id)
+        display = self.stack_display_windows.get(item_id)
+        if item is None or display is None or item.kind == "backup":
+            return
+        self._apply_background_removal(
+            item,
+            display,
+            method="drawn_profile",
+            order=int(pending["order"]),
+            apply_all=bool(pending["apply_all"]),
+            fit_roi_physical=pending.get("fit_roi_physical"),
+            fit_roi_pixel=pending.get("fit_roi_pixel"),
+        )
+
+    def _manual_drift_state(self, item_id: str) -> dict:
+        return self._manual_drift_states.setdefault(
+            str(item_id),
+            {
+                "enabled": False,
+                "anchor_physical": None,
+                "anchor_layer": None,
+                "click_mode": False,
+                "linear_start": None,
+            },
+        )
+
+    def _sync_manual_drift_controls(
+        self,
+        item: ExperimentItem | None,
+        display: StackDisplayWindow | None,
+    ) -> None:
+        if item is None or display is None or item.kind == "backup":
+            self.processing.set_manual_drift_state(
+                enabled=False,
+                anchor_set=False,
+                linear_pending=False,
+                click_mode=False,
+                global_reference_set=(
+                    self._global_drift_reference is not None
+                ),
+                global_reference_visible=False,
+            )
+            return
+        state = self._manual_drift_state(item.item_id)
+        enabled = bool(state["enabled"])
+        anchor = state["anchor_physical"]
+        linear_start = state["linear_start"]
+        display.viewer.show_crosshair(
+            enabled,
+            reset_position=False,
+        )
+        display.viewer.set_anchor_marker(
+            anchor if enabled else None
+        )
+        display.viewer.set_linear_reference(
+            (
+                linear_start["point_physical"]
+                if enabled and linear_start is not None
+                else None
+            )
+        )
+        global_point = (
+            self._visible_global_reference_point(item)
+            if enabled
+            else None
+        )
+        for window in self.stack_display_windows.values():
+            if window is not display:
+                window.viewer.set_global_reference_marker(None)
+        display.viewer.set_global_reference_marker(global_point)
+        self.processing.set_manual_drift_state(
+            enabled=enabled,
+            anchor_set=anchor is not None,
+            linear_pending=linear_start is not None,
+            click_mode=bool(state["click_mode"]),
+            global_reference_set=(
+                self._global_drift_reference is not None
+            ),
+            global_reference_visible=(
+                global_point is not None
+                and self._global_reference_visible
+            ),
+        )
+
+    def set_manual_drift_enabled(self, enabled: bool) -> None:
+        context = self._active_context(show_message=enabled)
+        if context is None:
+            self.processing.set_manual_drift_state(
+                enabled=False,
+                anchor_set=False,
+                linear_pending=False,
+                click_mode=False,
+                global_reference_set=(
+                    self._global_drift_reference is not None
+                ),
+                global_reference_visible=False,
+            )
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        state["enabled"] = bool(enabled)
+        if enabled:
+            display.viewer.show_crosshair(True, reset_position=True)
+        else:
+            state["click_mode"] = False
+            state["linear_start"] = None
+            self._global_reference_visible = False
+            display.viewer.show_crosshair(False, reset_position=False)
+            display.viewer.set_anchor_marker(None)
+            display.viewer.set_linear_reference(None)
+            display.viewer.set_global_reference_marker(None)
+        self._sync_manual_drift_controls(item, display)
+        self.statusBar().showMessage(
+            (
+                "Manual drift correction enabled."
+                if enabled
+                else "Manual drift correction disabled."
+            )
+        )
+
+    def set_manual_drift_anchor(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        if not state["enabled"]:
+            return
+        point = display.viewer.get_crosshair_position()
+        state["anchor_physical"] = point
+        state["anchor_layer"] = int(display.current_index)
+        display.viewer.set_anchor_marker(point)
+        self._sync_manual_drift_controls(item, display)
+        self.statusBar().showMessage(
+            f"Manual drift anchor set on layer {display.current_index}."
+        )
+
+    def save_global_drift_reference(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        if not state["enabled"]:
+            return
+        point = tuple(
+            float(value)
+            for value in display.viewer.get_crosshair_position()
+        )
+        self._global_drift_reference = {
+            "point_physical": point,
+            "axis_units": {
+                "x": item.stack.axis_units("x"),
+                "y": item.stack.axis_units("y"),
+            },
+            "source_item_id": item.item_id,
+            "source_name": item.name,
+            "source_layer": int(display.current_index),
+        }
+        self.experiment.metadata[
+            GLOBAL_DRIFT_REFERENCE_METADATA_KEY
+        ] = dict(self._global_drift_reference)
+        self._global_reference_visible = True
+        self._sync_manual_drift_controls(item, display)
+        self.statusBar().showMessage(
+            f"Global drift reference saved from {item.name}, "
+            f"layer {display.current_index}."
+        )
+
+    def show_global_drift_reference(self, visible: bool) -> None:
+        context = self._active_context(show_message=visible)
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        self._global_reference_visible = bool(
+            visible
+            and state["enabled"]
+            and self._global_drift_reference is not None
+        )
+        self._sync_manual_drift_controls(item, display)
+
+    def drift_wrt_global_reference(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        reference = self._global_drift_reference
+        if not state["enabled"] or reference is None:
+            QMessageBox.information(
+                self,
+                "Global reference required",
+                "Enable manual drift correction and save a global "
+                "reference first.",
+            )
+            return
+        error = self._global_reference_compatibility_error(item)
+        if error is not None:
+            QMessageBox.warning(
+                self,
+                "Incompatible global reference",
+                error,
+            )
+            return
+        target = tuple(reference["point_physical"])
+        current = display.viewer.get_crosshair_position()
+        target_pixel = self._physical_point_to_pixel(item.stack, target)
+        current_pixel = self._physical_point_to_pixel(item.stack, current)
+        shift_yx = self._manual_shift_yx(
+            reference_pixel=target_pixel,
+            selected_pixel=current_pixel,
+        )
+        if self.processing.global_drift_scope() == "image":
+            layers = [int(display.current_index)]
+            scope = "current image"
+        else:
+            layers = list(range(item.stack.n_images))
+            scope = "whole stack"
+        corrected = self._apply_manual_drift_shifts(
+            item,
+            display,
+            {layer: shift_yx for layer in layers},
+            operation="global_reference_drift",
+            details={
+                "global_reference": dict(reference),
+                "selected_point": {
+                    "physical": tuple(float(value) for value in current),
+                    "pixel": current_pixel,
+                    "layer": int(display.current_index),
+                },
+                "scope": scope,
+            },
+            crosshair_target=target,
+        )
+        if corrected:
+            self._global_reference_visible = True
+            self._sync_manual_drift_controls(item, display)
+            self.statusBar().showMessage(
+                f"Drifted {scope} relative to the global reference."
+            )
+
+    def _visible_global_reference_point(
+        self,
+        item: ExperimentItem,
+    ) -> tuple[float, float] | None:
+        if not self._global_reference_visible:
+            return None
+        if self._global_reference_compatibility_error(item) is not None:
+            return None
+        assert self._global_drift_reference is not None
+        return tuple(self._global_drift_reference["point_physical"])
+
+    def _global_reference_compatibility_error(
+        self,
+        item: ExperimentItem,
+    ) -> str | None:
+        reference = self._global_drift_reference
+        if reference is None:
+            return "No global drift reference has been saved."
+        expected_units = reference["axis_units"]
+        actual_units = {
+            "x": item.stack.axis_units("x"),
+            "y": item.stack.axis_units("y"),
+        }
+        if actual_units != expected_units:
+            return (
+                "The target axes use different units from the saved "
+                f"reference ({actual_units!r} instead of "
+                f"{expected_units!r})."
+            )
+        point = tuple(reference["point_physical"])
+        if not self._point_inside_stack(item.stack, point):
+            return (
+                "The saved global reference lies outside the target "
+                "image coordinates."
+            )
+        return None
+
+    def set_click_to_drift(self, enabled: bool) -> None:
+        context = self._active_context(show_message=enabled)
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        state["click_mode"] = bool(
+            enabled
+            and state["enabled"]
+            and state["anchor_physical"] is not None
+        )
+        self._sync_manual_drift_controls(item, display)
+        self.statusBar().showMessage(
+            (
+                "Click-to-drift enabled: click the feature in each layer."
+                if state["click_mode"]
+                else "Click-to-drift disabled."
+            )
+        )
+
+    def drift_current_image_manually(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        self._manual_drift_from_crosshair(
+            item,
+            display,
+            layers=[int(display.current_index)],
+            operation="manual_drift_image",
+        )
+
+    def cascade_manual_drift(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        first = int(display.current_index)
+        self._manual_drift_from_crosshair(
+            item,
+            display,
+            layers=list(range(first, item.stack.n_images)),
+            operation="manual_cascade_drift",
+        )
+
+    def _manual_drift_from_crosshair(
+        self,
+        item: ExperimentItem,
+        display: StackDisplayWindow,
+        *,
+        layers: list[int],
+        operation: str,
+    ) -> bool:
+        state = self._manual_drift_state(item.item_id)
+        anchor = state["anchor_physical"]
+        if not state["enabled"] or anchor is None:
+            QMessageBox.information(
+                self,
+                "Manual drift anchor required",
+                "Enable manual drift correction and set an anchor first.",
+            )
+            return False
+        current = display.viewer.get_crosshair_position()
+        anchor_pixel = self._physical_point_to_pixel(item.stack, anchor)
+        current_pixel = self._physical_point_to_pixel(item.stack, current)
+        shift_yx = self._manual_shift_yx(
+            reference_pixel=anchor_pixel,
+            selected_pixel=current_pixel,
+        )
+        shifts = {int(layer): shift_yx for layer in layers}
+        return self._apply_manual_drift_shifts(
+            item,
+            display,
+            shifts,
+            operation=operation,
+            details={
+                "anchor": {
+                    "physical": tuple(float(value) for value in anchor),
+                    "pixel": anchor_pixel,
+                    "layer": int(state["anchor_layer"]),
+                },
+                "selected_point": {
+                    "physical": tuple(float(value) for value in current),
+                    "pixel": current_pixel,
+                    "layer": int(display.current_index),
+                },
+            },
+            crosshair_target=anchor,
+        )
+
+    def _on_display_left_clicked(
+        self,
+        item_id: str,
+        x: float,
+        y: float,
+    ) -> None:
+        if item_id != self.active_window_id:
+            return
+        item = self.experiment.get(item_id)
+        display = self.stack_display_windows.get(item_id)
+        if item is None or display is None:
+            return
+        state = self._manual_drift_state(item_id)
+        if not (
+            state["enabled"]
+            and state["click_mode"]
+            and state["anchor_physical"] is not None
+        ):
+            return
+        if not self._point_inside_stack(item.stack, (x, y)):
+            return
+        display.viewer.set_crosshair_position(x, y)
+        corrected = self._manual_drift_from_crosshair(
+            item,
+            display,
+            layers=[int(display.current_index)],
+            operation="manual_click_drift",
+        )
+        if corrected and display.current_index < item.stack.n_images - 1:
+            display.set_frame(display.current_index + 1)
+
+    def linear_manual_drift(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        state = self._manual_drift_state(item.item_id)
+        if not state["enabled"]:
+            return
+        point = display.viewer.get_crosshair_position()
+        layer = int(display.current_index)
+        start = state["linear_start"]
+        if start is None:
+            state["linear_start"] = {
+                "point_physical": point,
+                "layer": layer,
+            }
+            display.viewer.set_linear_reference(point)
+            self._sync_manual_drift_controls(item, display)
+            self.statusBar().showMessage(
+                "Linear drift start set. Select the final layer and position."
+            )
+            return
+        if layer == int(start["layer"]):
+            QMessageBox.information(
+                self,
+                "Final layer required",
+                "Select a different final layer for linear drift correction.",
+            )
+            return
+
+        start_point = tuple(start["point_physical"])
+        start_layer = int(start["layer"])
+        start_pixel = self._physical_point_to_pixel(
+            item.stack,
+            start_point,
+        )
+        final_pixel = self._physical_point_to_pixel(item.stack, point)
+        first = min(start_layer, layer)
+        last = max(start_layer, layer)
+        denominator = float(layer - start_layer)
+        shifts = {}
+        for index in range(first, last + 1):
+            fraction = (index - start_layer) / denominator
+            expected_x = start_pixel[0] + fraction * (
+                final_pixel[0] - start_pixel[0]
+            )
+            expected_y = start_pixel[1] + fraction * (
+                final_pixel[1] - start_pixel[1]
+            )
+            shifts[index] = self._manual_shift_yx(
+                reference_pixel=start_pixel,
+                selected_pixel=(expected_x, expected_y),
+            )
+        corrected = self._apply_manual_drift_shifts(
+            item,
+            display,
+            shifts,
+            operation="linear_drift_correction",
+            details={
+                "start": {
+                    "physical": start_point,
+                    "pixel": start_pixel,
+                    "layer": start_layer,
+                },
+                "final": {
+                    "physical": tuple(float(value) for value in point),
+                    "pixel": final_pixel,
+                    "layer": layer,
+                },
+                "interpolation": "linear by layer index",
+            },
+            crosshair_target=start_point,
+        )
+        if corrected:
+            state["linear_start"] = None
+            display.viewer.set_linear_reference(None)
+            self._sync_manual_drift_controls(item, display)
+            self.statusBar().showMessage("Linear drift correction applied.")
+
+    def _apply_manual_drift_shifts(
+        self,
+        item: ExperimentItem,
+        display: StackDisplayWindow,
+        shifts: dict[int, tuple[float, float]],
+        *,
+        operation: str,
+        details: dict,
+        crosshair_target: tuple[float, float],
+    ) -> bool:
+        assert item.stack is not None
+        result = item.stack.copy(deep=True)
+        for layer, shift_yx in shifts.items():
+            if layer < 0 or layer >= result.n_images:
+                raise ValueError("Manual drift layer is outside the stack.")
+            result.data[layer] = apply_shift(
+                result.data[layer],
+                shift_yx,
+                order=1,
+                mode="nearest",
+            )
+        if not self._ensure_processing_backup(item, display):
+            return False
+        serialized_shifts = [
+            {
+                "layer": int(layer),
+                "shift_yx": tuple(float(value) for value in shift_yx),
+            }
+            for layer, shift_yx in sorted(shifts.items())
+        ]
+        details = dict(details)
+        details["subpixel_correction"] = (
+            self.processing.manual_subpixel_enabled()
+        )
+        self._record_image_operation(
+            result,
+            item,
+            operation,
+            function_name=operation,
+            shifts=serialized_shifts,
+            interpolation_order=1,
+            boundary_mode="nearest",
+            **details,
+        )
+        self._replace_active_processed_stack(item, display, result)
+        display.viewer.set_crosshair_position(*crosshair_target)
+        return True
+
+    @staticmethod
+    def _physical_point_to_pixel(
+        stack: ImageStack,
+        point: tuple[float, float],
+    ) -> tuple[float, float]:
+        start, _ = stack.physical_line_to_pixel(point, point)
+        return tuple(float(value) for value in start)
+
+    def _manual_shift_yx(
+        self,
+        *,
+        reference_pixel: tuple[float, float],
+        selected_pixel: tuple[float, float],
+    ) -> tuple[float, float]:
+        """Translate the selected image point exactly onto the reference."""
+        shift = (
+            float(reference_pixel[1] - selected_pixel[1]),
+            float(reference_pixel[0] - selected_pixel[0]),
+        )
+        if self.processing.manual_subpixel_enabled():
+            return shift
+
+        def nearest_pixel(value: float) -> float:
+            return float(
+                np.copysign(np.floor(abs(value) + 0.5), value)
+            )
+
+        return tuple(nearest_pixel(value) for value in shift)
+
+    @staticmethod
+    def _point_inside_stack(
+        stack: ImageStack,
+        point: tuple[float, float],
+    ) -> bool:
+        x, y = (float(value) for value in point)
+        return (
+            float(np.min(stack.x_coords))
+            <= x
+            <= float(np.max(stack.x_coords))
+            and float(np.min(stack.y_coords))
+            <= y
+            <= float(np.max(stack.y_coords))
+        )
+
+    def _current_alignment_method(self) -> str:
+        if self.processing.radio_registration.isChecked():
+            return ALIGNMENT_METHOD_ECC
+        if self.processing.radio_correlation.isChecked():
+            return ALIGNMENT_METHOD_CORRELATION
+        return ALIGNMENT_METHOD_PHASE
+
+    def run_alignment(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        if self._alignment_running:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "An alignment job is already running.",
+            )
+            return
+        item, display = context
+        manual_state = self._manual_drift_state(item.item_id)
+        if manual_state["enabled"]:
+            self.set_manual_drift_enabled(False)
+        requested_workers = int(self.processing.spin_workers.value())
+        try:
+            num_workers = self._bounded_alignment_workers(
+                item,
+                requested_workers,
+            )
+        except MemoryError as exc:
+            QMessageBox.critical(
+                self,
+                "Not enough memory for drift correction",
+                str(exc),
+            )
+            return
+        backup = self.experiment.backup_for(item.item_id)
+        if backup is None:
+            try:
+                backup = self.experiment.create_backup(item.item_id)
+            except ValueError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Cannot create drift backup",
+                    str(exc),
+                )
+                return
+            self._refresh_browser(select_id=item.item_id)
+        self.processing.set_active_target(
+            item,
+            display.current_index,
+            backup_available=True,
+        )
+        roi = None
+        if self.processing.chk_alignment_roi.isChecked():
+            display.show_roi(True)
+            self.processing.chk_profile_roi.blockSignals(True)
+            self.processing.chk_profile_roi.setChecked(True)
+            self.processing.chk_profile_roi.blockSignals(False)
+            self.processing.chk_operations_roi.blockSignals(True)
+            self.processing.chk_operations_roi.setChecked(True)
+            self.processing.chk_operations_roi.blockSignals(False)
+            roi = item.stack.physical_roi_to_pixel(
+                display.viewer.get_roi_bounds()
+            )
+        roi = normalize_alignment_roi(roi, item.stack.data.shape[1:])
+
+        self._alignment_running = True
+        self._alignment_target_id = item.item_id
+        self._alignment_operation_details = {
+            "method": self._current_alignment_method(),
+            "reference_index": int(self.processing.spin_reference.value()),
+            "roi_pixel": roi,
+            "upsample_factor": int(self.processing.spin_upsample.value()),
+            "allow_rotation": self.processing.chk_allow_rotation.isChecked(),
+            "allow_scale": self.processing.chk_allow_scale.isChecked(),
+            "allow_skew": self.processing.chk_allow_skew.isChecked(),
+            "num_workers": num_workers,
+            "requested_workers": requested_workers,
+        }
+        self.processing.set_alignment_running(True)
+        self._alignment_worker = AlignmentWorker(
+            stack=item.stack.data,
+            reference_index=int(self.processing.spin_reference.value()),
+            roi=roi,
+            method=self._current_alignment_method(),
+            upsample_factor=int(self.processing.spin_upsample.value()),
+            allow_rotation=self.processing.chk_allow_rotation.isChecked(),
+            allow_scale=self.processing.chk_allow_scale.isChecked(),
+            allow_skew=self.processing.chk_allow_skew.isChecked(),
+            num_workers=num_workers,
+        )
+        self._alignment_thread = create_alignment_thread(
+            self._alignment_worker
+        )
+        self._alignment_worker.progress.connect(self._on_alignment_progress)
+        self._alignment_worker.finished.connect(self._on_alignment_finished)
+        self._alignment_worker.failed.connect(self._on_alignment_failed)
+        self._alignment_worker.finished.connect(self._cleanup_alignment_thread)
+        self._alignment_worker.failed.connect(self._cleanup_alignment_thread)
+        self._alignment_thread.finished.connect(
+            self._alignment_thread.deleteLater
+        )
+        self._alignment_thread.start()
+        worker_note = (
+            f" using {num_workers} workers"
+            if num_workers != requested_workers
+            else ""
+        )
+        self.statusBar().showMessage(
+            f"Drift correction started for {item.name}{worker_note}."
+        )
+
+    def _bounded_alignment_workers(
+        self,
+        item: ExperimentItem,
+        requested_workers: int,
+    ) -> int:
+        assert item.stack is not None
+        requested = max(1, int(requested_workers))
+        total_memory = self._total_physical_memory_bytes()
+        if total_memory is None:
+            return min(requested, item.stack.n_images)
+
+        current_bytes = self._experiment_image_storage_bytes()
+        output_bytes = int(item.stack.data.nbytes)
+        frame_bytes = int(item.stack.data[0].nbytes)
+        memory_budget = int(total_memory * 0.75)
+        base_peak = current_bytes + output_bytes
+        per_worker = max(1, 3 * frame_bytes)
+        available_for_workers = memory_budget - base_peak
+        if available_for_workers < per_worker:
+            raise MemoryError(
+                "The selected stack is too large for an in-memory correction "
+                "with the current experiment contents.\n\n"
+                f"Experiment image buffers: "
+                f"{self._format_memory_size(current_bytes)}\n"
+                f"Required alignment output: "
+                f"{self._format_memory_size(output_bytes)}\n"
+                f"Conservative RAM budget: "
+                f"{self._format_memory_size(memory_budget)}\n\n"
+                "The ROI reduces registration work, but the corrected result "
+                "still contains every full-size image. Close other datasets, "
+                "save and reopen a smaller experiment, or bin/crop the stack."
+            )
+        memory_workers = max(1, available_for_workers // per_worker)
+        return min(
+            requested,
+            int(memory_workers),
+            max(1, item.stack.n_images - 1),
+        )
+
+    def _experiment_image_storage_bytes(self) -> int:
+        seen: set[tuple[int, int]] = set()
+        total = 0
+        for item in self.experiment.items():
+            for stack in (item.stack, item.original_stack):
+                if stack is None:
+                    continue
+                array = np.asarray(stack.data)
+                root = array
+                while isinstance(root.base, np.ndarray):
+                    root = root.base
+                key = (
+                    int(root.__array_interface__["data"][0]),
+                    int(root.nbytes),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += int(root.nbytes)
+        return total
+
+    @staticmethod
+    def _total_physical_memory_bytes() -> int | None:
+        try:
+            page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            page_count = int(os.sysconf("SC_PHYS_PAGES"))
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+        total = page_size * page_count
+        return total if total > 0 else None
+
+    @staticmethod
+    def _format_memory_size(size: int) -> str:
+        return f"{int(size) / (1024 ** 3):.2f} GiB"
+
+    def _on_alignment_progress(self, done: int, total: int) -> None:
+        percent = int(round(100 * done / total)) if total else 0
+        self.processing.progress_align.setValue(percent)
+        self.statusBar().showMessage(f"Drift correction: {done}/{total}")
+
+    def _on_alignment_finished(
+        self,
+        aligned_data,
+        shifts,
+        transforms,
+        transform_models,
+    ) -> None:
+        item_id = self._alignment_target_id
+        item = self.experiment.get(item_id or "")
+        if item is not None:
+            attrs = dict(item.stack.data_array.attrs)
+            attrs["alignment_shifts"] = np.asarray(shifts)
+            attrs["alignment_transforms"] = np.asarray(transforms)
+            attrs["alignment_models"] = list(transform_models)
+            aligned_da = xr.DataArray(
+                np.asarray(aligned_data),
+                dims=item.stack.data_array.dims,
+                coords=item.stack.data_array.coords,
+                attrs=attrs,
+                name=item.stack.data_array.name,
+            )
+            aligned_stack = ImageStack.from_xarray(
+                aligned_da,
+                name=item.name,
+                source_path=item.stack.source_path,
+            )
+            self._record_image_operation(
+                aligned_stack,
+                item,
+                "drift_correction",
+                function_name="align_stack_to_reference",
+                **self._alignment_operation_details,
+            )
+            item = self.experiment.update_stack(
+                item.item_id,
+                aligned_stack,
+                update_name=False,
+            )
+            item.kind = "processed"
+            display = self.stack_display_windows.get(item.item_id)
+            if display is not None:
+                display.set_stack(item.stack, item.name)
+            self._refresh_browser(select_id=item.item_id)
+            if self.active_window_id == item.item_id and display is not None:
+                self.processing.set_active_target(
+                    item,
+                    display.current_index,
+                    backup_available=(
+                        self.experiment.backup_for(item.item_id) is not None
+                    ),
+                )
+        self._alignment_running = False
+        self._sync_processing_target()
+        self.processing.set_alignment_running(False)
+        self.processing.progress_align.setValue(100)
+        self.processing.progress_align.setFormat("Done")
+        self.statusBar().showMessage("Drift correction finished.")
+
+    def _on_alignment_failed(self, message: str) -> None:
+        self._alignment_running = False
+        self._sync_processing_target()
+        self.processing.set_alignment_running(False)
+        self.processing.progress_align.setValue(0)
+        self.processing.progress_align.setFormat("Failed")
+        QMessageBox.critical(self, "Alignment error", message)
+
+    def _cleanup_alignment_thread(self, *_) -> None:
+        if self._alignment_thread is not None:
+            self._alignment_thread.quit()
+            self._alignment_thread.wait()
+            self._alignment_thread = None
+        self._alignment_worker = None
+        self._alignment_target_id = None
+
+    def restore_original_stack(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        self.restore_experiment_backup(item.item_id)
+
+    def closeEvent(self, event) -> None:
+        if self._alignment_running:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before closing pyAthina.",
+            )
+            event.ignore()
+            return
+        self._close_data_windows()
+        for window in list(self.experiment_browser_windows):
+            window.close()
+        self.experiment_browser_windows.clear()
+        self.processing_window.shutdown()
+        super().closeEvent(event)

@@ -1,0 +1,371 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from pyAthina.experiment import (
+    BACKUP_METADATA_KEY,
+    STACKED_IMAGE_SOURCES_METADATA_KEY,
+    STACKED_IMAGES_METADATA_KEY,
+    Experiment,
+)
+from pyAthina.models import ImageStack
+
+
+class ExperimentTests(unittest.TestCase):
+    @staticmethod
+    def _stack(name: str, value: float = 0.0) -> ImageStack:
+        return ImageStack(
+            np.full((2, 3, 4), value, dtype=np.float32),
+            name=name,
+        )
+
+    def test_keeps_multiple_stacks_and_disambiguates_names(self) -> None:
+        experiment = Experiment()
+        first = experiment.add_stack(self._stack("scan.dat", 1.0))
+        second = experiment.add_stack(self._stack("scan.dat", 2.0))
+
+        self.assertEqual(len(experiment), 2)
+        self.assertEqual(first.name, "scan.dat")
+        self.assertEqual(second.name, "scan.dat_0")
+        self.assertEqual(second.stack.name, "scan.dat_0")
+        np.testing.assert_array_equal(
+            experiment.get(second.item_id).stack.data,
+            np.full((2, 3, 4), 2.0, dtype=np.float32),
+        )
+
+    def test_adds_data_to_current_folder_and_disambiguates_there(self) -> None:
+        experiment = Experiment()
+        folder = experiment.create_folder("Analysis")
+        experiment.set_current_folder(folder.folder_id)
+
+        first = experiment.add_stack(self._stack("scan"))
+        second = experiment.add_stack(self._stack("scan"))
+        root_copy = experiment.add_stack(
+            self._stack("scan"),
+            parent_id=experiment.root_folder_id,
+        )
+
+        self.assertEqual(first.parent_id, folder.folder_id)
+        self.assertEqual(second.name, "scan_0")
+        self.assertEqual(root_copy.name, "scan")
+        self.assertEqual(
+            experiment.item_path(first.item_id),
+            "root/Analysis/scan",
+        )
+        self.assertEqual(
+            experiment.item_path(root_copy.item_id),
+            "root/scan",
+        )
+
+    def test_folder_names_are_unique_within_parent(self) -> None:
+        experiment = Experiment()
+        experiment.create_folder("Analysis")
+
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.create_folder("analysis")
+
+    def test_renames_folder_and_dataset_with_unique_names(self) -> None:
+        experiment = Experiment()
+        folder = experiment.create_folder("Analysis")
+        sibling = experiment.create_folder("Other")
+        item = experiment.add_stack(
+            self._stack("raw"),
+            parent_id=folder.folder_id,
+        )
+        duplicate = experiment.add_stack(
+            self._stack("taken"),
+            parent_id=folder.folder_id,
+        )
+
+        experiment.rename_folder(folder.folder_id, "Results")
+        experiment.rename_item(item.item_id, "renamed")
+
+        self.assertEqual(folder.name, "Results")
+        self.assertEqual(item.name, "renamed")
+        self.assertEqual(item.stack.name, "renamed")
+        self.assertEqual(item.original_stack.name, "renamed")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.rename_folder(sibling.folder_id, "results")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.rename_item(item.item_id, duplicate.name.upper())
+        with self.assertRaisesRegex(ValueError, "cannot be renamed"):
+            experiment.rename_folder(experiment.root_folder_id, "New root")
+
+    def test_imported_stack_is_owned_copy(self) -> None:
+        experiment = Experiment()
+        source = self._stack("source", 1.0)
+
+        item = experiment.add_stack(source)
+        source.data[:] = 9.0
+
+        np.testing.assert_array_equal(
+            item.stack.data,
+            np.full((2, 3, 4), 1.0, dtype=np.float32),
+        )
+        np.testing.assert_array_equal(
+            item.original_stack.data,
+            np.full((2, 3, 4), 1.0, dtype=np.float32),
+        )
+
+    def test_move_item_to_folder_and_disambiguate_name(self) -> None:
+        experiment = Experiment()
+        target = experiment.create_folder("Target")
+        existing = experiment.add_stack(
+            self._stack("scan"),
+            parent_id=target.folder_id,
+        )
+        moved = experiment.add_stack(self._stack("scan"))
+
+        experiment.move_item(moved.item_id, target.folder_id)
+
+        self.assertEqual(existing.name, "scan")
+        self.assertEqual(moved.parent_id, target.folder_id)
+        self.assertEqual(moved.name, "scan_0")
+        self.assertEqual(moved.stack.name, "scan_0")
+
+    def test_processing_update_preserves_original_stack(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_stack(self._stack("raw", 1.0))
+        processed = self._stack("raw [aligned]", 3.0)
+
+        experiment.update_stack(item.item_id, processed)
+
+        np.testing.assert_array_equal(item.stack.data, processed.data)
+        np.testing.assert_array_equal(
+            item.original_stack.data,
+            np.full((2, 3, 4), 1.0, dtype=np.float32),
+        )
+
+    def test_backup_restores_only_exact_paired_source(self) -> None:
+        experiment = Experiment()
+        source = experiment.add_stack(self._stack("raw", 1.0))
+
+        backup = experiment.create_backup(source.item_id)
+
+        self.assertEqual(backup.name, "raw_undo")
+        self.assertEqual(backup.kind, "backup")
+        self.assertEqual(
+            backup.stack.data_array.attrs[BACKUP_METADATA_KEY][
+                "source_item_id"
+            ],
+            source.item_id,
+        )
+        self.assertIs(experiment.backup_for(source.item_id), backup)
+        self.assertIs(experiment.source_for_backup(backup.item_id), source)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.create_backup(source.item_id)
+
+        backup.name = "raw_undo_0"
+        backup.stack.name = backup.name
+        self.assertIsNone(experiment.backup_for(source.item_id))
+        with self.assertRaisesRegex(ValueError, "exact-name"):
+            experiment.restore_from_backup(source.item_id)
+        backup.name = "raw_undo"
+        backup.stack.name = backup.name
+
+        source.stack.data[:] = 9.0
+        source.kind = "processed"
+        restored, used_backup = experiment.restore_from_backup(source.item_id)
+
+        self.assertIs(used_backup, backup)
+        self.assertIsNone(experiment.get(backup.item_id))
+        self.assertIsNone(experiment.backup_for(source.item_id))
+        self.assertEqual(restored.kind, "loaded")
+        np.testing.assert_array_equal(restored.stack.data, 1.0)
+        self.assertNotIn(
+            BACKUP_METADATA_KEY,
+            restored.stack.data_array.attrs,
+        )
+        restored.stack.data[:] = 7.0
+        np.testing.assert_array_equal(backup.stack.data, 1.0)
+
+    def test_backup_reuses_one_preserved_pixel_buffer(self) -> None:
+        experiment = Experiment()
+        source = experiment.add_stack(self._stack("raw", 1.0))
+
+        backup = experiment.create_backup(source.item_id)
+
+        self.assertIs(backup.stack, backup.original_stack)
+        self.assertTrue(
+            np.shares_memory(
+                source.original_stack.data,
+                backup.stack.data,
+            )
+        )
+        self.assertFalse(
+            np.shares_memory(source.stack.data, backup.stack.data)
+        )
+        source.stack.data[:] = 9.0
+        np.testing.assert_array_equal(backup.stack.data, 1.0)
+
+    def test_backup_pair_cannot_be_renamed_or_moved(self) -> None:
+        experiment = Experiment()
+        folder = experiment.create_folder("Other")
+        source = experiment.add_stack(self._stack("raw"))
+        backup = experiment.create_backup(source.item_id)
+
+        with self.assertRaisesRegex(ValueError, "before renaming"):
+            experiment.rename_item(source.item_id, "new name")
+        with self.assertRaisesRegex(ValueError, "cannot be renamed"):
+            experiment.rename_item(backup.item_id, "other backup")
+        with self.assertRaisesRegex(ValueError, "before moving"):
+            experiment.move_item(source.item_id, folder.folder_id)
+        with self.assertRaisesRegex(ValueError, "cannot be moved"):
+            experiment.move_item(backup.item_id, folder.folder_id)
+
+    def test_make_copy_uses_numbered_names_and_independent_data(self) -> None:
+        experiment = Experiment()
+        source = experiment.add_stack(self._stack("raw", 2.0))
+
+        first = experiment.make_copy(source.item_id)
+        second = experiment.make_copy(source.item_id)
+
+        self.assertEqual(first.name, "raw_0")
+        self.assertEqual(second.name, "raw_1")
+        self.assertEqual(first.kind, "copy")
+        source.stack.data[:] = 8.0
+        np.testing.assert_array_equal(first.stack.data, 2.0)
+        first.stack.data[:] = 4.0
+        np.testing.assert_array_equal(second.stack.data, 2.0)
+
+    def test_stack_items_preserves_order_and_flattens_provenance(self) -> None:
+        experiment = Experiment()
+        folder = experiment.create_folder("Analysis")
+        experiment.set_current_folder(folder.folder_id)
+        first = experiment.add_stack(self._stack("first", 1.0))
+        prior_stack = self._stack("prior", 2.0)
+        prior_stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY] = [
+            "second",
+            ["third"],
+        ]
+        prior = experiment.add_stack(prior_stack)
+
+        stacked = experiment.stack_items([prior.item_id, first.item_id])
+        duplicate = experiment.stack_items([first.item_id, prior.item_id])
+
+        self.assertEqual(stacked.name, "ath_stack")
+        self.assertEqual(duplicate.name, "ath_stack_0")
+        self.assertEqual(stacked.kind, "stack")
+        self.assertEqual(stacked.parent_id, folder.folder_id)
+        np.testing.assert_array_equal(stacked.stack.data[:2], 2.0)
+        np.testing.assert_array_equal(stacked.stack.data[2:], 1.0)
+        self.assertEqual(
+            stacked.stack.data_array.attrs[STACKED_IMAGES_METADATA_KEY],
+            ["second", "third", "first[0]", "first[1]"],
+        )
+        self.assertEqual(
+            len(
+                stacked.stack.data_array.attrs[
+                    STACKED_IMAGE_SOURCES_METADATA_KEY
+                ]
+            ),
+            stacked.stack.n_images,
+        )
+        self.assertEqual(
+            stacked.stack.data_array.attrs["ListOfOperations"],
+            ["stack_items"],
+        )
+
+    def test_backup_dataset_can_be_included_in_stack(self) -> None:
+        experiment = Experiment()
+        source = experiment.add_stack(self._stack("raw", 1.0))
+        backup = experiment.create_backup(source.item_id)
+        other = experiment.add_stack(self._stack("other", 2.0))
+
+        stacked = experiment.stack_items(
+            [backup.item_id, other.item_id]
+        )
+
+        self.assertEqual(stacked.stack.n_images, 4)
+        np.testing.assert_array_equal(stacked.stack.data[:2], 1.0)
+
+    def test_stack_items_rejects_different_lateral_dimensions(self) -> None:
+        experiment = Experiment()
+        first = experiment.add_stack(self._stack("first"))
+        second = experiment.add_stack(
+            ImageStack(np.zeros((1, 4, 4)), name="second")
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "same lateral dimensions",
+        ):
+            experiment.stack_items([first.item_id, second.item_id])
+
+        self.assertEqual(len(experiment), 2)
+
+    def test_remove_returns_item(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_stack(self._stack("remove me"))
+
+        removed = experiment.remove(item.item_id)
+
+        self.assertIs(removed, item)
+        self.assertEqual(len(experiment), 0)
+
+    def test_move_folder_preserves_nested_contents_and_current_folder(
+        self,
+    ) -> None:
+        experiment = Experiment()
+        source = experiment.create_folder("Source")
+        child = experiment.create_folder(
+            "Child",
+            parent_id=source.folder_id,
+        )
+        target = experiment.create_folder("Target")
+        experiment.set_current_folder(child.folder_id)
+        nested = experiment.add_stack(self._stack("nested"))
+
+        moved = experiment.move_folder(source.folder_id, target.folder_id)
+
+        self.assertIs(moved, source)
+        self.assertEqual(source.parent_id, target.folder_id)
+        self.assertEqual(child.parent_id, source.folder_id)
+        self.assertEqual(nested.parent_id, child.folder_id)
+        self.assertEqual(
+            experiment.folder_path(child.folder_id),
+            "root/Target/Source/Child",
+        )
+        self.assertEqual(experiment.current_folder_id, child.folder_id)
+
+    def test_move_folder_rejects_cycles_root_and_duplicate_names(self) -> None:
+        experiment = Experiment()
+        source = experiment.create_folder("Source")
+        child = experiment.create_folder(
+            "Child",
+            parent_id=source.folder_id,
+        )
+        target = experiment.create_folder("Target")
+        experiment.create_folder("Source", parent_id=target.folder_id)
+
+        with self.assertRaisesRegex(ValueError, "root"):
+            experiment.move_folder(
+                experiment.root_folder_id,
+                target.folder_id,
+            )
+        with self.assertRaisesRegex(ValueError, "itself"):
+            experiment.move_folder(source.folder_id, source.folder_id)
+        with self.assertRaisesRegex(ValueError, "descendants"):
+            experiment.move_folder(source.folder_id, child.folder_id)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.move_folder(source.folder_id, target.folder_id)
+
+    def test_remove_folder_removes_nested_datasets_and_resets_current(self) -> None:
+        experiment = Experiment()
+        parent = experiment.create_folder("Parent")
+        child = experiment.create_folder("Child", parent_id=parent.folder_id)
+        experiment.set_current_folder(child.folder_id)
+        nested = experiment.add_stack(self._stack("nested"))
+
+        removed_folders, removed_items = experiment.remove_folder(parent.folder_id)
+
+        self.assertEqual({folder.name for folder in removed_folders}, {"Parent", "Child"})
+        self.assertEqual([item.item_id for item in removed_items], [nested.item_id])
+        self.assertEqual(experiment.current_folder_id, experiment.root_folder_id)
+        self.assertIsNone(experiment.get(nested.item_id))
+
+
+if __name__ == "__main__":
+    unittest.main()

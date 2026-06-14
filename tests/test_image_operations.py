@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from pyAthina.image_operations import (
+    STACKED_DATA_METADATA_KEY,
+    apply_image_filter,
+    bin_stack,
+    crop_stack_to_roi,
+    detect_image_edges,
+    insert_stack_data,
+    parse_layer_selection,
+    parse_remove_selection,
+    remove_background,
+    remove_background_by_flattening,
+    resample_stack,
+    reverse_stack,
+    remove_stack_layers,
+    select_stack_layers,
+)
+from pyAthina.models import ImageStack
+
+
+class ImageOperationTests(unittest.TestCase):
+    def test_parses_mixed_zero_based_layer_ranges(self) -> None:
+        self.assertEqual(
+            parse_layer_selection("2,5, 7-11", 12),
+            [2, 5, 7, 8, 9, 10, 11],
+        )
+        self.assertEqual(
+            parse_remove_selection(
+                "3",
+                current_index=4,
+                n_images=10,
+            ),
+            [4, 5, 6],
+        )
+        with self.assertRaisesRegex(ValueError, "outside"):
+            parse_layer_selection("10", 10)
+        with self.assertRaisesRegex(ValueError, "remain"):
+            parse_remove_selection(
+                "3",
+                current_index=8,
+                n_images=10,
+            )
+
+    def test_select_and_remove_update_layer_metadata(self) -> None:
+        stack = ImageStack(
+            np.arange(5 * 2 * 3).reshape(5, 2, 3),
+            name="source",
+        )
+        stack.data_array.attrs["LoadedData"] = [
+            (index, f"/data/frame_{index}.dat")
+            for index in range(5)
+        ]
+        stack.data_array.attrs["source_files"] = [
+            f"/data/frame_{index}.dat" for index in range(5)
+        ]
+
+        selected = select_stack_layers(
+            stack,
+            [1, 3, 4],
+            source_name="source",
+        )
+        removed = remove_stack_layers(
+            stack,
+            [1, 3],
+            source_name="source",
+        )
+
+        self.assertEqual(
+            selected.data_array.attrs["LoadedData"],
+            [
+                (0, "/data/frame_1.dat"),
+                (1, "/data/frame_3.dat"),
+                (2, "/data/frame_4.dat"),
+            ],
+        )
+        self.assertEqual(
+            removed.data_array.attrs["source_files"],
+            [
+                "/data/frame_0.dat",
+                "/data/frame_2.dat",
+                "/data/frame_4.dat",
+            ],
+        )
+
+    def test_roi_crop_preserves_physical_coordinates(self) -> None:
+        stack = ImageStack(
+            np.arange(3 * 5 * 6).reshape(3, 5, 6),
+            name="calibrated",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 20.0),
+            y_range=(-4.0, 4.0),
+            z_range=(100.0, 120.0),
+            axis_units={"x": "um", "y": "um", "z": "eV"},
+        )
+        cropped = crop_stack_to_roi(
+            stack,
+            (2, 1, 3, 3),
+            source_name="calibrated",
+            frame_index=1,
+        )
+
+        np.testing.assert_allclose(cropped.x_coords, stack.x_coords[2:5])
+        np.testing.assert_allclose(cropped.y_coords, stack.y_coords[1:4])
+        np.testing.assert_allclose(cropped.z_coords, [stack.z_coords[1]])
+        self.assertEqual(
+            cropped.data_array.attrs[STACKED_DATA_METADATA_KEY],
+            ["calibrated[1]"],
+        )
+
+    def test_roi_crop_preserves_descending_x_coordinates(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 4 * 6).reshape(2, 4, 6),
+            name="descending",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 0.0),
+            y_range=(0.0, 3.0),
+        )
+        roi_pixel = stack.physical_roi_to_pixel((1.0, 0.5, 6.0, 2.0))
+        cropped = crop_stack_to_roi(
+            stack,
+            roi_pixel,
+            source_name="descending",
+        )
+        x0, _, width, _ = roi_pixel
+
+        np.testing.assert_allclose(
+            cropped.x_coords,
+            stack.x_coords[x0 : x0 + width],
+        )
+        self.assertTrue(np.all(np.diff(cropped.x_coords) < 0.0))
+
+    def test_reverse_stack_reverses_data_coordinates_and_metadata(self) -> None:
+        stack = ImageStack(
+            np.arange(4 * 2 * 3).reshape(4, 2, 3),
+            name="ordered",
+        ).with_linear_axis_ranges(z_range=(10.0, 40.0))
+        stack.data_array.attrs["LoadedData"] = [
+            (index, f"frame_{index}.dat") for index in range(4)
+        ]
+        stack.data_array.attrs["source_files"] = [
+            f"frame_{index}.dat" for index in range(4)
+        ]
+        stack.data_array.attrs["Camera Exposure"] = {
+            "value": [1.0, 2.0, 3.0, 4.0],
+            "per_frame": [1.0, 2.0, 3.0, 4.0],
+            "units": "s",
+        }
+        stack.data_array.attrs["alignment_shifts"] = np.arange(8).reshape(
+            4, 2
+        )
+        stack.data_array.attrs["alignment_models"] = [
+            "model 0",
+            "model 1",
+            "model 2",
+            "model 3",
+        ]
+
+        result = reverse_stack(stack, source_name="ordered")
+
+        np.testing.assert_array_equal(result.data, stack.data[::-1])
+        np.testing.assert_allclose(result.z_coords, stack.z_coords[::-1])
+        self.assertEqual(
+            result.data_array.attrs["LoadedData"],
+            [
+                (0, "frame_3.dat"),
+                (1, "frame_2.dat"),
+                (2, "frame_1.dat"),
+                (3, "frame_0.dat"),
+            ],
+        )
+        self.assertEqual(
+            result.data_array.attrs["source_files"],
+            ["frame_3.dat", "frame_2.dat", "frame_1.dat", "frame_0.dat"],
+        )
+        self.assertEqual(
+            result.data_array.attrs["Camera Exposure"]["per_frame"],
+            [4.0, 3.0, 2.0, 1.0],
+        )
+        np.testing.assert_array_equal(
+            result.data_array.attrs["alignment_shifts"],
+            stack.data_array.attrs["alignment_shifts"][::-1],
+        )
+        self.assertEqual(
+            result.data_array.attrs["alignment_models"],
+            ["model 3", "model 2", "model 1", "model 0"],
+        )
+
+    def test_bin_stack_averages_blocks_and_updates_coordinates(self) -> None:
+        stack = ImageStack(
+            np.arange(5 * 5 * 7, dtype=np.float64).reshape(5, 5, 7),
+            name="bin-source",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 16.0),
+            y_range=(20.0, 24.0),
+            z_range=(100.0, 104.0),
+        )
+        stack.data_array.attrs[STACKED_DATA_METADATA_KEY] = [
+            f"layer {index}" for index in range(5)
+        ]
+
+        result = bin_stack(
+            stack,
+            (2, 2, 3),
+            source_name="bin-source",
+        )
+
+        expected = stack.data[:4, :4, :6].reshape(
+            2, 2, 2, 2, 2, 3
+        ).mean(axis=(1, 3, 5))
+        np.testing.assert_allclose(result.data, expected)
+        self.assertEqual(result.data.shape, (2, 2, 2))
+        np.testing.assert_allclose(
+            result.x_coords,
+            stack.x_coords[:6].reshape(2, 3).mean(axis=1),
+        )
+        np.testing.assert_allclose(
+            result.y_coords,
+            stack.y_coords[:4].reshape(2, 2).mean(axis=1),
+        )
+        np.testing.assert_allclose(
+            result.z_coords,
+            stack.z_coords[:4].reshape(2, 2).mean(axis=1),
+        )
+        self.assertEqual(
+            result.data_array.attrs["BinnedSourceLayers"],
+            [["layer 0", "layer 1"], ["layer 2", "layer 3"]],
+        )
+
+    def test_resample_stack_preserves_axis_endpoints(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4, dtype=np.float64).reshape(2, 3, 4),
+            name="resample-source",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 16.0),
+            y_range=(20.0, 24.0),
+            z_range=(100.0, 110.0),
+        )
+
+        result = resample_stack(
+            stack,
+            (3, 5, 7),
+            method="linear",
+            source_name="resample-source",
+        )
+
+        self.assertEqual(result.data.shape, (3, 5, 7))
+        np.testing.assert_allclose(
+            [result.x_coords[0], result.x_coords[-1]],
+            [10.0, 16.0],
+        )
+        np.testing.assert_allclose(
+            [result.y_coords[0], result.y_coords[-1]],
+            [20.0, 24.0],
+        )
+        np.testing.assert_allclose(
+            [result.z_coords[0], result.z_coords[-1]],
+            [100.0, 110.0],
+        )
+        self.assertEqual(
+            len(result.data_array.attrs[STACKED_DATA_METADATA_KEY]),
+            3,
+        )
+
+    def test_polynomial_surface_background_removes_plane(self) -> None:
+        y_grid, x_grid = np.indices((9, 11), dtype=np.float64)
+        plane = 7.0 + 2.5 * x_grid - 1.25 * y_grid
+        stack = ImageStack(
+            np.stack([plane, plane + 3.0]),
+            name="plane",
+        )
+
+        result = remove_background(
+            stack,
+            method="surface",
+            order=1,
+        )
+
+        np.testing.assert_allclose(result.data, 0.0, atol=1e-10)
+        np.testing.assert_array_equal(stack.data[0], plane)
+
+    def test_background_surface_can_fit_roi_and_subtract_globally(self) -> None:
+        y_grid, x_grid = np.indices((9, 11), dtype=np.float64)
+        plane = 7.0 + 2.5 * x_grid - 1.25 * y_grid
+        image = plane.copy()
+        image[:, :2] += 1000.0
+        stack = ImageStack(image[np.newaxis, ...], name="roi-plane")
+
+        result = remove_background(
+            stack,
+            method="surface",
+            order=1,
+            fit_roi=(2, 1, 7, 7),
+        )
+
+        np.testing.assert_allclose(
+            result.data[0, 1:8, 2:9],
+            0.0,
+            atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            result.data[0, :, :2],
+            1000.0,
+            atol=1e-10,
+        )
+
+    def test_directional_and_drawn_profiles_remove_background(self) -> None:
+        x_profile = np.linspace(2.0, 12.0, 13) ** 2
+        image = np.broadcast_to(x_profile, (8, 13)).copy()
+        stack = ImageStack(image[np.newaxis, ...], name="profile")
+
+        along_x = remove_background(
+            stack,
+            method="x_profile",
+            order=2,
+        )
+        drawn = remove_background(
+            stack,
+            method="drawn_profile",
+            order=2,
+            line_points=((0.0, 3.0), (12.0, 3.0)),
+        )
+
+        np.testing.assert_allclose(along_x.data, 0.0, atol=1e-10)
+        np.testing.assert_allclose(drawn.data, 0.0, atol=1e-10)
+
+    def test_flatten_background_can_limit_operation_to_current_layer(
+        self,
+    ) -> None:
+        data = np.stack(
+            [
+                np.full((7, 9), 5.0),
+                np.full((7, 9), 8.0),
+                np.full((7, 9), 11.0),
+            ]
+        )
+        stack = ImageStack(data, name="flat")
+
+        result = remove_background_by_flattening(
+            stack,
+            size=3,
+            passes=2,
+            method="average",
+            apply_all_layers=False,
+            current_index=1,
+        )
+
+        np.testing.assert_array_equal(result.data[0], data[0])
+        np.testing.assert_allclose(result.data[1], 0.0, atol=1e-12)
+        np.testing.assert_array_equal(result.data[2], data[2])
+        with self.assertRaisesRegex(ValueError, "odd"):
+            remove_background_by_flattening(
+                stack,
+                size=4,
+                passes=1,
+                method="median",
+            )
+
+    def test_filter_edges_and_insert_preserve_stack_shape_and_order(
+        self,
+    ) -> None:
+        impulse = np.zeros((2, 7, 9), dtype=np.float64)
+        impulse[:, 3, 4] = 100.0
+        stack = ImageStack(impulse, name="filter")
+        filtered = apply_image_filter(
+            stack,
+            method="gaussian",
+            size=3,
+            passes=1,
+            sigma=1.0,
+        )
+        edges = detect_image_edges(
+            stack,
+            method="sobel",
+            size=3,
+            passes=1,
+        )
+        self.assertEqual(filtered.data.shape, stack.data.shape)
+        self.assertEqual(edges.data.shape, stack.data.shape)
+        self.assertLess(filtered.data[0, 3, 4], 100.0)
+        self.assertGreater(float(np.max(edges.data)), 0.0)
+
+        addition = ImageStack(
+            np.full((1, 7, 9), 5.0),
+            name="addition",
+        )
+        inserted = insert_stack_data(
+            stack,
+            [addition],
+            index=1,
+            stacked_images=["source 0", "addition", "source 1"],
+            stacked_sources=[
+                {"source_item_id": "source", "source_layer": 0},
+                {"source_item_id": "addition", "source_layer": 0},
+                {"source_item_id": "source", "source_layer": 1},
+            ],
+        )
+        np.testing.assert_allclose(inserted.data[1], 5.0)
+        self.assertEqual(
+            inserted.data_array.attrs["StackedImages"],
+            ["source 0", "addition", "source 1"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

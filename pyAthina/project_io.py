@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+import xarray as xr
+
+from pyAthina.experiment import (
+    ROOT_FOLDER_ID,
+    Experiment,
+    ExperimentFolder,
+    ExperimentItem,
+)
+from pyAthina.models import ImageStack
+
+
+PROJECT_FORMAT = "pyAthina experiment"
+PROJECT_VERSION = 2
+_TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        array = np.ascontiguousarray(value)
+        return {
+            "__type__": "ndarray",
+            "dtype": array.dtype.str,
+            "shape": list(array.shape),
+            "data": base64.b64encode(array.tobytes()).decode("ascii"),
+        }
+    if isinstance(value, np.generic):
+        return _json_value(value.item())
+    if isinstance(value, bytes):
+        return {
+            "__type__": "bytes",
+            "data": base64.b64encode(value).decode("ascii"),
+        }
+    if isinstance(value, tuple):
+        return {
+            "__type__": "tuple",
+            "items": [_json_value(item) for item in value],
+        }
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _json_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, complex):
+        return {
+            "__type__": "complex",
+            "real": value.real,
+            "imag": value.imag,
+        }
+    if isinstance(value, (datetime, date)):
+        return {
+            "__type__": type(value).__name__,
+            "value": value.isoformat(),
+        }
+    if isinstance(value, Path):
+        return str(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return {
+        "__type__": "repr",
+        "value": repr(value),
+    }
+
+
+def _from_json_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_from_json_value(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    value_type = value.get("__type__")
+    if value_type == "ndarray":
+        raw = base64.b64decode(value["data"])
+        array = np.frombuffer(raw, dtype=np.dtype(value["dtype"]))
+        return array.reshape(tuple(value["shape"])).copy()
+    if value_type == "bytes":
+        return base64.b64decode(value["data"])
+    if value_type == "tuple":
+        return tuple(_from_json_value(item) for item in value["items"])
+    if value_type == "complex":
+        return complex(value["real"], value["imag"])
+    if value_type == "datetime":
+        return datetime.fromisoformat(value["value"])
+    if value_type == "date":
+        return date.fromisoformat(value["value"])
+    if value_type == "repr":
+        return value["value"]
+    return {
+        key: _from_json_value(item)
+        for key, item in value.items()
+    }
+
+
+def _write_json(group: h5py.Group, name: str, value: Any) -> None:
+    text = json.dumps(
+        _json_value(value),
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    group.create_dataset(name, data=text, dtype=_TEXT_DTYPE)
+
+
+def _read_json(group: h5py.Group, name: str) -> Any:
+    value = group[name][()]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return _from_json_value(json.loads(str(value)))
+
+
+def _attr_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return str(value)
+
+
+def _write_stack(
+    group: h5py.Group,
+    stack: ImageStack,
+    *,
+    shared_data: h5py.Dataset | None = None,
+) -> None:
+    data_array = stack.data_array
+    assert data_array is not None
+    group.attrs["stack_name"] = stack.name
+    group.attrs["source_path"] = stack.source_path or ""
+    _write_json(group, "data_array_name", data_array.name)
+    _write_json(group, "attrs", dict(data_array.attrs))
+    if shared_data is None:
+        group.create_dataset(
+            "data",
+            data=np.asarray(data_array.data),
+            compression="gzip",
+            compression_opts=4,
+            shuffle=True,
+        )
+    else:
+        group["data"] = shared_data
+    coords_group = group.create_group("coords", track_order=True)
+    for axis in ("z", "y", "x"):
+        coord = data_array.coords[axis]
+        axis_group = coords_group.create_group(axis)
+        axis_group.create_dataset("values", data=np.asarray(coord.values))
+        _write_json(axis_group, "attrs", dict(coord.attrs))
+
+
+def _read_stack(group: h5py.Group) -> ImageStack:
+    coords = {}
+    for axis in ("z", "y", "x"):
+        axis_group = group["coords"][axis]
+        coords[axis] = xr.DataArray(
+            np.asarray(axis_group["values"]),
+            dims=(axis,),
+            attrs=_read_json(axis_group, "attrs"),
+        )
+    data_array = xr.DataArray(
+        np.asarray(group["data"]),
+        dims=("z", "y", "x"),
+        coords=coords,
+        attrs=_read_json(group, "attrs"),
+        name=_read_json(group, "data_array_name"),
+    )
+    source_path = _attr_text(group.attrs.get("source_path", "")) or None
+    return ImageStack.from_xarray(
+        data_array,
+        name=_attr_text(group.attrs.get("stack_name", "Untitled")),
+        source_path=source_path,
+    )
+
+
+def _write_data_array(
+    group: h5py.Group,
+    data_array: xr.DataArray,
+) -> None:
+    _write_json(group, "name", data_array.name)
+    _write_json(group, "dims", tuple(data_array.dims))
+    _write_json(group, "attrs", dict(data_array.attrs))
+    group.create_dataset(
+        "data",
+        data=np.asarray(data_array.data),
+        compression="gzip",
+        compression_opts=4,
+        shuffle=True,
+    )
+    coords_group = group.create_group("coords", track_order=True)
+    for dim in data_array.dims:
+        coord = data_array.coords[dim]
+        dim_group = coords_group.create_group(dim)
+        dim_group.create_dataset("values", data=np.asarray(coord.values))
+        _write_json(dim_group, "attrs", dict(coord.attrs))
+
+
+def _read_data_array(group: h5py.Group) -> xr.DataArray:
+    dims = tuple(_read_json(group, "dims"))
+    coords = {}
+    for dim in dims:
+        dim_group = group["coords"][dim]
+        coords[dim] = xr.DataArray(
+            np.asarray(dim_group["values"]),
+            dims=(dim,),
+            attrs=_read_json(dim_group, "attrs"),
+        )
+    return xr.DataArray(
+        np.asarray(group["data"]),
+        dims=dims,
+        coords=coords,
+        attrs=_read_json(group, "attrs"),
+        name=_read_json(group, "name"),
+    )
+
+
+def _same_data(first: ImageStack, second: ImageStack) -> bool:
+    left = np.asarray(first.data)
+    right = np.asarray(second.data)
+    if left.shape != right.shape or left.dtype != right.dtype:
+        return False
+    if left is right or np.shares_memory(left, right):
+        return True
+    return bool(np.array_equal(left, right, equal_nan=True))
+
+
+def save_experiment_hdf5(
+    experiment: Experiment,
+    path: str | Path,
+) -> Path:
+    destination = Path(path).expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=destination.parent,
+        delete=False,
+    )
+    temporary = Path(handle.name)
+    handle.close()
+    try:
+        with h5py.File(temporary, "w", track_order=True) as h5:
+            h5.attrs["pyathina_format"] = PROJECT_FORMAT
+            h5.attrs["format_version"] = PROJECT_VERSION
+            h5.attrs["current_folder_id"] = experiment.current_folder_id
+            _write_json(h5, "metadata", experiment.metadata)
+
+            folders_group = h5.create_group("folders", track_order=True)
+            for folder in experiment.folders():
+                group = folders_group.create_group(folder.folder_id)
+                group.attrs["name"] = folder.name
+                group.attrs["parent_id"] = folder.parent_id or ""
+
+            items_group = h5.create_group("datasets", track_order=True)
+            for item in experiment.items():
+                group = items_group.create_group(item.item_id)
+                group.attrs["name"] = item.name
+                group.attrs["parent_id"] = item.parent_id
+                group.attrs["kind"] = item.kind
+                group.attrs["added_utc"] = item.added_utc
+                if item.profile is not None:
+                    group.attrs["item_type"] = "line_profile"
+                    _write_data_array(
+                        group.create_group("profile"),
+                        item.profile,
+                    )
+                else:
+                    assert item.stack is not None
+                    assert item.original_stack is not None
+                    group.attrs["item_type"] = "image"
+                    current_group = group.create_group("current")
+                    _write_stack(current_group, item.stack)
+                    original_group = group.create_group("original")
+                    shared_data = (
+                        current_group["data"]
+                        if _same_data(item.stack, item.original_stack)
+                        else None
+                    )
+                    _write_stack(
+                        original_group,
+                        item.original_stack,
+                        shared_data=shared_data,
+                    )
+        os.replace(temporary, destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return destination
+
+
+def load_experiment_hdf5(path: str | Path) -> Experiment:
+    source = Path(path).expanduser()
+    with h5py.File(source, "r") as h5:
+        file_format = _attr_text(h5.attrs.get("pyathina_format", ""))
+        if file_format != PROJECT_FORMAT:
+            raise ValueError("This is not a pyAthina experiment file.")
+        version = int(h5.attrs.get("format_version", 0))
+        if version not in {1, PROJECT_VERSION}:
+            raise ValueError(
+                f"Unsupported pyAthina experiment version: {version}."
+            )
+
+        folders = []
+        for folder_id, group in h5["folders"].items():
+            parent_id = _attr_text(group.attrs.get("parent_id", "")) or None
+            folders.append(
+                ExperimentFolder(
+                    folder_id=str(folder_id),
+                    name=_attr_text(group.attrs["name"]),
+                    parent_id=parent_id,
+                )
+            )
+        if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
+            raise ValueError("The pyAthina experiment has no root folder.")
+
+        items = []
+        for item_id, group in h5["datasets"].items():
+            name = _attr_text(group.attrs["name"])
+            item_type = _attr_text(
+                group.attrs.get("item_type", "image")
+            )
+            if item_type == "line_profile":
+                items.append(
+                    ExperimentItem(
+                        item_id=str(item_id),
+                        name=name,
+                        stack=None,
+                        original_stack=None,
+                        parent_id=_attr_text(group.attrs["parent_id"]),
+                        kind=_attr_text(
+                            group.attrs.get("kind", "line profile")
+                        ),
+                        profile=_read_data_array(group["profile"]),
+                        added_utc=_attr_text(
+                            group.attrs.get("added_utc", "")
+                        ),
+                    )
+                )
+                continue
+            stack = _read_stack(group["current"])
+            original_stack = _read_stack(group["original"])
+            stack.name = name
+            items.append(
+                ExperimentItem(
+                    item_id=str(item_id),
+                    name=name,
+                    stack=stack,
+                    original_stack=original_stack,
+                    parent_id=_attr_text(group.attrs["parent_id"]),
+                    kind=_attr_text(group.attrs.get("kind", "loaded")),
+                    added_utc=_attr_text(
+                        group.attrs.get("added_utc", "")
+                    ),
+                )
+            )
+        current_folder_id = _attr_text(
+            h5.attrs.get("current_folder_id", ROOT_FOLDER_ID)
+        )
+        metadata = (
+            _read_json(h5, "metadata")
+            if "metadata" in h5
+            else {}
+        )
+    return Experiment.from_records(
+        folders,
+        items,
+        current_folder_id=current_folder_id,
+        metadata=metadata,
+    )
