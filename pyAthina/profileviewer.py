@@ -3,13 +3,23 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class SavedProfileWindow(QMainWindow):
     """Read-only viewer for a profile stored in the experiment."""
 
     closed = pyqtSignal(str)
+    source_geometry_toggled = pyqtSignal(str, bool)
+    show_all_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -22,6 +32,8 @@ class SavedProfileWindow(QMainWindow):
         y_label: str,
         profile_type: str,
         source_name: str,
+        annotation_color: str = "#000000",
+        annotation_visible: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -30,6 +42,7 @@ class SavedProfileWindow(QMainWindow):
         self._profile_name = str(name)
         self._x = np.asarray(x, dtype=np.float64).copy()
         self._y = np.asarray(y, dtype=np.float64).copy()
+        self._annotation_color = str(annotation_color)
 
         self.resize(900, 560)
         self._update_window_title()
@@ -43,6 +56,13 @@ class SavedProfileWindow(QMainWindow):
             f"Points: {self._y.size}"
         )
         self.info_label.setWordWrap(True)
+        controls = QHBoxLayout()
+        self.chk_show_source = QCheckBox("Show acquisition geometry on source")
+        self.chk_show_source.setChecked(bool(annotation_visible))
+        self.btn_show_all = QPushButton("Show all saved profiles")
+        controls.addWidget(self.chk_show_source)
+        controls.addWidget(self.btn_show_all)
+        controls.addStretch()
 
         self.plot_widget = pg.PlotWidget()
         self.plot_widget.setBackground("w")
@@ -54,15 +74,25 @@ class SavedProfileWindow(QMainWindow):
         self.curve = self.plot_widget.plot(
             self._x,
             self._y,
-            pen=pg.mkPen("k", width=2),
+            pen=pg.mkPen(self._annotation_color, width=2),
             symbol=None,
             connect="finite",
         )
         self.plot_widget.autoRange()
 
         layout.addWidget(self.info_label)
+        layout.addLayout(controls)
         layout.addWidget(self.plot_widget, stretch=1)
         self.setCentralWidget(central)
+        self.chk_show_source.toggled.connect(
+            lambda visible: self.source_geometry_toggled.emit(
+                self.item_id,
+                bool(visible),
+            )
+        )
+        self.btn_show_all.clicked.connect(
+            lambda: self.show_all_requested.emit(self.item_id)
+        )
 
     def set_profile_name(self, name: str) -> None:
         self._profile_name = str(name)

@@ -244,6 +244,163 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._roi_drag_moved = False
         self._roi_drag_start = QPointF(0.0, 0.0)
         self._roi_drag_press_viewport = QPointF(0.0, 0.0)
+        self._analysis_annotations: dict[str, list] = {}
+
+    def set_analysis_annotation(
+        self,
+        annotation_id: str,
+        geometry: dict,
+        *,
+        color: str,
+        label: str,
+        visible: bool = True,
+    ) -> None:
+        self.remove_analysis_annotation(annotation_id)
+        pen = pg.mkPen(str(color), width=3)
+        items = []
+        geometry_type = str(geometry.get("type", ""))
+        if geometry_type == "rectangular_roi":
+            x, y, width, height = (
+                float(value) for value in geometry["physical"]
+            )
+            points = [
+                (x, y),
+                (x + width, y),
+                (x + width, y + height),
+                (x, y + height),
+                (x, y),
+            ]
+            outline = pg.PlotCurveItem(
+                [point[0] for point in points],
+                [point[1] for point in points],
+                pen=pen,
+            )
+            label_position = (x, y)
+            items.append(outline)
+        elif geometry_type == "line_roi":
+            start = tuple(
+                float(value) for value in geometry["start_physical"]
+            )
+            end = tuple(
+                float(value) for value in geometry["end_physical"]
+            )
+            line = pg.PlotCurveItem(
+                [start[0], end[0]],
+                [start[1], end[1]],
+                pen=pen,
+            )
+            endpoints = pg.ScatterPlotItem(
+                [start[0], end[0]],
+                [start[1], end[1]],
+                size=8,
+                brush=pg.mkBrush(color),
+                pen=pg.mkPen("#ffffff", width=1),
+            )
+            width_px = max(1, int(geometry.get("width_px", 1)))
+            start_px = np.array(
+                [
+                    self._coord_to_pixel_float(
+                        self.x_coords,
+                        start[0],
+                        extrapolate=True,
+                    ),
+                    self._coord_to_pixel_float(
+                        self.y_coords,
+                        start[1],
+                        extrapolate=True,
+                    ),
+                ],
+                dtype=np.float64,
+            )
+            end_px = np.array(
+                [
+                    self._coord_to_pixel_float(
+                        self.x_coords,
+                        end[0],
+                        extrapolate=True,
+                    ),
+                    self._coord_to_pixel_float(
+                        self.y_coords,
+                        end[1],
+                        extrapolate=True,
+                    ),
+                ],
+                dtype=np.float64,
+            )
+            delta_px = end_px - start_px
+            length_px = float(np.hypot(*delta_px))
+            if length_px > 1e-12:
+                perpendicular = np.array(
+                    [-delta_px[1], delta_px[0]],
+                    dtype=np.float64,
+                ) / length_px
+                offset = perpendicular * (0.5 * width_px)
+                corners_px = (
+                    start_px + offset,
+                    end_px + offset,
+                    end_px - offset,
+                    start_px - offset,
+                )
+                polygon = QPolygonF(
+                    [
+                        QPointF(
+                            self._pixel_to_coord_float(
+                                self.x_coords,
+                                point[0],
+                            ),
+                            self._pixel_to_coord_float(
+                                self.y_coords,
+                                point[1],
+                            ),
+                        )
+                        for point in corners_px
+                    ]
+                )
+                band = QGraphicsPolygonItem(
+                    polygon,
+                    self.plot.vb.childGroup,
+                )
+                band_color = QColor(str(color))
+                band_color.setAlpha(55)
+                band.setBrush(QBrush(band_color))
+                band.setPen(QPen(Qt.PenStyle.NoPen))
+                items.append(band)
+            label_position = start
+            items.extend((line, endpoints))
+        else:
+            return
+        text = pg.TextItem(
+            text=str(label),
+            color=str(color),
+            anchor=(0.0, 1.0),
+            fill=pg.mkBrush(255, 255, 255, 210),
+            border=pg.mkPen(str(color), width=1),
+        )
+        text.setPos(*label_position)
+        items.append(text)
+        for item in items:
+            item.setZValue(40)
+            self.plot.addItem(item)
+            item.setVisible(bool(visible))
+        self._analysis_annotations[str(annotation_id)] = items
+
+    def set_analysis_annotation_visible(
+        self,
+        annotation_id: str,
+        visible: bool,
+    ) -> None:
+        for item in self._analysis_annotations.get(
+            str(annotation_id),
+            [],
+        ):
+            item.setVisible(bool(visible))
+
+    def remove_analysis_annotation(self, annotation_id: str) -> None:
+        for item in self._analysis_annotations.pop(
+            str(annotation_id),
+            [],
+        ):
+            self.plot.removeItem(item)
 
     def set_image(
         self,

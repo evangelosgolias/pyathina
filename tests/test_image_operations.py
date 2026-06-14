@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from pyAthina.image_operations import (
+    AXIS_PERMUTATIONS,
     STACKED_DATA_METADATA_KEY,
     apply_image_filter,
     bin_stack,
@@ -17,6 +18,7 @@ from pyAthina.image_operations import (
     remove_background_by_flattening,
     resample_stack,
     reverse_stack,
+    rotate_axes,
     remove_stack_layers,
     select_stack_layers,
 )
@@ -24,6 +26,60 @@ from pyAthina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_rotate_axes_supports_every_xyz_permutation(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4).reshape(2, 3, 4),
+            name="volume",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 13.0),
+            y_range=(20.0, 24.0),
+            z_range=(100.0, 110.0),
+            axis_labels={"x": "sample x", "y": "sample y", "z": "energy"},
+            axis_units={"x": "um", "y": "nm", "z": "eV"},
+        )
+        source_arrays = {
+            axis: stack.data_array.coords[axis].values
+            for axis in ("x", "y", "z")
+        }
+        source_indices = {"z": 0, "y": 1, "x": 2}
+
+        for order in AXIS_PERMUTATIONS:
+            with self.subTest(order=order):
+                rotated = rotate_axes(stack, order)
+                mapping = dict(zip(("x", "y", "z"), order.lower()))
+                expected_axes = tuple(
+                    source_indices[mapping[axis]]
+                    for axis in ("z", "y", "x")
+                )
+                np.testing.assert_array_equal(
+                    rotated.data,
+                    np.transpose(stack.data, expected_axes),
+                )
+                for output_axis, source_axis in mapping.items():
+                    np.testing.assert_allclose(
+                        rotated.data_array.coords[output_axis].values,
+                        source_arrays[source_axis],
+                    )
+                    self.assertEqual(
+                        rotated.axis_units(output_axis),
+                        stack.axis_units(source_axis),
+                    )
+
+    def test_rotate_axes_drops_only_invalid_active_layer_metadata(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4).reshape(2, 3, 4),
+            name="volume",
+        )
+        stack.data_array.attrs[STACKED_DATA_METADATA_KEY] = ["a", "b"]
+        stack.data_array.attrs["alignment_shifts"] = [[0, 0], [1, 1]]
+        stack.data_array.attrs["instrument"] = "PEEM"
+
+        rotated = rotate_axes(stack, "XZY")
+
+        self.assertNotIn(STACKED_DATA_METADATA_KEY, rotated.data_array.attrs)
+        self.assertNotIn("alignment_shifts", rotated.data_array.attrs)
+        self.assertEqual(rotated.data_array.attrs["instrument"], "PEEM")
+
     def test_parses_mixed_zero_based_layer_ranges(self) -> None:
         self.assertEqual(
             parse_layer_selection("2,5, 7-11", 12),

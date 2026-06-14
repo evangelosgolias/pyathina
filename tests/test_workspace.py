@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+import h5py
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt
@@ -27,7 +28,6 @@ from pyAthina.analysis import get_analysis_metadata
 from pyAthina.app import MainWindow
 from pyAthina.experiment import (
     COPY_METADATA_KEY,
-    PARENT_EXPERIMENT_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
@@ -45,11 +45,14 @@ from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.workspace import (
     BackgroundRemovalDialog,
     DatasetScalingDialog,
+    DisplayImageExportDialog,
     ExperimentSourceTree,
     FlattenBackgroundDialog,
     ThumbnailLabel,
+    XMLDFitDialog,
 )
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
+from pyAthina.xmld import fit_xmld_map
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -251,6 +254,85 @@ class WorkspaceTests(unittest.TestCase):
                 profile_path.read_text(encoding="utf-8"),
             )
 
+    def test_display_window_exports_and_copies_rendered_view(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 10, dtype=np.float64).reshape(
+                    2, 8, 10
+                ),
+                name="rendered view",
+                source_path="/data/rendered.h5",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 9.0),
+                y_range=(0.0, 7.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.set_frame(1)
+        display.viewer.set_roi(2.0, 2.0, 4.0, 3.0)
+        display.viewer.show_roi(True)
+
+        image = display._render_displayed_image(1200)
+        self.assertEqual(image.width(), 1200)
+        self.assertGreater(image.height(), 0)
+        self.assertEqual(image.text("Software"), "pyAthina")
+        self.assertEqual(image.text("ItemId"), item_id)
+        self.assertEqual(image.text("DisplayedLayer"), "1")
+        self.assertEqual(image.text("SourcePath"), "/data/rendered.h5")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rendered.png"
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.export_settings.return_value = (path, "PNG", 300)
+            with patch(
+                "pyAthina.workspace.DisplayImageExportDialog",
+                return_value=dialog,
+            ):
+                self.assertTrue(display.save_displayed_image())
+            self.assertTrue(path.is_file())
+            exported = QPixmap(str(path))
+            self.assertGreater(exported.width(), display.viewer.width())
+            self.assertGreater(exported.height(), 0)
+            tiff_path = Path(directory) / "rendered.tiff"
+            tiff_dialog = MagicMock()
+            tiff_dialog.exec.return_value = QDialog.DialogCode.Accepted
+            tiff_dialog.export_settings.return_value = (
+                tiff_path,
+                "TIFF",
+                300,
+            )
+            with patch(
+                "pyAthina.workspace.DisplayImageExportDialog",
+                return_value=tiff_dialog,
+            ):
+                self.assertTrue(display.save_displayed_image())
+            self.assertTrue(tiff_path.is_file())
+            tiff_view = tifffile.imread(tiff_path)
+            self.assertGreater(tiff_view.shape[1], display.viewer.width())
+
+        self.assertTrue(display.copy_displayed_image_to_clipboard())
+        clipboard_image = QApplication.clipboard().image()
+        self.assertFalse(clipboard_image.isNull())
+        self.assertGreaterEqual(clipboard_image.width(), 1600)
+
+    def test_display_export_dialog_defaults_to_tiff(self) -> None:
+        dialog = DisplayImageExportDialog(Path.home() / "view")
+        try:
+            path, format_name, dpi = dialog.export_settings()
+            self.assertEqual(path.suffix, ".tiff")
+            self.assertEqual(format_name, "TIFF")
+            self.assertEqual(dpi, 300)
+            self.assertGreaterEqual(dialog.edit_path.minimumWidth(), 560)
+            dialog.cmb_format.setCurrentText("JPEG")
+            path, format_name, _ = dialog.export_settings()
+            self.assertEqual(path.suffix, ".jpg")
+            self.assertEqual(format_name, "JPEG")
+        finally:
+            dialog.close()
+
     def test_double_clicking_loader_folder_does_not_request_load(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -446,6 +528,52 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(root.text(0), "root")
             self.assertEqual(root.child(0).text(0), "browsed")
 
+    def test_browse_h5xp_and_drop_igor_wave_into_data_browser(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "igor.h5xp"
+            source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
+            with h5py.File(path, "w") as h5:
+                folder = h5.create_group("Igor folder")
+                wave = folder.create_dataset("wave", data=source_data)
+                wave.attrs["sfA"] = [0.5, 2.0]
+                wave.attrs["sfB"] = [10.0, -4.0]
+                wave.attrs["dimUnits"] = ["um", "um"]
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileNames",
+                return_value=(
+                    [str(path)],
+                    "Igor Pro experiments (*.h5xp)",
+                ),
+            ):
+                self.window.workspace.btn_browse_experiment.click()
+
+            self.assertEqual(self.window.experiment.items(), [])
+            browser = self.window.experiment_browser_windows[0]
+            root = browser.tree.topLevelItem(0)
+            source_folder = root.child(0)
+            source_wave = source_folder.child(0)
+            node = source_wave.data(0, Qt.ItemDataRole.UserRole)
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [node],
+                },
+                self.window.experiment.root_folder_id,
+            )
+
+            imported = self.window.experiment.items()[0]
+            np.testing.assert_array_equal(
+                imported.stack.data[0],
+                source_data.T,
+            )
+            np.testing.assert_allclose(
+                imported.stack.x_coords,
+                [10.0, 10.5, 11.0],
+            )
+            self.assertEqual(imported.stack.source_path, str(path.resolve()))
+            self.assertNotIn("ParentExperiment", imported.metadata)
+
     def test_import_experiment_preserves_tree_and_resolves_conflicts(
         self,
     ) -> None:
@@ -513,17 +641,13 @@ class WorkspaceTests(unittest.TestCase):
                 imported_root.original_stack.data,
                 0.0,
             )
-            self.assertEqual(
-                imported_root.stack.data_array.attrs[
-                    PARENT_EXPERIMENT_METADATA_KEY
-                ],
-                str(path.resolve()),
+            self.assertNotIn(
+                "ParentExperiment",
+                imported_root.stack.data_array.attrs,
             )
-            self.assertEqual(
-                imported_root.original_stack.data_array.attrs[
-                    PARENT_EXPERIMENT_METADATA_KEY
-                ],
-                str(path.resolve()),
+            self.assertNotIn(
+                "ParentExperiment",
+                imported_root.original_stack.data_array.attrs,
             )
 
             child_folders = self.window.experiment.folders(
@@ -546,11 +670,9 @@ class WorkspaceTests(unittest.TestCase):
                 imported_profile.profile.attrs["existing"],
                 "metadata",
             )
-            self.assertEqual(
-                imported_profile.profile.attrs[
-                    PARENT_EXPERIMENT_METADATA_KEY
-                ],
-                str(path.resolve()),
+            self.assertNotIn(
+                "ParentExperiment",
+                imported_profile.profile.attrs,
             )
 
     def test_dropping_source_folder_into_data_browser_imports_subtree(
@@ -694,10 +816,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(event.isAccepted())
             imported = self.window.experiment.items(destination.folder_id)
             self.assertEqual([item.name for item in imported], ["single"])
-            self.assertEqual(
-                imported[0].metadata[PARENT_EXPERIMENT_METADATA_KEY],
-                str(path.resolve()),
-            )
+            self.assertNotIn("ParentExperiment", imported[0].metadata)
 
     def test_browser_places_new_data_in_current_folder(self) -> None:
         folder = self.window.experiment.create_folder("Session")
@@ -801,12 +920,46 @@ class WorkspaceTests(unittest.TestCase):
             self.window.workspace.btn_remove.click()
 
         question.assert_called_once()
-        self.assertIn(
-            "all 3 selected datasets",
-            question.call_args.args[2],
+        prompt = question.call_args.args[2]
+        self.assertEqual(
+            prompt,
+            "You are about to remove 3 datasets from this experiment. "
+            "Do you want to proceed?",
         )
+        self.assertNotIn("selected_0", prompt)
+        self.assertNotIn("selected_1", prompt)
+        self.assertNotIn("selected_2", prompt)
         for item_id in item_ids:
             self.assertIsNone(self.window.experiment.get(item_id))
+
+    def test_bulk_remove_prompt_stays_compact_for_long_names(self) -> None:
+        item_ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(
+                    np.zeros((1, 2, 2)),
+                    name=f"dataset_{index}_" + ("very_long_name_" * 20),
+                )
+            )
+            for index in range(25)
+        ]
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            self.window.remove_experiment_items(item_ids)
+
+        question.assert_called_once()
+        prompt = question.call_args.args[2]
+        self.assertEqual(
+            prompt,
+            "You are about to remove 25 datasets from this experiment. "
+            "Do you want to proceed?",
+        )
+        self.assertLess(len(prompt), 100)
+        self.assertNotIn("very_long_name", prompt)
+        for item_id in item_ids:
+            self.assertIsNotNone(self.window.experiment.get(item_id))
 
     def test_data_browser_type_uses_data_dimensionality(self) -> None:
         image_id = self.window.add_stack_to_experiment(
@@ -957,6 +1110,48 @@ class WorkspaceTests(unittest.TestCase):
         QTest.keyClick(interactive, Qt.Key.Key_Right)
         QTest.keyClick(interactive, Qt.Key.Key_Down)
         self.assertEqual(interactive.drift_yx, (2.0, 2.0))
+        self.assertEqual(
+            self.window.active_window_id,
+            interactive.item_id,
+        )
+        self.assertTrue(self.window.processing.btn_filter_image.isEnabled())
+        self.assertTrue(self.window.processing.btn_line_profile.isEnabled())
+        self.assertFalse(self.window.processing.btn_align.isEnabled())
+
+        before_filter = interactive.result_stack().data.copy()
+        with patch("pyAthina.app.ImageFilterDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "gaussian"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.processing.btn_filter_image.click()
+        self.assertFalse(
+            np.array_equal(
+                interactive.result_stack().data,
+                before_filter,
+                equal_nan=True,
+            )
+        )
+        self.assertEqual(
+            interactive.result_stack().data_array.attrs[
+                IMAGE_OPERATIONS_METADATA_KEY
+            ][-1]["operation"],
+            "apply_image_filter",
+        )
+
+        interactive.viewer._set_line_roi_points(
+            QPointF(1.0, 3.0),
+            QPointF(7.0, 3.0),
+        )
+        interactive.viewer._line_profile_defined = True
+        interactive.viewer.line_roi.show()
+        interactive.viewer._update_line_profile_band()
+        self.window.plot_line_profile()
+        self.assertIsNotNone(self.window.line_profile_window)
+        self.assertGreater(self.window.line_profile_window._y.size, 0)
         np.testing.assert_array_equal(
             self.window.experiment.get(first_id).stack.data,
             first_data,
@@ -978,6 +1173,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["operation"], "interactive_xmcd")
         self.assertEqual(operation["factor"], 2.0)
         self.assertEqual(operation["drift_yx_px"], (2.0, 2.0))
+        self.assertEqual(operation["statistics"]["scope"], "full image")
+        self.assertEqual(operation["statistics"]["factor"], 2.0)
+        self.assertIn("w1", operation["statistics"])
+        self.assertIn("w2_scaled", operation["statistics"])
+        self.assertIn("xmcd", operation["statistics"])
         self.assertEqual(operation["sources"]["w1"]["name"], "ix-first")
         self.assertEqual(operation["sources"]["w2"]["name"], "ix-second")
 
@@ -1088,6 +1288,123 @@ class WorkspaceTests(unittest.TestCase):
         self.window.processing.btn_toggle_comb_metadata.click()
         self.assertTrue(display.lbl_combination_pair.isHidden())
 
+    def test_split_stack_xmcd_saves_layer_provenance(self) -> None:
+        stack = ImageStack.from_xarray(
+            xr.DataArray(
+                np.stack(
+                    [
+                        np.full((2, 3), value, dtype=np.float64)
+                        for value in (8.0, 10.0, 12.0, 2.0, 4.0)
+                    ]
+                ),
+                dims=("z", "y", "x"),
+                coords={
+                    "z": xr.DataArray(
+                        [100.0, 110.0, 120.0, 130.0, 140.0],
+                        dims=("z",),
+                        attrs={"units": "eV"},
+                    ),
+                    "y": np.arange(2, dtype=np.float64),
+                    "x": np.arange(3, dtype=np.float64),
+                },
+            ),
+            name="split-source",
+            source_path="/data/split.h5",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[source_id]
+        )
+
+        self.window.processing.btn_split_stack_xmcd.click()
+
+        result = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "split stack xmcd"
+        )
+        np.testing.assert_allclose(
+            result.stack.data,
+            (10.0 - 3.0) / 13.0,
+        )
+        operation = result.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "split_stack_xmcd")
+        self.assertEqual(operation["source"]["item_id"], source_id)
+        self.assertEqual(operation["w1"]["indices"], [0, 1, 2])
+        self.assertEqual(operation["w2"]["indices"], [3, 4])
+        self.assertEqual(operation["w1"]["z_values"], [100.0, 110.0, 120.0])
+        self.assertEqual(operation["w2"]["z_values"], [130.0, 140.0])
+        self.assertEqual(operation["overlap_indices"], [])
+
+    def test_random_sample_xmcd_records_seed_samples_and_overlap(self) -> None:
+        stack = ImageStack(
+            np.arange(10 * 2 * 3, dtype=np.float64).reshape(10, 2, 3),
+            name="random-source",
+            source_path="/data/random.h5",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[source_id]
+        )
+        with patch(
+            "pyAthina.app.QInputDialog.getInt",
+            return_value=(6, True),
+        ), patch(
+            "pyAthina.app.random_sample_xmcd_indices",
+            return_value=(
+                [0, 1, 2, 3, 4, 5],
+                [4, 5, 6, 7, 8, 9],
+                12345,
+            ),
+        ):
+            self.window.processing.btn_random_sample_xmcd.click()
+
+        result = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "random sample xmcd"
+        )
+        expected_w1 = np.mean(stack.data[[0, 1, 2, 3, 4, 5]], axis=0)
+        expected_w2 = np.mean(stack.data[[4, 5, 6, 7, 8, 9]], axis=0)
+        expected = (expected_w1 - expected_w2) / (
+            expected_w1 + expected_w2
+        )
+        np.testing.assert_allclose(result.stack.data[0], expected)
+        operation = result.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "random_sample_xmcd")
+        self.assertEqual(operation["sample_size"], 6)
+        self.assertEqual(operation["random_seed"], 12345)
+        self.assertEqual(
+            operation["sampling_mode"],
+            "independent_without_replacement",
+        )
+        self.assertEqual(operation["overlap_indices"], [4, 5])
+        self.assertEqual(operation["overlap_count"], 2)
+        self.assertEqual(operation["w1"]["count"], 6)
+        self.assertEqual(operation["w2"]["count"], 6)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "random-xmcd.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        restored = next(
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "random sample xmcd"
+        )
+        restored_operation = restored.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(restored_operation["random_seed"], 12345)
+        self.assertEqual(restored_operation["overlap_indices"], [4, 5])
+        self.assertEqual(
+            restored_operation["source"]["system_path"],
+            "/data/random.h5",
+        )
+
     def test_xmcd_combinations_warns_above_one_hundred_layers(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((16, 2, 3)), name="large-combinations")
@@ -1110,6 +1427,156 @@ class WorkspaceTests(unittest.TestCase):
                 for item in self.window.experiment.items()
             )
         )
+
+    def test_xmld_fit_saves_linked_maps_and_provenance(self) -> None:
+        angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
+        data = np.stack(
+            [
+                np.full((2, 3), 5.0 + 1.5 * np.cos(2.0 * (angle + 0.25)))
+                for angle in angles
+            ]
+        )
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="angular-series", source_path="/data/xmld.h5")
+        )
+        result = fit_xmld_map(data, angles, num_workers=2)
+        self.window._xmld_fit_source_id = source_id
+        self.window._xmld_fit_settings = {
+            "fit_function": "K0 + K1*cos(2*(x + K2))",
+            "constraints": "K1>1e-3\nK2>-pi/2\nK2<=pi/2",
+            "first_angle_degrees": -90.0,
+            "angle_step_degrees": 30.0,
+            "angles_degrees": np.rad2deg(angles).tolist(),
+            "multiple_initial_values": True,
+            "initial_guesses": [-np.pi / 4, 0.0, np.pi / 4],
+            "initial_guesses_text": "-pi/4, 0, pi/4",
+            "num_workers": 2,
+            "fit_id": "fit-123",
+        }
+
+        self.window._on_xmld_fit_finished(result)
+
+        outputs = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind in {"xmld fit map", "xmld fit quality"}
+        ]
+        self.assertEqual(len(outputs), 5)
+        self.assertEqual(
+            {item.name for item in outputs},
+            {
+                "angular-series_xmld_offset",
+                "angular-series_xmld_amplitude",
+                "angular-series_xmld_phase",
+                "angular-series_xmld_chisq",
+                "angular-series_xmld_success",
+            },
+        )
+        operations = [
+            item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            for item in outputs
+        ]
+        self.assertTrue(
+            all(operation["fit_id"] == "fit-123" for operation in operations)
+        )
+        self.assertTrue(
+            all(
+                operation["source"]["item_id"] == source_id
+                for operation in operations
+            )
+        )
+        phase = next(
+            item
+            for item in outputs
+            if item.name.endswith("_xmld_phase")
+        )
+        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-5)
+        self.assertEqual(phase.stack.data_array.attrs["units"], "deg")
+        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
+        self.window.xmld_inspection_windows[0].close()
+        self.app.processEvents()
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[phase.item_id]
+        )
+        self.window.processing.btn_inspect_xmld.click()
+        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
+        reopened = self.window.xmld_inspection_windows[0]
+        self.assertIn("Inspect XMLD fit", reopened.windowTitle())
+        self.assertIn("K2=", reopened.lbl_pixel.text())
+        reopened.close()
+        self.app.processEvents()
+
+        self.window.workspace.data_tree.clearSelection()
+        with patch(
+            "pyAthina.app.QInputDialog.getItem",
+            return_value=(
+                "angular-series | fit fit-123 | "
+                "K0 + K1*cos(2*(x + K2))",
+                True,
+            ),
+        ) as chooser:
+            self.window.processing.btn_inspect_xmld.click()
+        chooser.assert_called_once()
+        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
+        self.window.xmld_inspection_windows[0].close()
+        self.app.processEvents()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "xmld-fit.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        restored_phase = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "angular-series_xmld_phase"
+        )
+        restored_operation = restored_phase.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(restored_operation["fit_id"], "fit-123")
+        self.assertEqual(
+            restored_operation["fit_function"],
+            "K0 + K1*cos(2*(x + K2))",
+        )
+        self.assertTrue(restored_operation["multiple_initial_values"])
+        np.testing.assert_allclose(
+            restored_operation["initial_guesses"],
+            [-np.pi / 4, 0.0, np.pi / 4],
+        )
+        self.assertEqual(
+            restored_operation["source"]["system_path"],
+            "/data/xmld.h5",
+        )
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[restored_phase.item_id]
+        )
+        self.window.processing.btn_inspect_xmld.click()
+        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
+        self.assertIn(
+            "K2=",
+            self.window.xmld_inspection_windows[0].lbl_pixel.text(),
+        )
+
+    def test_xmld_dialog_defaults_to_one_initial_value(self) -> None:
+        dialog = XMLDFitDialog(
+            ImageStack(np.ones((7, 2, 3)), name="angles")
+        )
+        try:
+            self.assertFalse(
+                dialog.chk_multiple_initial_values.isChecked()
+            )
+            self.assertFalse(dialog.edit_initial_guesses.isEnabled())
+            dialog.chk_multiple_initial_values.setChecked(True)
+            self.assertTrue(dialog.edit_initial_guesses.isEnabled())
+            dialog.edit_initial_guesses.setText("-pi/3, 0, pi/3")
+            settings = dialog.settings()
+            self.assertTrue(settings["multiple_initial_values"])
+            self.assertEqual(
+                settings["initial_guesses_text"],
+                "-pi/3, 0, pi/3",
+            )
+        finally:
+            dialog.close()
 
     def test_browser_make_stack_uses_selection_order_and_current_folder(
         self,
@@ -1446,6 +1913,90 @@ class WorkspaceTests(unittest.TestCase):
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
         self.assertEqual(operation["function"], "reverse_stack")
+
+    def test_rotate_axes_is_in_place_and_records_provenance(self) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 4, dtype=np.float64).reshape(2, 3, 4),
+            name="volume",
+            source_path="/source/volume.h5",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 13.0),
+            y_range=(20.0, 24.0),
+            z_range=(100.0, 110.0),
+            axis_labels={"x": "sample x", "y": "sample y", "z": "energy"},
+            axis_units={"x": "um", "y": "nm", "z": "eV"},
+        )
+        stack.data_array.attrs[STACKED_DATA_METADATA_KEY] = [
+            "layer 0",
+            "layer 1",
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch(
+            "pyAthina.app.QInputDialog.getItem",
+            return_value=("XZY  (new X=X, Y=Z, Z=Y)", True),
+        ):
+            self.window.processing.btn_rotate_axes.click()
+
+        item = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, stack.data)
+        np.testing.assert_array_equal(
+            item.stack.data,
+            stack.data.transpose(1, 0, 2),
+        )
+        np.testing.assert_allclose(item.stack.x_coords, stack.x_coords)
+        np.testing.assert_allclose(item.stack.y_coords, stack.z_coords)
+        np.testing.assert_allclose(item.stack.z_coords, stack.y_coords)
+        self.assertEqual(item.stack.axis_units("y"), "eV")
+        self.assertEqual(item.stack.axis_units("z"), "nm")
+        self.assertNotIn(
+            STACKED_DATA_METADATA_KEY,
+            item.stack.data_array.attrs,
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "rotate_axes")
+        self.assertEqual(operation["permutation"], "XZY")
+        self.assertEqual(
+            operation["mapping"],
+            {"new_x": "x", "new_y": "z", "new_z": "y"},
+        )
+        self.assertEqual(operation["source_shape"], [2, 3, 4])
+        self.assertEqual(operation["result_shape"], [3, 2, 4])
+        self.assertEqual(
+            operation["archived_source_layer_metadata"][
+                STACKED_DATA_METADATA_KEY
+            ],
+            ["layer 0", "layer 1"],
+        )
+        self.assertEqual(
+            item.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["rotate_axes"],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rotated.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        restored = next(
+            candidate
+            for candidate in self.window.experiment.items()
+            if candidate.name == "volume" and candidate.kind == "processed"
+        )
+        restored_operation = restored.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(restored_operation["permutation"], "XZY")
+        self.assertEqual(
+            restored_operation["archived_source_layer_metadata"][
+                STACKED_DATA_METADATA_KEY
+            ],
+            ["layer 0", "layer 1"],
+        )
 
     def test_image_binning_dialog_saves_px_dataset(self) -> None:
         stack = ImageStack(
@@ -3371,6 +3922,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(hasattr(profile_window, "btn_export_png"))
         profile_window.btn_save_profile.click()
         profile_window.btn_save_profile.click()
+        self.assertEqual(
+            profile_window.curve.opts["pen"].color().name(),
+            "#000000",
+        )
 
         saved = [
             item
@@ -3382,6 +3937,7 @@ class WorkspaceTests(unittest.TestCase):
             ["source_lprof", "source_lprof_0"],
         )
         metadata = get_analysis_metadata(saved[0])
+        second_metadata = get_analysis_metadata(saved[1])
         self.assertEqual(metadata["analysis_type"], "line_profile")
         self.assertEqual(metadata["schema_version"], 2)
         self.assertEqual(metadata["source"]["item_id"], source_id)
@@ -3397,6 +3953,37 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(metadata["geometry"]["type"], "line_roi")
         self.assertEqual(metadata["geometry"]["width_px"], 5)
         self.assertEqual(metadata["parameters"]["frame_index"], 0)
+        self.assertNotEqual(
+            metadata["annotation"]["color"],
+            second_metadata["annotation"]["color"],
+        )
+        self.assertEqual(
+            metadata["annotation"]["label"],
+            "source_lprof",
+        )
+        self.assertEqual(
+            second_metadata["annotation"]["label"],
+            "source_lprof_0",
+        )
+        self.assertEqual(
+            len(display.viewer._analysis_annotations),
+            2,
+        )
+        self.window.show_saved_profiles_overview(source_id)
+        overview = self.window.saved_profile_overview_windows[source_id]
+        overview_curves = overview.curve_plots["line_profile"].listDataItems()
+        self.assertEqual(len(overview_curves), 2)
+        self.assertEqual(
+            [curve.opts["pen"].color().name() for curve in overview_curves],
+            [
+                metadata["annotation"]["color"],
+                second_metadata["annotation"]["color"],
+            ],
+        )
+        self.assertEqual(
+            len(overview.image_viewer._analysis_annotations),
+            2,
+        )
         self.assertIsNone(saved[0].stack)
         self.assertEqual(saved[0].profile.dims, ("distance",))
         np.testing.assert_allclose(
@@ -3420,7 +4007,19 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             viewer.curve.opts["pen"].color().name(),
-            "#000000",
+            metadata["annotation"]["color"],
+        )
+        self.assertTrue(viewer.chk_show_source.isChecked())
+        annotation_items = display.viewer._analysis_annotations[
+            metadata["annotation"]["id"]
+        ]
+        viewer.chk_show_source.setChecked(False)
+        self.assertTrue(
+            all(not overlay.isVisible() for overlay in annotation_items)
+        )
+        viewer.chk_show_source.setChecked(True)
+        self.assertTrue(
+            all(overlay.isVisible() for overlay in annotation_items)
         )
         np.testing.assert_allclose(
             viewer._x,
@@ -3493,6 +4092,34 @@ class WorkspaceTests(unittest.TestCase):
             get_analysis_metadata(z_item)["geometry"]["physical"],
             (2.0, 3.0, 5.0, 4.0),
         )
+        self.assertNotEqual(
+            get_analysis_metadata(z_item)["annotation"]["color"],
+            get_analysis_metadata(plane_item)["annotation"]["color"],
+        )
+        self.assertEqual(
+            plane_window.current_index_line.pen.color().name(),
+            "#000000",
+        )
+        self.assertEqual(
+            len(display.viewer._analysis_annotations),
+            2,
+        )
+        self.window.show_saved_profiles_overview(source_id)
+        overview = self.window.saved_profile_overview_windows[source_id]
+        z_curves = overview.curve_plots["z_profile"].listDataItems()
+        self.assertEqual(len(z_curves), 1)
+        self.assertEqual(
+            z_curves[0].opts["pen"].color().name(),
+            get_analysis_metadata(z_item)["annotation"]["color"],
+        )
+        self.assertEqual(
+            [item.item_id for item in overview.plane_items],
+            [plane_item.item_id],
+        )
+        self.assertEqual(
+            len(overview.image_viewer._analysis_annotations),
+            2,
+        )
         self.assertEqual(
             get_analysis_metadata(plane_item)["geometry"]["width_px"],
             3,
@@ -3544,12 +4171,31 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertNotIn("axes", plane_metadata["source"])
         self.assertNotIn("attrs", plane_metadata["source"])
+        self.assertIn("annotation", z_metadata)
+        self.assertIn("annotation", plane_metadata)
         self.window.display_experiment_item(restored_z.item_id)
         viewer = self.window.saved_profile_windows[restored_z.item_id]
         self.assertIsInstance(viewer, SavedProfileWindow)
         self.assertFalse(hasattr(viewer, "btn_save_profile"))
         self.assertFalse(hasattr(viewer, "current_index_line"))
+        self.assertEqual(
+            viewer.curve.opts["pen"].color().name(),
+            z_metadata["annotation"]["color"],
+        )
         np.testing.assert_allclose(viewer._y, restored_z.profile.values)
+        self.window.display_experiment_item(restored_plane.item_id)
+        plane_display = self.window.stack_display_windows[
+            restored_plane.item_id
+        ]
+        self.assertTrue(plane_display.btn_show_acquisition.isVisible())
+        plane_display.btn_show_acquisition.click()
+        source_display = self.window.stack_display_windows[
+            plane_metadata["source"]["item_id"]
+        ]
+        self.assertIn(
+            plane_metadata["annotation"]["id"],
+            source_display.viewer._analysis_annotations,
+        )
 
     def test_line_slice_window_controls_averaging_width(self) -> None:
         data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)

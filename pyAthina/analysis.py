@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import xarray as xr
@@ -14,6 +15,36 @@ from pyAthina.models import ImageStack
 
 ANALYSIS_METADATA_KEY = "pyathina_analysis"
 ANALYSIS_SCHEMA_VERSION = 2
+ANALYSIS_ANNOTATION_KEY = "annotation"
+ANALYSIS_ANNOTATION_COLORS = (
+    "#e53935",
+    "#1e88e5",
+    "#43a047",
+    "#8e24aa",
+    "#fb8c00",
+    "#00acc1",
+    "#6d4c41",
+    "#d81b60",
+    "#3949ab",
+    "#7cb342",
+)
+
+
+def add_analysis_annotation(
+    metadata: dict[str, Any],
+    *,
+    label: str,
+    color_index: int,
+) -> dict[str, Any]:
+    annotated = deepcopy(metadata)
+    annotated[ANALYSIS_ANNOTATION_KEY] = {
+        "id": uuid4().hex,
+        "label": str(label),
+        "color": ANALYSIS_ANNOTATION_COLORS[
+            int(color_index) % len(ANALYSIS_ANNOTATION_COLORS)
+        ],
+    }
+    return annotated
 
 
 def get_analysis_metadata(

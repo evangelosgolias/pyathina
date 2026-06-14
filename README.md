@@ -59,6 +59,13 @@ When scale or skew is enabled, the registration model becomes affine.
 - Then press and drag on the image to draw the line.
 - The popup profile updates when you move the line endpoints or change stack layer with the slider.
 - The profile width is controlled by **Profile width (px)** in the Profiles dock.
+- Saved z, line, and plane profiles receive a persistent color-linked
+  acquisition annotation. The exact rectangular ROI or line-width band can
+  be redrawn on the source image from the saved profile window, the plane
+  profile window, or **Show acquisition geometry** in the Data Browser.
+- Saving does not recolor the live profiler. Use **Show all saved profiles**
+  to compare the saved colored regions on the source image with their
+  matching line, z, and plane profile results.
 
 
 ## Xarray-backed import and axis metadata
@@ -73,6 +80,66 @@ When file metadata is missing, pyAthina falls back to:
 - `z`: layer index (`0 .. nz-1`)
 
 HDF5 metadata parsing helpers are included, but the final mapping of file metadata into domain-specific xarray attrs is intentionally left as a placeholder for user customization.
+
+For 3D datasets, **Image operations > Rotate axes** supports every permutation
+of X, Y, and Z. The selected original axes become the new displayed X, Y, and
+layer Z axes, while coordinate values, labels, units, source information, and
+the axis-operation history are retained. Original per-layer metadata is
+archived in the operation record when the layer axis changes.
+
+Interactive XMCD includes a **Show stats** panel with average, standard
+deviation, and RMS values for W1, factor-scaled W2, and XMCD, plus their
+average-intensity ratio. Statistics follow factor and keyboard-drift updates
+and automatically use only the rectangular ROI while one is active. The
+statistics snapshot and ROI bounds are stored when the XMCD result is saved.
+
+The XMC(L)D tab also provides two single-stack averaging operations:
+
+- **Split stack XMCD** divides the layers sequentially into two parts, averages
+  each part, and calculates `(W1-W2)/(W1+W2)`. For odd stack lengths, the first
+  part receives the extra layer.
+- **XMCD using random sample** averages two samples of `N` layers. The samples
+  are disjoint when `N <= layers/2`; above that limit they are independently
+  sampled and necessarily overlap.
+
+Both operations store the exact layer indices, calibrated Z values, source
+dataset, and formula. Random sampling additionally records its seed, sampling
+mode, and overlap so the result can be reproduced.
+
+Every image display window has **Save image** and **Copy image** controls.
+Saving exports the currently displayed layer as rendered, including physical
+axes, histogram/color scale, ROIs, profile markings, and saved annotations.
+The dialog selects the filename, directory, format, and resolution in DPI
+(300 DPI by default); TIFF is the default, with PNG, JPEG, and WebP also
+available. Copying
+places the same high-resolution rendered view on the system clipboard for
+direct pasting into applications such as PowerPoint.
+
+**XMC(L)D > Fit XMLD map** fits every pixel of an angular image stack in a
+background job using multiple worker threads. The default model is
+`K0 + K1*cos(2*(x + K2))`; both the expression and Igor-style
+`ATH_Constraints` are editable. Fitting uses one standard data-derived
+initial vector with `K2=0` by default. **Multiple initial values** enables a
+comma-separated list of alternate K2 starts and keeps the lowest chi-square.
+The operation creates linked offset,
+amplitude, phase, chi-square, and success maps, records the source dataset and
+complete fit configuration in each output, and opens an inspection window.
+Click or drag the crosshair on the phase map to compare the measured angular
+profile with its fitted curve and coefficients. **Inspect XMLD fit**, beside
+the fitting button, reopens this view independently from either the selected
+source stack or any selected linked fit map. With no unambiguous selection,
+pyAthina prompts for one of the saved fits.
+
+### Igor Pro experiments
+
+**Browse experiment** also opens Igor Pro `.h5xp` experiments in a separate
+read-only tree. Numeric 2D and 3D waves can be
+dragged, individually or by data folder, into the main Data Browser.
+
+Igor wave dimensions are converted from `(x, y[, z])` to pyAthina's
+`(z, y, x)` representation. Dimension scaling, units, labels, wave notes, and
+available HDF5 attributes are retained in the xarray coordinates and
+`igor_wave` metadata.
 Commented debug snippets remain in the codebase so synthetic data can be re-enabled temporarily when needed.
 
 ## Elmitec / UView DAT import

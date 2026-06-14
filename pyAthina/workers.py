@@ -6,6 +6,7 @@ import numpy as np
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from pyAthina.processing import ROI, align_stack_to_reference
+from pyAthina.xmld import fit_xmld_map
 
 
 class AlignmentWorker(QObject):
@@ -74,6 +75,53 @@ class AlignmentWorker(QObject):
 
 
 def create_alignment_thread(worker: AlignmentWorker) -> QThread:
+    thread = QThread()
+    worker.moveToThread(thread)
+    thread.started.connect(worker.run)
+    return thread
+
+
+class XMLDFitWorker(QObject):
+    progress = pyqtSignal(int, int)
+    finished = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        data: np.ndarray,
+        angles_radians: np.ndarray,
+        settings: dict,
+    ) -> None:
+        super().__init__()
+        self.data = np.asarray(data, dtype=np.float64)
+        self.angles_radians = np.asarray(
+            angles_radians,
+            dtype=np.float64,
+        )
+        self.settings = dict(settings)
+
+    def run(self) -> None:
+        try:
+            result = fit_xmld_map(
+                self.data,
+                self.angles_radians,
+                fit_function=self.settings["fit_function"],
+                constraints=self.settings["constraints"],
+                multiple_initial_values=bool(
+                    self.settings["multiple_initial_values"]
+                ),
+                initial_guesses=tuple(self.settings["initial_guesses"]),
+                num_workers=int(self.settings["num_workers"]),
+                progress_callback=self.progress.emit,
+            )
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.data = None
+        self.finished.emit(result)
+
+
+def create_xmld_fit_thread(worker: XMLDFitWorker) -> QThread:
     thread = QThread()
     worker.moveToThread(thread)
     thread.started.connect(worker.run)

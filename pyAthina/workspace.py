@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 import numpy as np
+import pyqtgraph.exporters
 import xarray as xr
 from PyQt6.QtCore import (
     QDir,
@@ -37,6 +38,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -73,10 +75,15 @@ from pyAthina.experiment import (
     ExperimentFolder,
     ExperimentItem,
 )
+from pyAthina.analysis import get_analysis_metadata
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import PEEMImageView
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
+from pyAthina.xmld import (
+    DEFAULT_XMLD_CONSTRAINTS,
+    DEFAULT_XMLD_FIT_FUNCTION,
+)
 
 
 SUPPORTED_FILE_PATTERNS = (
@@ -946,6 +953,195 @@ class XMCDSourceDialog(QDialog):
         )
 
 
+class XMLDFitDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Fit XMLD Map - {stack.name}")
+        self.resize(620, 520)
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Fit every pixel along the stack Z axis. Angles are entered in "
+            "degrees; the fit expression receives x in radians."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self.spin_first_angle = QDoubleSpinBox()
+        self.spin_first_angle.setRange(-1_000_000.0, 1_000_000.0)
+        self.spin_first_angle.setDecimals(8)
+        self.spin_first_angle.setValue(-90.0)
+        self.spin_angle_step = QDoubleSpinBox()
+        self.spin_angle_step.setRange(-1_000_000.0, 1_000_000.0)
+        self.spin_angle_step.setDecimals(8)
+        self.spin_angle_step.setValue(10.0)
+        if (
+            stack.n_images > 1
+            and stack.axis_units("z").strip().casefold()
+            in {"deg", "degree", "degrees", "°"}
+        ):
+            z_values = np.asarray(stack.z_coords, dtype=np.float64)
+            if np.all(np.isfinite(z_values)):
+                self.spin_first_angle.setValue(float(z_values[0]))
+                self.spin_angle_step.setValue(
+                    float(np.mean(np.diff(z_values)))
+                )
+        self.spin_workers = QSpinBox()
+        self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
+        self.spin_workers.setValue(min(8, self.spin_workers.maximum()))
+        self.chk_multiple_initial_values = QCheckBox(
+            "Multiple initial values"
+        )
+        self.chk_multiple_initial_values.setChecked(False)
+        self.edit_initial_guesses = QLineEdit("-pi/4, 0, pi/4")
+        self.edit_initial_guesses.setEnabled(False)
+        self.chk_multiple_initial_values.toggled.connect(
+            self.edit_initial_guesses.setEnabled
+        )
+        form.addRow("First angle (deg)", self.spin_first_angle)
+        form.addRow("Angle step (deg)", self.spin_angle_step)
+        form.addRow("Worker threads", self.spin_workers)
+        form.addRow("", self.chk_multiple_initial_values)
+        form.addRow("Initial K2 values", self.edit_initial_guesses)
+        layout.addLayout(form)
+
+        layout.addWidget(QLabel("Fit function"))
+        self.edit_fit_function = QLineEdit(DEFAULT_XMLD_FIT_FUNCTION)
+        layout.addWidget(self.edit_fit_function)
+        layout.addWidget(QLabel("ATH_Constraints"))
+        self.edit_constraints = QPlainTextEdit(DEFAULT_XMLD_CONSTRAINTS)
+        self.edit_constraints.setMaximumHeight(120)
+        layout.addWidget(self.edit_constraints)
+        help_text = QLabel(
+            "Parameters must be K0, K1, ... without gaps. Supported functions: "
+            "sin, cos, tan, exp, log, sqrt, abs. Constraints accept Igor-style "
+            "entries such as K1>1e-3 and K2<=pi/2."
+        )
+        help_text.setWordWrap(True)
+        help_text.setStyleSheet("color: #666;")
+        layout.addWidget(help_text)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def settings(self) -> dict:
+        return {
+            "first_angle_degrees": float(self.spin_first_angle.value()),
+            "angle_step_degrees": float(self.spin_angle_step.value()),
+            "fit_function": self.edit_fit_function.text().strip(),
+            "constraints": self.edit_constraints.toPlainText().strip(),
+            "multiple_initial_values": (
+                self.chk_multiple_initial_values.isChecked()
+            ),
+            "initial_guesses_text": self.edit_initial_guesses.text().strip(),
+            "num_workers": int(self.spin_workers.value()),
+        }
+
+
+DISPLAY_EXPORT_FORMATS = {
+    "TIFF": (".tiff", "TIFF files (*.tif *.tiff)"),
+    "PNG": (".png", "PNG files (*.png)"),
+    "JPEG": (".jpg", "JPEG files (*.jpg *.jpeg)"),
+    "WebP": (".webp", "WebP files (*.webp)"),
+}
+
+
+class DisplayImageExportDialog(QDialog):
+    def __init__(self, default_path: str | Path, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Save displayed image")
+        self.setMinimumWidth(760)
+        self.resize(820, 240)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Filename and path"))
+        form = QFormLayout()
+        path_row = QHBoxLayout()
+        self.edit_path = QLineEdit(str(default_path))
+        self.edit_path.setMinimumWidth(560)
+        self.edit_path.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.btn_browse = QPushButton("Browse...")
+        path_row.addWidget(self.edit_path, stretch=1)
+        path_row.addWidget(self.btn_browse)
+        layout.addLayout(path_row)
+        self.cmb_format = QComboBox()
+        for name, (suffix, _filter) in DISPLAY_EXPORT_FORMATS.items():
+            self.cmb_format.addItem(name, suffix)
+        form.addRow("Format", self.cmb_format)
+        self.spin_dpi = QSpinBox()
+        self.spin_dpi.setRange(72, 2400)
+        self.spin_dpi.setSingleStep(50)
+        self.spin_dpi.setValue(300)
+        self.spin_dpi.setSuffix(" dpi")
+        form.addRow("Resolution", self.spin_dpi)
+        layout.addLayout(form)
+        note = QLabel(
+            "The exported view includes axes, scale labels, contrast, ROIs, "
+            "line markings, and saved annotations."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.btn_browse.clicked.connect(self._browse)
+        self.cmb_format.currentIndexChanged.connect(
+            self._replace_path_suffix
+        )
+        self._replace_path_suffix()
+
+    def _replace_path_suffix(self, *_args) -> None:
+        path = Path(self.edit_path.text().strip()).expanduser()
+        suffix = str(self.cmb_format.currentData())
+        if path.name:
+            self.edit_path.setText(str(path.with_suffix(suffix)))
+
+    def _browse(self) -> None:
+        format_name = self.cmb_format.currentText()
+        suffix, file_filter = DISPLAY_EXPORT_FORMATS[format_name]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save displayed image",
+            self.edit_path.text(),
+            f"{file_filter};;All files (*)",
+        )
+        if path:
+            destination = Path(path).expanduser()
+            if destination.suffix.lower() not in {
+                suffix,
+                ".tif" if suffix == ".tiff" else suffix,
+                ".jpeg" if suffix == ".jpg" else suffix,
+            }:
+                destination = destination.with_suffix(suffix)
+            self.edit_path.setText(str(destination))
+
+    def export_settings(self) -> tuple[Path, str, int]:
+        path = Path(self.edit_path.text().strip()).expanduser()
+        if not path.name:
+            raise ValueError("Choose a filename for the exported image.")
+        suffix = str(self.cmb_format.currentData())
+        accepted = {
+            suffix,
+            ".tif" if suffix == ".tiff" else suffix,
+            ".jpeg" if suffix == ".jpg" else suffix,
+        }
+        if path.suffix.lower() not in accepted:
+            path = path.with_suffix(suffix)
+        return path, self.cmb_format.currentText(), self.spin_dpi.value()
+
+
 class ExperimentSourceTree(QTreeWidget):
     MIME_TYPE = "application/x-pyathina-experiment-nodes"
 
@@ -991,12 +1187,15 @@ class ExperimentSourceTree(QTreeWidget):
             tree_item.setData(
                 0,
                 Qt.ItemDataRole.UserRole,
-                {"type": "dataset", "id": item.item_id},
+                {
+                    "type": "dataset",
+                    "id": item.item_id,
+                    "path": self.experiment.item_path(item.item_id),
+                },
             )
             parent_item.addChild(tree_item)
 
-    @staticmethod
-    def _folder_item(folder: ExperimentFolder) -> QTreeWidgetItem:
+    def _folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
         tree_item = QTreeWidgetItem([folder.name, "", "folder"])
         font = tree_item.font(0)
         font.setBold(True)
@@ -1004,7 +1203,11 @@ class ExperimentSourceTree(QTreeWidget):
         tree_item.setData(
             0,
             Qt.ItemDataRole.UserRole,
-            {"type": "folder", "id": folder.folder_id},
+            {
+                "type": "folder",
+                "id": folder.folder_id,
+                "path": self.experiment.folder_path(folder.folder_id),
+            },
         )
         return tree_item
 
@@ -1020,6 +1223,7 @@ class ExperimentSourceTree(QTreeWidget):
                     {
                         "type": str(node.get("type", "")),
                         "id": str(node.get("id", "")),
+                        "path": str(node.get("path", "")),
                     }
                 )
         if not nodes:
@@ -1319,6 +1523,8 @@ class WorkspaceDock(QWidget):
     create_folder_requested = pyqtSignal(str)
     set_current_folder_requested = pyqtSignal(str)
     show_metadata_requested = pyqtSignal(str)
+    show_analysis_geometry_requested = pyqtSignal(str)
+    show_profile_overview_requested = pyqtSignal(str)
     set_scaling_requested = pyqtSignal(str)
     average_item_requested = pyqtSignal(str)
     move_item_requested = pyqtSignal(str, str)
@@ -2261,6 +2467,14 @@ class WorkspaceDock(QWidget):
             display_action = QAction("Display", menu)
             rename_action = QAction("Rename dataset", menu)
             metadata_action = QAction("Show metadata", menu)
+            geometry_action = QAction(
+                "Show acquisition geometry",
+                menu,
+            )
+            overview_action = QAction(
+                "Show all saved profiles",
+                menu,
+            )
             scaling_action = QAction("Set dataset scaling", menu)
             backup_action = QAction("Back up dataset", menu)
             restore_action = QAction(
@@ -2280,6 +2494,12 @@ class WorkspaceDock(QWidget):
             display_action.triggered.connect(self._emit_display_selected)
             rename_action.triggered.connect(self._emit_rename_selected)
             metadata_action.triggered.connect(self._emit_metadata_selected)
+            geometry_action.triggered.connect(
+                lambda: self.show_analysis_geometry_requested.emit(node_id)
+            )
+            overview_action.triggered.connect(
+                lambda: self.show_profile_overview_requested.emit(node_id)
+            )
             scaling_action.triggered.connect(self._emit_scaling_selected)
             backup_action.triggered.connect(self._emit_backup_selected)
             restore_action.triggered.connect(
@@ -2323,6 +2543,39 @@ class WorkspaceDock(QWidget):
             scaling_action.setEnabled(
                 selected_item is not None and not is_backup
             )
+            analysis_metadata = (
+                get_analysis_metadata(selected_item)
+                if selected_item is not None
+                else None
+            )
+            geometry_action.setEnabled(
+                isinstance(analysis_metadata, dict)
+                and isinstance(analysis_metadata.get("geometry"), dict)
+                and isinstance(analysis_metadata.get("annotation"), dict)
+            )
+            source_id = ""
+            if isinstance(analysis_metadata, dict):
+                source = analysis_metadata.get("source", {})
+                if isinstance(source, dict):
+                    source_id = str(source.get("item_id", ""))
+            if not source_id and is_image:
+                source_id = node_id
+            has_linked_profiles = bool(
+                self._experiment is not None
+                and source_id
+                and any(
+                    isinstance(
+                        (metadata := get_analysis_metadata(candidate)),
+                        dict,
+                    )
+                    and isinstance(metadata.get("source"), dict)
+                    and str(metadata["source"].get("item_id", ""))
+                    == source_id
+                    and isinstance(metadata.get("annotation"), dict)
+                    for candidate in self._experiment.items()
+                )
+            )
+            overview_action.setEnabled(has_linked_profiles)
             if self._experiment is None or selected_item is None:
                 restore_action.setEnabled(False)
             elif is_backup:
@@ -2336,6 +2589,8 @@ class WorkspaceDock(QWidget):
             menu.addAction(display_action)
             menu.addAction(rename_action)
             menu.addAction(metadata_action)
+            menu.addAction(geometry_action)
+            menu.addAction(overview_action)
             menu.addAction(scaling_action)
             menu.addSeparator()
             menu.addAction(backup_action)
@@ -2398,9 +2653,14 @@ class ProcessingPanel(QWidget):
     calculate_xmcd_requested = pyqtSignal()
     interactive_xmcd_requested = pyqtSignal()
     xmcd_combinations_requested = pyqtSignal()
+    split_stack_xmcd_requested = pyqtSignal()
+    random_sample_xmcd_requested = pyqtSignal()
+    xmld_fit_requested = pyqtSignal()
+    xmld_inspect_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
+    rotate_axes_requested = pyqtSignal()
     bin_image_requested = pyqtSignal()
     resample_image_requested = pyqtSignal()
     remove_background_requested = pyqtSignal()
@@ -2676,6 +2936,7 @@ class ProcessingPanel(QWidget):
         self.btn_operations_restore = QPushButton("Restore from backup")
         self.btn_average_stack = QPushButton("Average stack")
         self.btn_flip_stack = QPushButton("Flip stack")
+        self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Image binning")
         self.btn_resample_image = QPushButton("Image resampling")
         self.btn_remove_background = QPushButton("Remove background")
@@ -2716,6 +2977,7 @@ class ProcessingPanel(QWidget):
         layout.addSpacing(8)
         layout.addWidget(self.btn_average_stack)
         layout.addWidget(self.btn_flip_stack)
+        layout.addWidget(self.btn_rotate_axes)
         layout.addWidget(self.btn_bin_image)
         layout.addWidget(self.btn_resample_image)
         layout.addWidget(self.btn_remove_background)
@@ -2737,6 +2999,7 @@ class ProcessingPanel(QWidget):
         self.btn_append_images.clicked.connect(self.append_images_requested)
         self.btn_operations_restore.clicked.connect(self.restore_requested)
         self.btn_flip_stack.clicked.connect(self.flip_stack_requested)
+        self.btn_rotate_axes.clicked.connect(self.rotate_axes_requested)
         self.btn_bin_image.clicked.connect(self.bin_image_requested)
         self.btn_resample_image.clicked.connect(
             self.resample_image_requested
@@ -2783,6 +3046,15 @@ class ProcessingPanel(QWidget):
         self.btn_xmcd_combinations = QPushButton(
             "XMC(L)D Combinations"
         )
+        self.btn_split_stack_xmcd = QPushButton("Split stack XMCD")
+        self.btn_random_sample_xmcd = QPushButton(
+            "XMCD using random sample"
+        )
+        self.btn_fit_xmld = QPushButton("Fit XMLD map")
+        self.btn_inspect_xmld = QPushButton("Inspect XMLD fit")
+        xmld_fit_row = QHBoxLayout()
+        xmld_fit_row.addWidget(self.btn_fit_xmld)
+        xmld_fit_row.addWidget(self.btn_inspect_xmld)
         self.btn_toggle_comb_metadata = QPushButton(
             "Toggle comb meta display"
         )
@@ -2791,7 +3063,7 @@ class ProcessingPanel(QWidget):
             "Select exactly two image datasets in the Data Browser. "
             "Standard XMC(L)D accepts equally shaped images or stacks; "
             "interactive XMCD accepts two equally shaped single images. "
-            "Combinations operates on one selected image stack."
+            "Combinations and XMLD fitting operate on one selected image stack."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
@@ -2800,6 +3072,9 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.btn_calculate_xmcd)
         layout.addWidget(self.btn_interactive_xmcd)
         layout.addWidget(self.btn_xmcd_combinations)
+        layout.addWidget(self.btn_split_stack_xmcd)
+        layout.addWidget(self.btn_random_sample_xmcd)
+        layout.addLayout(xmld_fit_row)
         layout.addWidget(self.btn_toggle_comb_metadata)
         layout.addStretch()
         layout.addWidget(note)
@@ -2812,6 +3087,14 @@ class ProcessingPanel(QWidget):
         self.btn_xmcd_combinations.clicked.connect(
             self.xmcd_combinations_requested
         )
+        self.btn_split_stack_xmcd.clicked.connect(
+            self.split_stack_xmcd_requested
+        )
+        self.btn_random_sample_xmcd.clicked.connect(
+            self.random_sample_xmcd_requested
+        )
+        self.btn_fit_xmld.clicked.connect(self.xmld_fit_requested)
+        self.btn_inspect_xmld.clicked.connect(self.xmld_inspect_requested)
         self.btn_toggle_comb_metadata.toggled.connect(
             self.combination_metadata_toggled
         )
@@ -2828,6 +3111,7 @@ class ProcessingPanel(QWidget):
         current_frame: int | None,
         *,
         backup_available: bool = False,
+        interactive_preview: bool = False,
     ) -> None:
         enabled = item is not None
         self._backup_available = bool(enabled and backup_available)
@@ -2880,6 +3164,7 @@ class ProcessingPanel(QWidget):
             self.btn_append_images,
             self.btn_operations_restore,
             self.btn_flip_stack,
+            self.btn_rotate_axes,
             self.btn_bin_image,
             self.btn_resample_image,
             self.btn_remove_background,
@@ -2899,6 +3184,7 @@ class ProcessingPanel(QWidget):
             widget.setEnabled(enabled)
         self.btn_average_stack.setEnabled(enabled and frame_max > 0)
         self.btn_flip_stack.setEnabled(enabled and frame_max > 0)
+        self.btn_rotate_axes.setEnabled(enabled and frame_max > 0)
         self.btn_restore.setEnabled(enabled and self._backup_available)
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
@@ -2909,6 +3195,40 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view_to_all.setEnabled(
             enabled and self._roi_view_saved
         )
+        if enabled and interactive_preview:
+            for widget in (
+                self.radio_registration,
+                self.radio_correlation,
+                self.radio_phase,
+                self.spin_reference,
+                self.spin_upsample,
+                self.spin_workers,
+                self.chk_alignment_roi,
+                self.chk_allow_rotation,
+                self.chk_allow_scale,
+                self.chk_allow_skew,
+                self.btn_align,
+                self.btn_manual_drift,
+                self.btn_set_manual_anchor,
+                self.btn_drift_image,
+                self.btn_cascade_drift,
+                self.chk_manual_subpixel,
+                self.chk_click_drift,
+                self.btn_linear_drift,
+                self.btn_save_global_reference,
+                self.btn_show_global_reference,
+                self.cmb_global_drift_scope,
+                self.btn_global_reference_drift,
+                self.btn_average_stack,
+                self.btn_insert_images,
+                self.btn_append_images,
+                self.btn_flip_stack,
+                self.btn_rotate_axes,
+                self.btn_remove_images,
+                self.btn_extract_images,
+                self.btn_unpack_to_source,
+            ):
+                widget.setEnabled(False)
         self.set_manual_drift_state(
             enabled=self._manual_enabled and enabled,
             anchor_set=self._manual_anchor_set,
@@ -2949,6 +3269,7 @@ class ProcessingPanel(QWidget):
             self.btn_remove_images,
             self.btn_extract_images,
             self.btn_unpack_to_source,
+            self.btn_rotate_axes,
             self.chk_operations_roi,
             self.btn_save_roi_view,
             self.btn_apply_roi_view,
@@ -2961,6 +3282,9 @@ class ProcessingPanel(QWidget):
             enabled and self.spin_reference.maximum() > 0
         )
         self.btn_flip_stack.setEnabled(
+            enabled and self.spin_reference.maximum() > 0
+        )
+        self.btn_rotate_axes.setEnabled(
             enabled and self.spin_reference.maximum() > 0
         )
         self.btn_apply_roi_view.setEnabled(
@@ -3127,6 +3451,8 @@ class StackDisplayWindow(QMainWindow):
     roi_changed = pyqtSignal(str)
     line_roi_changed = pyqtSignal(str)
     line_roi_finished = pyqtSignal(str)
+    source_geometry_requested = pyqtSignal(str)
+    profile_overview_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -3150,9 +3476,37 @@ class StackDisplayWindow(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         primary_controls = QHBoxLayout()
+        primary_controls.setSpacing(4)
         secondary_controls = QHBoxLayout()
-        self.btn_auto_contrast = QPushButton("Auto contrast")
-        self.btn_hist_mean_sigma = QPushButton("Hist µ±3σ")
+        self.btn_auto_contrast = QPushButton("Auto")
+        self.btn_auto_contrast.setToolTip(
+            "Auto contrast from the visible image or ROI"
+        )
+        self.btn_hist_mean_sigma = QPushButton("µ±3σ")
+        self.btn_hist_mean_sigma.setToolTip(
+            "Set histogram levels to mean plus or minus three sigma"
+        )
+        self.btn_show_acquisition = QPushButton(
+            "Show acquisition geometry"
+        )
+        self.btn_show_acquisition.hide()
+        self.btn_show_profiles = QPushButton("Show saved profiles")
+        self.btn_show_profiles.hide()
+        self.btn_save_display = QPushButton("Save")
+        self.btn_save_display.setToolTip(
+            "Save the displayed image with axes and annotations"
+        )
+        self.btn_copy_display = QPushButton("Copy")
+        self.btn_copy_display.setToolTip(
+            "Copy the displayed image with axes and annotations"
+        )
+        for button, width in (
+            (self.btn_auto_contrast, 48),
+            (self.btn_hist_mean_sigma, 52),
+            (self.btn_save_display, 48),
+            (self.btn_copy_display, 48),
+        ):
+            button.setFixedWidth(width)
         self.chk_lock_levels = QCheckBox("Lock contrast")
         self.chk_lock_levels.setChecked(False)
         self.chk_lock_aspect = QCheckBox("Lock aspect ratio 1:1")
@@ -3165,6 +3519,10 @@ class StackDisplayWindow(QMainWindow):
         )
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
+        primary_controls.addWidget(self.btn_save_display)
+        primary_controls.addWidget(self.btn_copy_display)
+        primary_controls.addWidget(self.btn_show_acquisition)
+        primary_controls.addWidget(self.btn_show_profiles)
         primary_controls.addStretch()
         secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.chk_lock_aspect)
@@ -3232,6 +3590,16 @@ class StackDisplayWindow(QMainWindow):
         self.btn_hist_mean_sigma.clicked.connect(
             self.histogram_mean_3sigma
         )
+        self.btn_show_acquisition.clicked.connect(
+            lambda: self.source_geometry_requested.emit(self.item_id)
+        )
+        self.btn_show_profiles.clicked.connect(
+            lambda: self.profile_overview_requested.emit(self.item_id)
+        )
+        self.btn_save_display.clicked.connect(self.save_displayed_image)
+        self.btn_copy_display.clicked.connect(
+            self.copy_displayed_image_to_clipboard
+        )
         self.chk_lock_levels.toggled.connect(
             self._set_contrast_locked
         )
@@ -3247,6 +3615,139 @@ class StackDisplayWindow(QMainWindow):
         )
         self.set_frame(0)
         self._update_layer_controls()
+
+    def set_analysis_annotation(
+        self,
+        *,
+        available: bool,
+        color: str = "#000000",
+    ) -> None:
+        self.btn_show_acquisition.setVisible(bool(available))
+        if available:
+            self.btn_show_acquisition.setStyleSheet(
+                f"border: 2px solid {str(color)};"
+            )
+        else:
+            self.btn_show_acquisition.setStyleSheet("")
+
+    def set_saved_profiles_available(self, available: bool) -> None:
+        self.btn_show_profiles.setVisible(bool(available))
+
+    def _render_displayed_image(self, width: int):
+        exporter = pyqtgraph.exporters.ImageExporter(self.viewer.scene())
+        exporter.parameters()["width"] = int(width)
+        image = exporter.export(toBytes=True)
+        image.setText("Software", "pyAthina")
+        image.setText("Dataset", self.windowTitle())
+        image.setText("ItemId", self.item_id)
+        image.setText("DisplayedLayer", str(self.current_index))
+        image.setText(
+            "SourcePath",
+            str(self.stack.source_path or ""),
+        )
+        image.setText(
+            "AxisMetadata",
+            json.dumps(
+                {
+                    axis: {
+                        "values": np.asarray(
+                            self.stack.data_array.coords[axis].values
+                        ).tolist(),
+                        "attrs": dict(
+                            self.stack.data_array.coords[axis].attrs
+                        ),
+                    }
+                    for axis in ("z", "y", "x")
+                },
+                default=str,
+            ),
+        )
+        return image
+
+    def _render_displayed_image_at_dpi(self, dpi: int):
+        source_dpi = max(1, int(self.logicalDpiX()))
+        base_width = max(1, int(self.viewer.width()))
+        width = max(256, int(round(base_width * int(dpi) / source_dpi)))
+        image = self._render_displayed_image(width)
+        dots_per_meter = int(round(int(dpi) / 0.0254))
+        image.setDotsPerMeterX(dots_per_meter)
+        image.setDotsPerMeterY(dots_per_meter)
+        image.setText("ResolutionDPI", str(int(dpi)))
+        return image
+
+    def save_displayed_image(self) -> bool:
+        invalid = '\\/:*?"<>|'
+        safe_name = "".join(
+            "_" if character in invalid else character
+            for character in self.windowTitle()
+        ).strip() or "image"
+        parent = self.parent()
+        settings = getattr(parent, "settings", None)
+        default_directory = Path.home()
+        if settings is not None:
+            configured = Path(
+                str(
+                    settings.value(
+                        "export/last_directory",
+                        str(default_directory),
+                    )
+                )
+            ).expanduser()
+            if configured.is_dir():
+                default_directory = configured
+        dialog = DisplayImageExportDialog(
+            default_directory / f"{safe_name}.tiff",
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        try:
+            destination, format_name, dpi = dialog.export_settings()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            image = self._render_displayed_image_at_dpi(dpi)
+            quality = 95 if format_name == "JPEG" else -1
+            if not image.save(
+                str(destination),
+                format_name.encode("ascii"),
+                quality,
+            ):
+                raise ValueError(
+                    f"Qt could not write the selected {format_name} format."
+                )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Image export error",
+                str(exc),
+            )
+            return False
+        self.statusBar().showMessage(
+            f"Saved displayed image to {destination}"
+        )
+        if settings is not None:
+            settings.setValue(
+                "export/last_directory",
+                str(destination.parent),
+            )
+        return True
+
+    def copy_displayed_image_to_clipboard(self) -> bool:
+        try:
+            width = max(1600, int(self.viewer.width() * 2))
+            image = self._render_displayed_image(width)
+            QApplication.clipboard().setImage(image)
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Clipboard error",
+                str(exc),
+            )
+            return False
+        self.statusBar().showMessage(
+            f"Copied displayed image at {image.width()} x "
+            f"{image.height()} px."
+        )
+        return True
 
     def set_stack(self, stack: ImageStack, title: str | None = None) -> None:
         self.stack = stack

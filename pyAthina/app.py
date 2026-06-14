@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import uuid
 
 import numpy as np
 import xarray as xr
@@ -13,10 +14,13 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
 )
 
 from pyAthina.analysis import (
+    ANALYSIS_ANNOTATION_KEY,
     ANALYSIS_METADATA_KEY,
+    add_analysis_annotation,
     analysis_metadata,
     get_analysis_metadata,
     line_profile_data_array,
@@ -30,7 +34,6 @@ from pyAthina.experiment import (
     BACKUP_METADATA_KEY,
     COPY_METADATA_KEY,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
-    PARENT_EXPERIMENT_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
@@ -38,7 +41,10 @@ from pyAthina.experiment import (
     ExperimentItem,
 )
 from pyAthina.image_operations import (
+    AXIS_PERMUTATIONS,
     IMAGE_OPERATIONS_METADATA_KEY,
+    LAYER_METADATA_KEYS,
+    PER_LAYER_METADATA_KEYS,
     apply_image_filter,
     append_operation_name,
     average_stack,
@@ -53,9 +59,11 @@ from pyAthina.image_operations import (
     remove_background_by_flattening,
     resample_stack,
     reverse_stack,
+    rotate_axes,
     remove_stack_layers,
     select_stack_layers,
 )
+from pyAthina.igor_io import load_browsable_experiment
 from pyAthina.io import (
     list_dat_files_in_folder,
     load_dat_folder,
@@ -78,11 +86,17 @@ from pyAthina.processing import (
     roi_mean_signal,
 )
 from pyAthina.profileviewer import SavedProfileWindow
+from pyAthina.profileoverview import SavedProfilesOverviewWindow
 from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyAthina.theme import configure_plot_theme
 from pyAthina.text_export import export_profile_item_txt
 from pyAthina.tiff_export import export_image_item_tiff
-from pyAthina.workers import AlignmentWorker, create_alignment_thread
+from pyAthina.workers import (
+    AlignmentWorker,
+    XMLDFitWorker,
+    create_alignment_thread,
+    create_xmld_fit_thread,
+)
 from pyAthina.workspace import (
     BackgroundRemovalDialog,
     BinningDialog,
@@ -98,12 +112,23 @@ from pyAthina.workspace import (
     StackDisplayWindow,
     WorkspaceDock,
     XMCDSourceDialog,
+    XMLDFitDialog,
 )
 from pyAthina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveXMCDWindow,
+    calculate_averaged_xmcd,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
+    random_sample_xmcd_indices,
+    split_stack_xmcd_indices,
+)
+from pyAthina.xmld import (
+    XMLDFitResult,
+    XMLDFitInspectionWindow,
+    compile_fit_function,
+    parse_constraints,
+    parse_initial_guesses,
 )
 from pyAthina.zprofile import ZProfileWindow
 
@@ -122,6 +147,10 @@ class MainWindow(QMainWindow):
         self.project_path: Path | None = None
         self.stack_display_windows: dict[str, StackDisplayWindow] = {}
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
+        self.saved_profile_overview_windows: dict[
+            str,
+            SavedProfilesOverviewWindow,
+        ] = {}
         self.experiment_browser_windows: list[
             ExperimentBrowserWindow
         ] = []
@@ -137,6 +166,14 @@ class MainWindow(QMainWindow):
         self._alignment_target_id: str | None = None
         self._alignment_running = False
         self._alignment_operation_details: dict = {}
+        self._xmld_fit_thread = None
+        self._xmld_fit_worker = None
+        self._xmld_fit_source_id: str | None = None
+        self._xmld_fit_settings: dict = {}
+        self._xmld_fit_progress: QProgressDialog | None = None
+        self.xmld_inspection_windows: list[
+            XMLDFitInspectionWindow
+        ] = []
         self._transient_auto_delete_pending: set[str] = set()
         self._pending_background_removal: dict | None = None
         self._manual_drift_states: dict[str, dict] = {}
@@ -144,6 +181,12 @@ class MainWindow(QMainWindow):
         self._global_reference_visible = False
         self._saved_roi_view: dict | None = None
         self.interactive_xmcd_windows: list[InteractiveXMCDWindow] = []
+        self._interactive_xmcd_items: dict[str, ExperimentItem] = {}
+        self._interactive_xmcd_windows: dict[
+            str,
+            InteractiveXMCDWindow,
+        ] = {}
+        self._analysis_annotation_visibility: dict[str, bool] = {}
         self._combination_metadata_visible = False
 
         saved_root = self.settings.value("loader/root_path", str(Path.home()))
@@ -218,6 +261,12 @@ class MainWindow(QMainWindow):
             self.set_current_data_folder
         )
         self.workspace.show_metadata_requested.connect(self.show_item_metadata)
+        self.workspace.show_analysis_geometry_requested.connect(
+            self.show_analysis_geometry
+        )
+        self.workspace.show_profile_overview_requested.connect(
+            self.show_saved_profiles_overview
+        )
         self.workspace.set_scaling_requested.connect(self.set_item_scaling)
         self.workspace.average_item_requested.connect(
             self.average_experiment_item
@@ -289,6 +338,7 @@ class MainWindow(QMainWindow):
             self.average_active_stack
         )
         self.processing.flip_stack_requested.connect(self.flip_active_stack)
+        self.processing.rotate_axes_requested.connect(self.rotate_active_axes)
         self.processing.bin_image_requested.connect(self.bin_active_image)
         self.processing.resample_image_requested.connect(
             self.resample_active_image
@@ -343,6 +393,16 @@ class MainWindow(QMainWindow):
         )
         self.processing.xmcd_combinations_requested.connect(
             self.calculate_xmcd_combinations
+        )
+        self.processing.split_stack_xmcd_requested.connect(
+            self.calculate_split_stack_xmcd
+        )
+        self.processing.random_sample_xmcd_requested.connect(
+            self.calculate_random_sample_xmcd
+        )
+        self.processing.xmld_fit_requested.connect(self.fit_selected_xmld_map)
+        self.processing.xmld_inspect_requested.connect(
+            self.inspect_saved_xmld_fit
         )
         self.processing.combination_metadata_toggled.connect(
             self.set_combination_metadata_visible
@@ -406,14 +466,16 @@ class MainWindow(QMainWindow):
         )
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Browse pyAthina experiments",
+            "Browse experiments",
             initial,
-            "pyAthina experiments (*.h5 *.hdf5);;All files (*)",
+            "Browsable experiments (*.h5 *.hdf5 *.h5xp);;"
+            "pyAthina experiments (*.h5 *.hdf5);;"
+            "Igor Pro experiments (*.h5xp);;All files (*)",
         )
         for value in paths:
             path = Path(value).expanduser().resolve()
             try:
-                imported = load_experiment_hdf5(path)
+                imported = load_browsable_experiment(path)
             except Exception as exc:
                 QMessageBox.critical(
                     self,
@@ -457,7 +519,7 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            imported = load_experiment_hdf5(source_path)
+            imported = load_browsable_experiment(source_path)
             added_ids = self._merge_imported_experiment_nodes(
                 imported,
                 source_path=source_path,
@@ -487,20 +549,22 @@ class MainWindow(QMainWindow):
         target_folder_id: str,
         nodes: list,
     ) -> list[str]:
-        parent_experiment = str(source_path.resolve())
-        selected_folders = {
-            str(node.get("id"))
+        resolved_nodes = [
+            self._resolve_import_node(imported, node)
             for node in nodes
             if isinstance(node, dict)
-            and node.get("type") == "folder"
-            and imported.get_folder(str(node.get("id"))) is not None
+        ]
+        selected_folders = {
+            node_id
+            for node_type, node_id in resolved_nodes
+            if node_type == "folder"
+            and imported.get_folder(node_id) is not None
         }
         selected_items = {
-            str(node.get("id"))
-            for node in nodes
-            if isinstance(node, dict)
-            and node.get("type") == "dataset"
-            and imported.get(str(node.get("id"))) is not None
+            node_id
+            for node_type, node_id in resolved_nodes
+            if node_type == "dataset"
+            and imported.get(node_id) is not None
         }
         if not selected_folders and not selected_items:
             return []
@@ -581,9 +645,6 @@ class MainWindow(QMainWindow):
             )
             if source_item.profile is not None:
                 profile = source_item.profile.copy(deep=True)
-                profile.attrs[PARENT_EXPERIMENT_METADATA_KEY] = (
-                    parent_experiment
-                )
                 item = self.experiment.add_profile(
                     profile,
                     name=source_item.name,
@@ -594,9 +655,6 @@ class MainWindow(QMainWindow):
                 assert source_item.stack is not None
                 assert source_item.original_stack is not None
                 stack = source_item.stack.copy(deep=True)
-                stack.data_array.attrs[
-                    PARENT_EXPERIMENT_METADATA_KEY
-                ] = parent_experiment
                 item = self.experiment.add_stack(
                     stack,
                     name=source_item.name,
@@ -605,9 +663,6 @@ class MainWindow(QMainWindow):
                 )
                 original = source_item.original_stack.copy(deep=True)
                 original.name = item.name
-                original.data_array.attrs[
-                    PARENT_EXPERIMENT_METADATA_KEY
-                ] = parent_experiment
                 item.original_stack = original
             added_ids.append(item.item_id)
             item_map[source_item.item_id] = item.item_id
@@ -627,6 +682,28 @@ class MainWindow(QMainWindow):
                     if source_id in item_map:
                         metadata["source_item_id"] = item_map[source_id]
         return added_ids
+
+    @staticmethod
+    def _resolve_import_node(
+        experiment: Experiment,
+        node: dict,
+    ) -> tuple[str, str]:
+        node_type = str(node.get("type", ""))
+        node_id = str(node.get("id", ""))
+        if node_type == "folder" and experiment.get_folder(node_id) is not None:
+            return node_type, node_id
+        if node_type == "dataset" and experiment.get(node_id) is not None:
+            return node_type, node_id
+        path = str(node.get("path", ""))
+        if node_type == "folder":
+            for folder in experiment.folders():
+                if experiment.folder_path(folder.folder_id) == path:
+                    return node_type, folder.folder_id
+        elif node_type == "dataset":
+            for item in experiment.items():
+                if experiment.item_path(item.item_id) == path:
+                    return node_type, item.item_id
+        return node_type, ""
 
     def _unique_import_folder_name(
         self,
@@ -926,6 +1003,7 @@ class MainWindow(QMainWindow):
             ".h5",
             ".hdf5",
             ".hdf",
+            ".h5xp",
             ".npy",
             ".tif",
             ".tiff",
@@ -977,9 +1055,18 @@ class MainWindow(QMainWindow):
         for window in list(self.interactive_xmcd_windows):
             window.close()
         self.interactive_xmcd_windows.clear()
+        self._interactive_xmcd_items.clear()
+        self._interactive_xmcd_windows.clear()
+        self._analysis_annotation_visibility.clear()
         for window in list(self.saved_profile_windows.values()):
             window.close()
         self.saved_profile_windows.clear()
+        for window in list(self.saved_profile_overview_windows.values()):
+            window.close()
+        self.saved_profile_overview_windows.clear()
+        for window in list(self.xmld_inspection_windows):
+            window.close()
+        self.xmld_inspection_windows.clear()
         for attribute in (
             "z_profile_window",
             "line_profile_window",
@@ -1147,6 +1234,32 @@ class MainWindow(QMainWindow):
             and not self._is_transient_generated_name(item.name)
         ):
             self._transient_auto_delete_pending.discard(item.item_id)
+        analysis_metadata_value = get_analysis_metadata(item)
+        if isinstance(analysis_metadata_value, dict):
+            annotation = analysis_metadata_value.get(
+                ANALYSIS_ANNOTATION_KEY
+            )
+            if isinstance(annotation, dict):
+                annotation["label"] = item.name
+                if item.profile is not None:
+                    item.profile.attrs[
+                        ANALYSIS_METADATA_KEY
+                    ] = analysis_metadata_value
+                elif item.stack is not None:
+                    item.stack.data_array.attrs[
+                        ANALYSIS_METADATA_KEY
+                    ] = analysis_metadata_value
+                source = analysis_metadata_value.get("source", {})
+                source_display = self.stack_display_windows.get(
+                    str(source.get("item_id", ""))
+                    if isinstance(source, dict)
+                    else ""
+                )
+                if source_display is not None:
+                    source_display.viewer.remove_analysis_annotation(
+                        str(annotation["id"])
+                    )
+                self.set_analysis_geometry_visible(item.item_id, True)
         display = self.stack_display_windows.get(item.item_id)
         if display is not None:
             display.setWindowTitle(item.name)
@@ -1640,6 +1753,66 @@ class MainWindow(QMainWindow):
         self._sync_processing_target()
         self.statusBar().showMessage(
             f"Reversed the layer order of {item.name}."
+        )
+
+    def rotate_active_axes(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        labels = [
+            f"{order}  (new X={order[0]}, Y={order[1]}, Z={order[2]})"
+            for order in AXIS_PERMUTATIONS
+            if order != "XYZ"
+        ]
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Rotate axes",
+            "Select which original axis becomes each new axis:",
+            labels,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        permutation = str(selected).split()[0]
+        source_axis_metadata = {
+            axis: {
+                "size": int(item.stack.data_array.sizes[axis]),
+                "start": float(item.stack.data_array.coords[axis].values[0]),
+                "stop": float(item.stack.data_array.coords[axis].values[-1]),
+                "attrs": dict(item.stack.data_array.coords[axis].attrs),
+            }
+            for axis in ("x", "y", "z")
+        }
+        archived_layer_metadata = {
+            key: item.stack.data_array.attrs[key]
+            for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS)
+            if key in item.stack.data_array.attrs
+        }
+        result = rotate_axes(item.stack, permutation)
+        self._record_image_operation(
+            result,
+            item,
+            "rotate_axes",
+            function_name="rotate_axes",
+            permutation=permutation,
+            mapping={
+                "new_x": permutation[0].lower(),
+                "new_y": permutation[1].lower(),
+                "new_z": permutation[2].lower(),
+            },
+            source_shape=list(item.stack.data.shape),
+            result_shape=list(result.data.shape),
+            source_axes=source_axis_metadata,
+            archived_source_layer_metadata=archived_layer_metadata,
+        )
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Rotated axes of {item.name} to {permutation}."
         )
 
     def bin_active_image(self) -> None:
@@ -2281,6 +2454,13 @@ class MainWindow(QMainWindow):
         item: ExperimentItem,
         display: StackDisplayWindow,
     ) -> bool:
+        if item.item_id in self._interactive_xmcd_items:
+            self.processing.set_active_target(
+                item,
+                display.current_index,
+                interactive_preview=True,
+            )
+            return True
         backup = self.experiment.backup_for(item.item_id)
         if backup is None:
             try:
@@ -2306,6 +2486,15 @@ class MainWindow(QMainWindow):
         display: StackDisplayWindow,
         result: ImageStack,
     ) -> None:
+        if item.item_id in self._interactive_xmcd_items:
+            item.stack = result
+            display.set_stack(result, item.name)
+            self.processing.set_active_target(
+                item,
+                display.current_index,
+                interactive_preview=True,
+            )
+            return
         updated = self.experiment.update_stack(
             item.item_id,
             result,
@@ -2553,6 +2742,146 @@ class MainWindow(QMainWindow):
             f"Calculated XMCD as {saved.name}."
         )
 
+    def _selected_xmcd_stack(
+        self,
+        *,
+        operation_name: str,
+    ) -> ExperimentItem | None:
+        selected_ids = self.workspace.selected_item_ids()
+        if len(selected_ids) != 1:
+            QMessageBox.information(
+                self,
+                "Select one image stack",
+                f"Select exactly one image stack for {operation_name}.",
+            )
+            return None
+        source = self.experiment.get(selected_ids[0])
+        if (
+            source is None
+            or not source.is_image
+            or source.stack is None
+            or source.stack.n_images < 2
+        ):
+            QMessageBox.warning(
+                self,
+                "Image stack required",
+                f"{operation_name} requires an image stack with at least "
+                "two layers.",
+            )
+            return None
+        return source
+
+    @staticmethod
+    def _xmcd_layer_details(
+        stack: ImageStack,
+        indices: list[int],
+    ) -> dict:
+        return {
+            "indices": [int(index) for index in indices],
+            "z_values": [
+                float(stack.z_value(index)) for index in indices
+            ],
+            "z_units": stack.axis_units("z"),
+            "count": len(indices),
+        }
+
+    def calculate_split_stack_xmcd(self) -> None:
+        source = self._selected_xmcd_stack(
+            operation_name="split-stack XMCD"
+        )
+        if source is None:
+            return
+        assert source.stack is not None
+        w1_indices, w2_indices = split_stack_xmcd_indices(
+            source.stack.n_images
+        )
+        result = calculate_averaged_xmcd(
+            source.stack,
+            w1_indices,
+            w2_indices,
+            name=f"{source.name}_split_xmcd",
+        )
+        self._record_image_operation(
+            result,
+            source,
+            "split_stack_xmcd",
+            function_name="calculate_averaged_xmcd",
+            formula="(mean(w1)-mean(w2))/(mean(w1)+mean(w2))",
+            split_method="sequential_array_split",
+            w1=self._xmcd_layer_details(source.stack, w1_indices),
+            w2=self._xmcd_layer_details(source.stack, w2_indices),
+            overlap_indices=[],
+            source_layer_count=source.stack.n_images,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{source.name}_split_xmcd",
+            kind="split stack xmcd",
+        )
+        self.statusBar().showMessage(
+            f"Calculated split-stack XMCD as {saved.name}."
+        )
+
+    def calculate_random_sample_xmcd(self) -> None:
+        source = self._selected_xmcd_stack(
+            operation_name="random-sample XMCD"
+        )
+        if source is None:
+            return
+        assert source.stack is not None
+        sample_size, accepted = QInputDialog.getInt(
+            self,
+            "XMCD using random sample",
+            (
+                "Number of layers N in each average. Samples are disjoint "
+                "when N <= layers/2; otherwise overlap is allowed:"
+            ),
+            max(1, source.stack.n_images // 2),
+            1,
+            source.stack.n_images,
+            1,
+        )
+        if not accepted:
+            return
+        w1_indices, w2_indices, seed = random_sample_xmcd_indices(
+            source.stack.n_images,
+            sample_size,
+        )
+        overlap = sorted(set(w1_indices).intersection(w2_indices))
+        result = calculate_averaged_xmcd(
+            source.stack,
+            w1_indices,
+            w2_indices,
+            name=f"{source.name}_random_xmcd",
+        )
+        self._record_image_operation(
+            result,
+            source,
+            "random_sample_xmcd",
+            function_name="calculate_averaged_xmcd",
+            formula="(mean(w1)-mean(w2))/(mean(w1)+mean(w2))",
+            sample_size=int(sample_size),
+            sampling_mode=(
+                "independent_without_replacement"
+                if sample_size > source.stack.n_images / 2
+                else "disjoint_without_replacement"
+            ),
+            random_seed=int(seed),
+            w1=self._xmcd_layer_details(source.stack, w1_indices),
+            w2=self._xmcd_layer_details(source.stack, w2_indices),
+            overlap_indices=overlap,
+            overlap_count=len(overlap),
+            source_layer_count=source.stack.n_images,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{source.name}_random_xmcd",
+            kind="random sample xmcd",
+        )
+        self.statusBar().showMessage(
+            f"Calculated random-sample XMCD as {saved.name}."
+        )
+
     def calculate_xmcd_combinations(self) -> None:
         selected_ids = self.workspace.selected_item_ids()
         if len(selected_ids) != 1:
@@ -2622,6 +2951,465 @@ class MainWindow(QMainWindow):
                 self._combination_metadata_visible
             )
 
+    def fit_selected_xmld_map(self) -> None:
+        if self._xmld_fit_thread is not None:
+            QMessageBox.information(
+                self,
+                "XMLD fit running",
+                "Wait for the current XMLD map fit to finish.",
+            )
+            return
+        selected = [
+            self.experiment.get(item_id)
+            for item_id in self.workspace.selected_item_ids()
+        ]
+        items = [
+            item
+            for item in selected
+            if item is not None and item.is_image
+        ]
+        if len(items) != 1:
+            QMessageBox.information(
+                self,
+                "Select one stack",
+                "Select exactly one 3D XMLD image stack in the Data Browser.",
+            )
+            return
+        item = items[0]
+        assert item.stack is not None
+        if item.stack.n_images < 3:
+            QMessageBox.warning(
+                self,
+                "Not enough angles",
+                "XMLD map fitting requires at least three stack layers.",
+            )
+            return
+        dialog = XMLDFitDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        settings = dialog.settings()
+        try:
+            _, parameter_names = compile_fit_function(
+                settings["fit_function"]
+            )
+            parse_constraints(settings["constraints"], parameter_names)
+            settings["initial_guesses"] = list(
+                parse_initial_guesses(settings["initial_guesses_text"])
+                if settings["multiple_initial_values"]
+                else (0.0,)
+            )
+        except (SyntaxError, ValueError) as exc:
+            QMessageBox.warning(self, "Invalid XMLD fit setup", str(exc))
+            return
+        angles_degrees = (
+            settings["first_angle_degrees"]
+            + settings["angle_step_degrees"]
+            * np.arange(item.stack.n_images, dtype=np.float64)
+        )
+        self._xmld_fit_source_id = item.item_id
+        self._xmld_fit_settings = {
+            **settings,
+            "angles_degrees": angles_degrees.tolist(),
+            "fit_id": str(uuid.uuid4()),
+        }
+        self._xmld_fit_worker = XMLDFitWorker(
+            item.stack.data.copy(),
+            np.deg2rad(angles_degrees),
+            settings,
+        )
+        self._xmld_fit_thread = create_xmld_fit_thread(
+            self._xmld_fit_worker
+        )
+        self._xmld_fit_worker.progress.connect(self._on_xmld_fit_progress)
+        self._xmld_fit_worker.finished.connect(self._on_xmld_fit_finished)
+        self._xmld_fit_worker.failed.connect(self._on_xmld_fit_failed)
+        self._xmld_fit_worker.finished.connect(self._cleanup_xmld_fit)
+        self._xmld_fit_worker.failed.connect(self._cleanup_xmld_fit)
+        self._xmld_fit_thread.finished.connect(
+            self._xmld_fit_thread.deleteLater
+        )
+        self._xmld_fit_progress = QProgressDialog(
+            "Fitting XMLD map...",
+            "",
+            0,
+            item.stack.shape2d[0] * item.stack.shape2d[1],
+            self,
+        )
+        self._xmld_fit_progress.setWindowTitle("Fit XMLD Map")
+        self._xmld_fit_progress.setCancelButton(None)
+        self._xmld_fit_progress.setMinimumDuration(0)
+        self.processing.btn_fit_xmld.setEnabled(False)
+        self._xmld_fit_thread.start()
+        self.statusBar().showMessage(
+            f"Fitting XMLD map for {item.name} using "
+            f"{settings['num_workers']} worker threads."
+        )
+
+    def _on_xmld_fit_progress(self, done: int, total: int) -> None:
+        if self._xmld_fit_progress is not None:
+            self._xmld_fit_progress.setMaximum(int(total))
+            self._xmld_fit_progress.setValue(int(done))
+            self._xmld_fit_progress.setLabelText(
+                f"Fitting XMLD map: {done}/{total} pixels"
+            )
+
+    @staticmethod
+    def _xmld_fit_operation(item: ExperimentItem) -> dict | None:
+        if item.stack is None:
+            return None
+        history = item.stack.data_array.attrs.get(
+            IMAGE_OPERATIONS_METADATA_KEY,
+            [],
+        )
+        if isinstance(history, dict):
+            history = [history]
+        if not isinstance(history, (list, tuple)):
+            return None
+        for operation in reversed(history):
+            if (
+                isinstance(operation, dict)
+                and operation.get("operation") == "xmld_map_fit"
+                and operation.get("fit_id")
+            ):
+                return operation
+        return None
+
+    def _available_xmld_fits(self) -> dict[str, dict]:
+        fits: dict[str, dict] = {}
+        for item in self.experiment.items():
+            operation = self._xmld_fit_operation(item)
+            if operation is None:
+                continue
+            fit_id = str(operation["fit_id"])
+            entry = fits.setdefault(
+                fit_id,
+                {
+                    "operation": operation,
+                    "items": [],
+                },
+            )
+            entry["items"].append(item)
+        return fits
+
+    def inspect_saved_xmld_fit(self) -> None:
+        fits = self._available_xmld_fits()
+        if not fits:
+            QMessageBox.information(
+                self,
+                "No XMLD fits",
+                "Fit an XMLD map before launching interactive inspection.",
+            )
+            return
+        selected_ids = set(self.workspace.selected_item_ids())
+        matching_fit_ids = set()
+        for fit_id, entry in fits.items():
+            operation = entry["operation"]
+            source = operation.get("source", {})
+            source_id = (
+                str(source.get("item_id", ""))
+                if isinstance(source, dict)
+                else ""
+            )
+            if source_id in selected_ids or any(
+                item.item_id in selected_ids for item in entry["items"]
+            ):
+                matching_fit_ids.add(fit_id)
+        if len(matching_fit_ids) == 1:
+            fit_id = next(iter(matching_fit_ids))
+        else:
+            candidate_ids = (
+                sorted(matching_fit_ids)
+                if matching_fit_ids
+                else sorted(fits)
+            )
+            labels = []
+            label_to_fit_id = {}
+            for candidate_id in candidate_ids:
+                operation = fits[candidate_id]["operation"]
+                source = operation.get("source", {})
+                source_name = (
+                    str(source.get("name", "XMLD dataset"))
+                    if isinstance(source, dict)
+                    else "XMLD dataset"
+                )
+                label = (
+                    f"{source_name} | fit {candidate_id[:8]} | "
+                    f"{operation.get('fit_function', '')}"
+                )
+                labels.append(label)
+                label_to_fit_id[label] = candidate_id
+            selected, accepted = QInputDialog.getItem(
+                self,
+                "Inspect XMLD fit",
+                "Select a fitted XMLD dataset:",
+                labels,
+                0,
+                False,
+            )
+            if not accepted:
+                return
+            fit_id = label_to_fit_id[str(selected)]
+        try:
+            self._open_saved_xmld_fit(fits[fit_id])
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot inspect XMLD fit",
+                str(exc),
+            )
+
+    def _open_saved_xmld_fit(self, fit_entry: dict) -> None:
+        operation = fit_entry["operation"]
+        source_metadata_value = operation.get("source", {})
+        source_id = (
+            str(source_metadata_value.get("item_id", ""))
+            if isinstance(source_metadata_value, dict)
+            else ""
+        )
+        source = self.experiment.get(source_id)
+        if source is None or source.stack is None:
+            raise ValueError(
+                "The source angular stack is no longer in this experiment."
+            )
+        parameter_names = tuple(
+            str(name) for name in operation.get("parameter_names", [])
+        )
+        if not parameter_names:
+            raise ValueError("The saved fit has no parameter metadata.")
+        output_by_quantity = {
+            str(
+                self._xmld_fit_operation(item).get("output_quantity", "")
+            ): item
+            for item in fit_entry["items"]
+            if self._xmld_fit_operation(item) is not None
+        }
+        parameter_maps = []
+        labels = {
+            "K0": "XMLD offset",
+            "K1": "XMLD amplitude",
+            "K2": "XMLD phase",
+        }
+        for parameter_name in parameter_names:
+            item = output_by_quantity.get(
+                labels.get(parameter_name, parameter_name)
+            )
+            if item is None or item.stack is None:
+                raise ValueError(
+                    f"The saved {parameter_name} coefficient map is missing."
+                )
+            values = np.asarray(item.stack.data[0], dtype=np.float64)
+            if parameter_name == "K2":
+                values = np.deg2rad(values)
+            parameter_maps.append(values)
+        chi_square_item = output_by_quantity.get("XMLD fit chi-square")
+        success_item = output_by_quantity.get("XMLD fit success")
+        if (
+            chi_square_item is None
+            or chi_square_item.stack is None
+            or success_item is None
+            or success_item.stack is None
+        ):
+            raise ValueError("The saved fit quality maps are incomplete.")
+        success = np.asarray(success_item.stack.data[0]) > 0.5
+        result = XMLDFitResult(
+            coefficients=np.stack(parameter_maps),
+            chi_square=np.asarray(
+                chi_square_item.stack.data[0],
+                dtype=np.float64,
+            ),
+            success=success,
+            parameter_names=parameter_names,
+            error_count=int(success.size - np.count_nonzero(success)),
+        )
+        angles = np.deg2rad(
+            np.asarray(operation.get("angles_degrees", []), dtype=np.float64)
+        )
+        if angles.size != source.stack.n_images:
+            raise ValueError(
+                "The saved angle axis does not match the source stack."
+            )
+        inspection = XMLDFitInspectionWindow(
+            source.stack,
+            result,
+            angles,
+            str(operation.get("fit_function", "")),
+            source_name=source.name,
+            parent=self,
+        )
+        inspection.destroyed.connect(
+            lambda *_args, window=inspection: (
+                self.xmld_inspection_windows.remove(window)
+                if window in self.xmld_inspection_windows
+                else None
+            )
+        )
+        self.xmld_inspection_windows.append(inspection)
+        inspection.show()
+        inspection.raise_()
+        inspection.activateWindow()
+
+    def _on_xmld_fit_finished(self, result) -> None:
+        source = self.experiment.get(self._xmld_fit_source_id or "")
+        if source is None or source.stack is None:
+            self._on_xmld_fit_failed(
+                "The source XMLD stack was removed before fitting finished."
+            )
+            return
+        settings = dict(self._xmld_fit_settings)
+        angles_radians = np.deg2rad(
+            np.asarray(settings["angles_degrees"], dtype=np.float64)
+        )
+        output_items = []
+        for index, parameter_name in enumerate(result.parameter_names):
+            values = np.asarray(result.coefficients[index])
+            label = parameter_name
+            units = ""
+            suffix = parameter_name.casefold()
+            if parameter_name == "K0":
+                label, suffix = "XMLD offset", "xmld_offset"
+            elif parameter_name == "K1":
+                label, suffix = "XMLD amplitude", "xmld_amplitude"
+            elif parameter_name == "K2":
+                values = np.rad2deg(values)
+                label, units, suffix = "XMLD phase", "deg", "xmld_phase"
+            output_items.append(
+                self._save_xmld_fit_map(
+                    source,
+                    values,
+                    name=f"{source.name}_{suffix}",
+                    kind="xmld fit map",
+                    quantity=label,
+                    units=units,
+                    result=result,
+                    settings=settings,
+                )
+            )
+        output_items.append(
+            self._save_xmld_fit_map(
+                source,
+                result.chi_square,
+                name=f"{source.name}_xmld_chisq",
+                kind="xmld fit quality",
+                quantity="XMLD fit chi-square",
+                units="",
+                result=result,
+                settings=settings,
+            )
+        )
+        output_items.append(
+            self._save_xmld_fit_map(
+                source,
+                result.success.astype(np.float64),
+                name=f"{source.name}_xmld_success",
+                kind="xmld fit quality",
+                quantity="XMLD fit success",
+                units="boolean",
+                result=result,
+                settings=settings,
+            )
+        )
+        inspection = XMLDFitInspectionWindow(
+            source.stack,
+            result,
+            angles_radians,
+            settings["fit_function"],
+            source_name=source.name,
+            parent=self,
+        )
+        inspection.destroyed.connect(
+            lambda *_args, window=inspection: (
+                self.xmld_inspection_windows.remove(window)
+                if window in self.xmld_inspection_windows
+                else None
+            )
+        )
+        self.xmld_inspection_windows.append(inspection)
+        inspection.show()
+        inspection.raise_()
+        self._refresh_browser(select_id=output_items[0].item_id)
+        self.statusBar().showMessage(
+            f"XMLD fit finished for {source.name}: "
+            f"{result.error_count} pixel fit error(s)."
+        )
+
+    def _save_xmld_fit_map(
+        self,
+        source: ExperimentItem,
+        values: np.ndarray,
+        *,
+        name: str,
+        kind: str,
+        quantity: str,
+        units: str,
+        result,
+        settings: dict,
+    ) -> ExperimentItem:
+        assert source.stack is not None
+        data_array = xr.DataArray(
+            np.asarray(values, dtype=np.float64)[np.newaxis, :, :],
+            dims=("z", "y", "x"),
+            coords={
+                "z": xr.DataArray(
+                    [0.0],
+                    dims=("z",),
+                    attrs={"long_name": "layer", "units": "index"},
+                ),
+                "y": source.stack.data_array.coords["y"].copy(deep=True),
+                "x": source.stack.data_array.coords["x"].copy(deep=True),
+            },
+            attrs={
+                "quantity": quantity,
+                "units": units,
+            },
+            name=quantity,
+        )
+        stack = ImageStack.from_xarray(
+            data_array,
+            name=name,
+            source_path=source.stack.source_path,
+        )
+        self._record_image_operation(
+            stack,
+            source,
+            "xmld_map_fit",
+            function_name="fit_xmld_map",
+            fit_id=settings["fit_id"],
+            fit_function=settings["fit_function"],
+            constraints=settings["constraints"],
+            first_angle_degrees=settings["first_angle_degrees"],
+            angle_step_degrees=settings["angle_step_degrees"],
+            angles_degrees=settings["angles_degrees"],
+            multiple_initial_values=settings[
+                "multiple_initial_values"
+            ],
+            initial_guesses=settings["initial_guesses"],
+            initial_guesses_text=settings["initial_guesses_text"],
+            num_workers=settings["num_workers"],
+            parameter_names=list(result.parameter_names),
+            output_quantity=quantity,
+            output_units=units,
+            fit_error_count=result.error_count,
+            source_shape=list(source.stack.data.shape),
+        )
+        return self._save_derived_image(stack, name=name, kind=kind)
+
+    def _on_xmld_fit_failed(self, message: str) -> None:
+        QMessageBox.critical(self, "XMLD fit error", str(message))
+        self.statusBar().showMessage("XMLD map fitting failed.")
+
+    def _cleanup_xmld_fit(self, *_args) -> None:
+        if self._xmld_fit_progress is not None:
+            self._xmld_fit_progress.close()
+            self._xmld_fit_progress = None
+        self.processing.btn_fit_xmld.setEnabled(True)
+        if self._xmld_fit_thread is not None:
+            self._xmld_fit_thread.quit()
+            self._xmld_fit_thread.wait()
+            self._xmld_fit_thread = None
+        self._xmld_fit_worker = None
+        self._xmld_fit_source_id = None
+        self._xmld_fit_settings = {}
+
     def open_interactive_xmcd(self) -> None:
         sources = self._select_xmcd_sources(interactive=True)
         if sources is None:
@@ -2646,6 +3434,18 @@ class MainWindow(QMainWindow):
                 str(exc),
             )
             return
+        item_id = f"interactive-xmcd-{id(window)}"
+        window.set_item_id(item_id)
+        result = window.result_stack()
+        preview_item = ExperimentItem(
+            item_id=item_id,
+            name="iXMCD",
+            stack=result,
+            original_stack=result.copy(deep=True),
+            kind="interactive xmcd preview",
+        )
+        self._interactive_xmcd_items[item_id] = preview_item
+        self._interactive_xmcd_windows[item_id] = window
         window.save_requested.connect(
             lambda window=window, w1_source=w1_source, w2_source=w2_source: (
                 self.save_interactive_xmcd(
@@ -2660,10 +3460,43 @@ class MainWindow(QMainWindow):
                 window
             )
         )
+        window.activated.connect(self._set_active_window)
+        window.roi_changed.connect(self._on_display_roi_changed)
+        window.line_roi_changed.connect(self._on_display_line_changed)
+        window.line_roi_finished.connect(self._on_display_line_finished)
+        window.result_recalculated.connect(
+            self._on_interactive_xmcd_recalculated
+        )
         self.interactive_xmcd_windows.append(window)
         window.show()
         window.raise_()
         window.activateWindow()
+        self._set_active_window(item_id)
+
+    def _on_interactive_xmcd_recalculated(
+        self,
+        item_id: str,
+        stack: ImageStack,
+    ) -> None:
+        item = self._interactive_xmcd_items.get(str(item_id))
+        if item is None:
+            return
+        item.stack = stack
+        item.original_stack = stack.copy(deep=True)
+        if self.active_window_id == item.item_id:
+            self.processing.set_active_target(
+                item,
+                0,
+                interactive_preview=True,
+            )
+            if (
+                self.line_profile_window is not None
+                and self.line_profile_window.isVisible()
+                and self._interactive_xmcd_windows[
+                    item.item_id
+                ].viewer.has_line_profile_roi()
+            ):
+                self.plot_line_profile(show_errors=False)
 
     def save_interactive_xmcd(
         self,
@@ -2682,6 +3515,7 @@ class MainWindow(QMainWindow):
             formula="(w1-f*w2)/(w1+f*w2)",
             factor=window.factor,
             drift_yx_px=window.drift_yx,
+            statistics=window.statistics(),
         )
         saved = self._save_derived_image(
             result,
@@ -2812,6 +3646,12 @@ class MainWindow(QMainWindow):
     ) -> None:
         if window in self.interactive_xmcd_windows:
             self.interactive_xmcd_windows.remove(window)
+        item_id = window.item_id
+        self._interactive_xmcd_items.pop(item_id, None)
+        self._interactive_xmcd_windows.pop(item_id, None)
+        if self.active_window_id == item_id:
+            self.active_window_id = None
+            self.processing.set_active_target(None, None)
 
     def _save_derived_image(
         self,
@@ -2853,6 +3693,12 @@ class MainWindow(QMainWindow):
             window.roi_changed.connect(self._on_display_roi_changed)
             window.line_roi_changed.connect(self._on_display_line_changed)
             window.line_roi_finished.connect(self._on_display_line_finished)
+            window.source_geometry_requested.connect(
+                self.show_analysis_geometry
+            )
+            window.profile_overview_requested.connect(
+                self.show_saved_profiles_overview
+            )
             window.signals.left_clicked.connect(
                 lambda x, y, item_id=item.item_id: (
                     self._on_display_left_clicked(item_id, x, y)
@@ -2861,7 +3707,25 @@ class MainWindow(QMainWindow):
             window.set_combination_metadata_visible(
                 self._combination_metadata_visible
             )
+            analysis_metadata_value = get_analysis_metadata(item)
+            annotation = (
+                analysis_metadata_value.get(ANALYSIS_ANNOTATION_KEY)
+                if isinstance(analysis_metadata_value, dict)
+                else None
+            )
+            window.set_analysis_annotation(
+                available=isinstance(annotation, dict),
+                color=(
+                    str(annotation.get("color", "#000000"))
+                    if isinstance(annotation, dict)
+                    else "#000000"
+                ),
+            )
+            window.set_saved_profiles_available(
+                bool(self._saved_analyses_for_source(item.item_id))
+            )
             self.stack_display_windows[item_id] = window
+            self._refresh_source_annotations(item_id)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -2889,13 +3753,211 @@ class MainWindow(QMainWindow):
                 y_label=str(result.get("y_label", "Signal")),
                 profile_type=profile_type,
                 source_name=str(source.get("name", item.name)),
+                annotation_color=str(
+                    metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
+                        "color",
+                        "#000000",
+                    )
+                ),
+                annotation_visible=self._analysis_annotation_visibility.get(
+                    item.item_id,
+                    False,
+                ),
                 parent=self,
             )
             window.closed.connect(self._on_saved_profile_closed)
+            window.source_geometry_toggled.connect(
+                self.set_analysis_geometry_visible
+            )
+            window.show_all_requested.connect(
+                self.show_saved_profiles_overview
+            )
             self.saved_profile_windows[item.item_id] = window
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def _saved_analyses_for_source(
+        self,
+        source_item_id: str,
+    ) -> list[ExperimentItem]:
+        result = []
+        for item in self.experiment.items():
+            metadata = get_analysis_metadata(item)
+            if not isinstance(metadata, dict):
+                continue
+            source = metadata.get("source", {})
+            if (
+                isinstance(source, dict)
+                and str(source.get("item_id", ""))
+                == str(source_item_id)
+                and isinstance(
+                    metadata.get(ANALYSIS_ANNOTATION_KEY),
+                    dict,
+                )
+            ):
+                result.append(item)
+        return result
+
+    def show_saved_profiles_overview(self, item_id: str) -> None:
+        item = self.experiment.get(str(item_id))
+        if item is None:
+            return
+        metadata = get_analysis_metadata(item)
+        if isinstance(metadata, dict):
+            source = metadata.get("source", {})
+            source_id = (
+                str(source.get("item_id", ""))
+                if isinstance(source, dict)
+                else ""
+            )
+        else:
+            source_id = item.item_id if item.stack is not None else ""
+        source_item = self.experiment.get(source_id)
+        if source_item is None or source_item.stack is None:
+            QMessageBox.information(
+                self,
+                "Source image unavailable",
+                "The source dataset is no longer present in the experiment.",
+            )
+            return
+        analyses = self._saved_analyses_for_source(source_id)
+        if not analyses:
+            QMessageBox.information(
+                self,
+                "No saved profiles",
+                "No saved profiles are linked to this source image.",
+            )
+            return
+        previous = self.saved_profile_overview_windows.pop(
+            source_id,
+            None,
+        )
+        if previous is not None:
+            previous.close()
+        window = SavedProfilesOverviewWindow(
+            source_item,
+            analyses,
+            parent=self,
+        )
+        window.closed.connect(
+            lambda closed_id: self.saved_profile_overview_windows.pop(
+                closed_id,
+                None,
+            )
+        )
+        self.saved_profile_overview_windows[source_id] = window
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _analysis_annotation(
+        self,
+        item: ExperimentItem,
+    ) -> tuple[dict, dict] | None:
+        metadata = get_analysis_metadata(item)
+        if not isinstance(metadata, dict):
+            return None
+        annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
+        geometry = metadata.get("geometry")
+        if not isinstance(annotation, dict) or not isinstance(geometry, dict):
+            return None
+        return metadata, annotation
+
+    def _refresh_source_annotations(self, source_item_id: str) -> None:
+        display = self.stack_display_windows.get(str(source_item_id))
+        if display is None:
+            return
+        for analysis_item in self.experiment.items():
+            resolved = self._analysis_annotation(analysis_item)
+            if resolved is None:
+                continue
+            metadata, annotation = resolved
+            source = metadata.get("source", {})
+            if (
+                not isinstance(source, dict)
+                or str(source.get("item_id", "")) != str(source_item_id)
+            ):
+                continue
+            display.viewer.set_analysis_annotation(
+                str(annotation["id"]),
+                metadata["geometry"],
+                color=str(annotation["color"]),
+                label=str(annotation.get("label", analysis_item.name)),
+                visible=self._analysis_annotation_visibility.get(
+                    analysis_item.item_id,
+                    True,
+                ),
+            )
+
+    def show_analysis_geometry(self, item_id: str) -> None:
+        self.set_analysis_geometry_visible(item_id, True)
+
+    def set_analysis_geometry_visible(
+        self,
+        item_id: str,
+        visible: bool,
+    ) -> None:
+        analysis_item = self.experiment.get(str(item_id))
+        if analysis_item is None:
+            return
+        resolved = self._analysis_annotation(analysis_item)
+        if resolved is None:
+            return
+        metadata, annotation = resolved
+        source = metadata.get("source", {})
+        source_id = (
+            str(source.get("item_id", ""))
+            if isinstance(source, dict)
+            else ""
+        )
+        source_item = self.experiment.get(source_id)
+        if source_item is None or source_item.stack is None:
+            if visible:
+                QMessageBox.information(
+                    self,
+                    "Source image unavailable",
+                    "The source dataset for this profile is no longer "
+                    "present in the experiment.",
+                )
+            return
+        self._analysis_annotation_visibility[analysis_item.item_id] = bool(
+            visible
+        )
+        if visible and source_id not in self.stack_display_windows:
+            self.display_experiment_item(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is None:
+            return
+        annotation_id = str(annotation["id"])
+        if annotation_id in display.viewer._analysis_annotations:
+            display.viewer.set_analysis_annotation_visible(
+                annotation_id,
+                bool(visible),
+            )
+        else:
+            display.viewer.set_analysis_annotation(
+                annotation_id,
+                metadata["geometry"],
+                color=str(annotation["color"]),
+                label=str(annotation.get("label", analysis_item.name)),
+                visible=bool(visible),
+            )
+        profile_window = self.saved_profile_windows.get(
+            analysis_item.item_id
+        )
+        if (
+            profile_window is not None
+            and profile_window.chk_show_source.isChecked() != bool(visible)
+        ):
+            profile_window.chk_show_source.blockSignals(True)
+            profile_window.chk_show_source.setChecked(bool(visible))
+            profile_window.chk_show_source.blockSignals(False)
+        if visible:
+            display.raise_()
+            self.statusBar().showMessage(
+                f"Showing acquisition geometry for {analysis_item.name}."
+            )
 
     def activate_experiment_item(self, item_id: str) -> None:
         """Backward-compatible alias: display and activate the dataset."""
@@ -2928,10 +3990,9 @@ class MainWindow(QMainWindow):
         if len(items) == 1:
             prompt = f"Remove '{items[0].name}' from this experiment?"
         else:
-            names = "\n".join(f"- {item.name}" for item in items)
             prompt = (
-                f"Remove all {len(items)} selected datasets from this "
-                f"experiment?\n\n{names}"
+                f"You are about to remove {len(items)} datasets from this "
+                "experiment. Do you want to proceed?"
             )
         answer = QMessageBox.question(
             self,
@@ -2943,6 +4004,13 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        affected_profile_sources = {
+            str(source.get("item_id", ""))
+            for item in items
+            if isinstance((metadata := get_analysis_metadata(item)), dict)
+            and isinstance((source := metadata.get("source")), dict)
+            and source.get("item_id")
+        }
         windows = [
             self.stack_display_windows.pop(item.item_id, None)
             for item in items
@@ -2952,6 +4020,12 @@ class MainWindow(QMainWindow):
             for item in items
         ]
         for item in items:
+            if self._analysis_annotation(item) is not None:
+                self.set_analysis_geometry_visible(item.item_id, False)
+                self._analysis_annotation_visibility.pop(
+                    item.item_id,
+                    None,
+                )
             self._transient_auto_delete_pending.discard(item.item_id)
             self.experiment.remove(item.item_id)
         for window in windows:
@@ -2965,6 +4039,8 @@ class MainWindow(QMainWindow):
             self.processing.set_active_target(None, None)
         else:
             self._sync_processing_target()
+        for source_id in affected_profile_sources:
+            self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser()
         self.statusBar().showMessage(
             f"Removed {len(items)} dataset(s) from the experiment."
@@ -2999,6 +4075,13 @@ class MainWindow(QMainWindow):
         removed_folders, removed_items = self.experiment.remove_folder(
             folder.folder_id
         )
+        affected_profile_sources = {
+            str(source.get("item_id", ""))
+            for item in removed_items
+            if isinstance((metadata := get_analysis_metadata(item)), dict)
+            and isinstance((source := metadata.get("source")), dict)
+            and source.get("item_id")
+        }
         for item in removed_items:
             self._transient_auto_delete_pending.discard(item.item_id)
             window = self.stack_display_windows.pop(item.item_id, None)
@@ -3015,6 +4098,8 @@ class MainWindow(QMainWindow):
             self.processing.set_active_target(None, None)
         else:
             self._sync_processing_target()
+        for source_id in affected_profile_sources:
+            self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         self.statusBar().showMessage(
             f"Removed {len(removed_folders)} folder(s) and {len(removed_items)} dataset(s)."
@@ -3059,8 +4144,7 @@ class MainWindow(QMainWindow):
         self.saved_profile_windows.pop(item_id, None)
 
     def _sync_processing_target(self) -> None:
-        item = self.experiment.get(self.active_window_id or "")
-        window = self.stack_display_windows.get(self.active_window_id or "")
+        item, window = self._target_for_id(self.active_window_id)
         if item is None or window is None or item.kind == "backup":
             self.processing.set_active_target(None, None)
             self._sync_manual_drift_controls(None, None)
@@ -3071,12 +4155,17 @@ class MainWindow(QMainWindow):
             backup_available=(
                 self.experiment.backup_for(item.item_id) is not None
             ),
+            interactive_preview=(
+                item.item_id in self._interactive_xmcd_items
+            ),
         )
-        self._sync_manual_drift_controls(item, window)
+        if item.item_id in self._interactive_xmcd_items:
+            self._sync_manual_drift_controls(None, None)
+        else:
+            self._sync_manual_drift_controls(item, window)
 
     def _set_active_window(self, item_id: str) -> None:
-        item = self.experiment.get(item_id)
-        window = self.stack_display_windows.get(item_id)
+        item, window = self._target_for_id(item_id)
         if item is None or window is None:
             return
         self.active_window_id = item_id
@@ -3094,8 +4183,14 @@ class MainWindow(QMainWindow):
             backup_available=(
                 self.experiment.backup_for(item.item_id) is not None
             ),
+            interactive_preview=(
+                item.item_id in self._interactive_xmcd_items
+            ),
         )
-        self._sync_manual_drift_controls(item, window)
+        if item.item_id in self._interactive_xmcd_items:
+            self._sync_manual_drift_controls(None, None)
+        else:
+            self._sync_manual_drift_controls(item, window)
         if self._alignment_running:
             self.processing.set_alignment_running(True)
         if self.processing.chk_alignment_roi.isChecked():
@@ -3113,16 +4208,36 @@ class MainWindow(QMainWindow):
             window.viewer.has_line_profile_roi()
         )
         self.processing.chk_line_roi.blockSignals(False)
-        self._refresh_browser(select_id=item_id)
+        if item.item_id not in self._interactive_xmcd_items:
+            self._refresh_browser(select_id=item_id)
         self.statusBar().showMessage(f"Operations target: {item.name}")
+
+    def _target_for_id(
+        self,
+        item_id: str | None,
+    ) -> tuple[
+        ExperimentItem | None,
+        StackDisplayWindow | InteractiveXMCDWindow | None,
+    ]:
+        target_id = str(item_id or "")
+        item = self.experiment.get(target_id)
+        window = self.stack_display_windows.get(target_id)
+        if item is not None and window is not None:
+            return item, window
+        return (
+            self._interactive_xmcd_items.get(target_id),
+            self._interactive_xmcd_windows.get(target_id),
+        )
 
     def _active_context(
         self,
         *,
         show_message: bool = True,
-    ) -> tuple[ExperimentItem, StackDisplayWindow] | None:
-        item = self.experiment.get(self.active_window_id or "")
-        window = self.stack_display_windows.get(self.active_window_id or "")
+    ) -> tuple[
+        ExperimentItem,
+        StackDisplayWindow | InteractiveXMCDWindow,
+    ] | None:
+        item, window = self._target_for_id(self.active_window_id)
         if item is None or window is None:
             if show_message:
                 QMessageBox.information(
@@ -3645,7 +4760,7 @@ class MainWindow(QMainWindow):
         stack: ImageStack,
         *,
         kind: str,
-    ) -> None:
+    ) -> ExperimentItem:
         item = self.experiment.add_stack(
             stack,
             name=stack.name,
@@ -3658,6 +4773,7 @@ class MainWindow(QMainWindow):
             f"Saved {kind} as {item.name} in "
             f"{self.experiment.folder_path(item.parent_id)}"
         )
+        return item
 
     def _save_line_analysis(
         self,
@@ -3665,7 +4781,7 @@ class MainWindow(QMainWindow):
         *,
         name: str,
         kind: str,
-    ) -> None:
+    ) -> ExperimentItem:
         item = self.experiment.add_profile(
             profile,
             name=name,
@@ -3678,6 +4794,38 @@ class MainWindow(QMainWindow):
             f"Saved {kind} as {item.name} in "
             f"{self.experiment.folder_path(item.parent_id)}"
         )
+        return item
+
+    def _next_analysis_color_index(self) -> int:
+        return sum(
+            1
+            for item in self.experiment.items()
+            if isinstance(
+                (get_analysis_metadata(item) or {}).get(
+                    ANALYSIS_ANNOTATION_KEY
+                ),
+                dict,
+            )
+        )
+
+    def _annotate_saved_analysis(
+        self,
+        item: ExperimentItem,
+    ) -> dict:
+        metadata = get_analysis_metadata(item)
+        if metadata is None:
+            return {}
+        metadata = add_analysis_annotation(
+            metadata,
+            label=item.name,
+            color_index=self._next_analysis_color_index(),
+        )
+        if item.profile is not None:
+            item.profile.attrs[ANALYSIS_METADATA_KEY] = metadata
+        elif item.stack is not None:
+            item.stack.data_array.attrs[ANALYSIS_METADATA_KEY] = metadata
+        self.set_analysis_geometry_visible(item.item_id, True)
+        return metadata
 
     def save_line_profile(self) -> None:
         window = self.line_profile_window
@@ -3695,11 +4843,13 @@ class MainWindow(QMainWindow):
             metadata=metadata,
             distance_attrs=metadata["result"]["distance_axis_attrs"],
         )
-        self._save_line_analysis(
+        item = self._save_line_analysis(
             profile,
             name=f"{window._source_name}_lprof",
             kind="line profile",
         )
+        metadata = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(metadata)
 
     def save_z_profile(self) -> None:
         window = self.z_profile_window
@@ -3717,11 +4867,13 @@ class MainWindow(QMainWindow):
             metadata=metadata,
             z_attrs=metadata["result"]["z_axis_attrs"],
         )
-        self._save_line_analysis(
+        item = self._save_line_analysis(
             profile,
             name=f"{window._source_name}_zprof",
             kind="z profile",
         )
+        metadata = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(metadata)
 
     def save_plane_profile(self) -> None:
         window = self.line_slice_window
@@ -3745,12 +4897,39 @@ class MainWindow(QMainWindow):
             distance_attrs=metadata["result"]["distance_axis_attrs"],
             z_attrs=metadata["result"]["z_axis_attrs"],
         )
-        self._save_analysis_stack(stack, kind="plane profile")
+        item = self._save_analysis_stack(stack, kind="plane profile")
+        metadata = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(metadata)
+
+    def _refresh_profile_overview_for_metadata(
+        self,
+        metadata: dict,
+    ) -> None:
+        source = metadata.get("source", {})
+        source_id = (
+            str(source.get("item_id", ""))
+            if isinstance(source, dict)
+            else ""
+        )
+        self._refresh_saved_profiles_for_source(source_id)
+
+    def _refresh_saved_profiles_for_source(self, source_id: str) -> None:
+        source_id = str(source_id)
+        analyses = self._saved_analyses_for_source(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is not None:
+            display.set_saved_profiles_available(bool(analyses))
+        if source_id in self.saved_profile_overview_windows:
+            if analyses and self.experiment.get(source_id) is not None:
+                self.show_saved_profiles_overview(source_id)
+            else:
+                window = self.saved_profile_overview_windows.pop(source_id)
+                window.close()
 
     def _on_display_frame_changed(self, item_id: str, index: int) -> None:
         if item_id != self.active_window_id:
             return
-        item = self.experiment.get(item_id)
+        item, _ = self._target_for_id(item_id)
         if item is None:
             return
         self.processing.spin_reference.setMaximum(
@@ -3771,7 +4950,7 @@ class MainWindow(QMainWindow):
 
     def _on_display_roi_changed(self, item_id: str) -> None:
         if item_id == self.active_window_id:
-            display = self.stack_display_windows.get(item_id)
+            _, display = self._target_for_id(item_id)
             if display is not None:
                 visible = display.viewer.has_roi()
                 for checkbox in (
@@ -3817,8 +4996,7 @@ class MainWindow(QMainWindow):
         if pending is None or pending.get("item_id") != item_id:
             return
         self._pending_background_removal = None
-        item = self.experiment.get(item_id)
-        display = self.stack_display_windows.get(item_id)
+        item, display = self._target_for_id(item_id)
         if item is None or display is None or item.kind == "backup":
             return
         self._apply_background_removal(
@@ -4662,11 +5840,12 @@ class MainWindow(QMainWindow):
         self.restore_experiment_backup(item.item_id)
 
     def closeEvent(self, event) -> None:
-        if self._alignment_running:
+        if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
-                "Alignment running",
-                "Wait for drift correction to finish before closing pyAthina.",
+                "Processing running",
+                "Wait for drift correction or XMLD fitting to finish before "
+                "closing pyAthina.",
             )
             event.ignore()
             return

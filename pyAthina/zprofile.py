@@ -34,6 +34,7 @@ class ZProfileWindow(QMainWindow):
         self._export_column_name = "value"
         self._source_name = ""
         self._analysis_metadata = None
+        self._annotation_color = "#000000"
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -148,7 +149,10 @@ class ZProfileWindow(QMainWindow):
         self.plot_widget.enableAutoRange(x=False, y=False)
 
     def _refresh_curve(self) -> None:
-        pen = pg.mkPen("k", width=int(self.spin_linewidth.value()))
+        pen = pg.mkPen(
+            self._annotation_color,
+            width=int(self.spin_linewidth.value()),
+        )
         self.curve.setData(
             self._x,
             self._y,
@@ -156,3 +160,7 @@ class ZProfileWindow(QMainWindow):
             symbol=None,
             connect="finite",
         )
+
+    def set_annotation_color(self, color: str) -> None:
+        self._annotation_color = str(color)
+        self._refresh_curve()

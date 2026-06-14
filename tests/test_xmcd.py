@@ -16,8 +16,11 @@ from pyAthina.models import ImageStack
 from pyAthina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveXMCDWindow,
+    calculate_averaged_xmcd,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
+    random_sample_xmcd_indices,
+    split_stack_xmcd_indices,
 )
 
 
@@ -65,6 +68,48 @@ class XMCDTests(unittest.TestCase):
                 ImageStack(np.zeros((1, 3, 4)), name="w1"),
                 ImageStack(np.zeros((1, 3, 5)), name="w2"),
             )
+
+    def test_split_stack_xmcd_uses_sequential_halves(self) -> None:
+        source = ImageStack(
+            np.stack(
+                [
+                    np.full((2, 3), value, dtype=np.float64)
+                    for value in (8.0, 10.0, 12.0, 2.0, 4.0)
+                ]
+            ),
+            name="split-source",
+        )
+        w1, w2 = split_stack_xmcd_indices(source.n_images)
+        result = calculate_averaged_xmcd(source, w1, w2)
+
+        self.assertEqual(w1, [0, 1, 2])
+        self.assertEqual(w2, [3, 4])
+        np.testing.assert_allclose(result.data, (10.0 - 3.0) / 13.0)
+        np.testing.assert_array_equal(result.x_coords, source.x_coords)
+        np.testing.assert_array_equal(result.y_coords, source.y_coords)
+
+    def test_random_xmcd_sampling_is_disjoint_or_overlapping_by_n(self) -> None:
+        first, second, seed = random_sample_xmcd_indices(
+            10,
+            5,
+            seed=123,
+        )
+        self.assertEqual(seed, 123)
+        self.assertEqual(len(first), 5)
+        self.assertEqual(len(second), 5)
+        self.assertFalse(set(first).intersection(second))
+
+        first, second, seed = random_sample_xmcd_indices(
+            10,
+            6,
+            seed=456,
+        )
+        self.assertEqual(seed, 456)
+        self.assertEqual(len(first), 6)
+        self.assertEqual(len(second), 6)
+        self.assertTrue(set(first).intersection(second))
+        self.assertEqual(len(set(first)), 6)
+        self.assertEqual(len(set(second)), 6)
 
     def test_combinations_use_each_unordered_pair_and_scaled_z(self) -> None:
         data = np.stack(
@@ -183,6 +228,65 @@ class XMCDTests(unittest.TestCase):
                 expected_shifted,
             )
             np.testing.assert_array_equal(window._w2_original.data, second)
+        finally:
+            window.close()
+
+    def test_interactive_stats_follow_factor_drift_and_roi(self) -> None:
+        first = np.arange(1, 17, dtype=np.float64).reshape(1, 4, 4)
+        second = np.arange(17, 33, dtype=np.float64).reshape(1, 4, 4)
+        window = InteractiveXMCDWindow(
+            ImageStack(first, name="w1"),
+            ImageStack(second, name="w2"),
+            w1_name="w1",
+            w2_name="w2",
+        )
+        try:
+            self.assertTrue(window.lbl_stats.isHidden())
+            window.btn_show_stats.click()
+            self.assertFalse(window.lbl_stats.isHidden())
+            full = window.statistics()
+            self.assertEqual(full["scope"], "full image")
+            self.assertIsNone(full["roi_bounds"])
+            self.assertAlmostEqual(full["w1"]["mean"], np.mean(first))
+            self.assertAlmostEqual(full["w1"]["std"], np.std(first))
+            self.assertAlmostEqual(
+                full["w1"]["rms"],
+                np.sqrt(np.mean(np.square(first))),
+            )
+
+            window.spin_factor.setValue(2.0)
+            factored = window.statistics()
+            self.assertAlmostEqual(
+                factored["w2_scaled"]["mean"],
+                2.0 * np.mean(second),
+            )
+            self.assertIn("f x W2 (f=2)", window.lbl_stats.text())
+
+            before_drift = factored["w2_scaled"]["mean"]
+            QTest.keyClick(window, Qt.Key.Key_Right)
+            self.assertNotEqual(
+                window.statistics()["w2_scaled"]["mean"],
+                before_drift,
+            )
+
+            window.viewer.set_roi(0.5, 0.5, 2.0, 2.0)
+            window.viewer.show_roi(True)
+            roi = window.statistics()
+            self.assertEqual(roi["scope"], "ROI")
+            self.assertEqual(roi["w1"]["count"], 4)
+            np.testing.assert_allclose(
+                roi["roi_bounds"],
+                (0.5, 0.5, 2.0, 2.0),
+            )
+            self.assertAlmostEqual(
+                roi["w1"]["mean"],
+                np.mean(first[0, 1:3, 1:3]),
+            )
+            self.assertIn("Scope: ROI", window.lbl_stats.text())
+
+            window.viewer.clear_roi()
+            self.assertEqual(window.statistics()["scope"], "full image")
+            self.assertIn("Scope: full image", window.lbl_stats.text())
         finally:
             window.close()
 

@@ -146,3 +146,6 @@ class LineProfileWindow(QMainWindow):
             symbol=None,
             connect="finite",
         )
+
+    def set_annotation_color(self, color: str) -> None:
+        self.curve.setPen(pg.mkPen(str(color), width=2))

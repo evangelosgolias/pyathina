@@ -19,7 +19,6 @@ STACKED_IMAGES_METADATA_KEY = "StackedImages"
 STACKED_IMAGE_SOURCES_METADATA_KEY = "StackedImageSources"
 GLOBAL_DRIFT_REFERENCE_METADATA_KEY = "GlobalDriftReference"
 SAVED_ROI_VIEW_METADATA_KEY = "SavedROIView"
-PARENT_EXPERIMENT_METADATA_KEY = "ParentExperiment"
 
 
 def _utc_now_iso() -> str:

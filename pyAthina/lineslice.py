@@ -183,3 +183,12 @@ class LineSliceWindow(QMainWindow):
         self.plot.enableAutoRange(x=True, y=True)
         self.plot.autoRange()
         self.plot.enableAutoRange(x=False, y=False)
+
+    def set_annotation_color(self, color: str) -> None:
+        self.current_index_line.setPen(
+            pg.mkPen(
+                str(color),
+                style=Qt.PenStyle.DashLine,
+                width=2,
+            )
+        )

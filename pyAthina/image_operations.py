@@ -33,6 +33,14 @@ PER_LAYER_METADATA_KEYS = (
     "elmitec_image_metadata",
     "source_metadata",
 )
+AXIS_PERMUTATIONS = (
+    "XYZ",
+    "XZY",
+    "YXZ",
+    "YZX",
+    "ZXY",
+    "ZYX",
+)
 
 
 def parse_layer_selection(text: str, n_images: int) -> list[int]:
@@ -155,6 +163,53 @@ def reverse_stack(
         stack,
         list(range(stack.n_images - 1, -1, -1)),
         source_name=source_name,
+    )
+
+
+def rotate_axes(
+    stack: ImageStack,
+    permutation: str,
+) -> ImageStack:
+    """Assign original axes to new X, Y, Z axes in the requested order."""
+    order = str(permutation).strip().upper()
+    if order not in AXIS_PERMUTATIONS:
+        raise ValueError(
+            "Axis order must be one of " + ", ".join(AXIS_PERMUTATIONS) + "."
+        )
+    source_for_output = {
+        output_axis: source_axis
+        for output_axis, source_axis in zip(("x", "y", "z"), order.lower())
+    }
+    da = stack.data_array
+    assert da is not None
+    source_dims = tuple(
+        source_for_output[output_axis]
+        for output_axis in ("z", "y", "x")
+    )
+    data = np.asarray(da.transpose(*source_dims).data)
+    coords = {
+        output_axis: xr.DataArray(
+            np.asarray(da.coords[source_axis].values, dtype=np.float64),
+            dims=(output_axis,),
+            attrs=dict(da.coords[source_axis].attrs),
+        )
+        for output_axis, source_axis in source_for_output.items()
+    }
+    attrs = deepcopy(dict(da.attrs))
+    if source_for_output["z"] != "z":
+        for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS):
+            attrs.pop(key, None)
+    result = xr.DataArray(
+        data,
+        dims=("z", "y", "x"),
+        coords=coords,
+        attrs=attrs,
+        name=da.name,
+    )
+    return ImageStack.from_xarray(
+        result,
+        name=stack.name,
+        source_path=stack.source_path,
     )
 
 

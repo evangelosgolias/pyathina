@@ -63,6 +63,100 @@ def calculate_xmcd_stack(
     return ImageStack.from_xarray(data_array, name=name)
 
 
+def calculate_averaged_xmcd(
+    source: ImageStack,
+    w1_indices: list[int] | tuple[int, ...],
+    w2_indices: list[int] | tuple[int, ...],
+    *,
+    name: str = "xmcd",
+) -> ImageStack:
+    first_indices = [int(index) for index in w1_indices]
+    second_indices = [int(index) for index in w2_indices]
+    if not first_indices or not second_indices:
+        raise ValueError("Both XMCD averages require at least one layer.")
+    for index in (*first_indices, *second_indices):
+        if index < 0 or index >= source.n_images:
+            raise ValueError(f"Layer {index} is outside the source stack.")
+    first = np.mean(
+        np.asarray(source.data[first_indices], dtype=np.float64),
+        axis=0,
+    )
+    second = np.mean(
+        np.asarray(source.data[second_indices], dtype=np.float64),
+        axis=0,
+    )
+    denominator = first + second
+    xmcd = np.full(first.shape, np.nan, dtype=np.float64)
+    np.divide(
+        first - second,
+        denominator,
+        out=xmcd,
+        where=denominator != 0.0,
+    )
+    source_array = source.data_array
+    assert source_array is not None
+    data_array = xr.DataArray(
+        xmcd[np.newaxis, :, :],
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(
+                [0.0],
+                dims=("z",),
+                attrs={"long_name": "XMCD", "units": "index"},
+            ),
+            "y": source_array.coords["y"].copy(deep=True),
+            "x": source_array.coords["x"].copy(deep=True),
+        },
+        attrs={},
+        name="xmcd",
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=name,
+        source_path=source.source_path,
+    )
+
+
+def split_stack_xmcd_indices(n_images: int) -> tuple[list[int], list[int]]:
+    count = int(n_images)
+    if count < 2:
+        raise ValueError("Split-stack XMCD requires at least two layers.")
+    first, second = np.array_split(np.arange(count, dtype=int), 2)
+    return first.tolist(), second.tolist()
+
+
+def random_sample_xmcd_indices(
+    n_images: int,
+    sample_size: int,
+    *,
+    seed: int | None = None,
+) -> tuple[list[int], list[int], int]:
+    count = int(n_images)
+    size = int(sample_size)
+    if count < 2:
+        raise ValueError("Random-sample XMCD requires at least two layers.")
+    if size < 1 or size > count:
+        raise ValueError(f"N must be between 1 and {count}.")
+    resolved_seed = (
+        int(seed)
+        if seed is not None
+        else int(np.random.SeedSequence().generate_state(1)[0])
+    )
+    rng = np.random.default_rng(resolved_seed)
+    if size <= count / 2:
+        selected = rng.choice(count, size=2 * size, replace=False)
+        first = selected[:size]
+        second = selected[size:]
+    else:
+        first = rng.choice(count, size=size, replace=False)
+        second = rng.choice(count, size=size, replace=False)
+    return (
+        [int(index) for index in first],
+        [int(index) for index in second],
+        resolved_seed,
+    )
+
+
 def calculate_xmcd_combinations(
     source: ImageStack,
     *,
@@ -135,6 +229,11 @@ def calculate_xmcd_combinations(
 class InteractiveXMCDWindow(QMainWindow):
     save_requested = pyqtSignal()
     closed = pyqtSignal()
+    activated = pyqtSignal(str)
+    roi_changed = pyqtSignal(str)
+    line_roi_changed = pyqtSignal(str)
+    line_roi_finished = pyqtSignal(str)
+    result_recalculated = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -153,6 +252,8 @@ class InteractiveXMCDWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(f"Interactive XMCD: {w1_name}, {w2_name}")
         self.resize(950, 760)
+        self.item_id = ""
+        self.current_index = 0
         self._w1 = w1.copy(deep=True)
         self._w2_original = w2.copy(deep=True)
         self._w2_shifted = np.asarray(
@@ -171,8 +272,11 @@ class InteractiveXMCDWindow(QMainWindow):
         controls = QHBoxLayout()
         self.btn_save = QPushButton("Save iXMC(L)D")
         self.btn_restore = QPushButton("Restore")
+        self.btn_show_stats = QPushButton("Show stats")
+        self.btn_show_stats.setCheckable(True)
         controls.addWidget(self.btn_save)
         controls.addWidget(self.btn_restore)
+        controls.addWidget(self.btn_show_stats)
 
         form = QFormLayout()
         self.spin_factor = CompactDoubleSpinBox()
@@ -206,20 +310,39 @@ class InteractiveXMCDWindow(QMainWindow):
 
         self.signals = PEEMSignals()
         self.viewer = PEEMImageView(self.signals)
+        self.signals.roi_changed.connect(self._on_roi_changed)
+        self.signals.line_profile_changed.connect(
+            lambda *_: self.line_roi_changed.emit(self.item_id)
+        )
+        self.signals.line_profile_finished.connect(
+            lambda *_: self.line_roi_finished.emit(self.item_id)
+        )
         note = QLabel(
             "Use the keyboard arrow keys to translate a private copy of w2. "
             "The Data Browser sources are never modified."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
+        self.lbl_stats = QLabel()
+        self.lbl_stats.setWordWrap(True)
+        self.lbl_stats.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_stats.setStyleSheet(
+            "background: #f4f4f4; border: 1px solid #bbb; "
+            "padding: 8px; font-family: monospace;"
+        )
+        self.lbl_stats.hide()
 
         layout.addLayout(controls)
         layout.addWidget(self.viewer, stretch=1)
+        layout.addWidget(self.lbl_stats)
         layout.addWidget(note)
         self.setCentralWidget(panel)
 
         self.btn_save.clicked.connect(self.save_requested)
         self.btn_restore.clicked.connect(self.restore)
+        self.btn_show_stats.toggled.connect(self._show_stats_toggled)
         self.spin_factor.valueChanged.connect(self.recalculate)
         self.btn_lock_hist.clicked.connect(
             lambda: self._set_histogram_mode("locked")
@@ -231,6 +354,13 @@ class InteractiveXMCDWindow(QMainWindow):
         for child in panel.findChildren(QWidget):
             child.installEventFilter(self)
         self.recalculate()
+
+    @property
+    def stack(self) -> ImageStack:
+        return self._result
+
+    def set_item_id(self, item_id: str) -> None:
+        self.item_id = str(item_id)
 
     @property
     def drift_yx(self) -> tuple[float, float]:
@@ -266,6 +396,14 @@ class InteractiveXMCDWindow(QMainWindow):
             factor=self.factor,
             name="iXMCD",
         )
+        self._show_result(reset_view=self.viewer.current_image is None)
+        self.update_stats()
+        self.result_recalculated.emit(
+            self.item_id,
+            self._result.copy(deep=True),
+        )
+
+    def _show_result(self, *, reset_view: bool = False) -> None:
         self.viewer.set_image(
             self._result.data[0],
             x_coords=self._result.x_coords,
@@ -275,10 +413,164 @@ class InteractiveXMCDWindow(QMainWindow):
                 "y": self._result.axis_label("y"),
             },
             auto_levels=False,
-            reset_view=self.viewer.current_image is None,
+            reset_view=reset_view,
         )
         if self.btn_lock_hist_sigma.isChecked():
             self._set_histogram_mean_sigma()
+
+    def set_stack(
+        self,
+        stack: ImageStack,
+        title: str | None = None,
+    ) -> None:
+        self._result = stack.copy(deep=True)
+        self._result.name = "iXMCD"
+        self._show_result()
+
+    def show_roi(self, visible: bool) -> None:
+        if visible and not self.viewer.has_roi():
+            x_edges = self._result.axis_edges("x")
+            y_edges = self._result.axis_edges("y")
+            x0, x1 = float(x_edges[0]), float(x_edges[-1])
+            y0, y1 = float(y_edges[0]), float(y_edges[-1])
+            self.viewer.set_roi(
+                x0 + 0.25 * (x1 - x0),
+                y0 + 0.25 * (y1 - y0),
+                0.5 * (x1 - x0),
+                0.5 * (y1 - y0),
+            )
+        self.viewer.show_roi(visible)
+        self.update_stats()
+
+    def _on_roi_changed(self, *_args) -> None:
+        self.update_stats()
+        self.roi_changed.emit(self.item_id)
+
+    def _show_stats_toggled(self, visible: bool) -> None:
+        self.btn_show_stats.setText(
+            "Hide stats" if visible else "Show stats"
+        )
+        self.lbl_stats.setVisible(bool(visible))
+        if visible:
+            self.update_stats()
+
+    def _statistics_slices(self) -> tuple[slice, slice]:
+        image = np.asarray(self._result.data[0])
+        if not self.viewer.has_roi():
+            return slice(0, image.shape[0]), slice(0, image.shape[1])
+        x, y, width, height = self.viewer.get_roi_bounds()
+        x_indices = np.flatnonzero(
+            self.viewer._visible_axis_mask(
+                self._result.x_coords,
+                (x, x + width),
+            )
+        )
+        y_indices = np.flatnonzero(
+            self.viewer._visible_axis_mask(
+                self._result.y_coords,
+                (y, y + height),
+            )
+        )
+        if x_indices.size == 0 or y_indices.size == 0:
+            return slice(0, 0), slice(0, 0)
+        return (
+            slice(int(y_indices[0]), int(y_indices[-1]) + 1),
+            slice(int(x_indices[0]), int(x_indices[-1]) + 1),
+        )
+
+    @staticmethod
+    def _summary(values: np.ndarray) -> dict[str, float | int]:
+        finite = np.asarray(values, dtype=np.float64)
+        finite = finite[np.isfinite(finite)]
+        if finite.size == 0:
+            return {
+                "count": 0,
+                "mean": np.nan,
+                "std": np.nan,
+                "rms": np.nan,
+            }
+        return {
+            "count": int(finite.size),
+            "mean": float(np.mean(finite)),
+            "std": float(np.std(finite)),
+            "rms": float(np.sqrt(np.mean(np.square(finite)))),
+        }
+
+    @staticmethod
+    def _format_summary(name: str, summary: dict) -> str:
+        if not summary["count"]:
+            return f"{name}: no finite pixels"
+        return (
+            f"{name}: avg {summary['mean']:.6g}, "
+            f"std {summary['std']:.6g}, rms {summary['rms']:.6g} "
+            f"(n={summary['count']})"
+        )
+
+    def statistics(self) -> dict:
+        y_slice, x_slice = self._statistics_slices()
+        w1 = np.asarray(self._w1.data[0], dtype=np.float64)[
+            y_slice, x_slice
+        ]
+        w2 = (
+            self.factor
+            * np.asarray(self._w2_shifted[0], dtype=np.float64)[
+                y_slice, x_slice
+            ]
+        )
+        xmcd = np.asarray(self._result.data[0], dtype=np.float64)[
+            y_slice, x_slice
+        ]
+        w1_summary = self._summary(w1)
+        w2_summary = self._summary(w2)
+        xmcd_summary = self._summary(xmcd)
+        denominator = float(w2_summary["mean"])
+        ratio = (
+            float(w1_summary["mean"]) / denominator
+            if w1_summary["count"]
+            and w2_summary["count"]
+            and np.isfinite(denominator)
+            and denominator != 0.0
+            else np.nan
+        )
+        return {
+            "scope": "ROI" if self.viewer.has_roi() else "full image",
+            "roi_bounds": (
+                tuple(float(value) for value in self.viewer.get_roi_bounds())
+                if self.viewer.has_roi()
+                else None
+            ),
+            "factor": self.factor,
+            "w1": w1_summary,
+            "w2_scaled": w2_summary,
+            "mean_ratio_w1_to_w2_scaled": ratio,
+            "xmcd": xmcd_summary,
+        }
+
+    def update_stats(self) -> None:
+        stats = self.statistics()
+        ratio = stats["mean_ratio_w1_to_w2_scaled"]
+        ratio_text = f"{ratio:.6g}" if np.isfinite(ratio) else "undefined"
+        self.lbl_stats.setText(
+            "\n".join(
+                (
+                    f"Scope: {stats['scope']}",
+                    self._format_summary("W1", stats["w1"]),
+                    self._format_summary(
+                        f"f x W2 (f={stats['factor']:.6g})",
+                        stats["w2_scaled"],
+                    ),
+                    f"Ratio avg(W1) / avg(f x W2): {ratio_text}",
+                    self._format_summary("XMCD", stats["xmcd"]),
+                )
+            )
+        )
+
+    def start_line_roi(self, width_px: int) -> None:
+        self.viewer.set_line_profile_width(width_px)
+        self.viewer.start_line_profile_drawing()
+
+    def set_line_width(self, width_px: int) -> None:
+        self.viewer.set_line_profile_width(width_px)
 
     def _set_histogram_mode(self, mode: str) -> None:
         if mode == "mean_sigma":
@@ -318,6 +610,14 @@ class InteractiveXMCDWindow(QMainWindow):
                 event.accept()
                 return True
         return super().eventFilter(watched, event)
+
+    def event(self, event) -> bool:
+        if (
+            event.type() == QEvent.Type.WindowActivate
+            and self.item_id
+        ):
+            self.activated.emit(self.item_id)
+        return super().event(event)
 
     def keyPressEvent(self, event) -> None:
         direction = self._arrow_direction(event.key())
