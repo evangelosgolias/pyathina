@@ -8,7 +8,11 @@ import h5py
 import numpy as np
 import xarray as xr
 
-from pyAthina.experiment import Experiment, SAVED_ROI_VIEW_METADATA_KEY
+from pyAthina.experiment import (
+    SAVED_ROI_VIEW_METADATA_KEY,
+    USER_NOTE_METADATA_KEY,
+    Experiment,
+)
 from pyAthina.io import load_stack_auto
 from pyAthina.models import ImageStack
 from pyAthina.project_io import (
@@ -40,6 +44,10 @@ class ProjectIOTests(unittest.TestCase):
 
     def test_round_trip_preserves_tree_stacks_and_metadata(self) -> None:
         experiment = Experiment()
+        notebook = experiment.add_notebook(
+            "Beamtime analysis",
+            "The contrast changes after normalization.",
+        )
         experiment.metadata["GlobalDriftReference"] = {
             "point_physical": (1.25, 2.5),
             "axis_units": {"x": "um", "y": "um"},
@@ -94,6 +102,11 @@ class ProjectIOTests(unittest.TestCase):
                 source_path="/data/run",
             )
         )
+        item.metadata[USER_NOTE_METADATA_KEY] = {
+            "text": "Check the bright feature near the edge.",
+            "created_utc": "2026-06-15T08:00:00+00:00",
+            "modified_utc": "2026-06-15T08:05:00+00:00",
+        }
         item.added_utc = "2026-01-02T03:04:05+00:00"
 
         processed_array = raw_array.copy(deep=True)
@@ -120,6 +133,8 @@ class ProjectIOTests(unittest.TestCase):
                 self.assertEqual(h5.attrs["pyathina_format"], PROJECT_FORMAT)
                 self.assertIn("folders", h5)
                 self.assertIn("datasets", h5)
+                self.assertIn("Notebooks", h5)
+                self.assertIn(notebook.notebook_id, h5["Notebooks"])
 
         self.assertEqual(restored.current_folder_id, aligned.folder_id)
         self.assertEqual(
@@ -142,6 +157,17 @@ class ProjectIOTests(unittest.TestCase):
         self.assertEqual(restored_item.parent_id, aligned.folder_id)
         self.assertEqual(restored_item.name, "renamed run")
         self.assertEqual(restored_item.kind, "processed")
+        self.assertEqual(
+            restored_item.metadata[USER_NOTE_METADATA_KEY]["text"],
+            "Check the bright feature near the edge.",
+        )
+        restored_notebook = restored.get_notebook(notebook.notebook_id)
+        self.assertIsNotNone(restored_notebook)
+        self.assertEqual(restored_notebook.title, "Beamtime analysis")
+        self.assertEqual(
+            restored_notebook.text,
+            "The contrast changes after normalization.",
+        )
         self.assertEqual(
             restored_item.added_utc,
             "2026-01-02T03:04:05+00:00",

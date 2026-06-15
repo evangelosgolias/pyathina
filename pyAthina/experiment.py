@@ -19,6 +19,7 @@ STACKED_IMAGES_METADATA_KEY = "StackedImages"
 STACKED_IMAGE_SOURCES_METADATA_KEY = "StackedImageSources"
 GLOBAL_DRIFT_REFERENCE_METADATA_KEY = "GlobalDriftReference"
 SAVED_ROI_VIEW_METADATA_KEY = "SavedROIView"
+USER_NOTE_METADATA_KEY = "pyathina_user_note"
 
 
 def _utc_now_iso() -> str:
@@ -60,6 +61,15 @@ class ExperimentItem:
         return self.profile is not None and self.profile.ndim == 1
 
 
+@dataclass
+class ExperimentNotebook:
+    notebook_id: str
+    title: str
+    text: str = ""
+    created_utc: str = field(default_factory=_utc_now_iso)
+    modified_utc: str = field(default_factory=_utc_now_iso)
+
+
 class Experiment:
     """In-memory collection of loaded and processed datasets."""
 
@@ -72,6 +82,7 @@ class Experiment:
             parent_id=None,
         )
         self._items: OrderedDict[str, ExperimentItem] = OrderedDict()
+        self._notebooks: OrderedDict[str, ExperimentNotebook] = OrderedDict()
         self.current_folder_id = ROOT_FOLDER_ID
 
     def __len__(self) -> int:
@@ -107,6 +118,47 @@ class Experiment:
 
     def get_folder(self, folder_id: str) -> ExperimentFolder | None:
         return self._folders.get(str(folder_id))
+
+    def notebooks(self) -> list[ExperimentNotebook]:
+        return list(self._notebooks.values())
+
+    def get_notebook(self, notebook_id: str) -> ExperimentNotebook | None:
+        return self._notebooks.get(str(notebook_id))
+
+    def add_notebook(
+        self,
+        title: str = "Untitled Notebook",
+        text: str = "",
+    ) -> ExperimentNotebook:
+        notebook = ExperimentNotebook(
+            notebook_id=uuid4().hex,
+            title=self._unique_notebook_title(title),
+            text=str(text),
+        )
+        self._notebooks[notebook.notebook_id] = notebook
+        return notebook
+
+    def update_notebook(
+        self,
+        notebook_id: str,
+        *,
+        title: str,
+        text: str,
+    ) -> ExperimentNotebook:
+        notebook = self._notebooks[str(notebook_id)]
+        notebook.title = self._unique_notebook_title(
+            title,
+            exclude_id=notebook.notebook_id,
+        )
+        notebook.text = str(text)
+        notebook.modified_utc = _utc_now_iso()
+        return notebook
+
+    def remove_notebook(
+        self,
+        notebook_id: str,
+    ) -> ExperimentNotebook | None:
+        return self._notebooks.pop(str(notebook_id), None)
 
     def folder_path(self, folder_id: str) -> str:
         folder = self.get_folder(folder_id)
@@ -444,6 +496,14 @@ class Experiment:
         item = self._items[str(item_id)]
         if not item.is_image:
             raise ValueError("Only image datasets can be replaced with a stack.")
+        user_note = item.metadata.get(USER_NOTE_METADATA_KEY)
+        if (
+            user_note is not None
+            and USER_NOTE_METADATA_KEY not in stack.data_array.attrs
+        ):
+            stack.data_array.attrs[USER_NOTE_METADATA_KEY] = deepcopy(
+                user_note
+            )
         item.stack = stack
         if update_name:
             item.name = self._unique_name(
@@ -643,6 +703,7 @@ class Experiment:
         *,
         current_folder_id: str = ROOT_FOLDER_ID,
         metadata: dict | None = None,
+        notebooks: list[ExperimentNotebook] | None = None,
     ) -> "Experiment":
         experiment = cls()
         experiment.metadata = deepcopy(metadata or {})
@@ -673,12 +734,35 @@ class Experiment:
                 )
         experiment._folders = folder_records
         experiment._items = item_records
+        experiment._notebooks = OrderedDict(
+            (notebook.notebook_id, notebook)
+            for notebook in (notebooks or [])
+        )
         experiment.current_folder_id = (
             str(current_folder_id)
             if str(current_folder_id) in folder_records
             else ROOT_FOLDER_ID
         )
         return experiment
+
+    def _unique_notebook_title(
+        self,
+        proposed: str,
+        *,
+        exclude_id: str | None = None,
+    ) -> str:
+        base = str(proposed).strip() or "Untitled Notebook"
+        used = {
+            notebook.title.casefold()
+            for notebook in self._notebooks.values()
+            if notebook.notebook_id != exclude_id
+        }
+        if base.casefold() not in used:
+            return base
+        number = 1
+        while f"{base}_{number}".casefold() in used:
+            number += 1
+        return f"{base}_{number}"
 
     def _folder_or_current(
         self,

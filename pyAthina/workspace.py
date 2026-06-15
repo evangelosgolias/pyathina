@@ -74,6 +74,8 @@ from pyAthina.experiment import (
     Experiment,
     ExperimentFolder,
     ExperimentItem,
+    ExperimentNotebook,
+    USER_NOTE_METADATA_KEY,
 )
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.models import ImageStack
@@ -374,19 +376,181 @@ def _metadata_text(item: ExperimentItem) -> str:
     return pprint.pformat(metadata, width=100, sort_dicts=False)
 
 
+def _history_text(item: ExperimentItem) -> str:
+    dataset = item.stack.data_array if item.stack is not None else item.profile
+    if dataset is None:
+        return "No provenance is available."
+    attrs = dict(dataset.attrs)
+    operations = attrs.get("pyathina_image_operations", [])
+    if isinstance(operations, dict):
+        operations = [operations]
+    operation_names = attrs.get("ListOfOperations", [])
+    if isinstance(operation_names, str):
+        operation_names = [operation_names]
+    lines = [f"Dataset: {item.name}", f"Kind: {item.kind}"]
+    source_path = _item_source_path(item)
+    if source_path:
+        lines.append(f"Source: {source_path}")
+    analysis = get_analysis_metadata(item)
+    if isinstance(analysis, dict):
+        source = analysis.get("source", {})
+        lines.extend(
+            [
+                "",
+                f"Analysis: {analysis.get('analysis_type', item.kind)}",
+                f"Derived from: {source.get('name', 'unknown')}",
+                f"Source browser path: {source.get('data_browser_path', '')}",
+            ]
+        )
+    lines.extend(["", "Processing history:"])
+    if isinstance(operations, list) and operations:
+        for index, operation in enumerate(operations, start=1):
+            if not isinstance(operation, dict):
+                lines.append(f"{index}. {operation}")
+                continue
+            name = operation.get("operation") or operation.get("function")
+            function_name = operation.get("function")
+            function_suffix = (
+                f" [{function_name}]"
+                if function_name and function_name != name
+                else ""
+            )
+            lines.append(
+                f"{index}. {name or 'operation'}{function_suffix}"
+            )
+            details = {
+                key: value
+                for key, value in operation.items()
+                if key not in {"operation", "function", "source"}
+            }
+            if details:
+                lines.append(
+                    "   "
+                    + pprint.pformat(
+                        _summarize_metadata_value(details),
+                        width=88,
+                        sort_dicts=False,
+                    ).replace("\n", "\n   ")
+                )
+    elif operation_names:
+        for index, name in enumerate(operation_names, start=1):
+            lines.append(f"{index}. {name}")
+    else:
+        lines.append("No processing operations recorded.")
+    return "\n".join(lines)
+
+
 class MetadataDialog(QDialog):
+    closed = pyqtSignal(str)
+    note_saved = pyqtSignal(str, str)
+
     def __init__(self, item: ExperimentItem, parent=None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Window)
+        self.item_id = str(item.item_id)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(f"Metadata - {item.name}")
         self.resize(760, 560)
         layout = QVBoxLayout(self)
-        text = QPlainTextEdit()
-        text.setReadOnly(True)
-        text.setPlainText(_metadata_text(item))
+        self.metadata_text = QPlainTextEdit()
+        self.metadata_text.setReadOnly(True)
+        self.metadata_text.setPlainText(_metadata_text(item))
+        note_metadata = item.metadata.get(USER_NOTE_METADATA_KEY, {})
+        note_text = (
+            str(note_metadata.get("text", ""))
+            if isinstance(note_metadata, dict)
+            else str(note_metadata or "")
+        )
+        note_group = QGroupBox("Dataset note")
+        note_layout = QVBoxLayout(note_group)
+        self.note_edit = QPlainTextEdit()
+        self.note_edit.setPlaceholderText(
+            "Add observations, interpretation, or analysis context..."
+        )
+        self.note_edit.setPlainText(note_text)
+        self.btn_save_note = QPushButton("Save note")
+        self.btn_save_note.clicked.connect(
+            lambda: self.note_saved.emit(
+                self.item_id,
+                self.note_edit.toPlainText(),
+            )
+        )
+        note_layout.addWidget(self.note_edit)
+        note_layout.addWidget(
+            self.btn_save_note,
+            alignment=Qt.AlignmentFlag.AlignRight,
+        )
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(text, stretch=1)
+        self.finished.connect(
+            lambda _result: self.closed.emit(self.item_id)
+        )
+        layout.addWidget(self.metadata_text, stretch=1)
+        layout.addWidget(note_group, stretch=1)
         layout.addWidget(buttons)
+
+    def update_item(self, item: ExperimentItem) -> None:
+        self.metadata_text.setPlainText(_metadata_text(item))
+
+
+class NotebookWindow(QMainWindow):
+    save_requested = pyqtSignal(str, str, str)
+
+    def __init__(
+        self,
+        notebook: ExperimentNotebook,
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.notebook_id = str(notebook.notebook_id)
+        self.resize(720, 600)
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        form = QFormLayout()
+        self.title_edit = QLineEdit(notebook.title)
+        self.text_edit = QPlainTextEdit(notebook.text)
+        self.text_edit.setPlaceholderText(
+            "Record the analysis, decisions, observations, and conclusions..."
+        )
+        self.timestamp_label = QLabel(
+            f"Created: {notebook.created_utc}\n"
+            f"Last modified: {notebook.modified_utc}"
+        )
+        self.timestamp_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.btn_save = QPushButton("Save notebook")
+        form.addRow("Title", self.title_edit)
+        layout.addLayout(form)
+        layout.addWidget(self.text_edit, stretch=1)
+        layout.addWidget(self.timestamp_label)
+        layout.addWidget(
+            self.btn_save,
+            alignment=Qt.AlignmentFlag.AlignRight,
+        )
+        self.setCentralWidget(central)
+        self.btn_save.clicked.connect(self._emit_save)
+        self._update_title()
+
+    def _update_title(self) -> None:
+        self.setWindowTitle(f"Notebook - {self.title_edit.text().strip()}")
+
+    def _emit_save(self) -> None:
+        self.save_requested.emit(
+            self.notebook_id,
+            self.title_edit.text(),
+            self.text_edit.toPlainText(),
+        )
+
+    def update_notebook(self, notebook: ExperimentNotebook) -> None:
+        self.title_edit.setText(notebook.title)
+        self.timestamp_label.setText(
+            f"Created: {notebook.created_utc}\n"
+            f"Last modified: {notebook.modified_utc}"
+        )
+        self._update_title()
+
+    def editor_values(self) -> tuple[str, str]:
+        return self.title_edit.text(), self.text_edit.toPlainText()
 
 
 class DatasetScalingDialog(QDialog):
@@ -1332,10 +1496,12 @@ class DataBrowserTree(QTreeWidget):
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
+            self.viewport().setStyleSheet("border: 2px solid #1976d2;")
             return
         if self._has_browser_payload(event.mimeData()):
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
+            self.viewport().setStyleSheet("border: 2px solid #1976d2;")
             return
         event.ignore()
 
@@ -1350,16 +1516,25 @@ class DataBrowserTree(QTreeWidget):
         if external:
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
+            self.viewport().setStyleSheet("border: 2px solid #2e7d32;")
             return
         if self._has_browser_payload(event.mimeData()) and target_type == "folder":
             event.setDropAction(
                 Qt.DropAction.MoveAction
             )
             event.accept()
+            self.setCurrentItem(target)
+            self.viewport().setStyleSheet("border: 2px solid #2e7d32;")
             return
+        self.viewport().setStyleSheet("border: 2px solid #c62828;")
         event.ignore()
 
+    def dragLeaveEvent(self, event) -> None:
+        self.viewport().setStyleSheet("")
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
+        self.viewport().setStyleSheet("")
         target = self.itemAt(event.position().toPoint())
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
             folder_id = self._external_drop_folder_id(target)
@@ -1536,6 +1711,7 @@ class WorkspaceDock(QWidget):
     make_stack_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
     root_changed = pyqtSignal(str)
+    selection_changed = pyqtSignal(list)
 
     def __init__(self, root_path: str | Path, parent=None) -> None:
         super().__init__(parent)
@@ -1706,6 +1882,31 @@ class WorkspaceDock(QWidget):
         )
         self.preview_details = QLabel("")
         self.preview_details.setWordWrap(True)
+        preview_tab = QWidget()
+        preview_layout = QVBoxLayout(preview_tab)
+        preview_layout.setContentsMargins(4, 4, 4, 4)
+        preview_layout.addWidget(
+            self.thumbnail,
+            alignment=Qt.AlignmentFlag.AlignHCenter,
+        )
+        preview_layout.addWidget(self.preview_details)
+
+        self.inspector_text = QPlainTextEdit()
+        self.inspector_text.setReadOnly(True)
+        self.inspector_text.setPlaceholderText(
+            "Select a dataset to inspect dimensions, scale, units, source, "
+            "and metadata."
+        )
+        self.history_text = QPlainTextEdit()
+        self.history_text.setReadOnly(True)
+        self.history_text.setPlaceholderText(
+            "Select a dataset to inspect its source and processing history."
+        )
+        self.details_tabs = QTabWidget()
+        self.details_tabs.setMaximumHeight(245)
+        self.details_tabs.addTab(preview_tab, "Preview")
+        self.details_tabs.addTab(self.inspector_text, "Inspector")
+        self.details_tabs.addTab(self.history_text, "History")
 
         folder_button_row = QHBoxLayout()
         self.btn_new_folder = QPushButton("New data folder")
@@ -1730,11 +1931,7 @@ class WorkspaceDock(QWidget):
         layout.addLayout(status_row)
         layout.addLayout(sort_row)
         layout.addWidget(self.data_tree, stretch=1)
-        layout.addWidget(
-            self.thumbnail,
-            alignment=Qt.AlignmentFlag.AlignHCenter,
-        )
-        layout.addWidget(self.preview_details)
+        layout.addWidget(self.details_tabs)
         layout.addLayout(folder_button_row)
         layout.addLayout(action_button_row)
 
@@ -2113,6 +2310,13 @@ class WorkspaceDock(QWidget):
             0,
             _item_source_path(item) or "In-memory dataset",
         )
+        if item.item_id == active_item_id:
+            active_color = QColor("#dceeff")
+            for column in range(3):
+                tree_item.setBackground(column, active_color)
+            font = tree_item.font(0)
+            font.setBold(True)
+            tree_item.setFont(0, font)
         self._browser_items[item.item_id] = tree_item
         self._browser_nodes[("dataset", item.item_id)] = tree_item
         return tree_item
@@ -2190,6 +2394,8 @@ class WorkspaceDock(QWidget):
         if item is None:
             self._clear_preview()
             return
+        self.inspector_text.setPlainText(_metadata_text(item))
+        self.history_text.setPlainText(_history_text(item))
         source = _item_source_path(item) or "in memory"
         if item.profile is not None:
             self.thumbnail.set_preview(profile_thumbnail(item.profile))
@@ -2270,8 +2476,9 @@ class WorkspaceDock(QWidget):
         )
 
     def _handle_data_selection_changed(self) -> None:
-        self.selected_item_ids()
+        selected_ids = self.selected_item_ids()
         self._update_preview()
+        self.selection_changed.emit(selected_ids)
 
     def _selected_dataset_ids_in_tree_order(self) -> list[str]:
         selected_ids = {
@@ -2338,10 +2545,23 @@ class WorkspaceDock(QWidget):
             and not is_backup
         )
         self.btn_remove.setEnabled(is_dataset or (is_folder and not is_root))
+        disabled_reasons = {
+            self.btn_display: "Select one dataset to display.",
+            self.btn_make_stack: "Select at least two image datasets.",
+            self.btn_metadata: "Select one dataset to inspect metadata.",
+            self.btn_scaling: (
+                "Select one non-backup dataset to edit coordinate scaling."
+            ),
+            self.btn_remove: "Select a removable dataset or folder.",
+        }
+        for button, reason in disabled_reasons.items():
+            button.setToolTip("" if button.isEnabled() else reason)
 
     def _clear_preview(self) -> None:
         self.thumbnail.clear_preview("Select a dataset for a preview")
         self.preview_details.clear()
+        self.inspector_text.clear()
+        self.history_text.clear()
         self._set_browser_actions_enabled(False)
 
     def _emit_for_selected_item(self, signal) -> None:
@@ -2640,6 +2860,7 @@ class ProcessingPanel(QWidget):
     line_profile_requested = pyqtSignal()
     line_slice_requested = pyqtSignal()
     alignment_requested = pyqtSignal()
+    apply_saved_drift_requested = pyqtSignal()
     restore_requested = pyqtSignal()
     manual_drift_enabled_toggled = pyqtSignal(bool)
     manual_anchor_requested = pyqtSignal()
@@ -2687,19 +2908,54 @@ class ProcessingPanel(QWidget):
         self._global_reference_set = False
         self._global_reference_visible = False
         self._roi_view_saved = False
+        self._saved_drift_available = False
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_profilers_tab(), "Profilers")
-        self.tabs.addTab(self._build_drift_tab(), "Drift Correction")
-        self.tabs.addTab(
-            self._build_image_operations_tab(),
-            "Image operations",
-        )
-        self.tabs.addTab(self._build_xmcd_tab(), "XMC(L)D")
+        self.tab_pages = {
+            "profilers": (self._build_profilers_tab(), "Profilers"),
+            "drift": (self._build_drift_tab(), "Drift Correction"),
+            "image_processing": (
+                self._build_image_operations_tab(),
+                "Image processing",
+            ),
+            "xmcd": (self._build_xmcd_tab(), "XMC(L)D"),
+        }
+        for page, title in self.tab_pages.values():
+            self.tabs.addTab(page, title)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.tabs)
         self.set_active_target(None, None)
         self.set_roi_view_saved(False)
+        self.set_saved_drift_available(False)
+
+    def detach_tab(self, panel_id: str) -> QWidget | None:
+        entry = self.tab_pages.get(str(panel_id))
+        if entry is None:
+            return None
+        page, _title = entry
+        index = self.tabs.indexOf(page)
+        if index >= 0:
+            self.tabs.removeTab(index)
+        page.setParent(None)
+        return page
+
+    def attach_tab(self, panel_id: str) -> None:
+        entry = self.tab_pages.get(str(panel_id))
+        if entry is None:
+            return
+        page, title = entry
+        if self.tabs.indexOf(page) >= 0:
+            return
+        ordered_ids = list(self.tab_pages)
+        target_position = sum(
+            self.tabs.indexOf(self.tab_pages[key][0]) >= 0
+            for key in ordered_ids[: ordered_ids.index(str(panel_id))]
+        )
+        self.tabs.insertTab(target_position, page, title)
+
+    def attach_all_tabs(self) -> None:
+        for panel_id in self.tab_pages:
+            self.attach_tab(panel_id)
 
     def _build_profilers_tab(self) -> QWidget:
         tab = QWidget()
@@ -2781,11 +3037,33 @@ class ProcessingPanel(QWidget):
         self.chk_allow_rotation = QCheckBox("Allow rotation")
         self.chk_allow_scale = QCheckBox("Allow scale")
         self.chk_allow_skew = QCheckBox("Allow skew")
+        self.chk_save_drift_metadata = QCheckBox(
+            "Save drift corrections in dataset metadata"
+        )
+        self.chk_save_drift_metadata.setChecked(True)
+        self.btn_apply_saved_drift = QPushButton(
+            "Apply saved drift correction"
+        )
+        self.btn_apply_saved_drift.setToolTip(
+            "Use correction matrices stored in the selected Data Browser "
+            "dataset on the active image stack."
+        )
         options_form.addRow("Reference frame", self.spin_reference)
         options_form.addRow("Phase upsample", self.spin_upsample)
         options_form.addRow("Worker processes", self.spin_workers)
 
-        self.btn_align = QPushButton("Apply drift correction")
+        self.btn_align = QPushButton("Drift correction")
+        self.btn_align.setStyleSheet(
+            "QPushButton {"
+            "background-color: #1976d2; color: white; font-weight: 700; "
+            "padding: 5px;"
+            "}"
+            "QPushButton:hover { background-color: #1565c0; }"
+            "QPushButton:pressed { background-color: #0d47a1; }"
+            "QPushButton:disabled {"
+            "background-color: #90caf9; color: #f5f5f5; font-weight: 700;"
+            "}"
+        )
         self.progress_align = QProgressBar()
         self.progress_align.setRange(0, 100)
         self.progress_align.setValue(0)
@@ -2805,7 +3083,9 @@ class ProcessingPanel(QWidget):
         automatic_layout.addWidget(self.chk_allow_rotation)
         automatic_layout.addWidget(self.chk_allow_scale)
         automatic_layout.addWidget(self.chk_allow_skew)
+        automatic_layout.addWidget(self.chk_save_drift_metadata)
         automatic_layout.addWidget(self.btn_align)
+        automatic_layout.addWidget(self.btn_apply_saved_drift)
         automatic_layout.addWidget(self.progress_align)
 
         manual_group = QGroupBox("Manual drift correction")
@@ -2885,6 +3165,9 @@ class ProcessingPanel(QWidget):
             self.alignment_roi_toggled
         )
         self.btn_align.clicked.connect(self.alignment_requested)
+        self.btn_apply_saved_drift.clicked.connect(
+            self.apply_saved_drift_requested
+        )
         self.btn_restore.clicked.connect(self.restore_requested)
         self.btn_manual_drift.toggled.connect(
             self.manual_drift_enabled_toggled
@@ -2959,6 +3242,13 @@ class ProcessingPanel(QWidget):
         self.btn_partition_image = QPushButton(
             "Partition current image from ROI"
         )
+        self.chk_preview_operations = QCheckBox(
+            "Preview operation summary before running"
+        )
+        self.chk_preview_operations.setToolTip(
+            "Review the target, parameters, and output behavior after "
+            "configuring an image operation."
+        )
         note = QLabel(
             "Layer lists use 0-based entries such as 0,3,5-8. For "
             "removal, a single number means how many layers to remove "
@@ -2991,6 +3281,7 @@ class ProcessingPanel(QWidget):
         layout.addLayout(roi_view_row)
         layout.addWidget(self.btn_partition_stack)
         layout.addWidget(self.btn_partition_image)
+        layout.addWidget(self.chk_preview_operations)
         layout.addStretch()
         layout.addWidget(note)
 
@@ -3195,6 +3486,30 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view_to_all.setEnabled(
             enabled and self._roi_view_saved
         )
+        context_widgets = (
+            self.btn_z_profile,
+            self.btn_line_profile,
+            self.btn_line_slice,
+            self.btn_align,
+            self.btn_average_stack,
+            self.btn_flip_stack,
+            self.btn_rotate_axes,
+            self.btn_bin_image,
+            self.btn_resample_image,
+            self.btn_remove_background,
+            self.btn_flatten_background,
+            self.btn_filter_image,
+            self.btn_detect_edges,
+        )
+        if not enabled:
+            for widget in context_widgets:
+                widget.setToolTip(
+                    "Display an image dataset and activate its window first."
+                )
+        else:
+            for widget in context_widgets:
+                if widget.toolTip().startswith("Display an image dataset"):
+                    widget.setToolTip("")
         if enabled and interactive_preview:
             for widget in (
                 self.radio_registration,
@@ -3237,11 +3552,15 @@ class ProcessingPanel(QWidget):
             global_reference_set=self._global_reference_set,
             global_reference_visible=self._global_reference_visible,
         )
+        self.set_saved_drift_available(self._saved_drift_available)
         self._update_registration_controls()
 
     def set_alignment_running(self, running: bool) -> None:
         enabled = not running and self.spin_reference.isEnabled()
         self.btn_align.setEnabled(enabled)
+        self.btn_apply_saved_drift.setEnabled(
+            enabled and self._saved_drift_available
+        )
         self.btn_restore.setEnabled(enabled and self._backup_available)
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
@@ -3408,6 +3727,16 @@ class ProcessingPanel(QWidget):
             self.btn_save_roi_view.isEnabled() and self._roi_view_saved
         )
 
+    def set_saved_drift_available(self, available: bool) -> None:
+        self._saved_drift_available = bool(available)
+        color = "#2e7d32" if self._saved_drift_available else "#c62828"
+        self.btn_apply_saved_drift.setStyleSheet(
+            f"background-color: {color}; color: white; font-weight: 600;"
+        )
+        self.btn_apply_saved_drift.setEnabled(
+            self._saved_drift_available and self.btn_align.isEnabled()
+        )
+
     def global_drift_scope(self) -> str:
         return str(self.cmb_global_drift_scope.currentData())
 
@@ -3428,7 +3757,7 @@ class ProcessingWindow(QMainWindow):
     def __init__(self, panel: ProcessingPanel, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self._allow_close = False
-        self.setWindowTitle("pyAthina Image Processing")
+        self.setWindowTitle("pyAthina Operations Panel")
         self.resize(470, 680)
         self.setCentralWidget(panel)
 
@@ -3437,6 +3766,49 @@ class ProcessingWindow(QMainWindow):
             super().closeEvent(event)
             return
         self.hide()
+        event.ignore()
+
+    def shutdown(self) -> None:
+        self._allow_close = True
+        self.close()
+
+
+class IndividualProcessingWindow(QMainWindow):
+    reattach_requested = pyqtSignal(str)
+
+    def __init__(
+        self,
+        panel_id: str,
+        title: str,
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.panel_id = str(panel_id)
+        self._allow_close = False
+        self.setWindowTitle(f"pyAthina {title} Panel")
+        self.resize(470, 680)
+
+    def set_panel_widget(self, widget: QWidget) -> None:
+        if self.centralWidget() is widget:
+            return
+        widget.setWindowFlags(Qt.WindowType.Widget)
+        widget.setParent(self)
+        self.setCentralWidget(widget)
+        widget.show()
+
+    def take_panel_widget(self) -> QWidget | None:
+        widget = self.takeCentralWidget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+        return widget
+
+    def closeEvent(self, event) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+            return
+        self.hide()
+        self.reattach_requested.emit(self.panel_id)
         event.ignore()
 
     def shutdown(self) -> None:
@@ -3517,6 +3889,12 @@ class StackDisplayWindow(QMainWindow):
             QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred,
         )
+        self.lbl_active = QLabel("ACTIVE")
+        self.lbl_active.setStyleSheet(
+            "background: #1976d2; color: white; font-weight: 700; "
+            "padding: 3px 7px; border-radius: 3px;"
+        )
+        self.lbl_active.hide()
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
         primary_controls.addWidget(self.btn_save_display)
@@ -3524,6 +3902,7 @@ class StackDisplayWindow(QMainWindow):
         primary_controls.addWidget(self.btn_show_acquisition)
         primary_controls.addWidget(self.btn_show_profiles)
         primary_controls.addStretch()
+        primary_controls.addWidget(self.lbl_active)
         secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.chk_lock_aspect)
         secondary_controls.addStretch()
@@ -3615,6 +3994,9 @@ class StackDisplayWindow(QMainWindow):
         )
         self.set_frame(0)
         self._update_layer_controls()
+
+    def set_active_indicator(self, active: bool) -> None:
+        self.lbl_active.setVisible(bool(active))
 
     def set_analysis_annotation(
         self,
@@ -3714,6 +4096,44 @@ class StackDisplayWindow(QMainWindow):
                 raise ValueError(
                     f"Qt could not write the selected {format_name} format."
                 )
+            sidecar = destination.with_suffix(
+                destination.suffix + ".metadata.json"
+            )
+            sidecar.write_text(
+                json.dumps(
+                    {
+                        "pyathina_display_export": 1,
+                        "dataset": self.windowTitle(),
+                        "item_id": self.item_id,
+                        "source_path": self.stack.source_path,
+                        "displayed_layer": int(self.current_index),
+                        "resolution_dpi": int(dpi),
+                        "axis_summary": {
+                            axis: {
+                                "size": int(
+                                    self.stack.data_array.sizes[axis]
+                                ),
+                                "start": float(
+                                    self.stack.data_array.coords[axis].values[0]
+                                ),
+                                "stop": float(
+                                    self.stack.data_array.coords[axis].values[-1]
+                                ),
+                                "attrs": dict(
+                                    self.stack.data_array.coords[axis].attrs
+                                ),
+                            }
+                            for axis in ("z", "y", "x")
+                        },
+                        "processing_metadata": dict(
+                            self.stack.data_array.attrs
+                        ),
+                    },
+                    indent=2,
+                    default=str,
+                ),
+                encoding="utf-8",
+            )
         except Exception as exc:
             QMessageBox.critical(
                 self,

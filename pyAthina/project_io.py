@@ -17,6 +17,7 @@ from pyAthina.experiment import (
     Experiment,
     ExperimentFolder,
     ExperimentItem,
+    ExperimentNotebook,
 )
 from pyAthina.models import ImageStack
 
@@ -251,6 +252,18 @@ def save_experiment_hdf5(
             h5.attrs["current_folder_id"] = experiment.current_folder_id
             _write_json(h5, "metadata", experiment.metadata)
 
+            notebooks_group = h5.create_group("Notebooks", track_order=True)
+            for notebook in experiment.notebooks():
+                group = notebooks_group.create_group(notebook.notebook_id)
+                group.attrs["title"] = notebook.title
+                group.attrs["created_utc"] = notebook.created_utc
+                group.attrs["modified_utc"] = notebook.modified_utc
+                group.create_dataset(
+                    "text",
+                    data=notebook.text,
+                    dtype=_TEXT_DTYPE,
+                )
+
             folders_group = h5.create_group("folders", track_order=True)
             for folder in experiment.folders():
                 group = folders_group.create_group(folder.folder_id)
@@ -367,9 +380,35 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
             if "metadata" in h5
             else {}
         )
+        notebooks = []
+        notebooks_group = h5.get("Notebooks")
+        if isinstance(notebooks_group, h5py.Group):
+            for notebook_id, group in notebooks_group.items():
+                text = group["text"][()]
+                if isinstance(text, bytes):
+                    text = text.decode("utf-8")
+                notebooks.append(
+                    ExperimentNotebook(
+                        notebook_id=str(notebook_id),
+                        title=_attr_text(
+                            group.attrs.get(
+                                "title",
+                                "Untitled Notebook",
+                            )
+                        ),
+                        text=str(text),
+                        created_utc=_attr_text(
+                            group.attrs.get("created_utc", "")
+                        ),
+                        modified_utc=_attr_text(
+                            group.attrs.get("modified_utc", "")
+                        ),
+                    )
+                )
     return Experiment.from_records(
         folders,
         items,
         current_folder_id=current_folder_id,
         metadata=metadata,
+        notebooks=notebooks,
     )

@@ -25,12 +25,16 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.analysis import get_analysis_metadata
-from pyAthina.app import MainWindow
+from pyAthina.app import (
+    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+    MainWindow,
+)
 from pyAthina.experiment import (
     COPY_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
+    USER_NOTE_METADATA_KEY,
     Experiment,
 )
 from pyAthina.image_operations import (
@@ -39,7 +43,7 @@ from pyAthina.image_operations import (
     STACKED_DATA_METADATA_KEY,
 )
 from pyAthina.models import ImageStack
-from pyAthina.processing import line_slice_from_stack
+from pyAthina.processing import apply_warp, line_slice_from_stack
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.workspace import (
@@ -96,9 +100,13 @@ class WorkspaceTests(unittest.TestCase):
             [
                 "Profilers",
                 "Drift Correction",
-                "Image operations",
+                "Image processing",
                 "XMC(L)D",
             ],
+        )
+        self.assertEqual(
+            self.window.processing_window.windowTitle(),
+            "pyAthina Operations Panel",
         )
         self.assertIs(self.window.centralWidget(), self.window.workspace)
         self.assertIs(
@@ -108,6 +116,282 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(
             self.window.processing.chk_alignment_roi.text(),
             "Use ROI",
+        )
+        self.assertEqual(
+            self.window.processing.btn_align.text(),
+            "Drift correction",
+        )
+        self.assertIn(
+            "#1976d2",
+            self.window.processing.btn_align.styleSheet(),
+        )
+        self.assertEqual(
+            self.window.processing.btn_apply_saved_drift.text(),
+            "Apply saved drift correction",
+        )
+
+    def test_operations_tabs_can_launch_as_individual_panels(self) -> None:
+        page, title = self.window.processing.tab_pages["xmcd"]
+        callback = MagicMock()
+        self.window.processing.combination_metadata_toggled.connect(
+            callback
+        )
+
+        self.window._show_individual_processing_window("xmcd")
+
+        individual = self.window.individual_processing_windows[
+            "xmcd"
+        ]
+        self.assertTrue(individual.isVisible())
+        self.assertEqual(
+            individual.windowTitle(),
+            f"pyAthina {title} Panel",
+        )
+        self.assertIs(individual.centralWidget(), page)
+        self.assertIs(page.parent(), individual)
+        self.assertTrue(page.isVisible())
+        self.assertGreater(page.size().width(), 0)
+        self.assertGreater(page.size().height(), 0)
+        self.assertEqual(self.window.processing.tabs.indexOf(page), -1)
+        self.window.processing.btn_toggle_comb_metadata.click()
+        callback.assert_called_once_with(True)
+
+        self.window._show_processing_window()
+
+        self.assertFalse(individual.isVisible())
+        self.assertEqual(self.window.processing.tabs.count(), 4)
+        self.assertEqual(
+            [
+                self.window.processing.tabs.tabText(index)
+                for index in range(self.window.processing.tabs.count())
+            ],
+            [
+                "Profilers",
+                "Drift Correction",
+                "Image processing",
+                "XMC(L)D",
+            ],
+        )
+
+    def test_dataset_details_tabs_show_metadata_and_history(self) -> None:
+        stack = ImageStack(
+            np.zeros((2, 3, 4)),
+            name="tracked",
+            source_path="/data/original.h5",
+        )
+        stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            {
+                "operation": "image_binning",
+                "function": "bin_stack",
+                "factors": {"x": 2, "y": 2, "z": 1},
+            }
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.workspace.reveal_node("dataset", item_id)
+        self.window.workspace._update_preview()
+
+        self.assertEqual(self.window.workspace.details_tabs.count(), 3)
+        self.assertIn(
+            "/data/original.h5",
+            self.window.workspace.inspector_text.toPlainText(),
+        )
+        history = self.window.workspace.history_text.toPlainText()
+        self.assertIn("image_binning", history)
+        self.assertIn("bin_stack", history)
+
+    def test_metadata_windows_are_non_modal_and_multiple(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="first-meta")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="second-meta")
+        )
+
+        self.window.show_item_metadata(first_id)
+        first_window = self.window.metadata_windows[first_id]
+        self.assertTrue(first_window.isVisible())
+        self.assertFalse(first_window.isModal())
+
+        self.window.show_item_metadata(second_id)
+        self.window.display_experiment_item(second_id)
+        self.app.processEvents()
+
+        self.assertEqual(
+            set(self.window.metadata_windows),
+            {first_id, second_id},
+        )
+        self.assertTrue(first_window.isVisible())
+        self.assertTrue(
+            self.window.metadata_windows[second_id].isVisible()
+        )
+        self.assertIn(second_id, self.window.stack_display_windows)
+
+    def test_closed_metadata_window_is_removed_before_shutdown(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="close-meta")
+        )
+        self.window.show_item_metadata(item_id)
+        dialog = self.window.metadata_windows[item_id]
+
+        dialog.reject()
+        self.app.processEvents()
+
+        self.assertNotIn(item_id, self.window.metadata_windows)
+        self.window._close_data_windows()
+
+    def test_dataset_note_is_saved_from_metadata_window(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="noted")
+        )
+        self.window.show_item_metadata(item_id)
+        dialog = self.window.metadata_windows[item_id]
+
+        dialog.note_edit.setPlainText("Feature appears after alignment.")
+        dialog.btn_save_note.click()
+
+        note = self.window.experiment.get(item_id).metadata[
+            USER_NOTE_METADATA_KEY
+        ]
+        self.assertEqual(note["text"], "Feature appears after alignment.")
+        self.assertIn("created_utc", note)
+        self.assertIn("modified_utc", note)
+        self.assertIn(
+            "Feature appears after alignment.",
+            dialog.metadata_text.toPlainText(),
+        )
+
+    def test_notebook_editor_updates_model_and_menu(self) -> None:
+        notebook = self.window.experiment.add_notebook("Analysis")
+        self.window.show_notebook(notebook.notebook_id)
+        editor = self.window.notebook_windows[notebook.notebook_id]
+        editor.text_edit.setPlainText("Compared XMCD before and after drift.")
+        editor.btn_save.click()
+
+        restored = self.window.experiment.get_notebook(
+            notebook.notebook_id
+        )
+        self.assertEqual(
+            restored.text,
+            "Compared XMCD before and after drift.",
+        )
+        self.window._rebuild_notebooks_menu()
+        self.assertIn(
+            "Analysis",
+            [action.text() for action in self.window.notebooks_menu.actions()],
+        )
+
+    def test_commands_track_favorites_and_recent_usage(self) -> None:
+        self.window.set_command_favorite("tasks", True)
+        self.window.run_command("tasks")
+
+        self.assertIn("tasks", self.window._favorite_commands)
+        self.assertEqual(self.window._recent_commands[0], "tasks")
+        self.assertTrue(self.window.task_center.isVisible())
+
+    def test_dataset_move_can_be_undone(self) -> None:
+        destination = self.window.experiment.create_folder("Destination")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 2, 2)), name="movable")
+        )
+        original_parent = self.window.experiment.get(item_id).parent_id
+
+        self.window.move_experiment_item(item_id, destination.folder_id)
+        self.assertEqual(
+            self.window.experiment.get(item_id).parent_id,
+            destination.folder_id,
+        )
+        self.assertTrue(self.window.action_undo_move.isEnabled())
+
+        self.window.undo_last_move()
+        self.assertEqual(
+            self.window.experiment.get(item_id).parent_id,
+            original_parent,
+        )
+        self.assertFalse(self.window.action_undo_move.isEnabled())
+
+    def test_workspace_layout_is_saved_in_experiment_metadata(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 4)), name="layout-data")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window.stack_display_windows[item_id].set_frame(1)
+        self.window._show_individual_processing_window("profilers")
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Review", True),
+        ):
+            self.window.save_workspace_layout()
+
+        layout = self.window.experiment.metadata[
+            "pyathina_workspace_layouts"
+        ]["Review"]
+        self.assertEqual(layout["active_item_id"], item_id)
+        self.assertEqual(layout["windows"][item_id]["layer"], 1)
+        self.assertTrue(
+            layout["individual_processing_panels"]["profilers"][
+                "visible"
+            ]
+        )
+
+        self.window._show_processing_window()
+        self.window.restore_workspace_layout("Review")
+
+        self.assertTrue(
+            self.window.individual_processing_windows[
+                "profilers"
+            ].isVisible()
+        )
+        self.assertEqual(
+            self.window.processing.tabs.indexOf(
+                self.window.processing.tab_pages["profilers"][0]
+            ),
+            -1,
+        )
+
+    def test_workspace_layout_restores_live_line_graph(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 12 * 14, dtype=np.float64).reshape(
+                    2,
+                    12,
+                    14,
+                ),
+                name="layout-profile",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        self.window.plot_line_profile()
+        expected = self.window.line_profile_window._y.copy()
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Profiles", True),
+        ):
+            self.window.save_workspace_layout()
+
+        self.assertIn(
+            "line_profile",
+            self.window.experiment.metadata[
+                "pyathina_workspace_layouts"
+            ]["Profiles"]["live_profiles"],
+        )
+        self.window.line_profile_window.clear_profile()
+        self.window.line_profile_window.hide()
+
+        self.window.restore_workspace_layout("Profiles")
+
+        self.assertTrue(self.window.line_profile_window.isVisible())
+        np.testing.assert_allclose(
+            self.window.line_profile_window._y,
+            expected,
         )
         self.assertEqual(
             self.window.processing.chk_profile_roi.text(),
@@ -4635,6 +4919,17 @@ class WorkspaceTests(unittest.TestCase):
             ["align_stack_to_reference"],
         )
         self.assertEqual(source.kind, "processed")
+        saved_corrections = source.stack.data_array.attrs[
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY
+        ]
+        self.assertEqual(saved_corrections["reference_index"], 0)
+        self.assertEqual(saved_corrections["source_shape"], [2, 12, 14])
+        self.assertEqual(
+            saved_corrections["models"],
+            ["translation", "translation"],
+        )
+        self.assertEqual(len(saved_corrections["transforms"]), 2)
+        self.assertEqual(len(saved_corrections["shifts_yx"]), 2)
         self.assertTrue(self.window.processing.btn_restore.isEnabled())
         self.assertIn(
             "#2e7d32",
@@ -4656,6 +4951,87 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_restore.styleSheet(),
         )
         self.window._cleanup_alignment_thread()
+
+    def test_drift_metadata_can_be_disabled(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 4, 5)), name="no-saved-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._alignment_target_id = item_id
+        self.window._alignment_running = True
+        self.window._alignment_operation_details = {
+            "method": "phase_correlation",
+            "reference_index": 0,
+        }
+        self.window.processing.chk_save_drift_metadata.setChecked(False)
+
+        self.window._on_alignment_finished(
+            np.ones((2, 4, 5)),
+            np.zeros((2, 2)),
+            np.repeat(np.eye(3)[None, :, :], 2, axis=0),
+            ["translation", "translation"],
+        )
+
+        attrs = self.window.experiment.get(item_id).stack.data_array.attrs
+        self.assertNotIn(SAVED_DRIFT_CORRECTIONS_METADATA_KEY, attrs)
+        self.assertNotIn("alignment_transforms", attrs)
+
+    def test_selected_saved_drift_turns_button_green_and_applies(self) -> None:
+        source = ImageStack(np.zeros((2, 5, 6)), name="corrections")
+        transforms = np.repeat(np.eye(3)[None, :, :], 2, axis=0)
+        transforms[1, 0, 2] = 1.0
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 1,
+            "method": "image_registration",
+            "reference_index": 0,
+            "source_shape": [2, 5, 6],
+            "shifts_yx": [[0.0, 0.0], [0.0, 1.0]],
+            "transforms": transforms.tolist(),
+            "models": ["translation", "euclidean"],
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_data = np.zeros((2, 5, 6), dtype=np.float64)
+        target_data[:, 2, 3] = 1.0
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(target_data, name="target")
+        )
+        self.window.display_experiment_item(target_id)
+        self.app.processEvents()
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+
+        self.assertTrue(
+            self.window.processing.btn_apply_saved_drift.isEnabled()
+        )
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_apply_saved_drift.styleSheet(),
+        )
+        expected = np.stack(
+            [
+                apply_warp(target_data[index], transforms[index])
+                for index in range(2)
+            ]
+        )
+
+        self.window.processing.btn_apply_saved_drift.click()
+
+        target = self.window.experiment.get(target_id)
+        np.testing.assert_allclose(target.stack.data, expected)
+        self.assertIsNotNone(
+            self.window.experiment.backup_for(target_id)
+        )
+        operation = target.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "apply_saved_drift_corrections",
+        )
+        self.assertEqual(
+            operation["correction_source"]["item_id"],
+            source_id,
+        )
 
     def test_alignment_worker_count_is_bounded_by_memory(self) -> None:
         item_id = self.window.add_stack_to_experiment(

@@ -14,6 +14,17 @@ from pyAthina.models import ImageStack
 
 
 class ExperimentTests(unittest.TestCase):
+    def test_notebook_titles_use_numeric_suffixes(self) -> None:
+        experiment = Experiment()
+
+        first = experiment.add_notebook("Analysis")
+        second = experiment.add_notebook("Analysis")
+        third = experiment.add_notebook("Analysis")
+
+        self.assertEqual(first.title, "Analysis")
+        self.assertEqual(second.title, "Analysis_1")
+        self.assertEqual(third.title, "Analysis_2")
+
     @staticmethod
     def _stack(name: str, value: float = 0.0) -> ImageStack:
         return ImageStack(
