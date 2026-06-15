@@ -6,14 +6,12 @@ from typing import Callable
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -214,32 +212,3 @@ class ToastLabel(QLabel):
         self.show()
         self.raise_()
         self._timer.start(max(500, int(timeout_ms)))
-
-
-class OperationPreviewDialog(QDialog):
-    def __init__(
-        self,
-        operation: str,
-        summary: str,
-        parent=None,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(f"Preview operation - {operation}")
-        self.resize(470, 300)
-        layout = QVBoxLayout(self)
-        heading = QLabel(
-            "Review the target, parameters, and expected output before running."
-        )
-        heading.setWordWrap(True)
-        details = QPlainTextEdit()
-        details.setReadOnly(True)
-        details.setPlainText(summary)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Apply
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(heading)
-        layout.addWidget(details, stretch=1)
-        layout.addWidget(buttons)

@@ -3,6 +3,8 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 class PEEMSignals(QObject):
     mouse_moved = pyqtSignal(float, float, float)  # x, y, value
+    linked_cursor_moved = pyqtSignal(float, float)
+    linked_cursor_cleared = pyqtSignal()
     left_clicked = pyqtSignal(float, float)
     right_clicked = pyqtSignal(float, float)
     double_clicked = pyqtSignal(float, float)

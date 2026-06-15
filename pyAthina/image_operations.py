@@ -1,5 +1,13 @@
+"""Metadata-preserving operations on :class:`~pyAthina.models.ImageStack`.
+
+Functions in this module operate on calibrated xarray-backed stacks and
+return new stacks. GUI code is responsible for deciding whether a result
+replaces its source or becomes a new experiment item.
+"""
+
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 import re
 from typing import Any
@@ -41,6 +49,7 @@ AXIS_PERMUTATIONS = (
     "ZXY",
     "ZYX",
 )
+FOV_ROTATION_METADATA_KEYS = frozenset({"fovrot", "fovrotation"})
 
 
 def parse_layer_selection(text: str, n_images: int) -> list[int]:
@@ -89,6 +98,7 @@ def parse_remove_selection(
     current_index: int,
     n_images: int,
 ) -> list[int]:
+    """Parse either a layer count or an explicit layer selection."""
     value = str(text).strip()
     if re.fullmatch(r"\d+", value):
         count = int(value)
@@ -105,6 +115,7 @@ def parse_remove_selection(
 
 
 def average_stack(stack: ImageStack) -> ImageStack:
+    """Average all z layers into one image while retaining source metadata."""
     da = stack.data_array
     assert da is not None
     averaged = np.mean(np.asarray(da.data), axis=0, dtype=np.float64)
@@ -141,6 +152,7 @@ def append_operation_name(
     attrs: dict[str, Any],
     operation: str,
 ) -> dict[str, Any]:
+    """Return copied attributes with one operation appended to the history."""
     result = deepcopy(attrs)
     history = result.get(LIST_OF_OPERATIONS_METADATA_KEY, [])
     if isinstance(history, str):
@@ -159,6 +171,7 @@ def reverse_stack(
     *,
     source_name: str,
 ) -> ImageStack:
+    """Reverse z-layer order and corresponding per-layer metadata."""
     return select_stack_layers(
         stack,
         list(range(stack.n_images - 1, -1, -1)),
@@ -213,12 +226,215 @@ def rotate_axes(
     )
 
 
+def fov_rotation_from_metadata(stack: ImageStack) -> float:
+    """Return one consistent FoV rotation value from dataset metadata."""
+    attrs = dict(stack.data_array.attrs)
+    values = _find_fov_rotation_values(attrs)
+    if not values:
+        raise ValueError(
+            "No FoVRot or FOV Rotation value was found in the dataset "
+            "metadata."
+        )
+    finite = [float(value) for value in values if np.isfinite(value)]
+    if not finite:
+        raise ValueError("The FoV rotation metadata is not a finite number.")
+    reference = finite[0]
+    if not np.allclose(finite, reference, rtol=0.0, atol=1e-6):
+        raise ValueError(
+            "The stack contains different FoV rotation values. Split it "
+            "into datasets with a common rotation before applying this "
+            "operation."
+        )
+    return reference
+
+
+def rotate_image_from_metadata(
+    stack: ImageStack,
+    *,
+    interpolation: str = "linear",
+) -> tuple[ImageStack, float]:
+    """Flip Y, then rotate by -FoVRot while preserving physical distances."""
+    fov_rotation = fov_rotation_from_metadata(stack)
+    applied_rotation = -float(fov_rotation)
+    method = str(interpolation).strip().casefold()
+    if method not in RESAMPLING_ORDERS:
+        raise ValueError(
+            "Interpolation method must be nearest, linear, or cubic."
+        )
+
+    da = stack.data_array
+    assert da is not None
+    x_values = np.asarray(da.coords["x"].values, dtype=np.float64)
+    y_values = np.asarray(da.coords["y"].values, dtype=np.float64)
+    x_step = _linear_axis_step(x_values, "x")
+    y_step = _linear_axis_step(y_values, "y")
+    x_spacing = abs(x_step)
+    y_spacing = abs(y_step)
+    angle = np.deg2rad(applied_rotation)
+    cosine = float(np.cos(angle))
+    sine = float(np.sin(angle))
+
+    ny, nx = stack.shape2d
+    source_width = max(0, nx - 1) * x_spacing
+    source_height = max(0, ny - 1) * y_spacing
+    output_width = (
+        abs(cosine) * source_width + abs(sine) * source_height
+    )
+    output_height = (
+        abs(sine) * source_width + abs(cosine) * source_height
+    )
+    output_nx = max(
+        1,
+        int(np.ceil(output_width / x_spacing - 1e-12)) + 1,
+    )
+    output_ny = max(
+        1,
+        int(np.ceil(output_height / y_spacing - 1e-12)) + 1,
+    )
+
+    matrix = np.array(
+        [
+            [cosine, -sine * x_spacing / y_spacing],
+            [sine * y_spacing / x_spacing, cosine],
+        ],
+        dtype=np.float64,
+    )
+    source_center = np.array(
+        [(ny - 1) / 2.0, (nx - 1) / 2.0],
+        dtype=np.float64,
+    )
+    output_center = np.array(
+        [(output_ny - 1) / 2.0, (output_nx - 1) / 2.0],
+        dtype=np.float64,
+    )
+    offset = source_center - matrix @ output_center
+    order = RESAMPLING_ORDERS[method]
+    flipped = np.flip(np.asarray(stack.data, dtype=np.float64), axis=1)
+    rotated = np.stack(
+        [
+            ndimage.affine_transform(
+                image,
+                matrix=matrix,
+                offset=offset,
+                output_shape=(output_ny, output_nx),
+                order=order,
+                mode="constant",
+                cval=np.nan,
+                prefilter=order > 1,
+            )
+            for image in flipped
+        ],
+        axis=0,
+    )
+
+    x_center = float((x_values[0] + x_values[-1]) / 2.0)
+    y_center = float((y_values[0] + y_values[-1]) / 2.0)
+    output_x = x_center + (
+        np.arange(output_nx, dtype=np.float64)
+        - (output_nx - 1) / 2.0
+    ) * x_step
+    output_y = y_center + (
+        np.arange(output_ny, dtype=np.float64)
+        - (output_ny - 1) / 2.0
+    ) * y_step
+    result = xr.DataArray(
+        rotated,
+        dims=("z", "y", "x"),
+        coords={
+            "z": da.coords["z"].copy(deep=True),
+            "y": xr.DataArray(
+                output_y,
+                dims=("y",),
+                attrs=dict(da.coords["y"].attrs),
+            ),
+            "x": xr.DataArray(
+                output_x,
+                dims=("x",),
+                attrs=dict(da.coords["x"].attrs),
+            ),
+        },
+        attrs=deepcopy(dict(da.attrs)),
+        name=da.name,
+    )
+    return (
+        ImageStack.from_xarray(
+            result,
+            name=stack.name,
+            source_path=stack.source_path,
+        ),
+        applied_rotation,
+    )
+
+
+def _linear_axis_step(values: np.ndarray, axis: str) -> float:
+    if values.size <= 1:
+        return 1.0
+    differences = np.diff(values)
+    step = float(np.mean(differences))
+    if (
+        not np.isfinite(step)
+        or np.isclose(step, 0.0)
+        or not np.allclose(differences, step, rtol=1e-6, atol=1e-12)
+    ):
+        raise ValueError(
+            f"The {axis} axis must have finite, evenly spaced coordinates."
+        )
+    return step
+
+
+def _find_fov_rotation_values(value: Any) -> list[float]:
+    if isinstance(value, Mapping):
+        direct = []
+        for key, entry in value.items():
+            normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+            if normalized in FOV_ROTATION_METADATA_KEYS:
+                direct.extend(_metadata_numbers(entry))
+        if direct:
+            return direct
+        nested = []
+        for entry in value.values():
+            nested.extend(_find_fov_rotation_values(entry))
+        return nested
+    if isinstance(value, (list, tuple)):
+        nested = []
+        for entry in value:
+            nested.extend(_find_fov_rotation_values(entry))
+        return nested
+    return []
+
+
+def _metadata_numbers(value: Any) -> list[float]:
+    if isinstance(value, Mapping):
+        if "value" in value:
+            return _metadata_numbers(value["value"])
+        return []
+    if isinstance(value, np.ndarray):
+        return _metadata_numbers(value.tolist())
+    if isinstance(value, (list, tuple)):
+        values = []
+        for entry in value:
+            values.extend(_metadata_numbers(entry))
+        return values
+    if isinstance(value, (int, float, np.number)) and not isinstance(
+        value,
+        (bool, np.bool_),
+    ):
+        return [float(value)]
+    if isinstance(value, str):
+        try:
+            return [float(value.strip())]
+        except ValueError:
+            return []
+    return []
+
+
 def bin_stack(
     stack: ImageStack,
     factors: tuple[int, int, int],
     *,
     source_name: str,
 ) -> ImageStack:
+    """Bin a stack by integer ``(z, y, x)`` factors."""
     z_factor, y_factor, x_factor = _validated_axis_values(
         factors,
         stack.data.shape,
@@ -337,6 +553,7 @@ def remove_background(
     current_index: int = 0,
     fit_roi: tuple[int, int, int, int] | None = None,
 ) -> ImageStack:
+    """Remove a fitted background from selected stack layers."""
     """Subtract a fitted surface or representative directional profile."""
     method_key = str(method).strip().casefold()
     if method_key not in BACKGROUND_REMOVAL_METHODS:
@@ -404,6 +621,7 @@ def remove_background_by_flattening(
     apply_all_layers: bool = True,
     current_index: int = 0,
 ) -> ImageStack:
+    """Flatten slowly varying image background using a local filter."""
     """Subtract a repeatedly smoothed background from selected stack layers."""
     kernel_size = int(size)
     pass_count = int(passes)
@@ -467,6 +685,7 @@ def apply_image_filter(
     apply_all_layers: bool = True,
     current_index: int = 0,
 ) -> ImageStack:
+    """Apply a configured spatial filter to one or all stack layers."""
     method_key = str(method).strip().casefold()
     kernel_size = _validated_odd_size(size, "Filter matrix size")
     pass_count = _validated_passes(passes)
@@ -543,6 +762,7 @@ def detect_image_edges(
     apply_all_layers: bool = True,
     current_index: int = 0,
 ) -> ImageStack:
+    """Apply an edge detector to one or all stack layers."""
     method_key = str(method).strip().casefold()
     kernel_size = _validated_odd_size(size, "Edge matrix size")
     pass_count = _validated_passes(passes)
@@ -647,6 +867,7 @@ def insert_stack_data(
     stacked_images: list[str],
     stacked_sources: list[dict],
 ) -> ImageStack:
+    """Insert compatible image stacks at a z-layer boundary."""
     """Insert complete image datasets before a zero-based target layer."""
     insertion_index = int(index)
     if insertion_index < 0 or insertion_index > target.n_images:
@@ -994,6 +1215,7 @@ def resample_stack(
     method: str = "linear",
     source_name: str,
 ) -> ImageStack:
+    """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints."""
     target = _validated_axis_values(
         target_shape,
         None,
@@ -1072,6 +1294,7 @@ def resample_stack(
 
 
 def layer_labels(stack: ImageStack, *, source_name: str) -> list[str]:
+    """Return traceable labels for every stack layer."""
     attrs = stack.data_array.attrs
     for key in (STACKED_DATA_METADATA_KEY, STACKED_IMAGES_METADATA_KEY):
         value = attrs.get(key)
@@ -1098,6 +1321,7 @@ def select_stack_layers(
     *,
     source_name: str,
 ) -> ImageStack:
+    """Select and reorder z layers with their per-layer metadata."""
     if not indices:
         raise ValueError("No layers were selected.")
     da = stack.data_array
@@ -1122,6 +1346,7 @@ def remove_stack_layers(
     *,
     source_name: str,
 ) -> ImageStack:
+    """Return a stack without the selected z layers."""
     remove_indices = sorted(set(int(index) for index in indices), reverse=True)
     remaining = list(range(stack.n_images))
     for index in remove_indices:
@@ -1144,6 +1369,7 @@ def crop_stack_to_roi(
     source_name: str,
     frame_index: int | None = None,
 ) -> ImageStack:
+    """Crop a complete stack to pixel ROI bounds."""
     x0, y0, width, height = (int(value) for value in roi_pixel)
     if width <= 0 or height <= 0:
         raise ValueError("The ROI does not overlap the image.")
@@ -1181,6 +1407,7 @@ def subset_layer_metadata(
     n_images: int,
     source_name: str,
 ) -> dict[str, Any]:
+    """Subset known per-layer metadata to match selected layer indices."""
     result = deepcopy(attrs)
     found_layer_metadata = False
     for key in LAYER_METADATA_KEYS:

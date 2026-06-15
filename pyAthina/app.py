@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,9 +9,10 @@ import uuid
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QByteArray, QSettings, QTimer
+from PyQt6.QtCore import QByteArray, QEvent, QSettings, QTimer, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QInputDialog,
@@ -63,8 +65,16 @@ from pyAthina.image_operations import (
     resample_stack,
     reverse_stack,
     rotate_axes,
+    rotate_image_from_metadata,
     remove_stack_layers,
     select_stack_layers,
+)
+from pyAthina.image_export import export_image_item
+from pyAthina.fft_filter import FFTFilterWindow
+from pyAthina.pca_background import PCABackgroundWindow
+from pyAthina.particle_analysis import (
+    PARTICLE_ANALYSIS_METADATA_KEY,
+    ParticleAnalysisWindow,
 )
 from pyAthina.igor_io import load_browsable_experiment
 from pyAthina.io import (
@@ -92,12 +102,17 @@ from pyAthina.processing import (
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.profileoverview import SavedProfilesOverviewWindow
 from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyAthina.scripting import PyAthinaSession
+from pyAthina.scripting_ui import (
+    JupyterKernelController,
+    PythonConsoleWindow,
+    SessionChangeBridge,
+)
+from pyAthina.spaces import SpacesPanel
 from pyAthina.theme import configure_plot_theme
 from pyAthina.text_export import export_profile_item_txt
-from pyAthina.tiff_export import export_image_item_tiff
 from pyAthina.ui_features import (
     CommandPaletteDialog,
-    OperationPreviewDialog,
     TaskCenterWindow,
     ToastLabel,
     UserCommand,
@@ -112,11 +127,16 @@ from pyAthina.workspace import (
     BackgroundRemovalDialog,
     BinningDialog,
     DatasetScalingDialog,
+    DatasetImageExportDialog,
     EdgeDetectionDialog,
+    ExperimentalPanel,
+    ExperimentalWindow,
     ExperimentBrowserWindow,
     FlattenBackgroundDialog,
     ImageFilterDialog,
     IndividualProcessingWindow,
+    MEASUREMENT_METADATA_KEY,
+    SCALE_BAR_METADATA_KEY,
     MetadataDialog,
     NotebookWindow,
     ProcessingPanel,
@@ -147,6 +167,9 @@ from pyAthina.zprofile import ZProfileWindow
 
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
+IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
+WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
+PINNED_SPACE_TAG = "__pinned__"
 
 
 class MainWindow(QMainWindow):
@@ -161,9 +184,23 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("pyAthina", "pyAthina")
         self.experiment = Experiment()
         self.project_path: Path | None = None
+        self._script_change_bridge = SessionChangeBridge(self)
+        self._script_change_bridge.changed.connect(
+            self._on_script_dataset_changed
+        )
+        self.script_session = PyAthinaSession(
+            self.experiment,
+            changed=self._script_change_bridge.changed.emit,
+            interface="live-python",
+        )
+        self.python_console_window: PythonConsoleWindow | None = None
+        self.jupyter_kernel = JupyterKernelController(self.script_session)
         self.stack_display_windows: dict[str, StackDisplayWindow] = {}
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.metadata_windows: dict[str, MetadataDialog] = {}
+        self.fft_filter_windows: list[FFTFilterWindow] = []
+        self.pca_background_windows: list[PCABackgroundWindow] = []
+        self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
         self.saved_profile_overview_windows: dict[
             str,
@@ -205,6 +242,8 @@ class MainWindow(QMainWindow):
             InteractiveXMCDWindow,
         ] = {}
         self._analysis_annotation_visibility: dict[str, bool] = {}
+        self._linked_views: dict[str, str] = {}
+        self._syncing_linked_view = False
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
         self._commands: dict[str, UserCommand] = {}
@@ -228,10 +267,20 @@ class MainWindow(QMainWindow):
         self.processing = ProcessingPanel()
         self.processing.set_worker_range(available_worker_count())
         self.processing_window = ProcessingWindow(self.processing, self)
+        self.experimental = ExperimentalPanel()
+        self.experimental_window = ExperimentalWindow(
+            self.experimental,
+            self,
+        )
         self.individual_processing_windows: dict[
             str,
             IndividualProcessingWindow,
         ] = {}
+        self.spaces_panel = SpacesPanel(self)
+        self._spaces_last_window = None
+        self._spaces_known_windows: set[int] = set()
+        QApplication.instance().installEventFilter(self)
+        self._connect_spaces_panel()
         self._connect_workspace()
         file_menu = self.menuBar().addMenu("File")
         new_project = file_menu.addAction("Create a new experiment")
@@ -243,14 +292,15 @@ class MainWindow(QMainWindow):
         save_project.triggered.connect(self.save_experiment)
         save_project_as.triggered.connect(self.save_experiment_as_dialog)
         self.export_menu = self.menuBar().addMenu("Export")
-        self.action_export_image_tiff = self.export_menu.addAction(
-            "Image/stack as TIFF..."
+        self.action_export_image = self.export_menu.addAction(
+            "Image/stack..."
         )
+        self.action_export_image_tiff = self.action_export_image
         self.action_export_profile_txt = self.export_menu.addAction(
             "Profile as TXT..."
         )
-        self.action_export_image_tiff.triggered.connect(
-            self.export_image_tiff_dialog
+        self.action_export_image.triggered.connect(
+            self.export_image_dialog
         )
         self.action_export_profile_txt.triggered.connect(
             self.export_profile_txt_dialog
@@ -259,6 +309,8 @@ class MainWindow(QMainWindow):
         window_menu = self.menuBar().addMenu("Window")
         show_processing = window_menu.addAction("Operations Panel")
         show_processing.triggered.connect(self._show_processing_window)
+        show_experimental = window_menu.addAction("Experimental")
+        show_experimental.triggered.connect(self._show_experimental_window)
         self.individual_panels_menu = window_menu.addMenu(
             "Individual operations panels"
         )
@@ -271,12 +323,10 @@ class MainWindow(QMainWindow):
             )
         show_tasks = window_menu.addAction("Background Tasks")
         show_tasks.triggered.connect(self._show_task_center)
-        self.layout_menu = window_menu.addMenu("Workspace layouts")
-        self.action_save_layout = self.layout_menu.addAction(
-            "Save current layout..."
+        self.action_workplace_spaces = window_menu.addAction("Spaces")
+        self.action_workplace_spaces.triggered.connect(
+            self.show_workplace_spaces
         )
-        self.action_save_layout.triggered.connect(self.save_workspace_layout)
-        self.layout_menu.aboutToShow.connect(self._rebuild_layout_menu)
         self.notebooks_menu = self.menuBar().addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
             "New notebook..."
@@ -284,6 +334,33 @@ class MainWindow(QMainWindow):
         self.action_new_notebook.triggered.connect(self.create_notebook)
         self.notebooks_menu.aboutToShow.connect(
             self._rebuild_notebooks_menu
+        )
+        self.scripting_menu = self.menuBar().addMenu("Scripting")
+        self.action_python_console = self.scripting_menu.addAction(
+            "Python console"
+        )
+        self.action_start_jupyter = self.scripting_menu.addAction(
+            "Start Jupyter kernel"
+        )
+        self.action_copy_jupyter_command = self.scripting_menu.addAction(
+            "Copy Jupyter connection command"
+        )
+        self.action_stop_jupyter = self.scripting_menu.addAction(
+            "Stop Jupyter kernel"
+        )
+        self.action_copy_jupyter_command.setEnabled(False)
+        self.action_stop_jupyter.setEnabled(False)
+        self.action_python_console.triggered.connect(
+            self.show_python_console
+        )
+        self.action_start_jupyter.triggered.connect(
+            self.start_jupyter_kernel
+        )
+        self.action_copy_jupyter_command.triggered.connect(
+            self.copy_jupyter_connection_command
+        )
+        self.action_stop_jupyter.triggered.connect(
+            self.stop_jupyter_kernel
         )
         self.edit_menu = self.menuBar().addMenu("Edit")
         self.action_undo_move = self.edit_menu.addAction("Undo last move")
@@ -314,6 +391,9 @@ class MainWindow(QMainWindow):
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
         self.workspace.load_stack_paths_requested.connect(
             self.load_workspace_stack_paths
+        )
+        self.workspace.load_id_stack_requested.connect(
+            self.load_id_stack_from_root
         )
         self.workspace.browse_experiment_requested.connect(
             self.browse_experiment_dialog
@@ -433,8 +513,17 @@ class MainWindow(QMainWindow):
         self.processing.flatten_background_requested.connect(
             self.flatten_active_background
         )
+        self.experimental.pca_background_requested.connect(
+            self.open_pca_background
+        )
+        self.experimental.particle_analysis_requested.connect(
+            self.open_particle_analysis
+        )
         self.processing.filter_image_requested.connect(
             self.filter_active_image
+        )
+        self.processing.fft_filter_requested.connect(
+            self.open_fft_filter
         )
         self.processing.detect_edges_requested.connect(
             self.detect_active_edges
@@ -469,6 +558,42 @@ class MainWindow(QMainWindow):
         self.processing.apply_roi_view_to_all_requested.connect(
             self.apply_saved_roi_view_to_all
         )
+        self.processing.save_image_display_defaults_requested.connect(
+            self.save_active_image_display_defaults
+        )
+        self.processing.linked_view_requested.connect(
+            self.toggle_linked_view
+        )
+        self.processing.rotate_image_from_metadata_requested.connect(
+            self.rotate_active_image_from_metadata
+        )
+        self.processing.measure_distance_requested.connect(
+            lambda: self.start_active_measurement("distance")
+        )
+        self.processing.measure_angle_requested.connect(
+            lambda: self.start_active_measurement("angle")
+        )
+        self.processing.mark_distance_requested.connect(
+            lambda: self.mark_active_measurement("distance")
+        )
+        self.processing.mark_angle_requested.connect(
+            lambda: self.mark_active_measurement("angle")
+        )
+        self.processing.set_measurement_scale_requested.connect(
+            self.set_active_measurement_scale
+        )
+        self.processing.reciprocal_measurement_toggled.connect(
+            self.set_active_measurement_reciprocal
+        )
+        self.processing.inverse_two_pi_toggled.connect(
+            self.set_active_measurement_two_pi
+        )
+        self.processing.add_scale_bar_requested.connect(
+            self.add_active_scale_bar
+        )
+        self.processing.remove_scale_bar_requested.connect(
+            self.remove_active_scale_bar
+        )
         self.processing.calculate_xmcd_requested.connect(
             self.calculate_selected_xmcd
         )
@@ -492,10 +617,355 @@ class MainWindow(QMainWindow):
             self.set_combination_metadata_visible
         )
 
+    def _connect_spaces_panel(self) -> None:
+        """Connect the independent Spaces controller."""
+        self.spaces_panel.new_requested.connect(self.create_workplace_space)
+        self.spaces_panel.delete_requested.connect(
+            self.delete_active_workplace_space
+        )
+        self.spaces_panel.show_all_requested.connect(
+            lambda: self.set_workplace_space_mode("all")
+        )
+        self.spaces_panel.show_orphans_requested.connect(
+            lambda: self.set_workplace_space_mode("orphans")
+        )
+        self.spaces_panel.row_clicked.connect(
+            self._workplace_space_row_clicked
+        )
+        self.spaces_panel.rename_requested.connect(
+            self.rename_workplace_space
+        )
+
+    def _workplace_spaces_state(self) -> dict:
+        """Return a normalized, experiment-persistent Spaces state."""
+        state = self.experiment.metadata.get(WORKPLACE_SPACES_METADATA_KEY)
+        if not isinstance(state, dict):
+            state = {}
+            self.experiment.metadata[WORKPLACE_SPACES_METADATA_KEY] = state
+        spaces = state.get("spaces")
+        if not isinstance(spaces, list) or not spaces:
+            spaces = [{"name": "Main"}]
+            state["spaces"] = spaces
+        normalized = []
+        seen = set()
+        for entry in spaces:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name", "")).strip()
+            if not name or name.casefold() in seen:
+                continue
+            seen.add(name.casefold())
+            normalized.append({"name": name})
+        if not normalized:
+            normalized = [{"name": "Main"}]
+        state["spaces"] = normalized
+        state["active_index"] = max(
+            0,
+            min(int(state.get("active_index", 0)), len(normalized) - 1),
+        )
+        if state.get("mode") not in {"space", "all", "orphans"}:
+            state["mode"] = "space"
+        if not isinstance(state.get("assignments"), dict):
+            state["assignments"] = {}
+        return state
+
+    def _space_window_entries(self) -> list[tuple[str, object]]:
+        """Return currently existing windows with stable assignment keys."""
+        entries = [
+            ("operations", self.processing_window),
+            ("experimental", self.experimental_window),
+            ("tasks", self.task_center),
+        ]
+        if self.python_console_window is not None:
+            entries.append(("python_console", self.python_console_window))
+        entries.extend(
+            (f"operation_panel:{panel_id}", window)
+            for panel_id, window in self.individual_processing_windows.items()
+        )
+        entries.extend(
+            (f"image:{item_id}", window)
+            for item_id, window in self.stack_display_windows.items()
+        )
+        entries.extend(
+            (f"profile:{item_id}", window)
+            for item_id, window in self.saved_profile_windows.items()
+        )
+        entries.extend(
+            (f"metadata:{item_id}", window)
+            for item_id, window in self.metadata_windows.items()
+        )
+        entries.extend(
+            (f"notebook:{notebook_id}", window)
+            for notebook_id, window in self.notebook_windows.items()
+        )
+        entries.extend(
+            (f"profile_overview:{source_id}", window)
+            for source_id, window in self.saved_profile_overview_windows.items()
+        )
+        for key, attribute in (
+            ("live_profile:z", "z_profile_window"),
+            ("live_profile:line", "line_profile_window"),
+            ("live_profile:plane", "line_slice_window"),
+        ):
+            window = getattr(self, attribute)
+            if window is not None:
+                entries.append((key, window))
+        return entries
+
+    def _space_key_for_window(self, target) -> str | None:
+        for key, window in self._space_window_entries():
+            if window is target:
+                return key
+        return None
+
+    def eventFilter(self, watched, event) -> bool:
+        """Track the last active pyAthina window and adopt new windows."""
+        if event.type() == QEvent.Type.WindowActivate:
+            if watched not in {self, self.spaces_panel}:
+                key = self._space_key_for_window(watched)
+                if key is not None:
+                    self._spaces_last_window = watched
+                    self.spaces_panel.set_top_window(watched.windowTitle())
+        elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
+            QTimer.singleShot(
+                0,
+                lambda target=watched: self._register_space_window(target),
+            )
+        return super().eventFilter(watched, event)
+
+    def _register_space_window(self, window) -> None:
+        """Assign a newly shown window only while Spaces is open."""
+        key = self._space_key_for_window(window)
+        if key is None or key == "operations":
+            return
+        object_id = id(window)
+        if object_id in self._spaces_known_windows:
+            return
+        self._spaces_known_windows.add(object_id)
+        assignments = self._workplace_spaces_state()["assignments"]
+        if not self.spaces_panel.isVisible():
+            assignments.pop(key, None)
+            return
+        state = self._workplace_spaces_state()
+        assignments.setdefault(
+            key,
+            state["spaces"][state["active_index"]]["name"],
+        )
+        self._apply_workplace_space_visibility()
+
+    def _adopt_new_space_windows(self) -> None:
+        if not self.spaces_panel.isVisible():
+            return
+        state = self._workplace_spaces_state()
+        active_name = state["spaces"][state["active_index"]]["name"]
+        changed = False
+        for key, window in self._space_window_entries():
+            if key == "operations":
+                continue
+            object_id = id(window)
+            if object_id in self._spaces_known_windows:
+                continue
+            self._spaces_known_windows.add(object_id)
+            state["assignments"].setdefault(key, active_name)
+            changed = True
+        if changed:
+            self._apply_workplace_space_visibility()
+
+    def show_workplace_spaces(self) -> None:
+        """Launch the independent Spaces panel."""
+        state = self._workplace_spaces_state()
+        self._spaces_known_windows = {
+            id(window) for _key, window in self._space_window_entries()
+        }
+        self._refresh_spaces_panel()
+        self.spaces_panel.show()
+        self.spaces_panel.raise_()
+        self.spaces_panel.activateWindow()
+        self.processing_window.show()
+        if state["mode"] != "all":
+            self._apply_workplace_space_visibility()
+
+    def _refresh_spaces_panel(self) -> None:
+        state = self._workplace_spaces_state()
+        self.spaces_panel.set_spaces(
+            state["spaces"],
+            state["active_index"],
+            mode=state["mode"],
+        )
+        if self._spaces_last_window is not None:
+            try:
+                self.spaces_panel.set_top_window(
+                    self._spaces_last_window.windowTitle()
+                )
+            except RuntimeError:
+                self._spaces_last_window = None
+                self.spaces_panel.set_top_window(None)
+
+    def _unique_space_name(self, proposed: str, ignore_index=None) -> bool:
+        name = str(proposed).strip()
+        if not name:
+            return False
+        spaces = self._workplace_spaces_state()["spaces"]
+        return all(
+            index == ignore_index
+            or str(space["name"]).casefold() != name.casefold()
+            for index, space in enumerate(spaces)
+        )
+
+    def create_workplace_space(self) -> None:
+        state = self._workplace_spaces_state()
+        while True:
+            name, accepted = QInputDialog.getText(
+                self,
+                "New Workplace Space",
+                "Unique space name:",
+            )
+            if not accepted:
+                return
+            name = str(name).strip()
+            if self._unique_space_name(name):
+                break
+            QMessageBox.warning(
+                self,
+                "Invalid space name",
+                "Enter a non-empty name that is not already in use.",
+            )
+        index = state["active_index"] + 1
+        state["spaces"].insert(index, {"name": name})
+        state["active_index"] = index
+        state["mode"] = "space"
+        self._refresh_spaces_panel()
+        self._apply_workplace_space_visibility()
+
+    def delete_active_workplace_space(self) -> None:
+        state = self._workplace_spaces_state()
+        if not state["spaces"]:
+            return
+        index = state["active_index"]
+        name = state["spaces"][index]["name"]
+        answer = QMessageBox.question(
+            self,
+            "Delete Workplace Space",
+            f"Delete '{name}'? Its windows will become unassigned.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        state["spaces"].pop(index)
+        for key, assignment in list(state["assignments"].items()):
+            if assignment == name:
+                state["assignments"].pop(key, None)
+        if not state["spaces"]:
+            state["spaces"] = [{"name": "Main"}]
+        state["active_index"] = min(index, len(state["spaces"]) - 1)
+        state["mode"] = "space"
+        self._refresh_spaces_panel()
+        self._apply_workplace_space_visibility()
+
+    def rename_workplace_space(self, index: int) -> None:
+        state = self._workplace_spaces_state()
+        if not 0 <= index < len(state["spaces"]):
+            return
+        old_name = state["spaces"][index]["name"]
+        while True:
+            name, accepted = QInputDialog.getText(
+                self,
+                "Rename Workplace Space",
+                "New name:",
+                text=old_name,
+            )
+            if not accepted:
+                return
+            name = str(name).strip()
+            if self._unique_space_name(name, ignore_index=index):
+                break
+            QMessageBox.warning(
+                self,
+                "Invalid space name",
+                "Enter a non-empty name that is not already in use.",
+            )
+        state["spaces"][index]["name"] = name
+        for key, assignment in list(state["assignments"].items()):
+            if assignment == old_name:
+                state["assignments"][key] = name
+        self._refresh_spaces_panel()
+
+    def _workplace_space_row_clicked(
+        self,
+        index: int,
+        modifiers,
+    ) -> None:
+        state = self._workplace_spaces_state()
+        if not 0 <= index < len(state["spaces"]):
+            return
+        state["active_index"] = index
+        state["mode"] = "space"
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        alt = bool(modifiers & Qt.KeyboardModifier.AltModifier)
+        if alt:
+            self._assign_top_window_to_space(PINNED_SPACE_TAG)
+        elif shift:
+            self._assign_top_window_to_space(
+                state["spaces"][index]["name"]
+            )
+        self._refresh_spaces_panel()
+        self._apply_workplace_space_visibility()
+
+    def _assign_top_window_to_space(self, assignment: str | None) -> None:
+        window = self._spaces_last_window
+        key = self._space_key_for_window(window)
+        if key is None:
+            self.notify("Activate a pyAthina window before assigning it.")
+            return
+        if key == "operations":
+            self.notify("The Operations Panel is visible in every Space.")
+            return
+        assignments = self._workplace_spaces_state()["assignments"]
+        if assignment is None:
+            assignments.pop(key, None)
+            message = f"Made {window.windowTitle()} an orphan."
+        else:
+            assignments[key] = assignment
+            message = (
+                f"Pinned {window.windowTitle()} to all spaces."
+                if assignment == PINNED_SPACE_TAG
+                else f"Moved {window.windowTitle()} to {assignment}."
+            )
+        self.notify(message)
+
+    def set_workplace_space_mode(self, mode: str) -> None:
+        state = self._workplace_spaces_state()
+        state["mode"] = "space" if state["mode"] == mode else mode
+        self._refresh_spaces_panel()
+        self._apply_workplace_space_visibility()
+
+    def _apply_workplace_space_visibility(self) -> None:
+        state = self._workplace_spaces_state()
+        mode = state["mode"]
+        active_name = state["spaces"][state["active_index"]]["name"]
+        for key, window in self._space_window_entries():
+            if key == "operations":
+                window.show()
+                continue
+            assignment = state["assignments"].get(key)
+            if mode == "all":
+                visible = True
+            elif mode == "orphans":
+                visible = assignment in {None, "", PINNED_SPACE_TAG}
+            else:
+                visible = assignment in {active_name, PINNED_SPACE_TAG}
+            try:
+                window.setVisible(visible)
+            except RuntimeError:
+                continue
+
     def _show_processing_window(self) -> None:
         self._reattach_all_processing_tabs()
         self.processing_window.show()
         self.processing_window.raise_()
+
+    def _show_experimental_window(self) -> None:
+        self.experimental_window.show()
+        self.experimental_window.raise_()
 
     def _individual_processing_window(
         self,
@@ -544,31 +1014,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(str(message), timeout_ms)
         self.toast.show_message(str(message), timeout_ms)
 
-    def _confirm_operation_preview(
-        self,
-        operation: str,
-        item: ExperimentItem,
-        *,
-        parameters: dict,
-        output: str,
-    ) -> bool:
-        if not self.processing.chk_preview_operations.isChecked():
-            return True
-        shape = (
-            tuple(int(value) for value in item.stack.data.shape)
-            if item.stack is not None
-            else tuple(int(value) for value in item.profile.shape)
-        )
-        summary = (
-            f"Target: {item.name}\n"
-            f"Data Browser path: {self.experiment.item_path(item.item_id)}\n"
-            f"Source shape: {shape}\n"
-            f"Output: {output}\n\n"
-            f"Parameters:\n{parameters}"
-        )
-        dialog = OperationPreviewDialog(operation, summary, self)
-        return dialog.exec() == QDialog.DialogCode.Accepted
-
     def _build_command_registry(self) -> None:
         has_active = lambda: self._active_context(show_message=False) is not None
         has_selection = lambda: self.workspace.selected_item_id() is not None
@@ -591,9 +1036,15 @@ class MainWindow(QMainWindow):
             UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "XMCD"),
             UserCommand("save_view", "Save active view", self.save_active_roi_view, "View", has_active),
             UserCommand("apply_view", "Apply saved view", self.apply_saved_roi_view, "View", has_active),
-            UserCommand("save_layout", "Save workspace layout", self.save_workspace_layout, "Workspace"),
+            UserCommand(
+                "workplace_spaces",
+                "Show Spaces",
+                self.show_workplace_spaces,
+                "Workspace",
+            ),
             UserCommand("tasks", "Show background tasks", self._show_task_center, "Workspace"),
             UserCommand("processing", "Show Operations Panel", self._show_processing_window, "Workspace"),
+            UserCommand("experimental", "Show Experimental Panel", self._show_experimental_window, "Workspace"),
         ]
         self._commands = {command.command_id: command for command in commands}
 
@@ -698,6 +1149,10 @@ class MainWindow(QMainWindow):
                 self.processing_window.saveGeometry().toHex()
             ).decode("ascii"),
             "processing_visible": self.processing_window.isVisible(),
+            "experimental_geometry": self._geometry_text(
+                self.experimental_window
+            ),
+            "experimental_visible": self.experimental_window.isVisible(),
             "individual_processing_panels": {
                 panel_id: {
                     "visible": window.isVisible(),
@@ -854,6 +1309,14 @@ class MainWindow(QMainWindow):
             )
         else:
             self.processing_window.hide()
+        if layout.get("experimental_visible", False):
+            self._show_experimental_window()
+            self._restore_geometry_text(
+                self.experimental_window,
+                layout.get("experimental_geometry"),
+            )
+        else:
+            self.experimental_window.hide()
         individual_states = layout.get(
             "individual_processing_panels",
             {},
@@ -991,7 +1454,12 @@ class MainWindow(QMainWindow):
             return
         self._close_data_windows()
         self.experiment = Experiment()
+        self._spaces_known_windows = {
+            id(window) for _key, window in self._space_window_entries()
+        }
+        self._refresh_spaces_panel()
         self.project_path = None
+        self._rebind_script_session()
         self.active_window_id = None
         self._manual_drift_states.clear()
         self._global_drift_reference = None
@@ -1306,6 +1774,10 @@ class MainWindow(QMainWindow):
             return False
         self._close_data_windows()
         self.experiment = experiment
+        self._spaces_known_windows = {
+            id(window) for _key, window in self._space_window_entries()
+        }
+        self._refresh_spaces_panel()
         self._manual_drift_states.clear()
         saved_reference = self.experiment.metadata.get(
             GLOBAL_DRIFT_REFERENCE_METADATA_KEY
@@ -1328,6 +1800,7 @@ class MainWindow(QMainWindow):
         )
         self._global_reference_visible = False
         self.project_path = Path(path).expanduser().resolve()
+        self._rebind_script_session()
         self.settings.setValue(
             "experiment/last_directory",
             str(self.project_path.parent),
@@ -1401,6 +1874,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save experiment error", str(exc))
             return False
         self.project_path = destination.resolve()
+        self.script_session.project_path = self.project_path
         self.settings.setValue(
             "experiment/last_directory",
             str(self.project_path.parent),
@@ -1429,7 +1903,7 @@ class MainWindow(QMainWindow):
         return None
 
     def _update_export_actions(self) -> None:
-        self.action_export_image_tiff.setEnabled(
+        self.action_export_image.setEnabled(
             self._image_export_item() is not None
         )
         self.action_export_profile_txt.setEnabled(
@@ -1502,7 +1976,7 @@ class MainWindow(QMainWindow):
             destination = destination.with_suffix(normalized_suffix)
         return destination
 
-    def export_image_tiff_dialog(self) -> bool:
+    def export_image_dialog(self) -> bool:
         item = self._image_export_item()
         if item is None:
             QMessageBox.information(
@@ -1511,17 +1985,29 @@ class MainWindow(QMainWindow):
                 "Select an image dataset or activate an image window first.",
             )
             return False
-        destination = self._choose_export_path(
-            item,
-            "Export image/stack as lossless TIFF",
-            suffix=".tiff",
-            file_filter="TIFF files (*.tif *.tiff);;All files (*)",
-            alternate_suffixes=(".tif",),
+        assert item.stack is not None
+        display = self.stack_display_windows.get(item.item_id)
+        current_index = display.current_index if display is not None else 0
+        dialog = DatasetImageExportDialog(
+            self._export_initial_path(item, ".tiff"),
+            stack_size=item.stack.n_images,
+            current_index=current_index,
+            parent=self,
         )
-        if destination is None:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         try:
-            export_image_item_tiff(item, destination)
+            destination, format_name, scope, dpi = (
+                dialog.export_settings()
+            )
+            export_image_item(
+                item,
+                destination,
+                format_name=format_name,
+                scope=scope,
+                frame_index=current_index,
+                dpi=dpi,
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Image export error", str(exc))
             return False
@@ -1533,6 +2019,9 @@ class MainWindow(QMainWindow):
             f"Exported {item.name} to {destination.name}"
         )
         return True
+
+    def export_image_tiff_dialog(self) -> bool:
+        return self.export_image_dialog()
 
     def export_profile_txt_dialog(self) -> bool:
         item = self._profile_export_item()
@@ -1618,6 +2107,16 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(title)
 
     def _close_data_windows(self) -> None:
+        self._clear_all_linked_views()
+        for window in list(self.pca_background_windows):
+            window.close()
+        self.pca_background_windows.clear()
+        for window in list(self.particle_analysis_windows):
+            window.close()
+        self.particle_analysis_windows.clear()
+        for window in list(self.fft_filter_windows):
+            window.close()
+        self.fft_filter_windows.clear()
         for window in list(self.stack_display_windows.values()):
             window.close()
         self.stack_display_windows.clear()
@@ -1645,6 +2144,9 @@ class MainWindow(QMainWindow):
         for window in list(self.notebook_windows.values()):
             window.close()
         self.notebook_windows.clear()
+        if self.python_console_window is not None:
+            self.python_console_window.close()
+            self.python_console_window = None
         for window in list(self.xmld_inspection_windows):
             window.close()
         self.xmld_inspection_windows.clear()
@@ -1710,6 +2212,68 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Load error", str(exc))
             return
         self._load_files(files)
+
+    def load_id_stack_from_root(self) -> None:
+        """Load root-level files matching ``*-ID-*`` into a named stack."""
+        identifier, accepted = QInputDialog.getText(
+            self,
+            "Load ID to stack",
+            "File ID:",
+        )
+        identifier = str(identifier).strip()
+        if not accepted or not identifier:
+            return
+        root = Path(self.workspace.root_edit.text()).expanduser()
+        if not root.is_dir():
+            QMessageBox.warning(
+                self,
+                "Load ID to stack",
+                "The current loader root directory is not available.",
+            )
+            return
+        supported_suffixes = {
+            ".dat",
+            ".npy",
+            ".h5",
+            ".hdf5",
+            ".hdf",
+            ".tif",
+            ".tiff",
+        }
+        marker = f"-{identifier}-"
+        matches = [
+            path
+            for path in root.iterdir()
+            if (
+                path.is_file()
+                and marker in path.name
+                and path.suffix.casefold() in supported_suffixes
+            )
+        ]
+        if not matches:
+            QMessageBox.information(
+                self,
+                "Load ID to stack",
+                f"No supported files matching *-{identifier}-* were found "
+                f"directly in {root}.",
+            )
+            return
+        try:
+            stack = load_stacks_from_files(
+                matches,
+                name=f"w{identifier}",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Load ID to stack", str(exc))
+            return
+        stack.data_array.attrs["load_id"] = identifier
+        stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
+        stack.data_array.attrs["load_id_search_root"] = str(root.resolve())
+        stack.data_array.attrs["load_id_search_scope"] = "root_only"
+        self.add_stack_to_experiment(stack)
+        self.statusBar().showMessage(
+            f"Added {stack.name} from {len(matches)} matching file(s)"
+        )
 
     @staticmethod
     def _expand_loader_paths(paths: list[str | Path]) -> list[Path]:
@@ -2509,13 +3073,6 @@ class MainWindow(QMainWindow):
         if not accepted:
             return
         permutation = str(selected).split()[0]
-        if not self._confirm_operation_preview(
-            "Rotate axes",
-            item,
-            parameters={"permutation": permutation},
-            output="Replace the active dataset; an undo backup is retained.",
-        ):
-            return
         source_axis_metadata = {
             axis: {
                 "size": int(item.stack.data_array.sizes[axis]),
@@ -2554,6 +3111,206 @@ class MainWindow(QMainWindow):
             f"Rotated axes of {item.name} to {permutation}."
         )
 
+    def rotate_active_image_from_metadata(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        try:
+            result, applied_rotation = rotate_image_from_metadata(item.stack)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot rotate image from metadata",
+                str(exc),
+            )
+            return
+        metadata_rotation = -applied_rotation
+        self._record_image_operation(
+            result,
+            item,
+            "rotate_image_from_metadata",
+            function_name="rotate_image_from_metadata",
+            metadata_key="FoVRot / FOV Rotation",
+            metadata_rotation_degrees=metadata_rotation,
+            applied_rotation_degrees=applied_rotation,
+            vertical_flip=True,
+            interpolation="linear",
+            source_shape=list(item.stack.data.shape),
+            result_shape=list(result.data.shape),
+            source_axis_steps={
+                "x": float(
+                    np.mean(np.diff(item.stack.x_coords))
+                    if item.stack.x_coords.size > 1
+                    else 1.0
+                ),
+                "y": float(
+                    np.mean(np.diff(item.stack.y_coords))
+                    if item.stack.y_coords.size > 1
+                    else 1.0
+                ),
+            },
+            result_axis_steps={
+                "x": float(
+                    np.mean(np.diff(result.x_coords))
+                    if result.x_coords.size > 1
+                    else 1.0
+                ),
+                "y": float(
+                    np.mean(np.diff(result.y_coords))
+                    if result.y_coords.size > 1
+                    else 1.0
+                ),
+            },
+        )
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._replace_active_processed_stack(item, display, result)
+        self.statusBar().showMessage(
+            f"Flipped Y and rotated {item.name} by "
+            f"{applied_rotation:g} degrees from FoVRot metadata."
+        )
+
+    def _active_measurement_window(self) -> StackDisplayWindow | None:
+        context = self._active_context()
+        if context is None:
+            return None
+        _item, display = context
+        if not isinstance(display, StackDisplayWindow):
+            QMessageBox.information(
+                self,
+                "Measurement unavailable",
+                "Measurements currently require a regular image window.",
+            )
+            return None
+        return display
+
+    def start_active_measurement(self, mode: str) -> None:
+        display = self._active_measurement_window()
+        if display is not None:
+            display.set_measurement_reciprocal(
+                self.processing.chk_reciprocal_measurement.isChecked(),
+                two_pi=self.processing.chk_inverse_two_pi.isChecked(),
+            )
+            display.start_measurement(mode)
+
+    def set_active_measurement_scale(self) -> None:
+        display = self._active_measurement_window()
+        if display is None:
+            return
+        display.start_measurement(display._measurement_mode)
+        current = display.measurement_values()["raw_distance"]
+        value, accepted = QInputDialog.getDouble(
+            self,
+            "Set measurement scale",
+            "Distance between the two main crosshairs:",
+            max(float(current), 1e-12),
+            1e-12,
+            1e300,
+            8,
+        )
+        if not accepted:
+            return
+        try:
+            display.set_measurement_scale(value)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot set scale", str(exc))
+
+    def set_active_measurement_reciprocal(self, enabled: bool) -> None:
+        display = self._active_measurement_window()
+        if display is not None:
+            display.set_measurement_reciprocal(
+                enabled,
+                two_pi=self.processing.chk_inverse_two_pi.isChecked(),
+            )
+
+    def set_active_measurement_two_pi(self, enabled: bool) -> None:
+        display = self._active_measurement_window()
+        if display is not None:
+            display.set_measurement_reciprocal(
+                self.processing.chk_reciprocal_measurement.isChecked(),
+                two_pi=enabled,
+            )
+
+    def mark_active_measurement(self, mode: str) -> None:
+        display = self._active_measurement_window()
+        if display is None:
+            return
+        display.start_measurement(mode)
+        note, accepted = QInputDialog.getText(
+            self,
+            "Measurement note",
+            "Optional note shown next to the marking:",
+        )
+        if not accepted:
+            return
+        display.save_measurement_mark(mode, note)
+
+    def _save_image_measurement(self, item_id: str, record) -> None:
+        item = self.experiment.get(str(item_id))
+        if item is None or item.stack is None or not isinstance(record, dict):
+            return
+        attrs = dict(item.stack.data_array.attrs)
+        measurements = attrs.get(MEASUREMENT_METADATA_KEY, [])
+        if not isinstance(measurements, list):
+            measurements = []
+        attrs[MEASUREMENT_METADATA_KEY] = [*measurements, dict(record)]
+        item.stack.data_array.attrs = attrs
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(
+            f"Saved {record.get('type', 'measurement')} marking in "
+            f"{item.name} metadata."
+        )
+
+    def add_active_scale_bar(self) -> None:
+        """Prompt for and display a calibrated scale bar."""
+        display = self._active_measurement_window()
+        if display is None:
+            return
+        state = display.viewer.scale_bar_state()
+        current = state.get("value")
+        if current is None:
+            edges = display.stack.axis_edges("x")
+            current = abs(float(edges[-1]) - float(edges[0])) / 5.0
+        units = display.stack.axis_units("x").strip()
+        unit_text = f" ({units})" if units else " (X-axis units)"
+        value, accepted = QInputDialog.getDouble(
+            self,
+            "Add scale bar",
+            f"Scale-bar length{unit_text}:",
+            max(float(current), 1e-12),
+            1e-12,
+            1e300,
+            8,
+        )
+        if not accepted:
+            return
+        try:
+            display.set_scale_bar(value)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot add scale bar", str(exc))
+
+    def remove_active_scale_bar(self) -> None:
+        """Remove the scale bar from the active image window."""
+        display = self._active_measurement_window()
+        if display is not None:
+            display.remove_scale_bar()
+
+    def _save_scale_bar_state(self, item_id: str, state) -> None:
+        """Persist scale-bar display settings in dataset metadata."""
+        item = self.experiment.get(str(item_id))
+        if item is None or item.stack is None or not isinstance(state, dict):
+            return
+        attrs = dict(item.stack.data_array.attrs)
+        attrs[SCALE_BAR_METADATA_KEY] = dict(state)
+        item.stack.data_array.attrs = attrs
+        self._refresh_browser(select_id=item.item_id)
+        action = "Added" if state.get("visible") else "Removed"
+        self.statusBar().showMessage(
+            f"{action} scale bar for {item.name}; metadata updated."
+        )
+
     def bin_active_image(self) -> None:
         context = self._active_context()
         if context is None:
@@ -2564,13 +3321,6 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         factors = dialog.factors()
-        if not self._confirm_operation_preview(
-            "Image binning",
-            item,
-            parameters={"z_y_x_factors": factors},
-            output="Create a new derived dataset with provenance metadata.",
-        ):
-            return
         try:
             result = bin_stack(
                 item.stack,
@@ -2619,16 +3369,6 @@ class MainWindow(QMainWindow):
             return
         target_shape = dialog.target_shape()
         method = dialog.interpolation_method()
-        if not self._confirm_operation_preview(
-            "Image resampling",
-            item,
-            parameters={
-                "target_shape": target_shape,
-                "interpolation": method,
-            },
-            output="Create a new derived dataset with provenance metadata.",
-        ):
-            return
         try:
             result = resample_stack(
                 item.stack,
@@ -2677,18 +3417,6 @@ class MainWindow(QMainWindow):
         order = dialog.polynomial_order()
         apply_all = dialog.apply_all_layers()
         use_roi = dialog.use_roi()
-        if not self._confirm_operation_preview(
-            "Remove background",
-            item,
-            parameters={
-                "method": method,
-                "polynomial_order": order,
-                "apply_to_all_layers": apply_all,
-                "fit_only_roi": use_roi,
-            },
-            output="Replace the active dataset; an undo backup is retained.",
-        ):
-            return
         fit_roi_physical = None
         fit_roi_pixel = None
         if use_roi:
@@ -2828,18 +3556,6 @@ class MainWindow(QMainWindow):
         passes = dialog.pass_count()
         method = dialog.flattening_method()
         apply_all = dialog.apply_all_layers()
-        if not self._confirm_operation_preview(
-            "Flatten background",
-            item,
-            parameters={
-                "method": method,
-                "matrix_size": size,
-                "passes": passes,
-                "apply_to_all_layers": apply_all,
-            },
-            output="Replace the active dataset; an undo backup is retained.",
-        ):
-            return
         try:
             result = remove_background_by_flattening(
                 item.stack,
@@ -2876,6 +3592,165 @@ class MainWindow(QMainWindow):
             f"Flattened background in {item.name}; backup retained."
         )
 
+    def open_pca_background(self) -> None:
+        """Open interactive PCA background modelling for a selected stack."""
+        item_id = self.workspace.selected_item_id()
+        item = self.experiment.get(item_id or "")
+        if item is None or not item.is_image or item.kind == "backup":
+            QMessageBox.information(
+                self,
+                "Select an image stack",
+                "Select an image stack in the Data Browser first.",
+            )
+            return
+        display = self.stack_display_windows.get(item.item_id)
+        initial_layer = display.current_index if display is not None else 0
+        try:
+            window = PCABackgroundWindow(
+                item.item_id,
+                item.stack,
+                initial_layer=initial_layer,
+                parent=self,
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot calculate PCA",
+                str(exc),
+            )
+            return
+        window.save_requested.connect(self._save_pca_background_result)
+        window.closed.connect(self._remove_pca_background_window)
+        self.pca_background_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_pca_background_window(self, window) -> None:
+        if window in self.pca_background_windows:
+            self.pca_background_windows.remove(window)
+
+    def _save_pca_background_result(
+        self,
+        source_id: str,
+        result_type: str,
+        result,
+        parameters,
+    ) -> None:
+        """Save a PCA background or corrected stack with provenance."""
+        source = self.experiment.get(str(source_id))
+        if (
+            source is None
+            or source.stack is None
+            or not isinstance(result, ImageStack)
+            or not isinstance(parameters, dict)
+        ):
+            return
+        output = (
+            "background_model"
+            if str(result_type) == "background"
+            else "background_corrected"
+        )
+        self._record_image_operation(
+            result,
+            source,
+            "robust_pca_background_extraction",
+            function_name="robust_pca_decompose",
+            output=output,
+            **parameters,
+        )
+        if output == "background_model":
+            name = f"{source.name}_rpca_background"
+            kind = "RPCA low-rank background"
+        else:
+            name = f"{source.name}_rpca_foreground"
+            kind = "RPCA sparse foreground"
+        saved = self.experiment.add_stack(
+            result,
+            name=name,
+            kind=kind,
+            parent_id=source.parent_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=saved.item_id)
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Saved {kind.lower()} as {saved.name}."
+        )
+
+    def open_particle_analysis(self) -> None:
+        """Open robust particle analysis for a selected image dataset."""
+        item_id = self.workspace.selected_item_id()
+        item = self.experiment.get(item_id or "")
+        if item is None or not item.is_image or item.kind == "backup":
+            QMessageBox.information(
+                self,
+                "Select an image",
+                "Select an image dataset in the Data Browser first.",
+            )
+            return
+        display = self.stack_display_windows.get(item.item_id)
+        initial_layer = display.current_index if display is not None else 0
+        window = ParticleAnalysisWindow(
+            item.item_id,
+            item.stack,
+            initial_layer=initial_layer,
+            parent=self,
+        )
+        window.save_requested.connect(self._save_particle_analysis)
+        window.closed.connect(self._remove_particle_analysis_window)
+        self.particle_analysis_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_particle_analysis_window(self, window) -> None:
+        if window in self.particle_analysis_windows:
+            self.particle_analysis_windows.remove(window)
+
+    def _save_particle_analysis(
+        self,
+        source_id: str,
+        result,
+        metadata,
+    ) -> None:
+        """Save a particle label map and calibrated table with provenance."""
+        source = self.experiment.get(str(source_id))
+        if (
+            source is None
+            or source.stack is None
+            or not isinstance(result, ImageStack)
+            or not isinstance(metadata, dict)
+        ):
+            return
+        attrs = dict(result.data_array.attrs)
+        attrs[PARTICLE_ANALYSIS_METADATA_KEY] = metadata
+        result.data_array.attrs = attrs
+        parameters = metadata.get("parameters", {})
+        self._record_image_operation(
+            result,
+            source,
+            "particle_analysis",
+            function_name="analyze_particles",
+            source_layer=int(metadata.get("source_layer", 0)),
+            particle_count=len(metadata.get("measurements", [])),
+            parameters=parameters,
+            axis_units=metadata.get("axis_units", {}),
+        )
+        saved = self.experiment.add_stack(
+            result,
+            name=f"{source.name}_particles",
+            kind="particle label map",
+            parent_id=source.parent_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=saved.item_id)
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Saved {len(metadata.get('measurements', []))} particle(s) "
+            f"as {saved.name}."
+        )
+
     def filter_active_image(self) -> None:
         context = self._active_context()
         if context is None:
@@ -2890,19 +3765,6 @@ class MainWindow(QMainWindow):
         passes = dialog.pass_count()
         sigma = dialog.sigma()
         apply_all = dialog.apply_all_layers()
-        if not self._confirm_operation_preview(
-            "Apply image filter",
-            item,
-            parameters={
-                "method": method,
-                "matrix_size": size,
-                "passes": passes,
-                "sigma": sigma,
-                "apply_to_all_layers": apply_all,
-            },
-            output="Replace the active dataset; an undo backup is retained.",
-        ):
-            return
         try:
             result = apply_image_filter(
                 item.stack,
@@ -2935,6 +3797,72 @@ class MainWindow(QMainWindow):
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Applied {method} filter to {item.name}; backup retained."
+        )
+
+    def open_fft_filter(self) -> None:
+        """Open the FFT mask editor for the selected Data Browser image."""
+        item_id = self.workspace.selected_item_id()
+        item = self.experiment.get(item_id or "")
+        if item is None or not item.is_image or item.kind == "backup":
+            QMessageBox.information(
+                self,
+                "Select an image",
+                "Select an image dataset in the Data Browser first.",
+            )
+            return
+        display = self.stack_display_windows.get(item.item_id)
+        initial_layer = display.current_index if display is not None else 0
+        window = FFTFilterWindow(
+            item.item_id,
+            item.stack,
+            initial_layer=initial_layer,
+            parent=self,
+        )
+        window.save_requested.connect(self._save_fft_filtered_image)
+        window.closed.connect(self._remove_fft_filter_window)
+        self.fft_filter_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_fft_filter_window(self, window) -> None:
+        if window in self.fft_filter_windows:
+            self.fft_filter_windows.remove(window)
+
+    def _save_fft_filtered_image(
+        self,
+        source_id: str,
+        result,
+        details,
+    ) -> None:
+        """Save an FFT reconstruction with source and mask provenance."""
+        source = self.experiment.get(str(source_id))
+        if (
+            source is None
+            or source.stack is None
+            or not isinstance(result, ImageStack)
+            or not isinstance(details, dict)
+        ):
+            return
+        self._record_image_operation(
+            result,
+            source,
+            "fft_filtering",
+            function_name="fft_filter_image",
+            **details,
+        )
+        result.name = f"{source.name}_fft"
+        saved = self.experiment.add_stack(
+            result,
+            name=result.name,
+            kind="FFT filtered image",
+            parent_id=source.parent_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=saved.item_id)
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Saved FFT-filtered image as {saved.name}."
         )
 
     def detect_active_edges(self) -> None:
@@ -4510,6 +5438,21 @@ class MainWindow(QMainWindow):
             window.closed.connect(self._on_display_closed)
             window.activated.connect(self._set_active_window)
             window.frame_changed.connect(self._on_display_frame_changed)
+            window.viewer.plot.vb.sigRangeChanged.connect(
+                lambda *_args, source_id=item.item_id: (
+                    self._on_linked_view_range_changed(source_id)
+                )
+            )
+            window.signals.linked_cursor_moved.connect(
+                lambda x, y, source_id=item.item_id: (
+                    self._on_linked_cursor_moved(source_id, x, y)
+                )
+            )
+            window.signals.linked_cursor_cleared.connect(
+                lambda source_id=item.item_id: (
+                    self._on_linked_cursor_cleared(source_id)
+                )
+            )
             window.roi_changed.connect(self._on_display_roi_changed)
             window.line_roi_changed.connect(self._on_display_line_changed)
             window.line_roi_finished.connect(self._on_display_line_finished)
@@ -4519,6 +5462,12 @@ class MainWindow(QMainWindow):
             window.profile_overview_requested.connect(
                 self.show_saved_profiles_overview
             )
+            window.measurement_saved.connect(
+                self._save_image_measurement
+            )
+            window.scale_bar_changed.connect(
+                self._save_scale_bar_state
+            )
             window.signals.left_clicked.connect(
                 lambda x, y, item_id=item.item_id: (
                     self._on_display_left_clicked(item_id, x, y)
@@ -4527,6 +5476,7 @@ class MainWindow(QMainWindow):
             window.set_combination_metadata_visible(
                 self._combination_metadata_visible
             )
+            window.apply_display_defaults(self._image_display_defaults())
             analysis_metadata_value = get_analysis_metadata(item)
             annotation = (
                 analysis_metadata_value.get(ANALYSIS_ANNOTATION_KEY)
@@ -4926,6 +5876,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_display_closed(self, item_id: str) -> None:
+        self._unlink_view(item_id)
         self.stack_display_windows.pop(item_id, None)
         item = self.experiment.get(item_id)
         auto_delete_pending = (
@@ -4965,6 +5916,9 @@ class MainWindow(QMainWindow):
 
     def _sync_processing_target(self) -> None:
         item, window = self._target_for_id(self.active_window_id)
+        self.processing.set_linked_view_active(
+            str(self.active_window_id or "") in self._linked_views
+        )
         if item is None or window is None or item.kind == "backup":
             self.processing.set_active_target(None, None)
             self._sync_manual_drift_controls(None, None)
@@ -4989,6 +5943,9 @@ class MainWindow(QMainWindow):
         if item is None or window is None:
             return
         self.active_window_id = item_id
+        self.processing.set_linked_view_active(
+            item_id in self._linked_views
+        )
         for candidate_id, candidate in self.stack_display_windows.items():
             candidate.set_active_indicator(candidate_id == item_id)
         if item.kind == "backup":
@@ -5092,6 +6049,77 @@ class MainWindow(QMainWindow):
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
 
+    def _rebind_script_session(self) -> None:
+        self.script_session.experiment = self.experiment
+        self.script_session.project_path = self.project_path
+
+    def _on_script_dataset_changed(
+        self,
+        item: ExperimentItem | None,
+    ) -> None:
+        self._refresh_browser(
+            select_id=item.item_id if item is not None else None
+        )
+        if item is not None:
+            self.statusBar().showMessage(
+                f"Script created dataset {item.name}"
+            )
+
+    def show_python_console(self) -> None:
+        if self.python_console_window is None:
+            self.python_console_window = PythonConsoleWindow(
+                self.script_session,
+                self,
+            )
+        self.python_console_window.show()
+        self.python_console_window.raise_()
+        self.python_console_window.activateWindow()
+
+    def start_jupyter_kernel(self) -> None:
+        try:
+            connection_file = self.jupyter_kernel.start()
+        except Exception as exc:
+            QMessageBox.information(
+                self,
+                "Jupyter support",
+                str(exc),
+            )
+            return
+        self.action_start_jupyter.setEnabled(False)
+        self.action_copy_jupyter_command.setEnabled(True)
+        self.action_stop_jupyter.setEnabled(True)
+        QApplication.clipboard().setText(
+            self.jupyter_kernel.connection_command()
+        )
+        QMessageBox.information(
+            self,
+            "Jupyter kernel started",
+            (
+                f"Connection file:\n{connection_file}\n\n"
+                "A jupyter console connection command has been copied "
+                "to the clipboard. The live namespace contains session, "
+                "data, np, and xr."
+            ),
+        )
+
+    def copy_jupyter_connection_command(self) -> None:
+        try:
+            command = self.jupyter_kernel.connection_command()
+        except RuntimeError as exc:
+            QMessageBox.information(self, "Jupyter support", str(exc))
+            return
+        QApplication.clipboard().setText(command)
+        self.statusBar().showMessage(
+            "Copied Jupyter connection command"
+        )
+
+    def stop_jupyter_kernel(self) -> None:
+        self.jupyter_kernel.stop()
+        self.action_start_jupyter.setEnabled(True)
+        self.action_copy_jupyter_command.setEnabled(False)
+        self.action_stop_jupyter.setEnabled(False)
+        self.statusBar().showMessage("Stopped Jupyter kernel")
+
     def show_active_roi(self, visible: bool) -> None:
         context = self._active_context(show_message=visible)
         if context is None:
@@ -5149,6 +6177,48 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Saved view from {item.name}: "
             f"x={x_range}, y={y_range}."
+        )
+
+    def _image_display_defaults(self) -> dict:
+        """Load the persisted image-window display preferences."""
+        value = self.settings.value(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            "",
+        )
+        if isinstance(value, dict):
+            return dict(value)
+        if not isinstance(value, str) or not value:
+            return {}
+        try:
+            decoded = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return dict(decoded) if isinstance(decoded, dict) else {}
+
+    def save_active_image_display_defaults(self) -> None:
+        """Persist and apply the active image window's display preferences."""
+        context = self._active_context()
+        if context is None:
+            return
+        _, display = context
+        if not isinstance(display, StackDisplayWindow):
+            QMessageBox.information(
+                self,
+                "Image window required",
+                "Activate a regular displayed image window first.",
+            )
+            return
+        defaults = display.display_defaults()
+        self.settings.setValue(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            json.dumps(defaults, sort_keys=True),
+        )
+        self.settings.sync()
+        for window in self.stack_display_windows.values():
+            window.apply_display_defaults(defaults)
+        self.notify(
+            "Saved image-window defaults and applied them to "
+            f"{len(self.stack_display_windows)} displayed image(s)."
         )
 
     def apply_saved_roi_view(self) -> None:
@@ -5249,6 +6319,149 @@ class MainWindow(QMainWindow):
         if skipped:
             message += f" Skipped {skipped} with incompatible axis units."
         self.statusBar().showMessage(message)
+
+    def toggle_linked_view(self) -> None:
+        source_id = str(self.active_window_id or "")
+        source_window = self.stack_display_windows.get(source_id)
+        source_item = self.experiment.get(source_id)
+        if source_window is None or source_item is None:
+            QMessageBox.information(
+                self,
+                "No active image",
+                "Activate a displayed image window first.",
+            )
+            return
+        if source_id in self._linked_views:
+            linked_id = self._linked_views[source_id]
+            linked_item = self.experiment.get(linked_id)
+            self._unlink_view(source_id)
+            self.processing.set_linked_view_active(False)
+            self.statusBar().showMessage(
+                "Unlinked view from "
+                f"{linked_item.name if linked_item is not None else linked_id}."
+            )
+            return
+
+        source_units = {
+            "x": source_item.stack.axis_units("x"),
+            "y": source_item.stack.axis_units("y"),
+        }
+        candidates = []
+        for item_id, window in self.stack_display_windows.items():
+            if item_id == source_id or item_id in self._linked_views:
+                continue
+            item = self.experiment.get(item_id)
+            if item is None or item.stack is None:
+                continue
+            units = {
+                "x": item.stack.axis_units("x"),
+                "y": item.stack.axis_units("y"),
+            }
+            if units == source_units:
+                candidates.append(
+                    (
+                        f"{item.name}  [{self.experiment.item_path(item_id)}]",
+                        item_id,
+                    )
+                )
+        if not candidates:
+            QMessageBox.information(
+                self,
+                "No compatible window",
+                "Display another unlinked image with matching X and Y axis "
+                "units first.",
+            )
+            return
+        labels = [label for label, _item_id in candidates]
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Linked view",
+            f"Link {source_item.name} to:",
+            labels,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        target_id = dict(candidates)[selected]
+        self._link_views(source_id, target_id)
+
+    def _link_views(self, first_id: str, second_id: str) -> None:
+        self._unlink_view(first_id)
+        self._unlink_view(second_id)
+        for item_id in (first_id, second_id):
+            window = self.stack_display_windows.get(item_id)
+            if window is not None:
+                window.chk_tight_area.setChecked(False)
+                window.chk_lock_aspect.setChecked(False)
+        self._linked_views[first_id] = second_id
+        self._linked_views[second_id] = first_id
+        self.processing.set_linked_view_active(
+            self.active_window_id in self._linked_views
+        )
+        self._on_linked_view_range_changed(first_id)
+        first = self.experiment.get(first_id)
+        second = self.experiment.get(second_id)
+        self.statusBar().showMessage(
+            f"Linked views: {first.name} and {second.name}. "
+            "Hold Shift while moving the mouse to compare positions."
+        )
+
+    def _unlink_view(self, item_id: str) -> None:
+        source_id = str(item_id)
+        target_id = self._linked_views.pop(source_id, None)
+        if target_id is None:
+            return
+        self._linked_views.pop(target_id, None)
+        for linked_id in (source_id, target_id):
+            window = self.stack_display_windows.get(linked_id)
+            if window is not None:
+                window.viewer.hide_linked_view_marker()
+        self.processing.set_linked_view_active(
+            self.active_window_id in self._linked_views
+        )
+
+    def _clear_all_linked_views(self) -> None:
+        for item_id in list(self._linked_views):
+            self._unlink_view(item_id)
+        self._linked_views.clear()
+        self.processing.set_linked_view_active(False)
+
+    def _on_linked_view_range_changed(self, source_id: str) -> None:
+        if self._syncing_linked_view:
+            return
+        target_id = self._linked_views.get(str(source_id))
+        source = self.stack_display_windows.get(str(source_id))
+        target = self.stack_display_windows.get(str(target_id or ""))
+        if source is None or target is None:
+            return
+        x_range, y_range = source.viewer.plot.vb.viewRange()
+        self._syncing_linked_view = True
+        try:
+            target.apply_roi_view(
+                tuple(float(value) for value in x_range),
+                tuple(float(value) for value in y_range),
+            )
+        finally:
+            self._syncing_linked_view = False
+
+    def _on_linked_cursor_moved(
+        self,
+        source_id: str,
+        x: float,
+        y: float,
+    ) -> None:
+        target_id = self._linked_views.get(str(source_id))
+        target = self.stack_display_windows.get(str(target_id or ""))
+        if target is not None:
+            target.viewer.set_linked_view_marker(float(x), float(y))
+
+    def _on_linked_cursor_cleared(self, source_id: str) -> None:
+        target_id = self._linked_views.get(str(source_id))
+        for item_id in (str(source_id), str(target_id or "")):
+            window = self.stack_display_windows.get(item_id)
+            if window is not None:
+                window.viewer.hide_linked_view_marker()
 
     def show_alignment_roi(self, visible: bool) -> None:
         context = self._active_context(show_message=visible)
@@ -6865,5 +8078,8 @@ class MainWindow(QMainWindow):
         self.experiment_browser_windows.clear()
         for window in self.individual_processing_windows.values():
             window.shutdown()
+        self.experimental_window.shutdown()
         self.processing_window.shutdown()
+        self.jupyter_kernel.stop()
+        QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)

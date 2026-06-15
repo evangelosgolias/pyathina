@@ -1,3 +1,5 @@
+"""Import Igor Pro HDF5 experiments and calibrated numeric waves."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,6 +18,7 @@ IGOR_WAVE_METADATA_KEY = "igor_wave"
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
+    """Load a supported external experiment for read-only browsing."""
     source = Path(path).expanduser()
     suffix = source.suffix.casefold()
     if suffix == ".h5xp":
@@ -27,6 +30,7 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
 
 
 def load_h5xp_experiment(path: str | Path) -> Experiment:
+    """Import an Igor Pro ``.h5xp`` experiment hierarchy."""
     source = Path(path).expanduser()
     experiment = Experiment()
     with h5py.File(source, "r") as h5:

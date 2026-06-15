@@ -5,6 +5,7 @@ import json
 import pprint
 from pathlib import Path
 import re
+from uuid import uuid4
 
 import numpy as np
 import pyqtgraph.exporters
@@ -16,6 +17,8 @@ from PyQt6.QtCore import (
     QMimeData,
     QModelIndex,
     QPointF,
+    QRect,
+    QSize,
     QTimer,
     Qt,
     pyqtSignal,
@@ -58,6 +61,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
     QSizePolicy,
     QSpinBox,
@@ -98,6 +102,8 @@ SUPPORTED_FILE_PATTERNS = (
     "*.tif",
     "*.tiff",
 )
+MEASUREMENT_METADATA_KEY = "pyathina_measurements"
+SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
 
 
 def _natural_sort_key(value: str) -> tuple:
@@ -1214,6 +1220,168 @@ DISPLAY_EXPORT_FORMATS = {
     "WebP": (".webp", "WebP files (*.webp)"),
 }
 
+DATASET_IMAGE_EXPORT_FORMATS = {
+    "TIFF": (".tiff", "TIFF files (*.tif *.tiff)"),
+    "PNG": (".png", "PNG files (*.png)"),
+    "JPEG": (".jpg", "JPEG files (*.jpg *.jpeg)"),
+    "PDF": (".pdf", "PDF files (*.pdf)"),
+    "WebP": (".webp", "WebP files (*.webp)"),
+    "BMP": (".bmp", "Bitmap files (*.bmp)"),
+}
+STACK_EXPORT_FORMATS = {
+    "TIFF": DATASET_IMAGE_EXPORT_FORMATS["TIFF"],
+    "PDF": DATASET_IMAGE_EXPORT_FORMATS["PDF"],
+    "GIF": (".gif", "Animated GIF files (*.gif)"),
+    "WebP": DATASET_IMAGE_EXPORT_FORMATS["WebP"],
+}
+
+
+class DatasetImageExportDialog(QDialog):
+    def __init__(
+        self,
+        default_path: str | Path,
+        *,
+        stack_size: int,
+        current_index: int = 0,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.stack_size = max(1, int(stack_size))
+        self.current_index = max(
+            0,
+            min(int(current_index), self.stack_size - 1),
+        )
+        self.setWindowTitle("Export image/stack")
+        self.setMinimumWidth(760)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Filename and path"))
+        path_row = QHBoxLayout()
+        self.edit_path = QLineEdit(str(default_path))
+        self.edit_path.setMinimumWidth(560)
+        self.btn_browse = QPushButton("Browse...")
+        path_row.addWidget(self.edit_path, stretch=1)
+        path_row.addWidget(self.btn_browse)
+        layout.addLayout(path_row)
+        form = QFormLayout()
+        self.cmb_scope = QComboBox()
+        if self.stack_size > 1:
+            self.cmb_scope.addItem(
+                f"Entire stack ({self.stack_size} images)",
+                "stack",
+            )
+            self.cmb_scope.addItem(
+                f"Current image (layer {self.current_index})",
+                "image",
+            )
+        else:
+            self.cmb_scope.addItem("Image", "image")
+        self.cmb_format = QComboBox()
+        self.spin_dpi = QSpinBox()
+        self.spin_dpi.setRange(72, 2400)
+        self.spin_dpi.setSingleStep(50)
+        self.spin_dpi.setValue(300)
+        self.spin_dpi.setSuffix(" dpi")
+        form.addRow("Export", self.cmb_scope)
+        form.addRow("Format", self.cmb_format)
+        form.addRow("Resolution", self.spin_dpi)
+        layout.addLayout(form)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet("color: #666;")
+        layout.addWidget(self.note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_scope.currentIndexChanged.connect(
+            self._update_formats
+        )
+        self.cmb_format.currentIndexChanged.connect(
+            self._replace_path_suffix
+        )
+        self.btn_browse.clicked.connect(self._browse)
+        self._update_formats()
+
+    def _available_formats(self) -> dict:
+        return (
+            STACK_EXPORT_FORMATS
+            if self.cmb_scope.currentData() == "stack"
+            else DATASET_IMAGE_EXPORT_FORMATS
+        )
+
+    def _update_formats(self, *_args) -> None:
+        previous = self.cmb_format.currentText()
+        self.cmb_format.blockSignals(True)
+        self.cmb_format.clear()
+        for name, (suffix, _file_filter) in self._available_formats().items():
+            self.cmb_format.addItem(name, suffix)
+        index = self.cmb_format.findText(previous)
+        self.cmb_format.setCurrentIndex(max(0, index))
+        self.cmb_format.blockSignals(False)
+        if self.cmb_scope.currentData() == "stack":
+            self.note.setText(
+                "Stack formats are limited to multi-image TIFF, multi-page "
+                "PDF, animated GIF, and animated WebP. TIFF preserves the "
+                "original numerical values and metadata; other formats are "
+                "normalized grayscale renderings with a metadata sidecar."
+            )
+        else:
+            self.note.setText(
+                "TIFF preserves the original numerical values and metadata. "
+                "Other formats export a normalized grayscale image and write "
+                "the dataset metadata beside it as JSON."
+            )
+        self._replace_path_suffix()
+
+    def _replace_path_suffix(self, *_args) -> None:
+        if self.cmb_format.count() == 0:
+            return
+        path = Path(self.edit_path.text().strip()).expanduser()
+        suffix = str(self.cmb_format.currentData())
+        if path.name:
+            self.edit_path.setText(str(path.with_suffix(suffix)))
+
+    def _browse(self) -> None:
+        name = self.cmb_format.currentText()
+        suffix, file_filter = self._available_formats()[name]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export image/stack",
+            self.edit_path.text(),
+            f"{file_filter};;All files (*)",
+        )
+        if path:
+            destination = Path(path).expanduser()
+            if destination.suffix.lower() not in {
+                suffix,
+                ".tif" if suffix == ".tiff" else suffix,
+                ".jpeg" if suffix == ".jpg" else suffix,
+            }:
+                destination = destination.with_suffix(suffix)
+            self.edit_path.setText(str(destination))
+
+    def export_settings(self) -> tuple[Path, str, str, int]:
+        path = Path(self.edit_path.text().strip()).expanduser()
+        if not path.name:
+            raise ValueError("Choose a filename for the export.")
+        suffix = str(self.cmb_format.currentData())
+        accepted = {
+            suffix,
+            ".tif" if suffix == ".tiff" else suffix,
+            ".jpeg" if suffix == ".jpg" else suffix,
+        }
+        if path.suffix.lower() not in accepted:
+            path = path.with_suffix(suffix)
+        return (
+            path,
+            str(self.cmb_format.currentText()),
+            str(self.cmb_scope.currentData()),
+            int(self.spin_dpi.value()),
+        )
+
 
 class DisplayImageExportDialog(QDialog):
     def __init__(self, default_path: str | Path, parent=None) -> None:
@@ -1688,6 +1856,7 @@ class DataBrowserTree(QTreeWidget):
 class WorkspaceDock(QWidget):
     load_paths_requested = pyqtSignal(object)
     load_stack_paths_requested = pyqtSignal(object)
+    load_id_stack_requested = pyqtSignal()
     browse_experiment_requested = pyqtSignal()
     import_experiment_nodes_requested = pyqtSignal(object, str)
     display_requested = pyqtSignal(str)
@@ -1790,15 +1959,19 @@ class WorkspaceDock(QWidget):
         button_row = QHBoxLayout()
         self.btn_load_selected = QPushButton("Load selected")
         self.btn_load_stack = QPushButton("Load stack")
+        self.btn_load_id_stack = QPushButton("Load ID to stack")
         self.btn_browse_experiment = QPushButton("Browse experiment")
         button_row.addWidget(self.btn_load_selected)
         button_row.addWidget(self.btn_load_stack)
+        button_row.addWidget(self.btn_load_id_stack)
         button_row.addWidget(self.btn_browse_experiment)
 
         note = QLabel(
             "Load selected imports each selected file separately; selected "
             "folders contribute their DAT files separately. Load stack combines "
             "all selected files and DAT-folder contents into one stack. "
+            "Load ID to stack searches only the current root directory for "
+            "files named *-ID-* and combines them as wID. "
             "Browse experiment opens another experiment in a separate window; "
             "drag its datasets or folders into the Data Browser. "
             "Double-click a single file to load it; double-click folders only "
@@ -1825,6 +1998,9 @@ class WorkspaceDock(QWidget):
         )
         self.btn_load_selected.clicked.connect(self._emit_selected_paths)
         self.btn_load_stack.clicked.connect(self._emit_selected_stack_paths)
+        self.btn_load_id_stack.clicked.connect(
+            self.load_id_stack_requested
+        )
         self.btn_browse_experiment.clicked.connect(
             self.browse_experiment_requested
         )
@@ -2887,6 +3063,7 @@ class ProcessingPanel(QWidget):
     remove_background_requested = pyqtSignal()
     flatten_background_requested = pyqtSignal()
     filter_image_requested = pyqtSignal()
+    fft_filter_requested = pyqtSignal()
     detect_edges_requested = pyqtSignal()
     insert_images_requested = pyqtSignal()
     append_images_requested = pyqtSignal()
@@ -2898,6 +3075,18 @@ class ProcessingPanel(QWidget):
     save_roi_view_requested = pyqtSignal()
     apply_roi_view_requested = pyqtSignal()
     apply_roi_view_to_all_requested = pyqtSignal()
+    save_image_display_defaults_requested = pyqtSignal()
+    linked_view_requested = pyqtSignal()
+    rotate_image_from_metadata_requested = pyqtSignal()
+    measure_distance_requested = pyqtSignal()
+    measure_angle_requested = pyqtSignal()
+    mark_distance_requested = pyqtSignal()
+    mark_angle_requested = pyqtSignal()
+    set_measurement_scale_requested = pyqtSignal()
+    reciprocal_measurement_toggled = pyqtSignal(bool)
+    inverse_two_pi_toggled = pyqtSignal(bool)
+    add_scale_bar_requested = pyqtSignal()
+    remove_scale_bar_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -2909,24 +3098,49 @@ class ProcessingPanel(QWidget):
         self._global_reference_visible = False
         self._roi_view_saved = False
         self._saved_drift_available = False
+        self._linked_view_active = False
         self.tabs = QTabWidget()
-        self.tab_pages = {
+        content_pages = {
             "profilers": (self._build_profilers_tab(), "Profilers"),
             "drift": (self._build_drift_tab(), "Drift Correction"),
             "image_processing": (
                 self._build_image_operations_tab(),
                 "Image processing",
             ),
+            "explore_images": (
+                self._build_explore_images_tab(),
+                "Explore images",
+            ),
             "xmcd": (self._build_xmcd_tab(), "XMC(L)D"),
+        }
+        self.tab_pages = {
+            panel_id: (self._scrollable_page(content), title)
+            for panel_id, (content, title) in content_pages.items()
         }
         for page, title in self.tab_pages.values():
             self.tabs.addTab(page, title)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.tabs)
         self.set_active_target(None, None)
         self.set_roi_view_saved(False)
         self.set_saved_drift_available(False)
+
+    @staticmethod
+    def _scrollable_page(content: QWidget) -> QScrollArea:
+        page = QScrollArea()
+        page.setWidgetResizable(True)
+        page.setFrameShape(QScrollArea.Shape.NoFrame)
+        page.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        page.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        page.setWidget(content)
+        return page
 
     def detach_tab(self, panel_id: str) -> QWidget | None:
         entry = self.tab_pages.get(str(panel_id))
@@ -3030,6 +3244,17 @@ class ProcessingPanel(QWidget):
         self.spin_upsample.setValue(10)
         self.spin_workers = QSpinBox()
         self.spin_workers.setMinimum(1)
+        for spin in (
+            self.spin_reference,
+            self.spin_upsample,
+            self.spin_workers,
+        ):
+            spin.setMinimumWidth(96)
+            spin.setStyleSheet(
+                "QSpinBox:disabled {"
+                "color: #666; background-color: #f2f2f2;"
+                "}"
+            )
         self.chk_alignment_roi = QCheckBox("Use ROI")
         self.chk_alignment_roi.setToolTip(
             "Estimate drift from the active image window's rectangular ROI."
@@ -3227,27 +3452,18 @@ class ProcessingPanel(QWidget):
             "Remove background by flattening"
         )
         self.btn_filter_image = QPushButton("Apply image filter")
+        self.btn_fft_filter = QPushButton("FFT filtering")
+        self.btn_fft_filter.setToolTip(
+            "Open an interactive Fourier-domain mask editor for the "
+            "image selected in the Data Browser."
+        )
         self.btn_detect_edges = QPushButton("Image edge detection")
         self.btn_extract_images = QPushButton("Extract image range")
         self.btn_unpack_to_source = QPushButton("Unpack to source")
         self.chk_operations_roi = QCheckBox("Set Rectangular ROI")
-        self.btn_save_roi_view = QPushButton("Save view")
-        self.btn_apply_roi_view = QPushButton("Apply view")
-        self.btn_apply_roi_view_to_all = QPushButton("Apply view to all")
-        roi_view_row = QHBoxLayout()
-        roi_view_row.addWidget(self.btn_save_roi_view)
-        roi_view_row.addWidget(self.btn_apply_roi_view)
-        roi_view_row.addWidget(self.btn_apply_roi_view_to_all)
         self.btn_partition_stack = QPushButton("Partition stack from ROI")
         self.btn_partition_image = QPushButton(
             "Partition current image from ROI"
-        )
-        self.chk_preview_operations = QCheckBox(
-            "Preview operation summary before running"
-        )
-        self.chk_preview_operations.setToolTip(
-            "Review the target, parameters, and output behavior after "
-            "configuring an image operation."
         )
         note = QLabel(
             "Layer lists use 0-based entries such as 0,3,5-8. For "
@@ -3273,15 +3489,14 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.btn_remove_background)
         layout.addWidget(self.btn_flatten_background)
         layout.addWidget(self.btn_filter_image)
+        layout.addWidget(self.btn_fft_filter)
         layout.addWidget(self.btn_detect_edges)
         layout.addWidget(self.btn_extract_images)
         layout.addWidget(self.btn_unpack_to_source)
         layout.addSpacing(12)
         layout.addWidget(self.chk_operations_roi)
-        layout.addLayout(roi_view_row)
         layout.addWidget(self.btn_partition_stack)
         layout.addWidget(self.btn_partition_image)
-        layout.addWidget(self.chk_preview_operations)
         layout.addStretch()
         layout.addWidget(note)
 
@@ -3302,6 +3517,7 @@ class ProcessingPanel(QWidget):
             self.flatten_background_requested
         )
         self.btn_filter_image.clicked.connect(self.filter_image_requested)
+        self.btn_fft_filter.clicked.connect(self.fft_filter_requested)
         self.btn_detect_edges.clicked.connect(self.detect_edges_requested)
         self.btn_remove_images.clicked.connect(self.remove_images_requested)
         self.btn_extract_images.clicked.connect(self.extract_images_requested)
@@ -3309,6 +3525,111 @@ class ProcessingPanel(QWidget):
             self.unpack_to_source_requested
         )
         self.chk_operations_roi.toggled.connect(self.show_roi_toggled)
+        self.btn_partition_stack.clicked.connect(
+            self.partition_stack_requested
+        )
+        self.btn_partition_image.clicked.connect(
+            self.partition_image_requested
+        )
+        return tab
+
+    def _build_explore_images_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.lbl_explore_target = QLabel("Target: no active image window")
+        self.lbl_explore_target.setWordWrap(True)
+        self.lbl_explore_target.setStyleSheet("font-weight: 600;")
+        self.btn_save_roi_view = QPushButton("Save view")
+        self.btn_apply_roi_view = QPushButton("Apply view")
+        self.btn_apply_roi_view_to_all = QPushButton("Apply view to all")
+        self.btn_save_image_display_defaults = QPushButton(
+            "Save image dimensions as default"
+        )
+        self.btn_save_image_display_defaults.setToolTip(
+            "Remember this window size and its display checkboxes for "
+            "current and future image windows."
+        )
+        self.btn_save_image_display_defaults.setStyleSheet(
+            "QPushButton { background: #fbc02d; color: #1f1f1f; "
+            "border: 1px solid #8a6d00; border-radius: 0px; "
+            "font-weight: 600; padding: 6px 10px; } "
+            "QPushButton:hover { background: #fdd835; } "
+            "QPushButton:pressed { background: #f9a825; }"
+        )
+        self.btn_linked_view = QPushButton("Linked view")
+        self.btn_rotate_image_from_metadata = QPushButton(
+            "Rotate image from metadata"
+        )
+        self.btn_rotate_image_from_metadata.setToolTip(
+            "Flip the Y axis, then rotate the image by -FoVRot while "
+            "preserving calibrated X/Y distances."
+        )
+        measurement_group = QGroupBox("Measure")
+        measurement_layout = QVBoxLayout(measurement_group)
+        measurement_mode_row = QHBoxLayout()
+        self.btn_measure_distance = QPushButton("Measure distance")
+        self.btn_measure_angle = QPushButton("Measure angle")
+        measurement_mode_row.addWidget(self.btn_measure_distance)
+        measurement_mode_row.addWidget(self.btn_measure_angle)
+        mark_row = QHBoxLayout()
+        self.btn_mark_distance = QPushButton("Mark distance")
+        self.btn_mark_angle = QPushButton("Mark angle")
+        mark_row.addWidget(self.btn_mark_distance)
+        mark_row.addWidget(self.btn_mark_angle)
+        self.btn_set_measurement_scale = QPushButton("Set scale...")
+        self.chk_reciprocal_measurement = QCheckBox("Reciprocal space")
+        self.chk_inverse_two_pi = QCheckBox("Adjust inverse scale by 2π")
+        self.chk_inverse_two_pi.setEnabled(False)
+        measurement_layout.addLayout(measurement_mode_row)
+        measurement_layout.addLayout(mark_row)
+        measurement_layout.addWidget(self.btn_set_measurement_scale)
+        measurement_layout.addWidget(self.chk_reciprocal_measurement)
+        measurement_layout.addWidget(self.chk_inverse_two_pi)
+        scale_bar_group = QGroupBox("Scale bar")
+        scale_bar_layout = QHBoxLayout(scale_bar_group)
+        self.btn_add_scale_bar = QPushButton("Add scale bar...")
+        self.btn_remove_scale_bar = QPushButton("Remove scale bar")
+        self.btn_add_scale_bar.setStyleSheet(
+            "QPushButton { background: #2e7d32; color: white; "
+            "font-weight: 600; }"
+        )
+        self.btn_remove_scale_bar.setStyleSheet(
+            "QPushButton { background: #c62828; color: white; "
+            "font-weight: 600; }"
+        )
+        self.btn_add_scale_bar.setToolTip(
+            "Add a bottom-right scale bar using calibrated X-axis units."
+        )
+        self.btn_remove_scale_bar.setToolTip(
+            "Remove the scale bar from the active image."
+        )
+        scale_bar_layout.addWidget(self.btn_add_scale_bar)
+        scale_bar_layout.addWidget(self.btn_remove_scale_bar)
+        self.btn_linked_view.setToolTip(
+            "Link the active image window to another displayed window. "
+            "Zooming either window synchronizes the physical view; hold "
+            "Shift while moving the mouse to mark the same axis position."
+        )
+        note = QLabel(
+            "Saved views and linked views use calibrated axis coordinates. "
+            "Linked windows must use matching X and Y units. Press Linked "
+            "view again while either linked window is active to unlink them."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        layout.addWidget(self.lbl_explore_target)
+        layout.addSpacing(8)
+        layout.addWidget(self.btn_save_roi_view)
+        layout.addWidget(self.btn_apply_roi_view)
+        layout.addWidget(self.btn_apply_roi_view_to_all)
+        layout.addWidget(self.btn_save_image_display_defaults)
+        layout.addSpacing(12)
+        layout.addWidget(self.btn_linked_view)
+        layout.addWidget(self.btn_rotate_image_from_metadata)
+        layout.addWidget(measurement_group)
+        layout.addWidget(scale_bar_group)
+        layout.addStretch()
+        layout.addWidget(note)
         self.btn_save_roi_view.clicked.connect(
             self.save_roi_view_requested
         )
@@ -3318,13 +3639,44 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view_to_all.clicked.connect(
             self.apply_roi_view_to_all_requested
         )
-        self.btn_partition_stack.clicked.connect(
-            self.partition_stack_requested
+        self.btn_save_image_display_defaults.clicked.connect(
+            self.save_image_display_defaults_requested
         )
-        self.btn_partition_image.clicked.connect(
-            self.partition_image_requested
+        self.btn_linked_view.clicked.connect(self.linked_view_requested)
+        self.btn_rotate_image_from_metadata.clicked.connect(
+            self.rotate_image_from_metadata_requested
         )
+        self.btn_measure_distance.clicked.connect(
+            self.measure_distance_requested
+        )
+        self.btn_measure_angle.clicked.connect(
+            self.measure_angle_requested
+        )
+        self.btn_mark_distance.clicked.connect(
+            self.mark_distance_requested
+        )
+        self.btn_mark_angle.clicked.connect(self.mark_angle_requested)
+        self.btn_set_measurement_scale.clicked.connect(
+            self.set_measurement_scale_requested
+        )
+        self.chk_reciprocal_measurement.toggled.connect(
+            self._reciprocal_measurement_changed
+        )
+        self.chk_inverse_two_pi.toggled.connect(
+            self.inverse_two_pi_toggled
+        )
+        self.btn_add_scale_bar.clicked.connect(
+            self.add_scale_bar_requested
+        )
+        self.btn_remove_scale_bar.clicked.connect(
+            self.remove_scale_bar_requested
+        )
+        self._update_linked_view_style()
         return tab
+
+    def _reciprocal_measurement_changed(self, checked: bool) -> None:
+        self.chk_inverse_two_pi.setEnabled(bool(checked))
+        self.reciprocal_measurement_toggled.emit(bool(checked))
 
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()
@@ -3469,6 +3821,17 @@ class ProcessingPanel(QWidget):
             self.btn_save_roi_view,
             self.btn_apply_roi_view,
             self.btn_apply_roi_view_to_all,
+            self.btn_save_image_display_defaults,
+            self.btn_linked_view,
+            self.btn_rotate_image_from_metadata,
+            self.btn_measure_distance,
+            self.btn_measure_angle,
+            self.btn_mark_distance,
+            self.btn_mark_angle,
+            self.btn_set_measurement_scale,
+            self.chk_reciprocal_measurement,
+            self.btn_add_scale_bar,
+            self.btn_remove_scale_bar,
             self.btn_partition_stack,
             self.btn_partition_image,
         ):
@@ -3486,6 +3849,17 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view_to_all.setEnabled(
             enabled and self._roi_view_saved
         )
+        self.btn_linked_view.setEnabled(enabled)
+        self.btn_rotate_image_from_metadata.setEnabled(enabled)
+        self.chk_inverse_two_pi.setEnabled(
+            enabled and self.chk_reciprocal_measurement.isChecked()
+        )
+        target_text = (
+            f"Target: {item.name}"
+            if enabled and item is not None
+            else "Target: no active image window"
+        )
+        self.lbl_explore_target.setText(target_text)
         context_widgets = (
             self.btn_z_profile,
             self.btn_line_profile,
@@ -3593,6 +3967,16 @@ class ProcessingPanel(QWidget):
             self.btn_save_roi_view,
             self.btn_apply_roi_view,
             self.btn_apply_roi_view_to_all,
+            self.btn_linked_view,
+            self.btn_rotate_image_from_metadata,
+            self.btn_measure_distance,
+            self.btn_measure_angle,
+            self.btn_mark_distance,
+            self.btn_mark_angle,
+            self.btn_set_measurement_scale,
+            self.chk_reciprocal_measurement,
+            self.btn_add_scale_bar,
+            self.btn_remove_scale_bar,
             self.btn_partition_stack,
             self.btn_partition_image,
         ):
@@ -3611,6 +3995,11 @@ class ProcessingPanel(QWidget):
         )
         self.btn_apply_roi_view_to_all.setEnabled(
             enabled and self._roi_view_saved
+        )
+        self.btn_linked_view.setEnabled(enabled)
+        self.btn_rotate_image_from_metadata.setEnabled(enabled)
+        self.chk_inverse_two_pi.setEnabled(
+            enabled and self.chk_reciprocal_measurement.isChecked()
         )
         if running:
             self.progress_align.setValue(0)
@@ -3727,6 +4116,19 @@ class ProcessingPanel(QWidget):
             self.btn_save_roi_view.isEnabled() and self._roi_view_saved
         )
 
+    def set_linked_view_active(self, active: bool) -> None:
+        self._linked_view_active = bool(active)
+        self._update_linked_view_style()
+
+    def _update_linked_view_style(self) -> None:
+        color = "#2e7d32" if self._linked_view_active else "#1976d2"
+        self.btn_linked_view.setStyleSheet(
+            f"background-color: {color}; color: white; font-weight: 600;"
+        )
+        self.btn_linked_view.setText(
+            "Unlink view" if self._linked_view_active else "Linked view"
+        )
+
     def set_saved_drift_available(self, available: bool) -> None:
         self._saved_drift_available = bool(available)
         color = "#2e7d32" if self._saved_drift_available else "#c62828"
@@ -3753,12 +4155,82 @@ class ProcessingPanel(QWidget):
         self.chk_allow_skew.setEnabled(enabled)
 
 
-class ProcessingWindow(QMainWindow):
-    def __init__(self, panel: ProcessingPanel, parent=None) -> None:
+class _MonitorAwarePanelWindow(QMainWindow):
+    def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
+        self._preferred_panel_size = QSize(470, 680)
+        self._screen_signal_connected = False
+        self._fitting_to_screen = False
+        self.resize(self._preferred_panel_size)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle is not None and not self._screen_signal_connected:
+            handle.screenChanged.connect(self._screen_changed)
+            self._screen_signal_connected = True
+        QTimer.singleShot(0, self.fit_to_current_screen)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.isVisible() and not self._fitting_to_screen:
+            self._preferred_panel_size = QSize(event.size())
+
+    def _screen_changed(self, screen) -> None:
+        QTimer.singleShot(0, lambda: self.fit_to_current_screen(screen))
+
+    def fit_to_current_screen(self, screen=None) -> None:
+        target_screen = screen or self.screen() or QApplication.primaryScreen()
+        if target_screen is None:
+            return
+        available = target_screen.availableGeometry().adjusted(
+            12,
+            12,
+            -12,
+            -12,
+        )
+        self._fit_to_available_geometry(available)
+
+    def _fit_to_available_geometry(self, available: QRect) -> None:
+        if available.isEmpty():
+            return
+        frame = self.frameGeometry()
+        frame_extra_width = max(0, frame.width() - self.width())
+        frame_extra_height = max(0, frame.height() - self.height())
+        maximum_width = max(1, available.width() - frame_extra_width)
+        maximum_height = max(1, available.height() - frame_extra_height)
+        target_width = min(
+            self._preferred_panel_size.width(),
+            maximum_width,
+        )
+        target_height = min(
+            self._preferred_panel_size.height(),
+            maximum_height,
+        )
+
+        self._fitting_to_screen = True
+        try:
+            self.resize(target_width, target_height)
+            frame = self.frameGeometry()
+            left = min(
+                max(frame.left(), available.left()),
+                max(available.left(), available.right() - frame.width() + 1),
+            )
+            top = min(
+                max(frame.top(), available.top()),
+                max(available.top(), available.bottom() - frame.height() + 1),
+            )
+            frame_offset = self.pos() - frame.topLeft()
+            self.move(left + frame_offset.x(), top + frame_offset.y())
+        finally:
+            self._fitting_to_screen = False
+
+
+class ProcessingWindow(_MonitorAwarePanelWindow):
+    def __init__(self, panel: ProcessingPanel, parent=None) -> None:
+        super().__init__(parent)
         self._allow_close = False
         self.setWindowTitle("pyAthina Operations Panel")
-        self.resize(470, 680)
         self.setCentralWidget(panel)
 
     def closeEvent(self, event) -> None:
@@ -3773,7 +4245,80 @@ class ProcessingWindow(QMainWindow):
         self.close()
 
 
-class IndividualProcessingWindow(QMainWindow):
+class ExperimentalPanel(QWidget):
+    """Standalone home for analysis tools still under active development."""
+
+    pca_background_requested = pyqtSignal()
+    particle_analysis_requested = pyqtSignal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        title = QLabel("Experimental analysis")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        note = QLabel(
+            "These tools operate on the image dataset selected in the "
+            "Data Browser. Their interfaces and algorithms may evolve."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        self.btn_pca_background = QPushButton("Robust PCA background")
+        self.btn_pca_background.setToolTip(
+            "Separate low-rank background and sparse foreground using robust "
+            "matrix decomposition. Supports stacks and single images."
+        )
+        self.btn_particle_analysis = QPushButton("Particle analysis")
+        self.btn_particle_analysis.setToolTip(
+            "Open robust thresholding, watershed separation, calibrated "
+            "particle measurement, and CSV export."
+        )
+        layout.addWidget(title)
+        layout.addWidget(note)
+        layout.addSpacing(12)
+        layout.addWidget(self.btn_pca_background)
+        layout.addWidget(self.btn_particle_analysis)
+        layout.addStretch()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+
+        self.btn_pca_background.clicked.connect(
+            self.pca_background_requested
+        )
+        self.btn_particle_analysis.clicked.connect(
+            self.particle_analysis_requested
+        )
+
+
+class ExperimentalWindow(_MonitorAwarePanelWindow):
+    """Persistent standalone window for experimental analysis tools."""
+
+    def __init__(self, panel: ExperimentalPanel, parent=None) -> None:
+        super().__init__(parent)
+        self._allow_close = False
+        self.setWindowTitle("pyAthina Experimental Panel")
+        self.setCentralWidget(panel)
+        self.resize(430, 360)
+
+    def closeEvent(self, event) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+            return
+        self.hide()
+        event.ignore()
+
+    def shutdown(self) -> None:
+        self._allow_close = True
+        self.close()
+
+
+class IndividualProcessingWindow(_MonitorAwarePanelWindow):
     reattach_requested = pyqtSignal(str)
 
     def __init__(
@@ -3782,11 +4327,10 @@ class IndividualProcessingWindow(QMainWindow):
         title: str,
         parent=None,
     ) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
+        super().__init__(parent)
         self.panel_id = str(panel_id)
         self._allow_close = False
         self.setWindowTitle(f"pyAthina {title} Panel")
-        self.resize(470, 680)
 
     def set_panel_widget(self, widget: QWidget) -> None:
         if self.centralWidget() is widget:
@@ -3816,6 +4360,42 @@ class IndividualProcessingWindow(QMainWindow):
         self.close()
 
 
+class MeasurementReportWindow(QDialog):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Image measurements")
+        self.resize(430, 250)
+        layout = QVBoxLayout(self)
+        self.lbl_mode = QLabel()
+        self.lbl_mode.setStyleSheet("font-weight: 700;")
+        self.lbl_values = QLabel()
+        self.lbl_values.setWordWrap(True)
+        self.lbl_values.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_values.setStyleSheet(
+            "background: #f5f5f5; border: 1px solid #bbb; "
+            "padding: 10px; font-family: monospace;"
+        )
+        note = QLabel(
+            "Drag the cyan crosshairs on the image. In angle mode, drag the "
+            "larger magenta crosshair to set the corner."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        layout.addWidget(self.lbl_mode)
+        layout.addWidget(self.lbl_values)
+        layout.addWidget(note)
+
+    def set_report(self, mode: str, text: str) -> None:
+        self.lbl_mode.setText(
+            "Angle measurement"
+            if str(mode) == "angle"
+            else "Distance measurement"
+        )
+        self.lbl_values.setText(str(text))
+
+
 class StackDisplayWindow(QMainWindow):
     closed = pyqtSignal(str)
     activated = pyqtSignal(str)
@@ -3825,6 +4405,8 @@ class StackDisplayWindow(QMainWindow):
     line_roi_finished = pyqtSignal(str)
     source_geometry_requested = pyqtSignal(str)
     profile_overview_requested = pyqtSignal(str)
+    measurement_saved = pyqtSignal(str, object)
+    scale_bar_changed = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -3841,6 +4423,16 @@ class StackDisplayWindow(QMainWindow):
         self._contrast_mode = "mean_sigma"
         self._has_contrast_levels = False
         self._suspend_contrast_updates = False
+        self._measurement_mode = "distance"
+        self._measurement_scale = 1.0
+        self._measurement_scale_reference: float | None = None
+        self._measurement_reciprocal = False
+        self._measurement_two_pi = False
+        self._tight_resize_running = False
+        self._tight_resize_axis = "width"
+        self._tight_resize_levels = None
+        self._tight_resize_ready = False
+        self.measurement_report = MeasurementReportWindow(self)
         self.signals = PEEMSignals()
         self.setWindowTitle(title)
         self.resize(950, 720)
@@ -3881,8 +4473,27 @@ class StackDisplayWindow(QMainWindow):
             button.setFixedWidth(width)
         self.chk_lock_levels = QCheckBox("Lock contrast")
         self.chk_lock_levels.setChecked(False)
-        self.chk_lock_aspect = QCheckBox("Lock aspect ratio 1:1")
-        self.chk_lock_aspect.setChecked(False)
+        self.chk_lock_aspect = QCheckBox("Aspect 1:1")
+        self.chk_lock_aspect.setChecked(True)
+        self.chk_lock_aspect.setToolTip(
+            "Lock the calibrated X and Y axis scale to a 1:1 aspect ratio."
+        )
+        self.chk_tight_area = QCheckBox("Tight area")
+        self.chk_tight_area.setChecked(False)
+        for checkbox in (
+            self.chk_lock_levels,
+            self.chk_lock_aspect,
+            self.chk_tight_area,
+        ):
+            checkbox.setSizePolicy(
+                QSizePolicy.Policy.Minimum,
+                QSizePolicy.Policy.Preferred,
+            )
+            checkbox.setMinimumWidth(checkbox.sizeHint().width() + 6)
+        self.chk_tight_area.setToolTip(
+            "Resize the window so the calibrated image approximately fills "
+            "the plot area without large white margins."
+        )
         self.lbl_frame = QLabel()
         self.lbl_frame.hide()
         self.lbl_frame.setSizePolicy(
@@ -3905,14 +4516,40 @@ class StackDisplayWindow(QMainWindow):
         primary_controls.addWidget(self.lbl_active)
         secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.chk_lock_aspect)
+        secondary_controls.addWidget(self.chk_tight_area)
         secondary_controls.addStretch()
 
         self.viewer = PEEMImageView(self.signals)
+        self.viewer.set_layer_wheel_callback(
+            lambda step: self.set_frame(self.current_index + step),
+            enabled=lambda: self.stack.n_images > 1,
+        )
+        self.viewer.set_measurement_changed_callback(
+            self._update_measurement_report
+        )
         self._contrast_update_timer = QTimer(self)
         self._contrast_update_timer.setSingleShot(True)
         self._contrast_update_timer.setInterval(30)
         self._contrast_update_timer.timeout.connect(
             self._update_visible_contrast
+        )
+        self._tight_resize_timer = QTimer(self)
+        self._tight_resize_timer.setSingleShot(True)
+        self._tight_resize_timer.setInterval(160)
+        self._tight_resize_timer.timeout.connect(
+            self._apply_tight_area_resize
+        )
+        self._tight_contrast_timer = QTimer(self)
+        self._tight_contrast_timer.setSingleShot(True)
+        self._tight_contrast_timer.setInterval(80)
+        self._tight_contrast_timer.timeout.connect(
+            self._restore_tight_resize_contrast
+        )
+        self._tight_ready_timer = QTimer(self)
+        self._tight_ready_timer.setSingleShot(True)
+        self._tight_ready_timer.setInterval(300)
+        self._tight_ready_timer.timeout.connect(
+            lambda: setattr(self, "_tight_resize_ready", True)
         )
         self.viewer.plot.vb.sigRangeChanged.connect(
             self._schedule_visible_contrast_update
@@ -3983,8 +4620,9 @@ class StackDisplayWindow(QMainWindow):
             self._set_contrast_locked
         )
         self.chk_lock_aspect.toggled.connect(
-            self.viewer.set_aspect_locked
+            self._set_aspect_locked
         )
+        self.chk_tight_area.toggled.connect(self._set_tight_area)
         self.signals.roi_changed.connect(self._on_viewer_roi_changed)
         self.signals.line_profile_changed.connect(
             lambda *_: self.line_roi_changed.emit(self.item_id)
@@ -3993,7 +4631,452 @@ class StackDisplayWindow(QMainWindow):
             lambda *_: self.line_roi_finished.emit(self.item_id)
         )
         self.set_frame(0)
+        self._set_aspect_locked(True)
+        self._load_measurement_annotations()
+        self._load_scale_bar()
+        self.viewer.set_measurement_annotation_layer(self.current_index)
         self._update_layer_controls()
+
+    def display_defaults(self) -> dict:
+        """Return user-level display preferences for image windows."""
+        return {
+            "width": int(self.width()),
+            "height": int(self.height()),
+            "viewer_width": int(self.viewer.width()),
+            "viewer_height": int(self.viewer.height()),
+            "lock_contrast": bool(self.chk_lock_levels.isChecked()),
+            "aspect_1_to_1": bool(self.chk_lock_aspect.isChecked()),
+            "tight_area": bool(self.chk_tight_area.isChecked()),
+            "contrast_mode": str(self._contrast_mode),
+        }
+
+    def apply_display_defaults(self, defaults: dict) -> None:
+        """Apply validated user-level display preferences to this window."""
+        if not isinstance(defaults, dict):
+            return
+        try:
+            width = max(480, int(defaults.get("width", self.width())))
+            height = max(420, int(defaults.get("height", self.height())))
+        except (TypeError, ValueError):
+            width, height = self.width(), self.height()
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, max(480, available.width()))
+            height = min(height, max(420, available.height()))
+        aspect_locked = bool(defaults.get("aspect_1_to_1", True))
+        tight_area = bool(defaults.get("tight_area", False))
+        if tight_area:
+            aspect_locked = True
+        contrast_mode = str(
+            defaults.get("contrast_mode", "mean_sigma")
+        )
+        if contrast_mode not in {"auto", "mean_sigma"}:
+            contrast_mode = "mean_sigma"
+
+        self._tight_resize_timer.stop()
+        self.resize(width, height)
+        self._contrast_mode = contrast_mode
+        self.chk_lock_levels.setChecked(
+            bool(defaults.get("lock_contrast", False))
+        )
+        self.chk_lock_aspect.blockSignals(True)
+        self.chk_lock_aspect.setChecked(aspect_locked)
+        self.chk_lock_aspect.blockSignals(False)
+        self.viewer.set_aspect_locked(aspect_locked)
+        self.chk_tight_area.blockSignals(True)
+        self.chk_tight_area.setChecked(tight_area)
+        self.chk_tight_area.blockSignals(False)
+        try:
+            viewer_width = max(320, int(defaults["viewer_width"]))
+            viewer_height = max(240, int(defaults["viewer_height"]))
+        except (KeyError, TypeError, ValueError):
+            return
+        QTimer.singleShot(
+            0,
+            lambda: self._resize_for_viewer_area(
+                viewer_width,
+                viewer_height,
+            ),
+        )
+
+    def _resize_for_viewer_area(
+        self,
+        viewer_width: int,
+        viewer_height: int,
+    ) -> None:
+        """Resize the frame so its image viewer matches a saved canvas."""
+        width = self.width() + int(viewer_width) - self.viewer.width()
+        height = self.height() + int(viewer_height) - self.viewer.height()
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, available.width())
+            height = min(height, available.height())
+        width = max(self.minimumSizeHint().width(), width)
+        height = max(self.minimumSizeHint().height(), height)
+        self._tight_resize_timer.stop()
+        self._tight_resize_running = True
+        try:
+            self.resize(width, height)
+        finally:
+            self._tight_resize_running = False
+            self._tight_resize_timer.stop()
+
+    def _set_aspect_locked(self, locked: bool) -> None:
+        self.viewer.set_aspect_locked(locked)
+
+    def _set_tight_area(self, enabled: bool) -> None:
+        if enabled:
+            self._tight_resize_ready = True
+            if not self.chk_lock_aspect.isChecked():
+                self.chk_lock_aspect.setChecked(True)
+            self.viewer.fit_image_tight()
+            self._schedule_tight_area_resize()
+
+    def _schedule_tight_area_resize(self, axis: str | None = None) -> None:
+        if axis in {"width", "height"}:
+            self._tight_resize_axis = axis
+        self._tight_resize_timer.start()
+
+    def _apply_tight_area_resize(self) -> None:
+        if (
+            self._tight_resize_running
+            or not self.chk_tight_area.isChecked()
+            or not self.chk_lock_aspect.isChecked()
+            or self.viewer.current_image is None
+        ):
+            return
+        image_rect = self.viewer._image_rect()
+        image_width = abs(float(image_rect.width()))
+        image_height = abs(float(image_rect.height()))
+        plot_rect = self.viewer.plot.vb.sceneBoundingRect()
+        plot_width = float(plot_rect.width())
+        plot_height = float(plot_rect.height())
+        if min(image_width, image_height, plot_width, plot_height) <= 0.0:
+            return
+        desired_ratio = image_width / image_height
+        current_ratio = plot_width / plot_height
+        if abs(current_ratio / desired_ratio - 1.0) <= 0.035:
+            return
+        width = self.width()
+        height = self.height()
+        width_candidate = round(
+            width + plot_height * desired_ratio - plot_width
+        )
+        height_candidate = round(
+            height + plot_width / desired_ratio - plot_height
+        )
+        screen = self.screen() or QApplication.primaryScreen()
+        maximum_width = 1_000_000
+        maximum_height = 1_000_000
+        if screen is not None:
+            available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+            maximum_width = available.width()
+            maximum_height = available.height()
+        minimum_width = self.minimumSizeHint().width()
+        minimum_height = self.minimumSizeHint().height()
+        width_candidate = min(
+            maximum_width,
+            max(minimum_width, width_candidate),
+        )
+        height_candidate = min(
+            maximum_height,
+            max(minimum_height, height_candidate),
+        )
+        width_plot = plot_width + (width_candidate - width)
+        height_plot = plot_height + (height_candidate - height)
+        width_error = abs(width_plot / plot_height / desired_ratio - 1.0)
+        height_error = abs(
+            plot_width / max(height_plot, 1.0) / desired_ratio - 1.0
+        )
+        if (
+            self._tight_resize_axis == "height"
+            and height_error <= width_error * 1.15
+        ):
+            target_width, target_height = width, height_candidate
+        elif (
+            self._tight_resize_axis == "width"
+            and width_error <= height_error * 1.15
+        ):
+            target_width, target_height = width_candidate, height
+        elif width_error < height_error:
+            target_width, target_height = width_candidate, height
+        else:
+            target_width, target_height = width, height_candidate
+        if abs(target_width - width) < 2 and abs(target_height - height) < 2:
+            return
+        self._tight_resize_running = True
+        self._tight_resize_levels = self.viewer.hist.getLevels()
+        previous_suspend = self._suspend_contrast_updates
+        self._suspend_contrast_updates = True
+        try:
+            self.resize(target_width, target_height)
+        finally:
+            self._suspend_contrast_updates = previous_suspend
+            self._contrast_update_timer.stop()
+            self._tight_resize_running = False
+        self._tight_contrast_timer.start()
+
+    def _restore_tight_resize_contrast(self) -> None:
+        self._contrast_update_timer.stop()
+        levels = self._tight_resize_levels
+        self._tight_resize_levels = None
+        if levels is None:
+            return
+        low, high = levels
+        if np.isfinite(low) and np.isfinite(high):
+            self.viewer.hist.setLevels(float(low), float(high))
+
+    def set_scale_bar(self, value: float) -> dict:
+        """Display a calibrated scale bar and return its metadata record."""
+        units = self.stack.axis_units("x").strip()
+        self.viewer.set_scale_bar(value, units)
+        state = self.viewer.scale_bar_state()
+        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
+        self.scale_bar_changed.emit(self.item_id, state)
+        return state
+
+    def remove_scale_bar(self) -> dict:
+        """Hide the scale bar and return its updated metadata record."""
+        self.viewer.hide_scale_bar()
+        state = self.viewer.scale_bar_state()
+        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
+        self.scale_bar_changed.emit(self.item_id, state)
+        return state
+
+    def _load_scale_bar(self) -> None:
+        """Restore the dataset's saved scale-bar display state."""
+        self.viewer.hide_scale_bar()
+        state = self.stack.data_array.attrs.get(
+            SCALE_BAR_METADATA_KEY,
+            {},
+        )
+        if not isinstance(state, dict) or not state.get("visible"):
+            return
+        value = state.get("value")
+        try:
+            self.viewer.set_scale_bar(
+                float(value),
+                self.stack.axis_units("x").strip(),
+            )
+        except (TypeError, ValueError):
+            return
+
+    def start_measurement(self, mode: str) -> None:
+        self._measurement_mode = (
+            "angle" if str(mode).casefold() == "angle" else "distance"
+        )
+        self.viewer.show_measurement(self._measurement_mode)
+        self._update_measurement_report()
+        self.measurement_report.show()
+        self.measurement_report.raise_()
+
+    def set_measurement_reciprocal(
+        self,
+        reciprocal: bool,
+        *,
+        two_pi: bool | None = None,
+    ) -> None:
+        self._measurement_reciprocal = bool(reciprocal)
+        if two_pi is not None:
+            self._measurement_two_pi = bool(two_pi)
+        self._update_measurement_report()
+
+    def set_measurement_scale(self, value: float) -> None:
+        raw = self.measurement_values()["raw_distance"]
+        if raw <= 0.0:
+            raise ValueError(
+                "The two main crosshairs must be at different positions."
+            )
+        scaled_value = float(value)
+        if not np.isfinite(scaled_value) or scaled_value <= 0.0:
+            raise ValueError("Scale distance must be a positive number.")
+        self._measurement_scale = scaled_value / raw
+        self._measurement_scale_reference = scaled_value
+        self._update_measurement_report()
+
+    def measurement_values(self) -> dict:
+        first, second, corner = self.viewer.measurement_points()
+        dx = float(second[0] - first[0])
+        dy = float(second[1] - first[1])
+        raw_distance = float(np.hypot(dx, dy))
+        scaled_dx = dx * self._measurement_scale
+        scaled_dy = dy * self._measurement_scale
+        scaled_distance = raw_distance * self._measurement_scale
+        angle = None
+        first_vector = np.asarray(first) - np.asarray(corner)
+        second_vector = np.asarray(second) - np.asarray(corner)
+        denominator = float(
+            np.linalg.norm(first_vector) * np.linalg.norm(second_vector)
+        )
+        if denominator > 0.0:
+            cosine = float(
+                np.clip(
+                    np.dot(first_vector, second_vector) / denominator,
+                    -1.0,
+                    1.0,
+                )
+            )
+            angle = float(np.degrees(np.arccos(cosine)))
+        reciprocal_factor = 2.0 * np.pi if self._measurement_two_pi else 1.0
+
+        def inverse(value: float) -> float:
+            return (
+                float("inf")
+                if np.isclose(value, 0.0)
+                else reciprocal_factor / abs(value)
+            )
+
+        return {
+            "points": [first, second, corner],
+            "raw_dx": dx,
+            "raw_dy": dy,
+            "raw_distance": raw_distance,
+            "scaled_dx": scaled_dx,
+            "scaled_dy": scaled_dy,
+            "scaled_distance": scaled_distance,
+            "reciprocal_dx": inverse(scaled_dx),
+            "reciprocal_dy": inverse(scaled_dy),
+            "reciprocal_distance": inverse(scaled_distance),
+            "angle_degrees": angle,
+        }
+
+    def _measurement_units(self) -> str:
+        x_units = self.stack.axis_units("x").strip()
+        y_units = self.stack.axis_units("y").strip()
+        return x_units if x_units == y_units else ""
+
+    @staticmethod
+    def _measurement_number(value: float) -> str:
+        return "∞" if not np.isfinite(value) else f"{value:.7g}"
+
+    def _update_measurement_report(self) -> None:
+        if not self.viewer.measurement_targets[0].isVisible():
+            return
+        values = self.measurement_values()
+        unit = self._measurement_units()
+        suffix = f" {unit}" if unit else ""
+        lines = [
+            "Original axes:",
+            f"  Δx = {self._measurement_number(values['raw_dx'])}{suffix}",
+            f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
+            "  distance = "
+            f"{self._measurement_number(values['raw_distance'])}{suffix}",
+        ]
+        if self._measurement_reciprocal:
+            inverse_unit = f" {unit}⁻¹" if unit else ""
+            prefix = "2π/" if self._measurement_two_pi else "1/"
+            lines.extend(
+                [
+                    f"Reciprocal scale ({prefix}distance):",
+                    "  R horizontal = "
+                    f"{self._measurement_number(values['reciprocal_dx'])}"
+                    f"{inverse_unit}",
+                    "  R vertical = "
+                    f"{self._measurement_number(values['reciprocal_dy'])}"
+                    f"{inverse_unit}",
+                    "  R distance = "
+                    f"{self._measurement_number(values['reciprocal_distance'])}"
+                    f"{inverse_unit}",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "Scaled direct distance:",
+                    "  D horizontal = "
+                    f"{self._measurement_number(values['scaled_dx'])}{suffix}",
+                    "  D vertical = "
+                    f"{self._measurement_number(values['scaled_dy'])}{suffix}",
+                    "  D distance = "
+                    f"{self._measurement_number(values['scaled_distance'])}"
+                    f"{suffix}",
+                ]
+            )
+        if self._measurement_mode == "angle":
+            angle = values["angle_degrees"]
+            lines.append(
+                "Angle = "
+                + (
+                    "undefined"
+                    if angle is None
+                    else f"{self._measurement_number(angle)}°"
+                )
+            )
+        self.measurement_report.set_report(
+            self._measurement_mode,
+            "\n".join(lines),
+        )
+
+    def measurement_label(self, mode: str) -> str:
+        values = self.measurement_values()
+        if str(mode) == "angle":
+            angle = values["angle_degrees"]
+            return (
+                "Angle undefined"
+                if angle is None
+                else f"{angle:.6g}°"
+            )
+        prefix = "R" if self._measurement_reciprocal else "D"
+        value = (
+            values["reciprocal_distance"]
+            if self._measurement_reciprocal
+            else values["scaled_distance"]
+        )
+        unit = self._measurement_units()
+        if self._measurement_reciprocal and unit:
+            unit += "⁻¹"
+        return (
+            f"{prefix} = {self._measurement_number(value)}"
+            + (f" {unit}" if unit else "")
+        )
+
+    def save_measurement_mark(self, mode: str, note: str = "") -> dict:
+        measurement_type = (
+            "angle" if str(mode).casefold() == "angle" else "distance"
+        )
+        values = self.measurement_values()
+        label = self.measurement_label(measurement_type)
+        if str(note).strip():
+            label += f"  {str(note).strip()}"
+        record = {
+            "id": uuid4().hex,
+            "type": measurement_type,
+            "points": [
+                [float(x), float(y)]
+                for x, y in values["points"][
+                    : 3 if measurement_type == "angle" else 2
+                ]
+            ],
+            "label": label,
+            "note": str(note).strip(),
+            "color": (
+                "#d81b60" if measurement_type == "angle" else "#00838f"
+            ),
+            "space": (
+                "reciprocal" if self._measurement_reciprocal else "direct"
+            ),
+            "inverse_two_pi": bool(self._measurement_two_pi),
+            "scale_factor": float(self._measurement_scale),
+            "values": values,
+            "layer": int(self.current_index),
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        self.viewer.add_measurement_annotation(record)
+        self.measurement_saved.emit(self.item_id, record)
+        return record
+
+    def _load_measurement_annotations(self) -> None:
+        records = self.stack.data_array.attrs.get(
+            MEASUREMENT_METADATA_KEY,
+            [],
+        )
+        if not isinstance(records, list):
+            return
+        for record in records:
+            if isinstance(record, dict):
+                self.viewer.add_measurement_annotation(record)
 
     def set_active_indicator(self, active: bool) -> None:
         self.lbl_active.setVisible(bool(active))
@@ -4178,6 +5261,7 @@ class StackDisplayWindow(QMainWindow):
             self.setWindowTitle(title)
         self._update_layer_controls()
         self.set_frame(self.current_index)
+        self._load_scale_bar()
 
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)
@@ -4200,6 +5284,7 @@ class StackDisplayWindow(QMainWindow):
             },
             auto_levels=False,
         )
+        self.viewer.set_measurement_annotation_layer(self.current_index)
         self._update_visible_contrast(force=not self._has_contrast_levels)
         self.lbl_frame.setText(f"L: {self.current_index} ({z_value:.6g})")
         self._update_combination_pair_label()
@@ -4262,6 +5347,10 @@ class StackDisplayWindow(QMainWindow):
         self._contrast_update_timer.stop()
         self._suspend_contrast_updates = True
         try:
+            if self.chk_tight_area.isChecked():
+                self.chk_tight_area.setChecked(False)
+            if self.chk_lock_aspect.isChecked():
+                self.chk_lock_aspect.setChecked(False)
             self.viewer.plot.vb.setRange(
                 xRange=(x0, x1),
                 yRange=(y0, y1),
@@ -4278,7 +5367,12 @@ class StackDisplayWindow(QMainWindow):
             self._contrast_update_timer.stop()
 
     def _on_viewer_roi_changed(self, *_args) -> None:
+        levels = self.viewer.hist.getLevels()
         self.viewer.update_histogram_from_visible_image()
+        if levels is not None:
+            low, high = levels
+            if np.isfinite(low) and np.isfinite(high):
+                self.viewer.hist.setLevels(float(low), float(high))
         self.roi_changed.emit(self.item_id)
 
     def start_line_roi(self, width_px: int) -> None:
@@ -4293,12 +5387,36 @@ class StackDisplayWindow(QMainWindow):
             self.activated.emit(self.item_id)
         return super().event(event)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._tight_resize_ready:
+            self._tight_ready_timer.start()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if (
+            self._tight_resize_running
+            or not self._tight_resize_ready
+            or not hasattr(self, "chk_tight_area")
+            or not self.chk_tight_area.isChecked()
+        ):
+            return
+        width_change = abs(event.size().width() - event.oldSize().width())
+        height_change = abs(event.size().height() - event.oldSize().height())
+        companion_axis = "height" if width_change >= height_change else "width"
+        self._schedule_tight_area_resize(companion_axis)
+
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_A:
             self.viewer.fit_image_tight()
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Shift:
+            self.viewer.clear_linked_cursor()
+        super().keyReleaseEvent(event)
 
     def auto_contrast(self) -> None:
         self._set_contrast_mode("auto", unlock=True)
@@ -4325,7 +5443,12 @@ class StackDisplayWindow(QMainWindow):
             self._update_visible_contrast()
 
     def _schedule_visible_contrast_update(self, *_args) -> None:
-        if self._suspend_contrast_updates:
+        if (
+            self._suspend_contrast_updates
+            or self._tight_resize_running
+            or self._tight_contrast_timer.isActive()
+            or self.viewer.has_roi()
+        ):
             return
         self._contrast_update_timer.start()
 
@@ -4353,5 +5476,6 @@ class StackDisplayWindow(QMainWindow):
         self._has_contrast_levels = True
 
     def closeEvent(self, event) -> None:
+        self.measurement_report.close()
         self.closed.emit(self.item_id)
         super().closeEvent(event)

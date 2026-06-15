@@ -3,6 +3,7 @@ pyqtgraph>=0.13
 numpy
 scipy
 scikit-image
+scikit-learn
 h5py
 tifffile
 opencv-python-headless

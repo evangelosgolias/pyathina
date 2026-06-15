@@ -19,6 +19,7 @@ from pyAthina.image_operations import (
     resample_stack,
     reverse_stack,
     rotate_axes,
+    rotate_image_from_metadata,
     remove_stack_layers,
     select_stack_layers,
 )
@@ -79,6 +80,70 @@ class ImageOperationTests(unittest.TestCase):
         self.assertNotIn(STACKED_DATA_METADATA_KEY, rotated.data_array.attrs)
         self.assertNotIn("alignment_shifts", rotated.data_array.attrs)
         self.assertEqual(rotated.data_array.attrs["instrument"], "PEEM")
+
+    def test_rotate_image_from_metadata_flips_y_and_preserves_scale(
+        self,
+    ) -> None:
+        stack = ImageStack(
+            np.arange(2 * 3 * 5, dtype=np.float64).reshape(2, 3, 5),
+            name="metadata-rotation",
+        ).with_linear_axis_ranges(
+            x_range=(10.0, 18.0),
+            y_range=(-3.0, 3.0),
+            axis_units={"x": "um", "y": "um"},
+        )
+        stack.data_array.attrs["user_metadata"] = {
+            "FoVRot": {"value": 0.0, "units": "degree"}
+        }
+
+        result, applied_rotation = rotate_image_from_metadata(stack)
+
+        self.assertEqual(applied_rotation, -0.0)
+        np.testing.assert_array_equal(result.data, stack.data[:, ::-1, :])
+        np.testing.assert_allclose(np.diff(result.x_coords), 2.0)
+        np.testing.assert_allclose(np.diff(result.y_coords), 3.0)
+        self.assertEqual(result.axis_units("x"), "um")
+        self.assertEqual(result.axis_units("y"), "um")
+
+    def test_rotate_image_from_metadata_expands_physical_canvas(self) -> None:
+        stack = ImageStack(
+            np.arange(1 * 3 * 5, dtype=np.float64).reshape(1, 3, 5),
+            name="quarter-turn",
+        ).with_linear_axis_ranges(
+            x_range=(0.0, 8.0),
+            y_range=(0.0, 6.0),
+        )
+        stack.data_array.attrs["FOV Rotation"] = {
+            "value": 90.0,
+            "units": "degree",
+        }
+
+        result, applied_rotation = rotate_image_from_metadata(stack)
+
+        self.assertEqual(applied_rotation, -90.0)
+        self.assertEqual(result.data.shape, (1, 4, 4))
+        np.testing.assert_allclose(np.diff(result.x_coords), 2.0)
+        np.testing.assert_allclose(np.diff(result.y_coords), 3.0)
+        self.assertAlmostEqual(
+            result.x_coords[-1] - result.x_coords[0],
+            6.0,
+        )
+        self.assertAlmostEqual(
+            result.y_coords[-1] - result.y_coords[0],
+            9.0,
+        )
+
+    def test_rotate_image_from_metadata_rejects_mixed_stack_angles(
+        self,
+    ) -> None:
+        stack = ImageStack(np.zeros((2, 3, 4)), name="mixed")
+        stack.data_array.attrs["FOV Rotation"] = {
+            "value": [4.0, 5.0],
+            "units": "degree",
+        }
+
+        with self.assertRaisesRegex(ValueError, "different FoV rotation"):
+            rotate_image_from_metadata(stack)
 
     def test_parses_mixed_zero_based_layer_ranges(self) -> None:
         self.assertEqual(

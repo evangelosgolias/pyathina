@@ -1,0 +1,66 @@
+Data model
+==========
+
+Canonical image representation
+------------------------------
+
+Images and image stacks are represented by :class:`pyAthina.models.ImageStack`.
+The underlying :class:`xarray.DataArray` always uses dimensions ``(z, y, x)``:
+
+``x``
+   Horizontal image coordinate.
+
+``y``
+   Vertical image coordinate.
+
+``z``
+   Stack layer coordinate, such as energy, angle, time, or a layer index.
+
+Coordinate arrays carry labels and units in their xarray attributes. When a
+source file does not provide calibration, pyAthina uses pixel indices for
+``x`` and ``y`` and layer indices for ``z``.
+
+Experiments
+-----------
+
+:class:`pyAthina.experiment.Experiment` owns a hierarchy of folders and
+datasets. An :class:`pyAthina.experiment.ExperimentItem` contains either an
+image stack or a one-dimensional xarray profile. Names are unique within a
+folder, while immutable item identifiers provide stable provenance links.
+
+The experiment also stores notebooks and experiment-wide metadata, including
+saved workspace layouts.
+
+Coordinates and geometry
+------------------------
+
+Operations should use calibrated coordinates rather than assuming pixels.
+The :class:`~pyAthina.models.ImageStack` conversion methods translate between
+physical coordinate geometry and array indices for ROIs and line profiles.
+
+When an operation resamples data, it must update the coordinate arrays so
+physical distances remain meaningful.
+
+Image scale bars use the calibrated ``x`` coordinate and its units. Their
+physical length remains fixed while the overlay is repositioned at the
+bottom-right of the visible view during zooming and panning.
+
+The interactive FFT editor derives spatial-frequency coordinates from the
+calibrated ``x`` and ``y`` sampling intervals. Frequency masks are mirrored
+about the Fourier origin before reconstruction so filtered real-valued images
+retain the required conjugate symmetry.
+
+Robust PCA background extraction models the data matrix as the sum of a
+low-rank background and sparse foreground. Stacks use one row per layer and
+one column per pixel. A single image is converted into an overlapping-patch
+matrix and reconstructed by averaging patch contributions, allowing the same
+matrix-decomposition workflow to operate without requiring multiple layers.
+
+Particle measurements
+---------------------
+
+Particle analysis converts pixel areas using the calibrated X and Y sampling
+intervals and reports centroids in the dataset coordinate system. Available
+segmentation stages include global or adaptive thresholds, rolling-ball
+background correction, Gaussian smoothing, morphology cleanup, border
+exclusion, and distance-transform watershed separation for touching objects.

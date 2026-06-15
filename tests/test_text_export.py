@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,14 +9,80 @@ from pathlib import Path
 import numpy as np
 import tifffile
 import xarray as xr
+from PIL import Image
 
 from pyAthina.experiment import Experiment
+from pyAthina.image_export import export_image_item
 from pyAthina.models import ImageStack
 from pyAthina.text_export import export_profile_item_txt
 from pyAthina.tiff_export import export_image_item_tiff
 
 
 class TextExportTests(unittest.TestCase):
+    def test_exports_current_image_as_png_with_dpi_and_metadata(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_stack(
+            ImageStack(
+                np.arange(3 * 4 * 5, dtype=float).reshape(3, 4, 5),
+                name="png source",
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.png"
+            export_image_item(
+                item,
+                path,
+                format_name="PNG",
+                scope="image",
+                frame_index=2,
+                dpi=450,
+            )
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (5, 4))
+                self.assertAlmostEqual(image.info["dpi"][0], 450, delta=1)
+            sidecar = json.loads(
+                path.with_suffix(".png.metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        self.assertEqual(sidecar["scope"], "image")
+        self.assertEqual(sidecar["frame_index"], 2)
+        self.assertEqual(sidecar["resolution_dpi"], 450)
+
+    def test_exports_stack_as_multipage_pdf_and_animated_gif(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_stack(
+            ImageStack(
+                np.arange(3 * 4 * 5, dtype=float).reshape(3, 4, 5),
+                name="stack source",
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "stack.pdf"
+            gif_path = Path(directory) / "stack.gif"
+            export_image_item(
+                item,
+                pdf_path,
+                format_name="PDF",
+                scope="stack",
+                dpi=300,
+            )
+            export_image_item(
+                item,
+                gif_path,
+                format_name="GIF",
+                scope="stack",
+                dpi=300,
+            )
+            pdf_data = pdf_path.read_bytes()
+            self.assertTrue(pdf_data.startswith(b"%PDF"))
+            self.assertEqual(
+                len(re.findall(rb"/Type\s*/Page\b", pdf_data)),
+                3,
+            )
+            with Image.open(gif_path) as gif:
+                self.assertEqual(gif.n_frames, 3)
+
     def test_exports_lossless_tiff_stack_with_metadata(self) -> None:
         original = np.arange(
             2 * 2 * 3,

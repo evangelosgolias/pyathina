@@ -1,3 +1,5 @@
+"""Persistence for the native pyAthina HDF5 experiment format."""
+
 from __future__ import annotations
 
 import base64
@@ -235,6 +237,7 @@ def save_experiment_hdf5(
     experiment: Experiment,
     path: str | Path,
 ) -> Path:
+    """Save a complete experiment hierarchy using an atomic file replace."""
     destination = Path(path).expanduser()
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -308,6 +311,7 @@ def save_experiment_hdf5(
 
 
 def load_experiment_hdf5(path: str | Path) -> Experiment:
+    """Load a native pyAthina HDF5 experiment."""
     source = Path(path).expanduser()
     with h5py.File(source, "r") as h5:
         file_format = _attr_text(h5.attrs.get("pyathina_format", ""))

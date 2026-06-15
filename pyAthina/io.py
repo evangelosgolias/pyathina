@@ -1,3 +1,5 @@
+"""Image-stack import helpers and lightweight TIFF writers."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -323,6 +325,7 @@ def _build_xarray_from_numpy(
 
 
 def list_h5_image_datasets(path: str | Path) -> List[str]:
+    """List numeric two- and three-dimensional HDF5 datasets."""
     path = Path(path)
     dataset_paths: List[str] = []
     with h5py.File(path, "r") as h5:
@@ -347,6 +350,7 @@ def _normalize_h5_path(path: str) -> str:
 #   /root/entry/instrument/tvips/data
 # and only if that is absent will it revert to automatic dataset discovery.
 def choose_h5_dataset(path: str | Path) -> str:
+    """Choose the preferred or largest compatible HDF5 image dataset."""
     path = Path(path)
     with h5py.File(path, "r") as h5:
         for preferred in _PREFERRED_H5_DATASET_PATHS:
@@ -402,6 +406,7 @@ def _read_h5_metadata_template(path: Path, dataset_path: str) -> dict[str, Any]:
 
 
 def load_stack_from_h5(path: str | Path, dataset_path: str | None = None, dtype=np.float32) -> ImageStack:
+    """Load a numeric HDF5 dataset as a calibrated image stack."""
     path = Path(path)
     chosen_dataset = _normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path)
     with h5py.File(path, "r") as h5:
@@ -421,6 +426,7 @@ def load_stack_from_h5(path: str | Path, dataset_path: str | None = None, dtype=
 
 
 def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load a NumPy array as an image stack."""
     path = Path(path)
     data = np.asarray(np.load(path), dtype=dtype)
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata={"user_metadata": {}})
@@ -428,6 +434,7 @@ def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
 
 
 def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load a TIFF image or stack."""
     path = Path(path)
     data = tifffile.imread(path)
     data = np.asarray(_normalize_image_array(data), dtype=dtype)
@@ -437,6 +444,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
 
 
 def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load an Elmitec/UView DAT file with instrument metadata."""
     path = Path(path)
     parsed = read_elmitec_dat(path)
     data = np.asarray(parsed.data, dtype=dtype)
@@ -463,6 +471,7 @@ def _natural_path_key(path: Path) -> tuple[Any, ...]:
 
 
 def list_dat_files_in_folder(path: str | Path) -> list[Path]:
+    """Return naturally sorted DAT files from a folder."""
     folder = Path(path)
     if not folder.is_dir():
         raise ValueError(f"Not a folder: {folder}")
@@ -549,6 +558,7 @@ def load_stacks_from_files(
     dtype=np.float32,
     name: str | None = None,
 ) -> ImageStack:
+    """Load compatible files and concatenate their layers."""
     if not paths:
         raise ValueError("No files were selected.")
     ordered_paths = sorted((Path(path) for path in paths), key=_natural_path_key)
@@ -600,6 +610,7 @@ def load_stacks_from_files(
 
 
 def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load every DAT file in a folder as one traceable stack."""
     folder = Path(path)
     files = list_dat_files_in_folder(folder)
     stack = load_stacks_from_files(
@@ -624,6 +635,7 @@ def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
 list_h5_3d_datasets = list_h5_image_datasets
 
 def load_stack_auto(path: str | Path, dataset_path: str | None = None, dtype=np.float32) -> ImageStack:
+    """Load a supported image file using its filename extension."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in _SUPPORTED_STACK_EXTENSIONS:
@@ -638,8 +650,10 @@ def load_stack_auto(path: str | Path, dataset_path: str | None = None, dtype=np.
 
 
 def save_image_tiff(path: str | Path, image: np.ndarray) -> None:
+    """Write one image to TIFF."""
     tifffile.imwrite(str(path), np.asarray(image))
 
 
 def save_stack_tiff(path: str | Path, stack: np.ndarray) -> None:
+    """Write an image stack to multi-page TIFF."""
     tifffile.imwrite(str(path), np.asarray(stack))

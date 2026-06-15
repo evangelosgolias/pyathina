@@ -1,3 +1,9 @@
+"""Core xarray-backed image-stack data model.
+
+The :class:`ImageStack` class defines pyAthina's canonical ``(z, y, x)``
+representation and calibrated coordinate-to-pixel geometry helpers.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -32,11 +38,24 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
 
 @dataclass
 class ImageStack:
-    """Container for a 3D image stack backed by an xarray DataArray.
+    """Container for an image stack backed by an xarray data array.
 
-    The canonical representation is an xarray DataArray with dims ('z', 'y', 'x').
-    For compatibility with the rest of the codebase, ``data`` exposes the underlying
-    NumPy array view.
+    Parameters
+    ----------
+    data
+        Numeric array with shape ``(nz, ny, nx)``.
+    name
+        User-facing dataset name.
+    source_path
+        Optional path of the imported source data.
+    data_array
+        Existing xarray representation. Dimensions are normalized to
+        ``("z", "y", "x")`` and missing coordinates receive safe defaults.
+
+    Notes
+    -----
+    ``data`` exposes the underlying NumPy array for processing code. Metadata
+    and calibrated coordinates live on :attr:`data_array`.
     """
 
     data: np.ndarray
@@ -92,13 +111,16 @@ class ImageStack:
 
     @classmethod
     def from_xarray(cls, data_array: xr.DataArray, name: str = "Untitled", source_path: str | None = None) -> "ImageStack":
+        """Create a stack from an xarray data array."""
         return cls(data=np.asarray(data_array.data), name=name, source_path=source_path, data_array=data_array)
 
     def copy(self, deep: bool = True) -> "ImageStack":
+        """Return a shallow or deep copy of the stack and its metadata."""
         da = self.data_array.copy(deep=deep)
         return ImageStack.from_xarray(da, name=self.name, source_path=self.source_path)
 
     def remove_frame(self, index: int) -> "ImageStack | None":
+        """Return a copy without one z layer, or ``None`` for one image."""
         if self.n_images <= 1:
             return None
         idx = int(np.clip(index, 0, self.n_images - 1))
@@ -127,11 +149,13 @@ class ImageStack:
         return np.asarray(self.data_array.coords["z"].values, dtype=np.float64)
 
     def axis_units(self, axis: str) -> str:
+        """Return the unit string attached to an axis coordinate."""
         if axis not in self.data_array.coords:
             return ""
         return str(self.data_array.coords[axis].attrs.get("units", ""))
 
     def axis_label(self, axis: str) -> str:
+        """Return a display label containing the axis name and units."""
         coord = self.data_array.coords.get(axis)
         base = axis
         if coord is not None:
@@ -146,6 +170,7 @@ class ImageStack:
         return f"distance ({unit})" if unit else "distance"
 
     def axis_edges(self, axis: str) -> np.ndarray:
+        """Return pixel-edge coordinates inferred from coordinate centers."""
         return _coord_edges(getattr(self, f"{axis}_coords"))
 
     def image_rect(self) -> tuple[float, float, float, float]:
@@ -154,10 +179,12 @@ class ImageStack:
         return float(x_edges[0]), float(y_edges[0]), float(x_edges[-1] - x_edges[0]), float(y_edges[-1] - y_edges[0])
 
     def coord_to_pixel_float(self, axis: str, value: float) -> float:
+        """Convert a physical coordinate to a fractional pixel index."""
         coords = getattr(self, f"{axis}_coords")
         return self._coord_to_pixel_float(axis, value, extrapolate=False)
 
     def coord_to_pixel_float_extrapolated(self, axis: str, value: float) -> float:
+        """Convert a coordinate to a pixel index, allowing extrapolation."""
         return self._coord_to_pixel_float(axis, value, extrapolate=True)
 
     def _coord_to_pixel_float(self, axis: str, value: float, extrapolate: bool) -> float:
@@ -192,6 +219,7 @@ class ImageStack:
         return float(pix)
 
     def coord_to_nearest_index(self, axis: str, value: float) -> int:
+        """Return the nearest valid integer index for a coordinate value."""
         coords = getattr(self, f"{axis}_coords")
         idx = int(np.argmin(np.abs(coords - value)))
         return max(0, min(idx, coords.size - 1))
@@ -224,6 +252,7 @@ class ImageStack:
         return i0, i1
 
     def physical_roi_to_pixel(self, roi: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+        """Convert a physical ``(x, y, width, height)`` ROI to pixel bounds."""
         x, y, w, h = (float(v) for v in roi)
         x0, x1 = self.coord_bounds_to_index_range("x", x, x + w, allow_empty=True)
         y0, y1 = self.coord_bounds_to_index_range("y", y, y + h, allow_empty=True)

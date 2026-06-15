@@ -13,20 +13,34 @@ import numpy as np
 import h5py
 import tifffile
 import xarray as xr
-from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt
+from PyQt6.QtCore import (
+    QEvent,
+    QItemSelectionModel,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QRect,
+    QSettings,
+    Qt,
+)
 from PyQt6.QtGui import QDropEvent, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
     QGroupBox,
+    QInputDialog,
     QMenu,
     QMessageBox,
+    QScrollArea,
 )
 
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.app import (
+    IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+    PINNED_SPACE_TAG,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+    WORKPLACE_SPACES_METADATA_KEY,
     MainWindow,
 )
 from pyAthina.experiment import (
@@ -42,6 +56,17 @@ from pyAthina.image_operations import (
     LIST_OF_OPERATIONS_METADATA_KEY,
     STACKED_DATA_METADATA_KEY,
 )
+from pyAthina.fft_filter import FFTFilterWindow
+from pyAthina.pca_background import (
+    PCABackgroundModel,
+    PCABackgroundWindow,
+    robust_pca_decompose,
+)
+from pyAthina.particle_analysis import (
+    PARTICLE_ANALYSIS_METADATA_KEY,
+    ParticleAnalysisWindow,
+    analyze_particles,
+)
 from pyAthina.models import ImageStack
 from pyAthina.processing import apply_warp, line_slice_from_stack
 from pyAthina.profileviewer import SavedProfileWindow
@@ -49,9 +74,12 @@ from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.workspace import (
     BackgroundRemovalDialog,
     DatasetScalingDialog,
+    DatasetImageExportDialog,
     DisplayImageExportDialog,
     ExperimentSourceTree,
     FlattenBackgroundDialog,
+    MEASUREMENT_METADATA_KEY,
+    SCALE_BAR_METADATA_KEY,
     ThumbnailLabel,
     XMLDFitDialog,
 )
@@ -65,6 +93,12 @@ class WorkspaceTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
+        settings = QSettings("pyAthina", "pyAthina")
+        self._saved_image_defaults = settings.value(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            None,
+        )
+        settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
         self.window = MainWindow()
 
     def tearDown(self) -> None:
@@ -81,6 +115,14 @@ class WorkspaceTests(unittest.TestCase):
             viewer.close()
         self.window.close()
         self.app.processEvents()
+        settings = QSettings("pyAthina", "pyAthina")
+        if self._saved_image_defaults is None:
+            settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
+        else:
+            settings.setValue(
+                IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+                self._saved_image_defaults,
+            )
 
     def test_browser_and_processing_are_separate_panels(self) -> None:
         browser_tabs = self.window.workspace.tabs
@@ -101,12 +143,17 @@ class WorkspaceTests(unittest.TestCase):
                 "Profilers",
                 "Drift Correction",
                 "Image processing",
+                "Explore images",
                 "XMC(L)D",
             ],
         )
         self.assertEqual(
             self.window.processing_window.windowTitle(),
             "pyAthina Operations Panel",
+        )
+        self.assertEqual(
+            self.window.experimental_window.windowTitle(),
+            "pyAthina Experimental Panel",
         )
         self.assertIs(self.window.centralWidget(), self.window.workspace)
         self.assertIs(
@@ -128,6 +175,31 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(
             self.window.processing.btn_apply_saved_drift.text(),
             "Apply saved drift correction",
+        )
+
+    def test_experimental_panel_is_standalone_and_owns_analysis_tools(
+        self,
+    ) -> None:
+        image_page = self.window.processing.tab_pages["image_processing"][0]
+        window_menu = self.window.menuBar().actions()[2].menu()
+
+        self.assertIn(
+            "Experimental",
+            [action.text() for action in window_menu.actions()],
+        )
+        for button in (
+            self.window.experimental.btn_pca_background,
+            self.window.experimental.btn_particle_analysis,
+        ):
+            self.assertTrue(self.window.experimental.isAncestorOf(button))
+            self.assertFalse(image_page.isAncestorOf(button))
+
+        self.window._show_experimental_window()
+
+        self.assertTrue(self.window.experimental_window.isVisible())
+        self.assertIs(
+            self.window.experimental_window.centralWidget(),
+            self.window.experimental,
         )
 
     def test_operations_tabs_can_launch_as_individual_panels(self) -> None:
@@ -159,7 +231,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._show_processing_window()
 
         self.assertFalse(individual.isVisible())
-        self.assertEqual(self.window.processing.tabs.count(), 4)
+        self.assertEqual(self.window.processing.tabs.count(), 5)
         self.assertEqual(
             [
                 self.window.processing.tabs.tabText(index)
@@ -169,9 +241,239 @@ class WorkspaceTests(unittest.TestCase):
                 "Profilers",
                 "Drift Correction",
                 "Image processing",
+                "Explore images",
                 "XMC(L)D",
             ],
         )
+
+    def test_explore_images_is_an_individual_panel_with_view_controls(
+        self,
+    ) -> None:
+        page, title = self.window.processing.tab_pages["explore_images"]
+        image_page = self.window.processing.tab_pages["image_processing"][0]
+
+        self.assertEqual(title, "Explore images")
+        for button in (
+            self.window.processing.btn_save_roi_view,
+            self.window.processing.btn_apply_roi_view,
+            self.window.processing.btn_apply_roi_view_to_all,
+            self.window.processing.btn_linked_view,
+            self.window.processing.btn_rotate_image_from_metadata,
+        ):
+            self.assertTrue(page.isAncestorOf(button))
+            self.assertFalse(image_page.isAncestorOf(button))
+
+        self.window._show_individual_processing_window("explore_images")
+        individual = self.window.individual_processing_windows[
+            "explore_images"
+        ]
+        self.assertTrue(individual.isVisible())
+        self.assertEqual(
+            individual.windowTitle(),
+            "pyAthina Explore images Panel",
+        )
+        self.assertIs(individual.centralWidget(), page)
+
+    def test_operations_panels_fit_smaller_monitors_and_scroll(self) -> None:
+        for page, _title in self.window.processing.tab_pages.values():
+            self.assertIsInstance(page, QScrollArea)
+            self.assertTrue(page.widgetResizable())
+            self.assertIsNotNone(page.widget())
+
+        panel_window = self.window.processing_window
+        panel_window.show()
+        self.app.processEvents()
+        available = QRect(80, 60, 380, 440)
+        panel_window._fit_to_available_geometry(available)
+        self.app.processEvents()
+
+        self.assertLessEqual(panel_window.frameGeometry().width(), 380)
+        self.assertLessEqual(panel_window.frameGeometry().height(), 440)
+        self.assertGreaterEqual(panel_window.frameGeometry().left(), 80)
+        self.assertGreaterEqual(panel_window.frameGeometry().top(), 60)
+        self.assertLessEqual(panel_window.frameGeometry().right(), 459)
+        self.assertLessEqual(panel_window.frameGeometry().bottom(), 499)
+
+        for spin in (
+            self.window.processing.spin_reference,
+            self.window.processing.spin_upsample,
+            self.window.processing.spin_workers,
+        ):
+            self.assertGreaterEqual(spin.minimumWidth(), 96)
+            self.assertIn("color: #666", spin.styleSheet())
+
+    def test_image_measurements_scale_reciprocal_angle_and_persist(
+        self,
+    ) -> None:
+        stack = ImageStack(
+            np.zeros((1, 11, 11)),
+            name="measured",
+        ).with_linear_axis_ranges(
+            x_range=(0.0, 10.0),
+            y_range=(0.0, 10.0),
+            axis_units={"x": "um", "y": "um"},
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_measure_distance.click()
+        first, second, corner = display.viewer.measurement_targets
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+        values = display.measurement_values()
+        self.assertEqual(values["raw_dx"], 3.0)
+        self.assertEqual(values["raw_dy"], 4.0)
+        self.assertEqual(values["raw_distance"], 5.0)
+
+        display.set_measurement_scale(10.0)
+        values = display.measurement_values()
+        self.assertEqual(values["scaled_distance"], 10.0)
+        display.set_measurement_reciprocal(True, two_pi=False)
+        self.assertAlmostEqual(
+            display.measurement_values()["reciprocal_distance"],
+            0.1,
+        )
+        display.set_measurement_reciprocal(True, two_pi=True)
+        self.assertAlmostEqual(
+            display.measurement_values()["reciprocal_distance"],
+            2.0 * np.pi / 10.0,
+        )
+
+        display.start_measurement("angle")
+        first.setPos(2.0, 1.0)
+        second.setPos(1.0, 2.0)
+        corner.setPos(1.0, 1.0)
+        self.assertAlmostEqual(
+            display.measurement_values()["angle_degrees"],
+            90.0,
+        )
+        with patch.object(
+            QInputDialog,
+            "getText",
+            return_value=("crystal direction", True),
+        ):
+            self.window.processing.btn_mark_angle.click()
+
+        records = self.window.experiment.get(
+            item_id
+        ).stack.data_array.attrs[MEASUREMENT_METADATA_KEY]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["type"], "angle")
+        self.assertEqual(records[0]["note"], "crystal direction")
+        self.assertIn("90", records[0]["label"])
+        self.assertIn(
+            records[0]["id"],
+            display.viewer._measurement_annotations,
+        )
+
+        display.close()
+        self.app.processEvents()
+        self.window.display_experiment_item(item_id)
+        reopened = self.window.stack_display_windows[item_id]
+        self.assertIn(
+            records[0]["id"],
+            reopened.viewer._measurement_annotations,
+        )
+
+    def test_scale_bar_tracks_view_and_persists(self) -> None:
+        stack = ImageStack(
+            np.zeros((1, 11, 11)),
+            name="calibrated",
+        ).with_linear_axis_ranges(
+            x_range=(0.0, 10.0),
+            y_range=(0.0, 10.0),
+            axis_units={"x": "um", "y": "um"},
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        with patch.object(
+            QInputDialog,
+            "getDouble",
+            return_value=(2.0, True),
+        ):
+            self.window.processing.btn_add_scale_bar.click()
+
+        x_values, y_values = display.viewer.scale_bar_foreground.getData()
+        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 2.0)
+        self.assertAlmostEqual(float(y_values[1] - y_values[0]), 0.0)
+        self.assertTrue(display.viewer.scale_bar_foreground.isVisible())
+        state = self.window.experiment.get(
+            item_id
+        ).stack.data_array.attrs[SCALE_BAR_METADATA_KEY]
+        self.assertEqual(state["value"], 2.0)
+        self.assertEqual(state["units"], "um")
+        self.assertTrue(state["visible"])
+
+        previous_right = float(x_values[1])
+        display.viewer.plot.vb.setRange(
+            xRange=(2.0, 6.0),
+            yRange=(1.0, 5.0),
+            padding=0.0,
+        )
+        self.app.processEvents()
+        x_values, _ = display.viewer.scale_bar_foreground.getData()
+        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 2.0)
+        self.assertNotAlmostEqual(float(x_values[1]), previous_right)
+
+        self.window.processing.btn_remove_scale_bar.click()
+        self.assertFalse(display.viewer.scale_bar_foreground.isVisible())
+        state = self.window.experiment.get(
+            item_id
+        ).stack.data_array.attrs[SCALE_BAR_METADATA_KEY]
+        self.assertFalse(state["visible"])
+
+        display.set_scale_bar(3.0)
+        display.close()
+        self.app.processEvents()
+        self.window.display_experiment_item(item_id)
+        reopened = self.window.stack_display_windows[item_id]
+        self.assertTrue(reopened.viewer.scale_bar_foreground.isVisible())
+        x_values, _ = reopened.viewer.scale_bar_foreground.getData()
+        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 3.0)
+
+    def test_image_wheel_changes_layer_and_shift_reserves_zoom(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 8, 9)), name="wheel-stack")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.set_frame(1)
+
+        layer_event = MagicMock()
+        layer_event.type.return_value = QEvent.Type.Wheel
+        layer_event.modifiers.return_value = Qt.KeyboardModifier.NoModifier
+        layer_event.angleDelta.return_value = QPoint(0, 120)
+        layer_event.pixelDelta.return_value = QPoint()
+
+        consumed = display.viewer.eventFilter(
+            display.viewer.viewport(),
+            layer_event,
+        )
+
+        self.assertTrue(consumed)
+        self.assertEqual(display.current_index, 2)
+        self.assertEqual(display.slider.value(), 2)
+        layer_event.accept.assert_called_once()
+
+        zoom_event = MagicMock()
+        zoom_event.type.return_value = QEvent.Type.Wheel
+        zoom_event.modifiers.return_value = (
+            Qt.KeyboardModifier.ShiftModifier
+        )
+
+        consumed = display.viewer.eventFilter(
+            display.viewer.viewport(),
+            zoom_event,
+        )
+
+        self.assertFalse(consumed)
+        self.assertEqual(display.current_index, 2)
+        zoom_event.accept.assert_not_called()
 
     def test_dataset_details_tabs_show_metadata_and_history(self) -> None:
         stack = ImageStack(
@@ -238,6 +540,26 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertNotIn(item_id, self.window.metadata_windows)
         self.window._close_data_windows()
+
+    def test_embedded_console_can_create_a_dataset(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 3, 4)), name="console-source")
+        )
+        self.window.show_python_console()
+        console = self.window.python_console_window
+
+        console.input.setText(
+            f"session.apply('average', '{item_id}', name='console-average')"
+        )
+        console.execute_current()
+        self.app.processEvents()
+
+        self.assertEqual(len(self.window.experiment), 2)
+        self.assertIn(
+            "console-average",
+            [item.name for item in self.window.experiment.items()],
+        )
+        self.assertIn("ExperimentItem", console.output.toPlainText())
 
     def test_dataset_note_is_saved_from_metadata_window(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -308,6 +630,101 @@ class WorkspaceTests(unittest.TestCase):
             original_parent,
         )
         self.assertFalse(self.window.action_undo_move.isEnabled())
+
+    def test_workplace_spaces_assign_and_pin_windows(self) -> None:
+        self.window.show_workplace_spaces()
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="space-image")
+        )
+        self.window.display_experiment_item(item_id)
+        QTest.qWait(20)
+        display = self.window.stack_display_windows[item_id]
+        state = self.window.experiment.metadata[
+            WORKPLACE_SPACES_METADATA_KEY
+        ]
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Review", True),
+        ):
+            self.window.create_workplace_space()
+        self.assertFalse(display.isVisible())
+
+        self.window._spaces_last_window = display
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        self.assertEqual(
+            state["assignments"][f"image:{item_id}"],
+            "Review",
+        )
+        self.assertTrue(display.isVisible())
+
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.AltModifier,
+        )
+        self.assertEqual(
+            state["assignments"][f"image:{item_id}"],
+            PINNED_SPACE_TAG,
+        )
+        self.window._workplace_space_row_clicked(
+            0,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        self.assertTrue(display.isVisible())
+        self.assertTrue(self.window.processing_window.isVisible())
+
+    def test_workplace_spaces_is_independent_window_menu_panel(self) -> None:
+        self.assertFalse(hasattr(self.window, "layout_menu"))
+        self.window.action_workplace_spaces.trigger()
+        self.assertTrue(self.window.spaces_panel.isVisible())
+        self.assertEqual(
+            self.window.spaces_panel.windowTitle(),
+            "pyAthina Spaces",
+        )
+        self.assertNotIn(
+            self.window.spaces_panel,
+            [
+                page
+                for page, _title in self.window.processing.tab_pages.values()
+            ],
+        )
+
+    def test_space_double_click_requests_rename(self) -> None:
+        self.window.show_workplace_spaces()
+        viewport = self.window.spaces_panel.list_spaces.viewport()
+        item_rect = self.window.spaces_panel.list_spaces.visualItemRect(
+            self.window.spaces_panel.list_spaces.item(0)
+        )
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Renamed", True),
+        ):
+            QTest.mouseDClick(
+                viewport,
+                Qt.MouseButton.LeftButton,
+                pos=item_rect.center(),
+            )
+        self.assertEqual(
+            self.window._workplace_spaces_state()["spaces"][0]["name"],
+            "Renamed",
+        )
+
+    def test_graph_created_while_spaces_closed_is_unassigned(self) -> None:
+        self.assertFalse(self.window.spaces_panel.isVisible())
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="unassigned-image")
+        )
+        self.window.display_experiment_item(item_id)
+        QTest.qWait(20)
+
+        state = self.window._workplace_spaces_state()
+        self.assertNotIn(f"image:{item_id}", state["assignments"])
+        self.window.show_workplace_spaces()
+        self.assertNotIn(f"image:{item_id}", state["assignments"])
 
     def test_workspace_layout_is_saved_in_experiment_metadata(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -437,6 +854,10 @@ class WorkspaceTests(unittest.TestCase):
             self.window.workspace.btn_load_stack.text(),
             "Load stack",
         )
+        self.assertEqual(
+            self.window.workspace.btn_load_id_stack.text(),
+            "Load ID to stack",
+        )
         root_item = self.window.workspace.data_tree.topLevelItem(0)
         self.assertEqual(root_item.text(0), "root")
         self.assertTrue(root_item.font(0).bold())
@@ -461,7 +882,7 @@ class WorkspaceTests(unittest.TestCase):
                 action.text()
                 for action in self.window.export_menu.actions()
             ],
-            ["Image/stack as TIFF...", "Profile as TXT..."],
+            ["Image/stack...", "Profile as TXT..."],
         )
 
     def test_background_dialogs_default_to_all_stack_layers(self) -> None:
@@ -510,16 +931,23 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as directory:
-            image_path = Path(directory) / "image-output"
+            image_path = Path(directory) / "image-output.tiff"
+            image_dialog = MagicMock()
+            image_dialog.exec.return_value = QDialog.DialogCode.Accepted
+            image_dialog.export_settings.return_value = (
+                image_path,
+                "TIFF",
+                "stack",
+                300,
+            )
             with patch(
-                "pyAthina.app.QFileDialog.getSaveFileName",
-                return_value=(str(image_path), "TIFF files (*.tiff)"),
+                "pyAthina.app.DatasetImageExportDialog",
+                return_value=image_dialog,
             ):
-                self.assertTrue(self.window.export_image_tiff_dialog())
-            exported_tiff = image_path.with_suffix(".tiff")
-            self.assertTrue(exported_tiff.is_file())
+                self.assertTrue(self.window.export_image_dialog())
+            self.assertTrue(image_path.is_file())
             np.testing.assert_array_equal(
-                tifffile.imread(exported_tiff),
+                tifffile.imread(image_path),
                 self.window.experiment.get(image_id).stack.data,
             )
 
@@ -614,6 +1042,42 @@ class WorkspaceTests(unittest.TestCase):
             path, format_name, _ = dialog.export_settings()
             self.assertEqual(path.suffix, ".jpg")
             self.assertEqual(format_name, "JPEG")
+        finally:
+            dialog.close()
+
+    def test_dataset_export_dialog_filters_formats_by_scope(self) -> None:
+        dialog = DatasetImageExportDialog(
+            Path.home() / "stack",
+            stack_size=4,
+            current_index=2,
+        )
+        try:
+            self.assertEqual(dialog.cmb_scope.currentData(), "stack")
+            self.assertEqual(
+                [
+                    dialog.cmb_format.itemText(index)
+                    for index in range(dialog.cmb_format.count())
+                ],
+                ["TIFF", "PDF", "GIF", "WebP"],
+            )
+            self.assertEqual(dialog.spin_dpi.value(), 300)
+
+            dialog.cmb_scope.setCurrentIndex(1)
+
+            self.assertEqual(dialog.cmb_scope.currentData(), "image")
+            self.assertEqual(
+                [
+                    dialog.cmb_format.itemText(index)
+                    for index in range(dialog.cmb_format.count())
+                ],
+                ["TIFF", "PNG", "JPEG", "PDF", "WebP", "BMP"],
+            )
+            dialog.cmb_format.setCurrentText("PNG")
+            path, format_name, scope, dpi = dialog.export_settings()
+            self.assertEqual(path.suffix, ".png")
+            self.assertEqual(format_name, "PNG")
+            self.assertEqual(scope, "image")
+            self.assertEqual(dpi, 300)
         finally:
             dialog.close()
 
@@ -767,6 +1231,46 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0].stack.n_images, 2)
             self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+
+    def test_load_id_to_stack_searches_only_current_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "nested"
+            nested.mkdir()
+            later = root / "image-7206-10.npy"
+            earlier = root / "image-7206-2.npy"
+            unrelated = root / "image-9999-1.npy"
+            nested_match = nested / "image-7206-1.npy"
+            np.save(later, np.full((3, 4), 10.0, dtype=np.float32))
+            np.save(earlier, np.full((3, 4), 2.0, dtype=np.float32))
+            np.save(unrelated, np.full((3, 4), 99.0, dtype=np.float32))
+            np.save(nested_match, np.full((3, 4), 1.0, dtype=np.float32))
+            self.window.workspace.set_root_path(root)
+
+            with patch(
+                "pyAthina.app.QInputDialog.getText",
+                return_value=("7206", True),
+            ):
+                self.window.workspace.btn_load_id_stack.click()
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 1)
+            stack = items[0].stack
+            self.assertEqual(stack.name, "w7206")
+            self.assertEqual(stack.n_images, 2)
+            np.testing.assert_array_equal(stack.data[:, 0, 0], [2.0, 10.0])
+            self.assertEqual(
+                [
+                    str(Path(path).resolve())
+                    for path in stack.data_array.attrs["source_files"]
+                ],
+                [str(earlier.resolve()), str(later.resolve())],
+            )
+            self.assertEqual(stack.data_array.attrs["load_id"], "7206")
+            self.assertEqual(
+                stack.data_array.attrs["load_id_search_scope"],
+                "root_only",
+            )
 
     def test_loader_folder_expansion_uses_natural_dat_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2282,6 +2786,49 @@ class WorkspaceTests(unittest.TestCase):
             ["layer 0", "layer 1"],
         )
 
+    def test_rotate_image_from_metadata_is_in_place_and_tracked(self) -> None:
+        stack = ImageStack(
+            np.arange(1 * 3 * 5, dtype=np.float64).reshape(1, 3, 5),
+            name="fov-rotation",
+            source_path="/source/fov.dat",
+        ).with_linear_axis_ranges(
+            x_range=(0.0, 8.0),
+            y_range=(0.0, 6.0),
+            axis_units={"x": "um", "y": "um"},
+        )
+        stack.data_array.attrs["FOV Rotation"] = {
+            "value": 90.0,
+            "units": "degree",
+        }
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_rotate_image_from_metadata.click()
+
+        item = self.window.experiment.get(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, stack.data)
+        self.assertEqual(item.kind, "processed")
+        self.assertEqual(item.stack.data.shape, (1, 4, 4))
+        np.testing.assert_allclose(np.diff(item.stack.x_coords), 2.0)
+        np.testing.assert_allclose(np.diff(item.stack.y_coords), 3.0)
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "rotate_image_from_metadata",
+        )
+        self.assertEqual(operation["metadata_rotation_degrees"], 90.0)
+        self.assertEqual(operation["applied_rotation_degrees"], -90.0)
+        self.assertTrue(operation["vertical_flip"])
+        self.assertEqual(
+            item.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["rotate_image_from_metadata"],
+        )
+
     def test_image_binning_dialog_saves_px_dataset(self) -> None:
         stack = ImageStack(
             np.arange(4 * 6 * 8, dtype=np.float64).reshape(4, 6, 8),
@@ -2547,6 +3094,311 @@ class WorkspaceTests(unittest.TestCase):
         ][-1]
         self.assertEqual(operation["method"], "drawn_profile")
         self.assertEqual(operation["line_roi"]["type"], "line_roi")
+
+    def test_fft_filter_removes_selected_frequency_and_saves_provenance(
+        self,
+    ) -> None:
+        data = np.full((1, 16, 16), 7.0, dtype=np.float64)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="fft-source").with_linear_axis_ranges(
+                x_range=(0.0, 15.0),
+                y_range=(0.0, 15.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.window.workspace.data_tree.setCurrentItem(tree_item)
+
+        self.window.processing.btn_fft_filter.click()
+        self.app.processEvents()
+
+        editor = self.window.fft_filter_windows[-1]
+        self.assertIsInstance(editor, FFTFilterWindow)
+        self.assertEqual(editor.current_layer, 0)
+        self.assertIn("1/um", editor.fft_plot.getAxis("bottom").labelText)
+        frequency_step = abs(editor._frequency_x[1] - editor._frequency_x[0])
+        editor._shapes.append(
+            {
+                "type": "circle",
+                "center": [0.0, 0.0],
+                "radius": 0.25 * frequency_step,
+            }
+        )
+        filtered = editor.apply_filtering()
+        self.assertLess(float(np.max(np.abs(filtered))), 1e-10)
+
+        editor.save_image()
+        self.app.processEvents()
+
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "FFT filtered image"
+        ]
+        self.assertEqual(len(saved), 1)
+        np.testing.assert_allclose(saved[0].stack.data[0], filtered)
+        operation = saved[0].stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "fft_filtering")
+        self.assertEqual(operation["source_layer"], 0)
+        self.assertEqual(operation["mask_effect"], "remove")
+        self.assertTrue(operation["conjugate_symmetric"])
+        self.assertEqual(operation["shapes"][0]["type"], "circle")
+
+    def test_robust_pca_decomposes_low_rank_and_sparse_matrix(
+        self,
+    ) -> None:
+        row = np.linspace(-1.0, 1.0, 12)[:, None]
+        column = np.linspace(0.5, 2.0, 20)[None, :]
+        low_rank_expected = row @ column
+        sparse_expected = np.zeros_like(low_rank_expected)
+        sparse_expected[1, 3] = 8.0
+        sparse_expected[8, 15] = -7.0
+
+        low_rank, sparse, diagnostics = robust_pca_decompose(
+            low_rank_expected + sparse_expected,
+            tolerance=1e-7,
+            max_iterations=1000,
+        )
+
+        np.testing.assert_allclose(
+            low_rank,
+            low_rank_expected,
+            atol=2e-4,
+        )
+        np.testing.assert_allclose(
+            sparse,
+            sparse_expected,
+            atol=2e-4,
+        )
+        self.assertTrue(diagnostics["converged"])
+        self.assertEqual(diagnostics["rank"], 1)
+
+    def test_robust_pca_single_image_uses_patch_matrix(self) -> None:
+        y, x = np.indices((24, 28), dtype=np.float64)
+        background_expected = 2.0 + 0.05 * x + 0.03 * y
+        image = background_expected.copy()
+        image[8:11, 17:20] += 12.0
+        model = PCABackgroundModel(
+            ImageStack(image[np.newaxis], name="single-rpca")
+        )
+
+        background, foreground = model.reconstruct(
+            patch_size=8,
+            patch_stride=4,
+            tolerance=1e-6,
+            max_iterations=500,
+        )
+
+        self.assertEqual(
+            model.last_diagnostics["matrix_mode"],
+            "overlapping_image_patches",
+        )
+        self.assertEqual(background.shape, (1, 24, 28))
+        self.assertEqual(foreground.shape, (1, 24, 28))
+        self.assertGreater(float(np.max(foreground[0, 8:11, 17:20])), 5.0)
+        self.assertLess(
+            float(np.mean(np.abs(foreground[0, :5, :5]))),
+            0.5,
+        )
+
+    def test_rpca_background_panel_saves_foreground_with_provenance(
+        self,
+    ) -> None:
+        y, x = np.indices((12, 14), dtype=np.float64)
+        base = 3.0 + 0.1 * x + 0.05 * y
+        data = np.broadcast_to(base, (5, 12, 14)).copy()
+        data[0, 3:5, 4:6] += 9.0
+        data[3, 8:10, 9:11] -= 8.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="rpca-source")
+        )
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.window.workspace.data_tree.setCurrentItem(tree_item)
+
+        self.window.experimental.btn_pca_background.click()
+        self.app.processEvents()
+
+        editor = self.window.pca_background_windows[-1]
+        self.assertIsInstance(editor, PCABackgroundWindow)
+        self.assertIsNone(editor._background)
+        self.assertIsNone(editor._thread)
+        editor.spin_tolerance.setValue(1e-7)
+        editor.spin_iterations.setValue(1000)
+        editor.update_preview_synchronously()
+        self.assertEqual(
+            editor.model.last_diagnostics["matrix_mode"],
+            "stack_layers_by_pixels",
+        )
+
+        editor.save_result("corrected")
+        self.app.processEvents()
+
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "RPCA sparse foreground"
+        ]
+        self.assertEqual(len(saved), 1)
+        operation = saved[0].stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "robust_pca_background_extraction",
+        )
+        self.assertEqual(
+            operation["method"],
+            "robust_pca_principal_component_pursuit",
+        )
+        self.assertEqual(
+            operation["algorithm"],
+            "inexact_augmented_lagrange_multiplier",
+        )
+        self.assertEqual(operation["output"], "background_corrected")
+        self.assertEqual(operation["source_layers"], [0, 1, 2, 3, 4])
+
+    def test_rpca_panel_runs_decomposition_in_worker_thread(self) -> None:
+        image = np.arange(20 * 24, dtype=np.float64).reshape(20, 24)
+        editor = PCABackgroundWindow(
+            "rpca-worker",
+            ImageStack(image[np.newaxis], name="rpca-worker"),
+        )
+        self.addCleanup(editor.close)
+        editor.spin_iterations.setValue(5)
+
+        editor.update_preview()
+
+        self.assertIsNotNone(editor._thread)
+        self.assertFalse(editor.btn_preview.isEnabled())
+        for _ in range(200):
+            if editor._thread is None:
+                break
+            QTest.qWait(10)
+        self.assertIsNone(editor._thread)
+        self.assertIsNotNone(editor._background)
+        self.assertTrue(editor.btn_preview.isEnabled())
+
+    def test_particle_analysis_separates_touching_particles_and_calibrates(
+        self,
+    ) -> None:
+        y, x = np.indices((80, 90))
+        image = np.zeros((80, 90), dtype=np.float64)
+        image[(x - 36) ** 2 + (y - 40) ** 2 <= 14**2] = 10.0
+        image[(x - 54) ** 2 + (y - 40) ** 2 <= 14**2] = 10.0
+        result = analyze_particles(
+            image,
+            x_coords=np.arange(90, dtype=float) * 2.0,
+            y_coords=np.arange(80, dtype=float) * 3.0,
+            threshold_method="manual",
+            manual_threshold=5.0,
+            gaussian_sigma=0.0,
+            min_area=50,
+            exclude_border=True,
+            watershed_enabled=True,
+            peak_distance=10,
+        )
+
+        self.assertEqual(len(result.measurements), 2)
+        self.assertEqual(int(np.max(result.labels)), 2)
+        for record in result.measurements:
+            self.assertAlmostEqual(
+                record["area"],
+                record["area_px"] * 6.0,
+            )
+            self.assertGreater(record["equivalent_diameter"], 0.0)
+            self.assertGreater(record["circularity"], 0.7)
+
+    def test_particle_analysis_panel_saves_label_map_and_table(self) -> None:
+        y, x = np.indices((50, 60))
+        image = np.zeros((1, 50, 60), dtype=np.float64)
+        image[0, (x - 20) ** 2 + (y - 20) ** 2 <= 7**2] = 8.0
+        image[0, (x - 42) ** 2 + (y - 31) ** 2 <= 6**2] = 12.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image, name="particles").with_linear_axis_ranges(
+                x_range=(0.0, 11.8),
+                y_range=(0.0, 9.8),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        tree_item = self.window.workspace._browser_items[item_id]
+        self.window.workspace.data_tree.setCurrentItem(tree_item)
+
+        self.window.experimental.btn_particle_analysis.click()
+        self.app.processEvents()
+
+        editor = self.window.particle_analysis_windows[-1]
+        self.assertIsInstance(editor, ParticleAnalysisWindow)
+        editor.cmb_threshold.setCurrentText("Manual")
+        editor.spin_manual.setValue(4.0)
+        editor.spin_sigma.setValue(0.0)
+        editor.chk_watershed.setChecked(False)
+        editor.spin_min_area.setValue(20)
+        editor.update_analysis()
+        self.assertEqual(len(editor.result.measurements), 2)
+        self.assertEqual(editor.table.rowCount(), 2)
+
+        editor.save_particle_map()
+        self.app.processEvents()
+
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "particle label map"
+        ]
+        self.assertEqual(len(saved), 1)
+        metadata = saved[0].stack.data_array.attrs[
+            PARTICLE_ANALYSIS_METADATA_KEY
+        ]
+        self.assertEqual(len(metadata["measurements"]), 2)
+        self.assertEqual(metadata["source_layer"], 0)
+        operation = saved[0].stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "particle_analysis")
+        self.assertEqual(operation["particle_count"], 2)
+        self.assertEqual(
+            operation["source"]["item_id"],
+            item_id,
+        )
+
+    def test_fft_allow_mask_is_conjugate_symmetric(self) -> None:
+        y, x = np.indices((15, 17))
+        image = np.cos(2.0 * np.pi * 3.0 * x / 17.0)[None, :, :]
+        editor = FFTFilterWindow(
+            "source",
+            ImageStack(image, name="frequency-pair"),
+        )
+        try:
+            editor.cmb_effect.setCurrentIndex(1)
+            target_x = float(editor._frequency_x[-4])
+            target_y = 0.0
+            radius = 0.4 * abs(
+                editor._frequency_x[1] - editor._frequency_x[0]
+            )
+            editor._shapes.append(
+                {
+                    "type": "circle",
+                    "center": [target_x, target_y],
+                    "radius": radius,
+                }
+            )
+            editor._rebuild_mask()
+            shifted = np.fft.ifftshift(editor._allowed_mask)
+            y_indices = (-np.arange(shifted.shape[0])) % shifted.shape[0]
+            x_indices = (-np.arange(shifted.shape[1])) % shifted.shape[1]
+            np.testing.assert_array_equal(
+                shifted,
+                shifted[np.ix_(y_indices, x_indices)],
+            )
+            reconstructed = editor.apply_filtering()
+            self.assertLess(
+                float(np.max(np.abs(np.imag(reconstructed)))),
+                1e-12,
+            )
+        finally:
+            editor.close()
 
     def test_filter_and_edge_operations_create_and_reuse_backup(self) -> None:
         original = np.zeros((2, 9, 11), dtype=np.float64)
@@ -3630,7 +4482,9 @@ class WorkspaceTests(unittest.TestCase):
             "position (um)",
         )
 
-    def test_image_display_starts_tight_and_a_restores_tight_fit(self) -> None:
+    def test_image_display_starts_unlocked_tight_and_a_restores_fit(
+        self,
+    ) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(
                 np.zeros((2, 20, 40)),
@@ -3644,8 +4498,18 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
         self.app.processEvents()
 
-        self.assertFalse(display.chk_lock_aspect.isChecked())
-        self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
+        self.assertTrue(display.chk_lock_aspect.isChecked())
+        self.assertFalse(display.chk_tight_area.isChecked())
+        self.assertTrue(display.viewer.plot.vb.state["aspectLocked"])
+        for checkbox in (
+            display.chk_lock_levels,
+            display.chk_lock_aspect,
+            display.chk_tight_area,
+        ):
+            self.assertGreaterEqual(
+                checkbox.width(),
+                checkbox.sizeHint().width(),
+            )
         rect = display.viewer._image_rect()
         expected_x = [rect.left(), rect.right()]
         expected_y = [rect.top(), rect.bottom()]
@@ -3691,6 +4555,100 @@ class WorkspaceTests(unittest.TestCase):
             view_y,
             [rect.top(), rect.bottom()],
         )
+
+    def test_tight_area_tracks_image_aspect_when_window_resizes(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 20, 40)),
+                name="tight-resize",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 10.0),
+                y_range=(0.0, 5.0),
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.show()
+        QTest.qWait(340)
+        display.chk_tight_area.setChecked(True)
+
+        display.resize(700, 700)
+        for _ in range(14):
+            QTest.qWait(20)
+
+        plot_rect = display.viewer.plot.vb.sceneBoundingRect()
+        plot_ratio = plot_rect.width() / plot_rect.height()
+        image_rect = display.viewer._image_rect()
+        image_ratio = image_rect.width() / image_rect.height()
+        self.assertLess(abs(plot_ratio / image_ratio - 1.0), 0.12)
+
+        display.chk_tight_area.setChecked(False)
+        size = display.size()
+        display.resize(size.width(), size.height() + 120)
+        QTest.qWait(40)
+        self.assertEqual(display.height(), size.height() + 120)
+
+    def test_image_display_defaults_apply_now_and_to_new_windows(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 20, 30)), name="defaults-source")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((5, 20, 30)), name="defaults-open-stack")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+        first.resize(760, 610)
+        self.app.processEvents()
+        source_viewer_size = (
+            first.viewer.width(),
+            first.viewer.height(),
+        )
+        first.chk_lock_levels.setChecked(True)
+        first.chk_lock_aspect.setChecked(False)
+        first.chk_tight_area.setChecked(False)
+        first._contrast_mode = "auto"
+        self.window._set_active_window(first_id)
+
+        self.window.processing.btn_save_image_display_defaults.click()
+        QTest.qWait(20)
+
+        self.assertEqual(
+            (second.viewer.width(), second.viewer.height()),
+            source_viewer_size,
+        )
+        self.assertGreater(second.height(), first.height())
+        self.assertTrue(second.chk_lock_levels.isChecked())
+        self.assertFalse(second.chk_lock_aspect.isChecked())
+        self.assertFalse(second.chk_tight_area.isChecked())
+        self.assertEqual(second._contrast_mode, "auto")
+        stored = json.loads(
+            str(
+                self.window.settings.value(
+                    IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
+                )
+            )
+        )
+        self.assertEqual(stored["width"], 760)
+        self.assertEqual(stored["height"], 610)
+        self.assertEqual(stored["viewer_width"], source_viewer_size[0])
+        self.assertEqual(stored["viewer_height"], source_viewer_size[1])
+
+        third_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 20, 30)), name="defaults-new-stack")
+        )
+        self.window.display_experiment_item(third_id)
+        QTest.qWait(20)
+        third = self.window.stack_display_windows[third_id]
+        self.assertEqual(
+            (third.viewer.width(), third.viewer.height()),
+            source_viewer_size,
+        )
+        self.assertTrue(third.chk_lock_levels.isChecked())
+        self.assertFalse(third.chk_lock_aspect.isChecked())
+        self.assertFalse(third.chk_tight_area.isChecked())
+        self.assertEqual(third._contrast_mode, "auto")
 
     def test_histogram_mean_three_sigma_button_sets_levels(self) -> None:
         image = np.tile(
@@ -3849,6 +4807,8 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(source_id)
         source_display = self.window.stack_display_windows[source_id]
         self.window._set_active_window(source_id)
+        source_display.chk_tight_area.setChecked(False)
+        source_display.chk_lock_aspect.setChecked(False)
         source_display.viewer.plot.vb.setRange(
             xRange=(4.0, 13.0),
             yRange=(14.0, 21.0),
@@ -3974,6 +4934,8 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.window.display_experiment_item(source_id)
         source_display = self.window.stack_display_windows[source_id]
+        source_display.chk_tight_area.setChecked(False)
+        source_display.chk_lock_aspect.setChecked(False)
         source_display.viewer.plot.vb.setRange(
             xRange=(1.0, 4.0),
             yRange=(2.0, 6.0),
@@ -4011,6 +4973,8 @@ class WorkspaceTests(unittest.TestCase):
                 padding=0.0,
                 disableAutoRange=True,
             )
+        incompatible_display.chk_tight_area.setChecked(False)
+        incompatible_display.chk_lock_aspect.setChecked(False)
         incompatible_display.viewer.plot.vb.setRange(
             xRange=(3.0, 5.0),
             yRange=(4.0, 8.0),
@@ -4040,6 +5004,164 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn(
             "Skipped 1 with incompatible axis units.",
             self.window.statusBar().currentMessage(),
+        )
+
+    def test_linked_view_synchronizes_physical_ranges_both_ways(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((1, 10, 12)),
+                name="linked-first",
+            ).with_linear_axis_ranges(
+                x_range=(0.0, 11.0),
+                y_range=(10.0, 19.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((1, 20, 24)),
+                name="linked-second",
+            ).with_linear_axis_ranges(
+                x_range=(-5.0, 18.0),
+                y_range=(0.0, 29.0),
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+
+        self.window._link_views(first_id, second_id)
+        first.viewer.plot.vb.setRange(
+            xRange=(2.0, 7.0),
+            yRange=(12.0, 17.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.app.processEvents()
+        second_x, second_y = second.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(second_x, [2.0, 7.0])
+        np.testing.assert_allclose(second_y, [12.0, 17.0])
+
+        second.viewer.plot.vb.setRange(
+            xRange=(-1.0, 4.0),
+            yRange=(5.0, 11.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.app.processEvents()
+        first_x, first_y = first.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(first_x, [-1.0, 4.0])
+        np.testing.assert_allclose(first_y, [5.0, 11.0])
+
+    def test_linked_cursor_uses_axis_position_and_unlink_clears_marker(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="cursor-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 8, 9)), name="cursor-second")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+        self.window._link_views(first_id, second_id)
+
+        first.signals.linked_cursor_moved.emit(2.25, 3.75)
+
+        self.assertTrue(second.viewer.linked_view_marker.isVisible())
+        marker_x, marker_y = second.viewer.linked_view_marker.getData()
+        np.testing.assert_allclose(marker_x, [2.25])
+        np.testing.assert_allclose(marker_y, [3.75])
+
+        second.signals.linked_cursor_moved.emit(1.5, 2.75)
+
+        self.assertTrue(first.viewer.linked_view_marker.isVisible())
+        parent_x, parent_y = first.viewer.linked_view_marker.getData()
+        np.testing.assert_allclose(parent_x, [1.5])
+        np.testing.assert_allclose(parent_y, [2.75])
+        self.window._unlink_view(first_id)
+        self.assertFalse(first.viewer.linked_view_marker.isVisible())
+        self.assertFalse(second.viewer.linked_view_marker.isVisible())
+        self.assertNotIn(first_id, self.window._linked_views)
+        self.assertNotIn(second_id, self.window._linked_views)
+
+    def test_shift_mouse_move_emits_linked_axis_coordinates(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="shift-cursor")
+        )
+        self.window.display_experiment_item(item_id)
+        viewer = self.window.stack_display_windows[item_id].viewer
+        callback = MagicMock()
+        viewer.signals.linked_cursor_moved.connect(callback)
+        scene_position = viewer.plot.vb.mapViewToScene(QPointF(2.5, 3.5))
+
+        with patch.object(
+            QApplication,
+            "keyboardModifiers",
+            return_value=Qt.KeyboardModifier.ShiftModifier,
+        ):
+            viewer._mouse_moved((scene_position,))
+
+        callback.assert_called_once()
+        x, y = callback.call_args.args
+        self.assertAlmostEqual(x, 2.5)
+        self.assertAlmostEqual(y, 3.5)
+
+    def test_releasing_shift_clears_both_linked_markers(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="release-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="release-second")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+        self.window._link_views(first_id, second_id)
+        first.viewer.set_linked_view_marker(1.0, 2.0)
+        second.viewer.set_linked_view_marker(1.0, 2.0)
+        first.viewer._shift_mouse_active = True
+
+        QTest.keyRelease(first.viewer.viewport(), Qt.Key.Key_Shift)
+        self.app.processEvents()
+
+        self.assertFalse(first.viewer.linked_view_marker.isVisible())
+        self.assertFalse(second.viewer.linked_view_marker.isVisible())
+
+    def test_linked_view_button_prompts_for_compatible_display(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="link-source")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 6)), name="link-target")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        self.window._set_active_window(first_id)
+
+        with patch.object(
+            QInputDialog,
+            "getItem",
+            return_value=("link-target  [root/link-target]", True),
+        ):
+            self.window.processing.btn_linked_view.click()
+
+        self.assertEqual(self.window._linked_views[first_id], second_id)
+        self.assertEqual(self.window._linked_views[second_id], first_id)
+        self.assertEqual(
+            self.window.processing.btn_linked_view.text(),
+            "Unlink view",
+        )
+        self.assertIn(
+            "#2e7d32",
+            self.window.processing.btn_linked_view.styleSheet(),
         )
 
     def test_histogram_gradient_ticks_have_dark_outlines(self) -> None:
@@ -4144,6 +5266,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
+        self.app.processEvents()
         display.viewer._set_line_roi_points(
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
@@ -4489,6 +5612,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
+        self.app.processEvents()
         display.viewer._set_line_roi_points(
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
@@ -4503,7 +5627,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
 
         item = self.window.experiment.get(item_id)
-        start_xy, end_xy = display.viewer.get_line_profile_points()
+        start_xy, end_xy = slice_window._line_points
         start_px, end_px = item.stack.physical_line_to_pixel(
             start_xy,
             end_xy,
@@ -5121,6 +6245,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
 
         self.assertLess(display.minimumSizeHint().width(), 400)
+        display.chk_tight_area.setChecked(False)
         display.resize(320, 500)
         self.app.processEvents()
 

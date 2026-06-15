@@ -1,0 +1,450 @@
+"""Stable Python scripting facade for live and file-backed experiments."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
+from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import RLock
+from typing import Any
+
+import numpy as np
+import xarray as xr
+
+from pyAthina.experiment import Experiment, ExperimentItem
+from pyAthina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    append_operation_name,
+    apply_image_filter,
+    average_stack,
+    bin_stack,
+    crop_stack_to_roi,
+    detect_image_edges,
+    remove_stack_layers,
+    resample_stack,
+    reverse_stack,
+    rotate_axes,
+    select_stack_layers,
+)
+from pyAthina.models import ImageStack
+from pyAthina.project_io import save_experiment_hdf5
+
+
+SCRIPT_OPERATION_METADATA_KEY = "pyathina_script_operation"
+PYATHINA_SCRIPTING_VERSION = "0.4-dev"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DatasetCollection(Mapping[str, xr.DataArray]):
+    """Read-only mapping-like view over datasets in a session."""
+
+    def __init__(self, session: "PyAthinaSession") -> None:
+        self._session = session
+
+    def __getitem__(self, key: str) -> xr.DataArray:
+        return self._session.get(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return (item.item_id for item in self._session.experiment.items())
+
+    def __len__(self) -> int:
+        return len(self._session.experiment)
+
+    def __repr__(self) -> str:
+        rows = [
+            f"{item.item_id[:8]}  {self._session.experiment.item_path(item.item_id)}"
+            for item in self._session.experiment.items()
+        ]
+        return "\n".join(rows) if rows else "<no datasets>"
+
+    def names(self) -> list[str]:
+        return [item.name for item in self._session.experiment.items()]
+
+    def paths(self) -> list[str]:
+        return [
+            self._session.experiment.item_path(item.item_id)
+            for item in self._session.experiment.items()
+        ]
+
+
+class PyAthinaSession:
+    """Controlled scripting facade for a live or file-backed experiment.
+
+    Reads return defensive xarray copies by default. Changes enter the
+    experiment through explicit methods such as :meth:`add` and
+    :meth:`apply`, allowing pyAthina to record provenance.
+    """
+
+    def __init__(
+        self,
+        experiment: Experiment,
+        *,
+        project_path: str | Path | None = None,
+        changed: Callable[[ExperimentItem | None], None] | None = None,
+        interface: str = "python",
+    ) -> None:
+        self.experiment = experiment
+        self.project_path = (
+            Path(project_path).expanduser().resolve()
+            if project_path is not None
+            else None
+        )
+        self.interface = str(interface)
+        self.datasets = DatasetCollection(self)
+        self._changed = changed
+        self._lock = RLock()
+
+    def list(self) -> list[dict[str, Any]]:
+        """Return compact descriptions of all datasets."""
+        return [
+            {
+                "id": item.item_id,
+                "name": item.name,
+                "path": self.experiment.item_path(item.item_id),
+                "kind": item.kind,
+                "shape": tuple(
+                    item.stack.data.shape
+                    if item.stack is not None
+                    else item.profile.shape
+                ),
+            }
+            for item in self.experiment.items()
+        ]
+
+    def resolve(self, reference: str | ExperimentItem) -> ExperimentItem:
+        """Resolve an item, identifier, name, or Data Browser path."""
+        if isinstance(reference, ExperimentItem):
+            current = self.experiment.get(reference.item_id)
+            if current is None:
+                raise KeyError("The dataset is not part of this experiment.")
+            return current
+        key = str(reference)
+        by_id = self.experiment.get(key)
+        if by_id is not None:
+            return by_id
+        matches = [
+            item
+            for item in self.experiment.items()
+            if item.name == key
+            or self.experiment.item_path(item.item_id) == key
+        ]
+        if not matches:
+            raise KeyError(f"No dataset matches '{key}'.")
+        if len(matches) > 1:
+            paths = ", ".join(
+                self.experiment.item_path(item.item_id) for item in matches
+            )
+            raise KeyError(f"Dataset name '{key}' is ambiguous: {paths}")
+        return matches[0]
+
+    def get(
+        self,
+        reference: str | ExperimentItem,
+        *,
+        copy: bool = True,
+    ) -> xr.DataArray:
+        """Return a dataset as an xarray data array.
+
+        A deep copy is returned unless ``copy`` is false.
+        """
+        item = self.resolve(reference)
+        data_array = (
+            item.stack.data_array if item.stack is not None else item.profile
+        )
+        assert data_array is not None
+        return data_array.copy(deep=True) if copy else data_array
+
+    def add(
+        self,
+        data: ImageStack | xr.DataArray | np.ndarray,
+        *,
+        name: str,
+        kind: str = "scripted",
+        sources: list[str | ExperimentItem] | None = None,
+        operation: str = "session.add",
+        parameters: dict[str, Any] | None = None,
+        parent_id: str | None = None,
+    ) -> ExperimentItem:
+        """Add an image or profile and record scripting provenance."""
+        with self._lock:
+            source_items = [
+                self.resolve(source) for source in (sources or [])
+            ]
+            if (
+                isinstance(data, xr.DataArray)
+                and data.ndim == 1
+            ) or (
+                isinstance(data, np.ndarray)
+                and data.ndim == 1
+            ):
+                profile = (
+                    data.copy(deep=True)
+                    if isinstance(data, xr.DataArray)
+                    else xr.DataArray(
+                        np.asarray(data),
+                        dims=("index",),
+                        coords={"index": np.arange(len(data))},
+                    )
+                )
+                profile.attrs = self._provenance_attrs(
+                    dict(profile.attrs),
+                    source_items=source_items,
+                    operation=operation,
+                    parameters=parameters or {},
+                )
+                item = self.experiment.add_profile(
+                    profile,
+                    name=name,
+                    kind=kind,
+                    parent_id=parent_id,
+                )
+                self._notify_changed(item)
+                return item
+            stack = self._as_stack(data, name=name)
+            self._record_provenance(
+                stack,
+                source_items=source_items,
+                operation=operation,
+                parameters=parameters or {},
+            )
+            item = self.experiment.add_stack(
+                stack,
+                name=name,
+                kind=kind,
+                parent_id=parent_id,
+            )
+        self._notify_changed(item)
+        return item
+
+    def apply(
+        self,
+        operation: str,
+        source: str | ExperimentItem,
+        *,
+        name: str | None = None,
+        parent_id: str | None = None,
+        **parameters: Any,
+    ) -> ExperimentItem:
+        """Apply a registered operation and add the derived dataset."""
+        source_item = self.resolve(source)
+        if source_item.stack is None:
+            raise ValueError("Image operations require an image dataset.")
+        result = self._run_operation(
+            operation,
+            source_item.stack.copy(deep=True),
+            source_name=source_item.name,
+            parameters=parameters,
+        )
+        output_name = name or f"{source_item.name} [{operation}]"
+        return self.add(
+            result,
+            name=output_name,
+            kind=f"scripted {operation}",
+            sources=[source_item],
+            operation=operation,
+            parameters=parameters,
+            parent_id=parent_id,
+        )
+
+    def save(self, path: str | Path | None = None) -> Path:
+        """Save without overwriting any imported source data file."""
+        destination = (
+            Path(path).expanduser().resolve()
+            if path is not None
+            else self.project_path
+        )
+        if destination is None:
+            raise ValueError("Provide a path before saving this experiment.")
+        if destination in self._source_paths():
+            raise ValueError(
+                "The experiment cannot be saved over an imported source "
+                "data file."
+            )
+        saved = save_experiment_hdf5(self.experiment, destination)
+        self.project_path = saved.resolve()
+        return saved
+
+    def _source_paths(self) -> set[Path]:
+        paths: set[Path] = set()
+        for item in self.experiment.items():
+            if item.stack is None:
+                continue
+            for stack in (item.stack, item.original_stack):
+                if stack is not None and stack.source_path:
+                    paths.add(Path(stack.source_path).expanduser().resolve())
+        return paths
+
+    @staticmethod
+    def operations() -> tuple[str, ...]:
+        return (
+            "average",
+            "bin",
+            "crop",
+            "edges",
+            "filter",
+            "remove_layers",
+            "resample",
+            "reverse",
+            "rotate_axes",
+            "select_layers",
+        )
+
+    def _notify_changed(self, item: ExperimentItem | None) -> None:
+        if self._changed is not None:
+            self._changed(item)
+
+    @staticmethod
+    def _as_stack(
+        data: ImageStack | xr.DataArray | np.ndarray,
+        *,
+        name: str,
+    ) -> ImageStack:
+        if isinstance(data, ImageStack):
+            result = data.copy(deep=True)
+            result.name = name
+            return result
+        if isinstance(data, xr.DataArray):
+            array = data
+            if array.ndim == 2:
+                array = array.expand_dims(z=[0.0])
+            if array.ndim != 3:
+                raise ValueError("Added image data must be two- or three-dimensional.")
+            if set(array.dims) == {"z", "y", "x"}:
+                array = array.transpose("z", "y", "x")
+            elif tuple(array.dims) != ("z", "y", "x"):
+                array = xr.DataArray(
+                    np.asarray(array.data),
+                    dims=("z", "y", "x"),
+                    attrs=deepcopy(dict(array.attrs)),
+                    name=array.name,
+                )
+            return ImageStack.from_xarray(array, name=name)
+        array = np.asarray(data)
+        if array.ndim == 2:
+            array = array[np.newaxis, :, :]
+        return ImageStack(array, name=name)
+
+    def _record_provenance(
+        self,
+        stack: ImageStack,
+        *,
+        source_items: list[ExperimentItem],
+        operation: str,
+        parameters: dict[str, Any],
+    ) -> None:
+        stack.data_array.attrs = self._provenance_attrs(
+            dict(stack.data_array.attrs),
+            source_items=source_items,
+            operation=operation,
+            parameters=parameters,
+        )
+
+    def _provenance_attrs(
+        self,
+        attrs: dict[str, Any],
+        *,
+        source_items: list[ExperimentItem],
+        operation: str,
+        parameters: dict[str, Any],
+    ) -> dict[str, Any]:
+        attrs = append_operation_name(attrs, str(operation))
+        sources = [
+            {
+                "item_id": item.item_id,
+                "name": item.name,
+                "data_browser_path": self.experiment.item_path(item.item_id),
+                "kind": item.kind,
+            }
+            for item in source_items
+        ]
+        record = {
+            "operation": str(operation),
+            "function": str(operation),
+            "parameters": deepcopy(parameters),
+            "sources": sources,
+            "created_utc": _utc_now_iso(),
+            "interface": self.interface,
+            "pyathina_version": PYATHINA_SCRIPTING_VERSION,
+        }
+        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+        if isinstance(history, dict):
+            history = [history]
+        elif not isinstance(history, list):
+            history = []
+        attrs[IMAGE_OPERATIONS_METADATA_KEY] = [*history, record]
+        attrs[SCRIPT_OPERATION_METADATA_KEY] = record
+        return attrs
+
+    @staticmethod
+    def _run_operation(
+        operation: str,
+        stack: ImageStack,
+        *,
+        source_name: str,
+        parameters: dict[str, Any],
+    ) -> ImageStack:
+        key = str(operation).strip().casefold().replace("-", "_")
+        values = dict(parameters)
+        if key == "average":
+            return average_stack(stack)
+        if key == "bin":
+            factors = values.pop("factors", None)
+            if factors is None:
+                factors = (
+                    values.pop("z", 1),
+                    values.pop("y", 1),
+                    values.pop("x", 1),
+                )
+            return bin_stack(
+                stack,
+                tuple(int(value) for value in factors),
+                source_name=source_name,
+            )
+        if key == "rotate_axes":
+            return rotate_axes(stack, str(values["permutation"]))
+        if key == "reverse":
+            return reverse_stack(stack, source_name=source_name)
+        if key == "select_layers":
+            return select_stack_layers(
+                stack,
+                [int(value) for value in values["indices"]],
+                source_name=source_name,
+            )
+        if key == "remove_layers":
+            return remove_stack_layers(
+                stack,
+                [int(value) for value in values["indices"]],
+                source_name=source_name,
+            )
+        if key == "crop":
+            roi = values.get("roi_pixel", values.get("roi"))
+            if roi is None:
+                raise ValueError("crop requires roi=(x, y, width, height).")
+            return crop_stack_to_roi(
+                stack,
+                tuple(int(value) for value in roi),
+                source_name=source_name,
+                frame_index=values.get("frame_index"),
+            )
+        if key == "resample":
+            shape = values.get("target_shape", values.get("shape"))
+            if shape is None:
+                raise ValueError("resample requires shape=(z, y, x).")
+            return resample_stack(
+                stack,
+                tuple(int(value) for value in shape),
+                method=str(values.get("method", "linear")),
+                source_name=source_name,
+            )
+        if key == "filter":
+            return apply_image_filter(stack, **values)
+        if key == "edges":
+            return detect_image_edges(stack, **values)
+        raise ValueError(
+            f"Unknown operation '{operation}'. Available operations: "
+            + ", ".join(PyAthinaSession.operations())
+        )

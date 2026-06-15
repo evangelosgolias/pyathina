@@ -1,3 +1,5 @@
+"""Structured metadata and xarray builders for saved analyses."""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -36,6 +38,7 @@ def add_analysis_annotation(
     label: str,
     color_index: int,
 ) -> dict[str, Any]:
+    """Attach a unique color-linked display annotation."""
     annotated = deepcopy(metadata)
     annotated[ANALYSIS_ANNOTATION_KEY] = {
         "id": uuid4().hex,
@@ -50,6 +53,7 @@ def add_analysis_annotation(
 def get_analysis_metadata(
     value: ExperimentItem | ImageStack | xr.DataArray,
 ) -> dict[str, Any] | None:
+    """Return a defensive copy of analysis metadata, if present."""
     if isinstance(value, ExperimentItem):
         if value.profile is not None:
             data_array = value.profile
@@ -82,6 +86,7 @@ def source_metadata(
     *,
     data_browser_path: str | None = None,
 ) -> dict[str, Any]:
+    """Describe an analysis source using stable and readable paths."""
     if item.stack is None:
         raise ValueError("Analysis sources must be image datasets.")
     return {
@@ -97,6 +102,7 @@ def rectangular_roi_metadata(
     roi_physical,
     roi_pixel,
 ) -> dict[str, Any]:
+    """Build physical and pixel geometry for a rectangular ROI."""
     return {
         "type": "rectangular_roi",
         "physical": tuple(float(value) for value in roi_physical),
@@ -116,6 +122,7 @@ def line_roi_metadata(
     end_pixel,
     width_px: int,
 ) -> dict[str, Any]:
+    """Build physical and pixel geometry for a line ROI."""
     return {
         "type": "line_roi",
         "start_physical": tuple(float(value) for value in start_physical),
@@ -139,6 +146,7 @@ def analysis_metadata(
     parameters: dict[str, Any] | None = None,
     result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Create a versioned provenance record for a saved analysis."""
     return {
         "schema_version": ANALYSIS_SCHEMA_VERSION,
         "analysis_type": str(analysis_type),
@@ -160,6 +168,7 @@ def line_profile_data_array(
     metadata: dict[str, Any],
     distance_attrs: dict[str, Any],
 ) -> xr.DataArray:
+    """Create a one-dimensional saved line-profile data array."""
     values = np.asarray(profile, dtype=np.float64)
     return xr.DataArray(
         values,
@@ -186,6 +195,7 @@ def z_profile_data_array(
     metadata: dict[str, Any],
     z_attrs: dict[str, Any],
 ) -> xr.DataArray:
+    """Create a one-dimensional saved z-profile data array."""
     values = np.asarray(profile, dtype=np.float64)
     return xr.DataArray(
         values,
@@ -216,6 +226,7 @@ def plane_profile_stack(
     distance_attrs: dict[str, Any],
     z_attrs: dict[str, Any],
 ) -> ImageStack:
+    """Create an image stack for a distance-by-z plane profile."""
     image = np.asarray(plane, dtype=np.float64)
     data_array = xr.DataArray(
         image[np.newaxis, :, :],

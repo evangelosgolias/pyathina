@@ -24,6 +24,72 @@ python -m pyAthina
 python run_pyAthina.py
 ```
 
+## Documentation
+
+The Sphinx documentation source is in `docs/` and is configured for Read the
+Docs through `.readthedocs.yaml`.
+
+```bash
+pip install -r requirements-docs.txt
+sphinx-build -W -b html docs docs/_build/html
+```
+
+The first documentation pass covers the xarray data model, experiment
+hierarchy, provenance conventions, scripting API, file formats, project
+persistence, and image-operation API. GUI internals will be documented
+progressively as their public contracts stabilize.
+
+## Python scripting, Jupyter, and CLI
+
+The **Scripting > Python console** menu opens a live Python console with:
+
+- `session`: the current `PyAthinaSession`
+- `data`: defensive xarray copies of experiment datasets
+- `np`: NumPy
+- `xr`: xarray
+
+Examples:
+
+```python
+session.list()
+image = data["root/source"]
+result = session.apply(
+    "bin",
+    "root/source",
+    name="source binned",
+    z=1,
+    y=2,
+    x=2,
+)
+session.add(image.mean("z"), name="mean image", sources=["root/source"])
+```
+
+Datasets are changed only through explicit `session.add()` and
+`session.apply()` calls. Derived datasets record their source IDs and browser
+paths, operation, parameters, timestamp, interface, and pyAthina version.
+
+Optional Jupyter support is installed with:
+
+```bash
+pip install -r requirements-jupyter.txt
+```
+
+Then choose **Scripting > Start Jupyter kernel**. pyAthina copies a connection
+command to the clipboard and exposes the same live namespace to the kernel.
+
+The standalone CLI works without launching Qt:
+
+```bash
+python -m pyAthina cli new experiment.h5
+python -m pyAthina cli import experiment.h5 image.npy
+python -m pyAthina cli list experiment.h5
+python -m pyAthina cli apply experiment.h5 bin image \
+  --name image_binned --param z=1 --param y=2 --param x=2
+python -m pyAthina cli info experiment.h5 image_binned
+```
+
+Use `python -m pyAthina cli operations` to list available operations.
+
 If you `cd` into the `pyAthina/` subfolder itself, you can also run:
 
 ```bash
@@ -87,6 +153,15 @@ layer Z axes, while coordinate values, labels, units, source information, and
 the axis-operation history are retained. Original per-layer metadata is
 archived in the operation record when the layer axis changes.
 
+The **Explore images** operations tab, also available as an individual panel,
+contains **Save view**, **Apply view**, **Apply view to all**, and
+**Linked view**. Linked view pairs the active image window with another
+displayed window using matching X/Y axis units. Zooming or panning either
+window immediately applies the same calibrated view range to its partner.
+Holding Shift while moving the mouse over either image displays a hollow red
+circle at the same physical axis position in the linked window. Activate
+either linked window and press **Unlink view** to end the comparison.
+
 Interactive XMCD includes a **Show stats** panel with average, standard
 deviation, and RMS values for W1, factor-scaled W2, and XMCD, plus their
 average-intensity ratio. Statistics follow factor and keyboard-drift updates
@@ -114,6 +189,13 @@ The dialog selects the filename, directory, format, and resolution in DPI
 available. Copying
 places the same high-resolution rendered view on the system clipboard for
 direct pasting into applications such as PowerPoint.
+
+The main **Export > Image/stack...** command exports dataset values rather
+than the annotated display. For an entire stack it offers multi-image TIFF,
+multi-page PDF, animated GIF, and animated WebP. For a single image it also
+offers PNG, JPEG, and BMP. The dialog includes a DPI setting. TIFF retains the
+original numerical values, coordinates, and metadata; rendered formats use a
+common grayscale normalization and receive a JSON metadata sidecar.
 
 **XMC(L)D > Fit XMLD map** fits every pixel of an angular image stack in a
 background job using multiple worker threads. The default model is

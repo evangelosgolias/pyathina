@@ -41,15 +41,28 @@ def _metadata_value(value: Any) -> Any:
 def export_image_item_tiff(
     item: ExperimentItem,
     path: str | Path,
+    *,
+    frame_index: int | None = None,
+    dpi: int = 300,
 ) -> Path:
     if item.stack is None:
         raise ValueError("The selected dataset is not an image stack.")
     destination = Path(path).expanduser()
     stack = item.stack
     data_array = stack.data_array
+    data = np.asarray(stack.data)
+    axes = "ZYX"
+    if frame_index is not None:
+        index = max(0, min(int(frame_index), stack.n_images - 1))
+        data = data[index]
+        axes = "YX"
     metadata = {
-        "axes": "ZYX",
+        "axes": axes,
         "pyathina_tiff_export": TIFF_EXPORT_VERSION,
+        "exported_frame_index": (
+            None if frame_index is None else int(frame_index)
+        ),
+        "resolution_dpi": int(dpi),
         "name": item.name,
         "kind": item.kind,
         "source_path": stack.source_path,
@@ -69,8 +82,10 @@ def export_image_item_tiff(
     }
     tifffile.imwrite(
         destination,
-        np.asarray(stack.data),
+        data,
         photometric="minisblack",
         metadata=metadata,
+        resolution=(int(dpi), int(dpi)),
+        resolutionunit="INCH",
     )
     return destination

@@ -1,3 +1,5 @@
+"""Reader and metadata conversion for Elmitec/UView DAT files."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -49,6 +51,7 @@ ELMITEC_CANONICAL_METADATA_FIELDS = (
 
 @dataclass
 class ElmitecDAT:
+    """Decoded DAT pixels, headers, metadata, warnings, and optional recipe."""
     data: np.ndarray
     file_header: dict[str, Any]
     image_metadata: list[dict[str, Any]]
@@ -714,6 +717,7 @@ def infer_elmitec_z_axis(
 def build_elmitec_axis_info(
     parsed: ElmitecDAT,
 ) -> dict[str, dict[str, Any]]:
+    """Build calibrated x, y, and z coordinate descriptions."""
     nz, ny, nx = parsed.data.shape
     axis_info: dict[str, dict[str, Any]] = {
         "z": {
@@ -764,6 +768,7 @@ def read_elmitec_dat(
     *,
     flip_vertical: bool = True,
 ) -> ElmitecDAT:
+    """Decode an Elmitec/UView DAT image or stack from disk."""
     """Read an Elmitec/UView DAT image or stack.
 
     The layout follows the supplied ConvertDATtoASCII C++ implementation:

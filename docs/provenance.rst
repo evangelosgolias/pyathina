@@ -1,0 +1,94 @@
+Provenance and metadata
+=======================
+
+Traceability principle
+----------------------
+
+pyAthina treats metadata as part of the dataset, not as optional display
+information. Derived results should answer:
+
+* Which source dataset or datasets were used?
+* Where were those sources located in the Data Browser?
+* Which operation and parameters produced the result?
+* Which coordinate geometry or ROI was sampled?
+* When and through which interface was the operation performed?
+
+Image operation history
+-----------------------
+
+Image operations append their function name to ``ListOfOperations`` and add a
+structured record to ``pyathina_image_operations``. Records normally include
+the source item identifier, Data Browser path, parameters, source shape, and
+result shape.
+
+Analysis results
+----------------
+
+Saved profiles use the ``pyathina_analysis`` schema. The schema stores:
+
+``source``
+   Stable item identifier, dataset name, Data Browser path, and source-system
+   path when available.
+
+``geometry``
+   Physical and pixel ROI or line coordinates.
+
+``parameters``
+   Analysis settings such as profile statistic, layer, and line width.
+
+``result``
+   Labels and result-specific metadata.
+
+``annotation``
+   A persistent identifier, label, and color linking the saved result to its
+   acquisition geometry on the source image.
+
+Scripting provenance
+--------------------
+
+Datasets created through :class:`pyAthina.scripting.PyAthinaSession` additionally
+store ``pyathina_script_operation`` with timestamp, interface, operation,
+parameters, source identifiers, and the pyAthina scripting version.
+
+User-authored context
+---------------------
+
+Dataset notes use ``pyathina_user_note``. Experiment notebooks are stored in
+the dedicated ``Notebooks`` HDF5 group so narrative analysis context travels
+with the experiment.
+
+Display annotations
+-------------------
+
+Saved image measurements use ``pyathina_measurements``. Scale-bar settings use
+``pyathina_scale_bar`` and record the calibrated X-axis length, units,
+visibility, screen anchor, style, and update time. These annotations therefore
+remain associated with the dataset when its display window or experiment is
+reopened.
+
+Interactive FFT filtering
+-------------------------
+
+FFT-filtered images are saved as new derived datasets. Their
+``pyathina_image_operations`` entry records the source dataset and layer, mask
+mode, calibrated frequency units, retained-frequency fraction, circle and
+freehand geometry, and the use of conjugate-symmetric masking.
+
+Robust PCA background extraction
+--------------------------------
+
+Robust PCA results are saved as new datasets rather than replacing their
+source. Principal Component Pursuit decomposes the input matrix into a
+low-rank background and sparse foreground using an inexact augmented Lagrange
+method. Metadata records the matrix construction, regularization, tolerance,
+iteration limit, convergence error, recovered rank, sparse fraction, SVD
+solver, optional rank cap, smoothing, and single-image patch geometry.
+
+Particle analysis
+-----------------
+
+Particle label maps store ``pyathina_particle_analysis`` with the source layer,
+complete segmentation recipe, calibrated axis and area units, and a per-object
+measurement table. The operation history also records the source dataset,
+particle count, and segmentation parameters so the label map remains
+reproducible independently of a separately exported CSV file.

@@ -1,3 +1,5 @@
+"""In-memory experiment hierarchy and dataset ownership model."""
+
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -28,6 +30,7 @@ def _utc_now_iso() -> str:
 
 @dataclass
 class ExperimentFolder:
+    """A folder node in the Data Browser hierarchy."""
     folder_id: str
     name: str
     parent_id: str | None = ROOT_FOLDER_ID
@@ -35,6 +38,11 @@ class ExperimentFolder:
 
 @dataclass
 class ExperimentItem:
+    """A stored image dataset or one-dimensional profile.
+
+    The immutable ``item_id`` is used by provenance records. The user-facing
+    name may change and is unique only inside its parent folder.
+    """
     item_id: str
     name: str
     stack: ImageStack | None
@@ -63,6 +71,7 @@ class ExperimentItem:
 
 @dataclass
 class ExperimentNotebook:
+    """User-authored narrative notes stored with an experiment."""
     notebook_id: str
     title: str
     text: str = ""
@@ -71,7 +80,11 @@ class ExperimentNotebook:
 
 
 class Experiment:
-    """In-memory collection of loaded and processed datasets."""
+    """Own folders, datasets, notebooks, and experiment-wide metadata.
+
+    This class has no Qt dependency and is shared by the GUI, CLI, and
+    scripting interfaces.
+    """
 
     def __init__(self) -> None:
         self.metadata: dict = {}
@@ -96,6 +109,7 @@ class Experiment:
         return self._folders[ROOT_FOLDER_ID]
 
     def items(self, parent_id: str | None = None) -> list[ExperimentItem]:
+        """Return all items, or direct children of one folder."""
         if parent_id is None:
             return list(self._items.values())
         parent = str(parent_id)
@@ -104,6 +118,7 @@ class Experiment:
         ]
 
     def folders(self, parent_id: str | None = None) -> list[ExperimentFolder]:
+        """Return all folders, or direct children of one folder."""
         if parent_id is None:
             return list(self._folders.values())
         parent = str(parent_id)
@@ -114,6 +129,7 @@ class Experiment:
         ]
 
     def get(self, item_id: str) -> ExperimentItem | None:
+        """Return a dataset by stable identifier."""
         return self._items.get(str(item_id))
 
     def get_folder(self, folder_id: str) -> ExperimentFolder | None:
@@ -130,6 +146,7 @@ class Experiment:
         title: str = "Untitled Notebook",
         text: str = "",
     ) -> ExperimentNotebook:
+        """Create a notebook with a unique title."""
         notebook = ExperimentNotebook(
             notebook_id=uuid4().hex,
             title=self._unique_notebook_title(title),
@@ -175,6 +192,7 @@ class Experiment:
         return "/".join(reversed(parts))
 
     def item_path(self, item_id: str) -> str:
+        """Return the current Data Browser path of a dataset."""
         item = self.get(item_id)
         if item is None:
             return ""
@@ -189,6 +207,7 @@ class Experiment:
         *,
         parent_id: str | None = None,
     ) -> ExperimentFolder:
+        """Create a uniquely named folder below a parent folder."""
         parent = self._folder_or_current(parent_id)
         folder_name = str(name).strip()
         if not folder_name:

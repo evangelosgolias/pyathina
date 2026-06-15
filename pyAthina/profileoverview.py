@@ -66,6 +66,12 @@ class SavedProfilesOverviewWindow(QMainWindow):
 
         content = QHBoxLayout()
         self.image_viewer = PEEMImageView(PEEMSignals())
+        self.image_viewer.set_layer_wheel_callback(
+            lambda step: self.spin_layer.setValue(
+                self.spin_layer.value() + step
+            ),
+            enabled=lambda: self.source_stack.n_images > 1,
+        )
         content.addWidget(self.image_viewer, stretch=1)
         self.tabs = QTabWidget()
         content.addWidget(self.tabs, stretch=1)

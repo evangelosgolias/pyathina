@@ -4,7 +4,7 @@ from typing import Tuple
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF
 from PyQt6.QtWidgets import QApplication, QGraphicsPolygonItem
 
@@ -33,6 +33,42 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     first = vals[0] - (mids[0] - vals[0])
     last = vals[-1] + (vals[-1] - mids[-1])
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
+
+
+class LayerWheelFilter(QObject):
+    """Map unmodified wheel events to stack layers and reserve Shift for zoom."""
+
+    def __init__(self, step_callback, *, enabled=True, parent=None) -> None:
+        super().__init__(parent)
+        self.step_callback = step_callback
+        self.enabled = enabled
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            return False
+        enabled = self.enabled() if callable(self.enabled) else self.enabled
+        if enabled:
+            delta = event.angleDelta().y()
+            if delta == 0:
+                delta = event.pixelDelta().y()
+            if delta:
+                self.step_callback(1 if delta > 0 else -1)
+        event.accept()
+        return True
+
+
+def install_layer_wheel_control(widget, step_callback, *, enabled=True):
+    """Install the shared wheel-layer policy on a graphics viewport."""
+    target = widget.viewport() if hasattr(widget, "viewport") else widget
+    wheel_filter = LayerWheelFilter(
+        step_callback,
+        enabled=enabled,
+        parent=target,
+    )
+    target.installEventFilter(wheel_filter)
+    return wheel_filter
 
 
 class VisibleHistogramImageItem(pg.ImageItem):
@@ -187,6 +223,15 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.global_reference_marker.setZValue(31)
         self.plot.addItem(self.global_reference_marker)
         self.global_reference_marker.hide()
+        self.linked_view_marker = pg.ScatterPlotItem(
+            size=16,
+            symbol="o",
+            brush=pg.mkBrush(0, 0, 0, 0),
+            pen=pg.mkPen("#d32f2f", width=2),
+        )
+        self.linked_view_marker.setZValue(40)
+        self.plot.addItem(self.linked_view_marker)
+        self.linked_view_marker.hide()
         reference_pen = pg.mkPen(
             "#d32f2f",
             width=1.5,
@@ -232,6 +277,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.proxy = pg.SignalProxy(self.plot.scene().sigMouseMoved, rateLimit=60, slot=self._mouse_moved)
         self.plot.scene().sigMouseClicked.connect(self._mouse_clicked)
         self.viewport().installEventFilter(self)
+        self.installEventFilter(self)
 
         self.current_image: np.ndarray | None = None
         self.x_coords = np.array([], dtype=np.float64)
@@ -244,7 +290,266 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._roi_drag_moved = False
         self._roi_drag_start = QPointF(0.0, 0.0)
         self._roi_drag_press_viewport = QPointF(0.0, 0.0)
+        self._shift_mouse_active = False
         self._analysis_annotations: dict[str, list] = {}
+        self._measurement_changed_callback = None
+        self._measurement_mode = "distance"
+        self.measurement_targets = []
+        for color, size in (
+            ("#00acc1", 13),
+            ("#00acc1", 13),
+            ("#d81b60", 18),
+        ):
+            target = pg.TargetItem(
+                pos=(0.0, 0.0),
+                size=size,
+                symbol="crosshair",
+                pen=pg.mkPen(color, width=2.5),
+                hoverPen=pg.mkPen("#ffffff", width=3),
+                movable=True,
+            )
+            target.setZValue(55)
+            target.hide()
+            target.sigPositionChanged.connect(
+                self._measurement_target_changed
+            )
+            self.plot.addItem(target)
+            self.measurement_targets.append(target)
+        self.measurement_line = pg.PlotCurveItem(
+            pen=pg.mkPen("#00acc1", width=2.5)
+        )
+        self.measurement_angle_lines = pg.PlotCurveItem(
+            pen=pg.mkPen("#d81b60", width=2.5)
+        )
+        self.measurement_line.setZValue(52)
+        self.measurement_angle_lines.setZValue(52)
+        self.measurement_line.hide()
+        self.measurement_angle_lines.hide()
+        self.plot.addItem(self.measurement_line)
+        self.plot.addItem(self.measurement_angle_lines)
+        self._measurement_annotations: dict[str, list] = {}
+        self._measurement_annotation_records: dict[str, dict] = {}
+        self._scale_bar_value: float | None = None
+        self._scale_bar_units = ""
+        self._layer_wheel_callback = None
+        self._layer_wheel_enabled = False
+        self.scale_bar_outline = pg.PlotCurveItem(
+            pen=pg.mkPen("#000000", width=9)
+        )
+        self.scale_bar_foreground = pg.PlotCurveItem(
+            pen=pg.mkPen("#ffffff", width=5)
+        )
+        self.scale_bar_label = pg.TextItem(
+            color="#ffffff",
+            anchor=(0.5, 1.0),
+            fill=pg.mkBrush(0, 0, 0, 190),
+            border=pg.mkPen("#000000", width=1),
+        )
+        for item in (
+            self.scale_bar_outline,
+            self.scale_bar_foreground,
+            self.scale_bar_label,
+        ):
+            item.setZValue(70)
+            item.hide()
+            self.plot.addItem(item, ignoreBounds=True)
+        self.plot.vb.sigRangeChanged.connect(self._update_scale_bar)
+
+    def set_layer_wheel_callback(self, callback, *, enabled=True) -> None:
+        """Set the callback used by ordinary wheel events over the image."""
+        self._layer_wheel_callback = callback
+        self._layer_wheel_enabled = enabled
+
+    def set_scale_bar(self, value: float, units: str = "") -> None:
+        """Show a bottom-right scale bar with a length in X-axis units."""
+        length = float(value)
+        if not np.isfinite(length) or length <= 0.0:
+            raise ValueError("Scale-bar length must be a positive number.")
+        self._scale_bar_value = length
+        self._scale_bar_units = str(units).strip()
+        self.scale_bar_outline.show()
+        self.scale_bar_foreground.show()
+        self.scale_bar_label.show()
+        self._update_scale_bar()
+
+    def hide_scale_bar(self) -> None:
+        """Hide the scale bar while retaining its last configured value."""
+        self.scale_bar_outline.hide()
+        self.scale_bar_foreground.hide()
+        self.scale_bar_label.hide()
+
+    def scale_bar_state(self) -> dict:
+        """Return the serializable state of the image scale bar."""
+        return {
+            "value": self._scale_bar_value,
+            "units": self._scale_bar_units,
+            "visible": bool(self.scale_bar_foreground.isVisible()),
+            "position": "bottom-right",
+            "style": {
+                "foreground": "#ffffff",
+                "outline": "#000000",
+            },
+        }
+
+    def _update_scale_bar(self, *_args) -> None:
+        """Keep the calibrated bar anchored inside the visible image view."""
+        if (
+            self._scale_bar_value is None
+            or not self.scale_bar_foreground.isVisible()
+        ):
+            return
+        x_range, y_range = self.plot.vb.viewRange()
+        x_low, x_high = sorted(float(value) for value in x_range)
+        y_low, y_high = sorted(float(value) for value in y_range)
+        visible_width = x_high - x_low
+        visible_height = y_high - y_low
+        if visible_width <= 0.0 or visible_height <= 0.0:
+            return
+        right = x_high - 0.05 * visible_width
+        left = right - self._scale_bar_value
+        bottom = y_high - 0.07 * visible_height
+        for item in (
+            self.scale_bar_outline,
+            self.scale_bar_foreground,
+        ):
+            item.setData([left, right], [bottom, bottom])
+        suffix = f" {self._scale_bar_units}" if self._scale_bar_units else ""
+        self.scale_bar_label.setText(f"{self._scale_bar_value:.7g}{suffix}")
+        self.scale_bar_label.setPos(
+            0.5 * (left + right),
+            bottom - 0.025 * visible_height,
+        )
+
+    def set_measurement_changed_callback(self, callback) -> None:
+        self._measurement_changed_callback = callback
+
+    def show_measurement(self, mode: str) -> None:
+        self._measurement_mode = (
+            "angle" if str(mode).casefold() == "angle" else "distance"
+        )
+        if self.current_image is None:
+            return
+        x0, x1 = float(self.x_coords[0]), float(self.x_coords[-1])
+        y0, y1 = float(self.y_coords[0]), float(self.y_coords[-1])
+        if not self.measurement_targets[0].isVisible():
+            self.measurement_targets[0].setPos(
+                x0 + 0.3 * (x1 - x0),
+                y0 + 0.5 * (y1 - y0),
+            )
+            self.measurement_targets[1].setPos(
+                x0 + 0.7 * (x1 - x0),
+                y0 + 0.5 * (y1 - y0),
+            )
+            self.measurement_targets[2].setPos(
+                x0 + 0.5 * (x1 - x0),
+                y0 + 0.7 * (y1 - y0),
+            )
+        self.measurement_targets[0].show()
+        self.measurement_targets[1].show()
+        self.measurement_targets[2].setVisible(
+            self._measurement_mode == "angle"
+        )
+        self._measurement_target_changed()
+
+    def measurement_points(self) -> list[tuple[float, float]]:
+        return [
+            (float(target.pos().x()), float(target.pos().y()))
+            for target in self.measurement_targets
+        ]
+
+    def _measurement_target_changed(self) -> None:
+        if not self.measurement_targets[0].isVisible():
+            return
+        first, second, corner = self.measurement_points()
+        self.measurement_line.setData(
+            [first[0], second[0]],
+            [first[1], second[1]],
+        )
+        self.measurement_line.show()
+        if self._measurement_mode == "angle":
+            self.measurement_angle_lines.setData(
+                [first[0], corner[0], second[0]],
+                [first[1], corner[1], second[1]],
+            )
+            self.measurement_angle_lines.show()
+        else:
+            self.measurement_angle_lines.hide()
+        if self._measurement_changed_callback is not None:
+            self._measurement_changed_callback()
+
+    def add_measurement_annotation(self, record: dict) -> None:
+        annotation_id = str(record.get("id", ""))
+        if not annotation_id:
+            return
+        self.remove_measurement_annotation(annotation_id)
+        points = record.get("points", [])
+        if not isinstance(points, list) or len(points) < 2:
+            return
+        points = [
+            (float(point[0]), float(point[1]))
+            for point in points
+        ]
+        color = str(record.get("color", "#00838f"))
+        mode = str(record.get("type", "distance"))
+        label = str(record.get("label", ""))
+        pen = pg.mkPen(color, width=3)
+        if mode == "angle" and len(points) >= 3:
+            first, second, corner = points[:3]
+            x_values = [first[0], corner[0], second[0]]
+            y_values = [first[1], corner[1], second[1]]
+            label_position = corner
+        else:
+            first, second = points[:2]
+            x_values = [first[0], second[0]]
+            y_values = [first[1], second[1]]
+            label_position = (
+                0.5 * (first[0] + second[0]),
+                0.5 * (first[1] + second[1]),
+            )
+        line = pg.PlotCurveItem(x_values, y_values, pen=pen)
+        markers = pg.ScatterPlotItem(
+            x_values,
+            y_values,
+            size=8,
+            brush=pg.mkBrush(color),
+            pen=pg.mkPen("#ffffff", width=1),
+        )
+        text = pg.TextItem(
+            text=label,
+            color=color,
+            anchor=(0.0, 1.0),
+            fill=pg.mkBrush(255, 255, 255, 220),
+            border=pen,
+        )
+        text.setPos(*label_position)
+        items = [line, markers, text]
+        for item in items:
+            item.setZValue(50)
+            self.plot.addItem(item)
+        self._measurement_annotations[annotation_id] = items
+        self._measurement_annotation_records[annotation_id] = dict(record)
+
+    def remove_measurement_annotation(self, annotation_id: str) -> None:
+        self._measurement_annotation_records.pop(str(annotation_id), None)
+        for item in self._measurement_annotations.pop(
+            str(annotation_id),
+            [],
+        ):
+            self.plot.removeItem(item)
+
+    def set_measurement_annotation_layer(self, layer: int) -> None:
+        current = int(layer)
+        for annotation_id, items in self._measurement_annotations.items():
+            record = self._measurement_annotation_records.get(
+                annotation_id,
+                {},
+            )
+            record_layer = record.get("layer")
+            visible = (
+                record_layer is None or int(record_layer) == current
+            )
+            for item in items:
+                item.setVisible(visible)
 
     def set_analysis_annotation(
         self,
@@ -429,6 +734,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.setLabel("bottom", labels.get("x", "x"))
         self.plot.setLabel("left", labels.get("y", "y"))
         self._update_line_profile_band()
+        self._update_scale_bar()
         if reset_view is True or (reset_view is None and first_image):
             self.fit_image_tight()
 
@@ -457,6 +763,22 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.setLabel("bottom", "x")
         self.plot.setLabel("left", "y")
         self.line_profile_band.hide()
+        self.linked_view_marker.hide()
+        self.hide_scale_bar()
+
+    def set_linked_view_marker(self, x: float, y: float) -> None:
+        self.linked_view_marker.setData(
+            [float(x)],
+            [float(y)],
+            symbol="o",
+            size=16,
+            brush=pg.mkBrush(0, 0, 0, 0),
+            pen=pg.mkPen("#d32f2f", width=2),
+        )
+        self.linked_view_marker.show()
+
+    def hide_linked_view_marker(self) -> None:
+        self.linked_view_marker.hide()
 
     def _image_rect(self) -> QRectF:
         if self.x_coords.size == 0 or self.y_coords.size == 0:
@@ -784,8 +1106,43 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_band.show()
 
     def eventFilter(self, watched, event):
+        if watched is self.viewport() and event.type() == QEvent.Type.Wheel:
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                return False
+            enabled = (
+                self._layer_wheel_enabled()
+                if callable(self._layer_wheel_enabled)
+                else self._layer_wheel_enabled
+            )
+            if enabled and self._layer_wheel_callback is not None:
+                delta = event.angleDelta().y()
+                if delta == 0:
+                    delta = event.pixelDelta().y()
+                if delta:
+                    self._layer_wheel_callback(1 if delta > 0 else -1)
+            event.accept()
+            return True
+        if watched in {self, self.viewport()}:
+            etype = event.type()
+            if (
+                etype == QEvent.Type.KeyRelease
+                and event.key() == Qt.Key.Key_Shift
+            ):
+                self.clear_linked_cursor()
+            elif etype in {QEvent.Type.FocusOut, QEvent.Type.WindowDeactivate}:
+                self.clear_linked_cursor()
         if watched is self.viewport() and self.current_image is not None:
             etype = event.type()
+            if etype == QEvent.Type.MouseMove:
+                self._shift_mouse_active = bool(
+                    event.modifiers()
+                    & Qt.KeyboardModifier.ShiftModifier
+                )
+            elif etype in {
+                QEvent.Type.Leave,
+                QEvent.Type.FocusOut,
+            }:
+                self.clear_linked_cursor()
             if (
                 etype == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton
@@ -884,6 +1241,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 self._emit_line_profile_finished()
                 return True
         return super().eventFilter(watched, event)
+
+    def clear_linked_cursor(self) -> None:
+        was_active = self._shift_mouse_active
+        self._shift_mouse_active = False
+        if was_active:
+            self.signals.linked_cursor_cleared.emit()
 
     def _set_rectangular_roi_from_points(
         self,
@@ -1022,6 +1385,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             if 0 <= iy < self.current_image.shape[0] and 0 <= ix < self.current_image.shape[1]:
                 value = float(self.current_image[iy, ix])
         self.signals.mouse_moved.emit(x, y, value)
+        if self._shift_mouse_active or (
+            QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.signals.linked_cursor_moved.emit(x, y)
 
     def _mouse_clicked(self, event) -> None:
         pos = self.plot.vb.mapSceneToView(event.scenePos())
