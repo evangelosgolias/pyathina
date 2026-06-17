@@ -7,6 +7,12 @@ A lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron 
 ## Install
 
 ```bash
+pip install pyAthina
+```
+
+For development from a source checkout, install the local requirements with:
+
+```bash
 pip install -r requirements.txt
 ```
 
