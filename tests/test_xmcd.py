@@ -14,6 +14,7 @@ from scipy.ndimage import shift as nd_shift
 
 from pyAthina.models import ImageStack
 from pyAthina.xmcd import (
+    DOMAIN_SEGMENTATION_METADATA_KEY,
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
@@ -23,6 +24,7 @@ from pyAthina.xmcd import (
     calculate_xmcd_stack,
     evaluate_image_expression,
     random_sample_xmcd_indices,
+    segment_domains,
     split_stack_xmcd_indices,
 )
 
@@ -92,6 +94,83 @@ class XMCDTests(unittest.TestCase):
                 np.ones((1, 2, 2)),
                 np.ones((1, 2, 2)),
             )
+
+    def test_signed_domain_segmentation_labels_positive_and_negative_domains(
+        self,
+    ) -> None:
+        source = ImageStack(
+            np.array(
+                [
+                    [
+                        [-3.0, -2.0, 0.0],
+                        [-2.5, 0.1, 2.5],
+                        [0.0, 2.0, 3.0],
+                    ]
+                ]
+            ),
+            name="domains",
+        )
+
+        result = segment_domains(
+            source,
+            method="manual",
+            mode="signed",
+            manual_threshold=1.0,
+            min_size=0,
+            fill_holes=False,
+        )
+
+        expected = np.array(
+            [
+                [
+                    [1, 1, 0],
+                    [1, 0, 2],
+                    [0, 2, 2],
+                ]
+            ],
+            dtype=np.uint16,
+        )
+        np.testing.assert_array_equal(result.data, expected)
+        metadata = result.data_array.attrs[DOMAIN_SEGMENTATION_METADATA_KEY]
+        self.assertEqual(metadata["mode"], "signed")
+        self.assertEqual(metadata["layers"][0]["threshold"], 1.0)
+
+    def test_connected_domain_segmentation_removes_small_objects(self) -> None:
+        source = ImageStack(
+            np.array(
+                [
+                    [
+                        [5.0, 5.0, 0.0, 0.0],
+                        [5.0, 5.0, 0.0, 0.0],
+                        [0.0, 0.0, 5.0, 0.0],
+                    ]
+                ]
+            ),
+            name="connected",
+        )
+
+        result = segment_domains(
+            source,
+            method="manual",
+            mode="connected",
+            manual_threshold=1.0,
+            min_size=2,
+            fill_holes=False,
+        )
+
+        expected = np.array(
+            [
+                [
+                    [1, 1, 0, 0],
+                    [1, 1, 0, 0],
+                    [0, 0, 0, 0],
+                ]
+            ],
+            dtype=np.uint16,
+        )
+        np.testing.assert_array_equal(result.data, expected)
+        metadata = result.data_array.attrs[DOMAIN_SEGMENTATION_METADATA_KEY]
+        self.assertEqual(metadata["layers"][0]["domain_count"], 1)
 
     def test_interactive_image_calculation_updates_formula_and_drift(self) -> None:
         w1 = ImageStack(np.full((1, 5, 6), 5.0), name="w1")

@@ -142,6 +142,7 @@ from pyAthina.workspace import (
     BinningDialog,
     DatasetScalingDialog,
     DatasetImageExportDialog,
+    DomainSegmentationDialog,
     EdgeDetectionDialog,
     ExperimentalPanel,
     ExperimentalWindow,
@@ -170,6 +171,7 @@ from pyAthina.xmcd import (
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
     random_sample_xmcd_indices,
+    segment_domains,
     split_stack_xmcd_indices,
 )
 from pyAthina.xmld import (
@@ -659,6 +661,9 @@ class MainWindow(QMainWindow):
         self.processing.xmld_fit_requested.connect(self.fit_selected_xmld_map)
         self.processing.xmld_inspect_requested.connect(
             self.inspect_saved_xmld_fit
+        )
+        self.processing.domain_segmentation_requested.connect(
+            self.segment_active_domains
         )
         self.processing.combination_metadata_toggled.connect(
             self.set_combination_metadata_visible
@@ -1214,9 +1219,10 @@ class MainWindow(QMainWindow):
             UserCommand("z_profile", "Plot z-profile from ROI", self.plot_z_profile, "Profilers", has_active),
             UserCommand("line_profile", "Plot line profile", self.plot_line_profile, "Profilers", has_active),
             UserCommand("line_slice", "Plot z-slice along line", self.plot_line_slice, "Profilers", has_active),
-            UserCommand("xmcd", "Calculate XMC(L)D", self.calculate_selected_xmcd, "XMCD"),
-            UserCommand("interactive_xmcd", "Interactive XMCD", self.open_interactive_xmcd, "XMCD"),
-            UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "XMCD"),
+            UserCommand("xmcd", "Calculate XMC(L)D", self.calculate_selected_xmcd, "Magnetism/FE"),
+            UserCommand("interactive_xmcd", "Interactive XMCD", self.open_interactive_xmcd, "Magnetism/FE"),
+            UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "Magnetism/FE"),
+            UserCommand("domain_segmentation", "Domain segmentation", self.segment_active_domains, "Magnetism/FE", has_active),
             UserCommand("save_view", "Save active view", self.save_active_roi_view, "View", has_active),
             UserCommand("apply_view", "Apply saved view", self.apply_saved_roi_view, "View", has_active),
             UserCommand(
@@ -5045,6 +5051,64 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(
             f"Calculated XMCD as {saved.name}."
+        )
+
+    def segment_active_domains(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        dialog = DomainSegmentationDialog(item.stack, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        method = dialog.threshold_method()
+        mode = dialog.segmentation_mode()
+        threshold = dialog.threshold_value()
+        sigma = dialog.smoothing_sigma()
+        min_size = dialog.minimum_size()
+        fill_holes = dialog.fill_holes()
+        apply_all = dialog.apply_all_layers()
+        try:
+            result = segment_domains(
+                item.stack,
+                method=method,
+                mode=mode,
+                manual_threshold=threshold,
+                smoothing_sigma=sigma,
+                min_size=min_size,
+                fill_holes=fill_holes,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+                name=f"{item.name}_domains",
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot segment domains", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "domain_segmentation",
+            function_name="segment_domains",
+            method=method,
+            mode=mode,
+            manual_threshold=float(threshold),
+            smoothing_sigma=float(sigma),
+            min_size=int(min_size),
+            fill_holes=bool(fill_holes),
+            apply_to=(
+                "all_layers" if apply_all else "current_layer"
+            ),
+            current_layer=int(display.current_index),
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_domains",
+            kind="domain segmentation",
+        )
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Saved domain segmentation as {saved.name}."
         )
 
     def _selected_xmcd_stack(

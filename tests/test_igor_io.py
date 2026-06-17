@@ -136,10 +136,33 @@ class IgorIOTests(unittest.TestCase):
                 wave.dims[0].attach_scale(x)
                 wave.dims[1].attach_scale(y)
 
-            item = load_h5xp_experiment(path).items()[0]
+            experiment = load_h5xp_experiment(path)
+            item = experiment.items()[0]
 
             np.testing.assert_allclose(item.stack.x_coords, [1.0, 2.0, 4.0])
             np.testing.assert_allclose(item.stack.y_coords, [10.0, 20.0])
+            self.assertEqual([item.name for item in experiment.items()], ["wave"])
+
+    def test_h5xp_omits_empty_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "empty-groups.h5xp"
+            with h5py.File(path, "w") as h5:
+                empty = h5.create_group("Empty")
+                empty.create_dataset("note", data=np.array([b"text"]))
+                nested = h5.create_group("Nested")
+                nested.create_group("Also Empty")
+                nested.create_dataset(
+                    "wave",
+                    data=np.ones((2, 3), dtype=np.float32),
+                )
+
+            experiment = load_h5xp_experiment(path)
+
+            self.assertEqual(
+                [folder.name for folder in experiment.folders()],
+                ["root", "Nested"],
+            )
+            self.assertEqual([item.name for item in experiment.items()], ["wave"])
 
     def test_h5xp_packed_data_import_only_reads_packed_data(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

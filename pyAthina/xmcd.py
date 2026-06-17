@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from scipy.ndimage import shift as nd_shift
+from scipy import ndimage as ndi
+from skimage import filters, measure, morphology
 
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
@@ -24,6 +26,7 @@ from pyAthina.viewer import PEEMImageView
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
+DOMAIN_SEGMENTATION_METADATA_KEY = "DomainSegmentation"
 
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
@@ -85,6 +88,244 @@ def calculate_xmcd_stack(
         name="xmcd",
     )
     return ImageStack.from_xarray(data_array, name=name)
+
+
+def _finite_threshold_values(image: np.ndarray) -> np.ndarray:
+    values = np.asarray(image, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        raise ValueError("Domain segmentation requires finite image values.")
+    return values
+
+
+def _domain_threshold(
+    image: np.ndarray,
+    *,
+    method: str,
+    manual_threshold: float,
+) -> float:
+    values = _finite_threshold_values(image)
+    method = str(method).casefold()
+    if method == "manual":
+        return float(manual_threshold)
+    if method == "otsu":
+        return float(filters.threshold_otsu(values))
+    if method == "li":
+        return float(filters.threshold_li(values))
+    if method == "yen":
+        return float(filters.threshold_yen(values))
+    if method == "mean":
+        return float(np.mean(values))
+    raise ValueError(f"Unsupported domain segmentation method: {method}.")
+
+
+def _clean_domain_mask(
+    mask: np.ndarray,
+    *,
+    min_size: int,
+    fill_holes: bool,
+) -> np.ndarray:
+    cleaned = np.asarray(mask, dtype=bool)
+    size = max(0, int(min_size))
+    if size > 1:
+        try:
+            cleaned = morphology.remove_small_objects(
+                cleaned,
+                max_size=size - 1,
+            )
+        except TypeError:
+            cleaned = morphology.remove_small_objects(
+                cleaned,
+                min_size=size,
+            )
+    if fill_holes:
+        cleaned = ndi.binary_fill_holes(cleaned)
+    return np.asarray(cleaned, dtype=bool)
+
+
+def _segment_domain_image(
+    image: np.ndarray,
+    *,
+    method: str,
+    mode: str,
+    manual_threshold: float,
+    smoothing_sigma: float,
+    min_size: int,
+    fill_holes: bool,
+) -> tuple[np.ndarray, dict]:
+    source = np.asarray(image, dtype=np.float64)
+    working = np.array(source, dtype=np.float64, copy=True)
+    finite = np.isfinite(working)
+    if not np.any(finite):
+        raise ValueError("Domain segmentation requires finite image values.")
+    if smoothing_sigma > 0:
+        fill_value = float(np.nanmedian(working[finite]))
+        smoothed_input = np.where(finite, working, fill_value)
+        working = ndi.gaussian_filter(smoothed_input, float(smoothing_sigma))
+        working[~finite] = np.nan
+
+    mode = str(mode).casefold()
+    labels = np.zeros(source.shape, dtype=np.uint32)
+    details: dict[str, object] = {
+        "method": str(method),
+        "mode": mode,
+        "smoothing_sigma": float(smoothing_sigma),
+        "min_size": int(min_size),
+        "fill_holes": bool(fill_holes),
+    }
+    if mode == "signed":
+        magnitude = np.abs(working)
+        threshold = _domain_threshold(
+            magnitude,
+            method=method,
+            manual_threshold=abs(float(manual_threshold)),
+        )
+        negative = _clean_domain_mask(
+            (working <= -threshold) & finite,
+            min_size=min_size,
+            fill_holes=fill_holes,
+        )
+        positive = _clean_domain_mask(
+            (working >= threshold) & finite,
+            min_size=min_size,
+            fill_holes=fill_holes,
+        )
+        labels[negative] = 1
+        labels[positive] = 2
+        details.update(
+            {
+                "threshold": float(threshold),
+                "labels": {
+                    0: "background / neutral",
+                    1: "negative domain",
+                    2: "positive domain",
+                },
+            }
+        )
+    elif mode in {"bright", "dark"}:
+        threshold = _domain_threshold(
+            working,
+            method=method,
+            manual_threshold=float(manual_threshold),
+        )
+        if mode == "bright":
+            foreground = (working >= threshold) & finite
+            label_name = "bright domain"
+        else:
+            foreground = (working <= threshold) & finite
+            label_name = "dark domain"
+        foreground = _clean_domain_mask(
+            foreground,
+            min_size=min_size,
+            fill_holes=fill_holes,
+        )
+        labels[foreground] = 1
+        details.update(
+            {
+                "threshold": float(threshold),
+                "labels": {0: "background", 1: label_name},
+            }
+        )
+    elif mode == "connected":
+        threshold = _domain_threshold(
+            working,
+            method=method,
+            manual_threshold=float(manual_threshold),
+        )
+        foreground = _clean_domain_mask(
+            (working >= threshold) & finite,
+            min_size=min_size,
+            fill_holes=fill_holes,
+        )
+        labels = measure.label(foreground, connectivity=1).astype(np.uint32)
+        details.update(
+            {
+                "threshold": float(threshold),
+                "labels": "connected components",
+                "domain_count": int(labels.max()),
+            }
+        )
+    else:
+        raise ValueError(f"Unsupported domain segmentation mode: {mode}.")
+    details["pixel_counts"] = {
+        int(label): int(np.count_nonzero(labels == label))
+        for label in np.unique(labels)
+    }
+    return labels, details
+
+
+def segment_domains(
+    source: ImageStack,
+    *,
+    method: str = "otsu",
+    mode: str = "signed",
+    manual_threshold: float = 0.0,
+    smoothing_sigma: float = 0.0,
+    min_size: int = 0,
+    fill_holes: bool = True,
+    apply_all_layers: bool = False,
+    current_index: int = 0,
+    name: str = "domains",
+) -> ImageStack:
+    """Segment magnetic/FE domains in one image or every stack layer."""
+    data = np.asarray(source.data, dtype=np.float64)
+    if data.ndim != 3:
+        raise ValueError("Domain segmentation requires an image stack.")
+    if apply_all_layers:
+        indices = list(range(source.n_images))
+    else:
+        index = int(current_index)
+        if index < 0 or index >= source.n_images:
+            raise ValueError("Current layer is outside the source stack.")
+        indices = [index]
+    segmented = []
+    layer_details = []
+    for index in indices:
+        labels, details = _segment_domain_image(
+            data[index],
+            method=method,
+            mode=mode,
+            manual_threshold=manual_threshold,
+            smoothing_sigma=smoothing_sigma,
+            min_size=min_size,
+            fill_holes=fill_holes,
+        )
+        segmented.append(labels)
+        layer_details.append({"source_layer": int(index), **details})
+
+    source_array = source.data_array
+    assert source_array is not None
+    if apply_all_layers:
+        z_coord = source_array.coords["z"].copy(deep=True)
+    else:
+        z_coord = source_array.coords["z"].isel(z=indices).copy(deep=True)
+    data_array = xr.DataArray(
+        np.asarray(segmented, dtype=np.uint32),
+        dims=("z", "y", "x"),
+        coords={
+            "z": z_coord,
+            "y": source_array.coords["y"].copy(deep=True),
+            "x": source_array.coords["x"].copy(deep=True),
+        },
+        attrs={
+            DOMAIN_SEGMENTATION_METADATA_KEY: {
+                "method": str(method),
+                "mode": str(mode),
+                "manual_threshold": float(manual_threshold),
+                "smoothing_sigma": float(smoothing_sigma),
+                "min_size": int(min_size),
+                "fill_holes": bool(fill_holes),
+                "apply_to": "all_layers" if apply_all_layers else "current_layer",
+                "layers": layer_details,
+            }
+        },
+        name="domain_segmentation",
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=name,
+        source_path=source.source_path,
+    )
 
 
 def _validate_image_expression_node(node: ast.AST) -> None:

@@ -87,13 +87,14 @@ def _import_h5_group(
     source: Path,
     file_attrs: dict[str, Any],
     excluded_group_paths: set[str] | None = None,
-) -> None:
+) -> int:
+    imported = 0
     for name, obj in group.items():
         if isinstance(obj, h5py.Group):
             if excluded_group_paths and obj.name in excluded_group_paths:
                 continue
             folder = experiment.create_folder(name, parent_id=parent_id)
-            _import_h5_group(
+            child_imported = _import_h5_group(
                 obj,
                 experiment,
                 folder.folder_id,
@@ -101,6 +102,10 @@ def _import_h5_group(
                 file_attrs,
                 excluded_group_paths=excluded_group_paths,
             )
+            if child_imported:
+                imported += child_imported
+            else:
+                experiment.remove_folder(folder.folder_id)
             continue
         if not _is_numeric_wave(obj):
             continue
@@ -115,13 +120,23 @@ def _import_h5_group(
             kind="Igor wave",
             parent_id=parent_id,
         )
+        imported += 1
+    return imported
 
 
-def _is_numeric_wave(dataset: h5py.Dataset) -> bool:
+def _is_numeric_wave(obj: Any) -> bool:
+    if not isinstance(obj, h5py.Dataset):
+        return False
+    if _is_dimension_scale(obj):
+        return False
     return (
-        dataset.ndim in {2, 3}
-        and np.issubdtype(dataset.dtype, np.number)
+        obj.ndim in {2, 3}
+        and np.issubdtype(obj.dtype, np.number)
     )
+
+
+def _is_dimension_scale(dataset: h5py.Dataset) -> bool:
+    return _text(dataset.attrs.get("CLASS")).casefold() == "dimension_scale"
 
 
 def _h5_wave_to_stack(

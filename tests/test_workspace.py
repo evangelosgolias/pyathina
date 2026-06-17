@@ -147,7 +147,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Drift Correction",
                 "Image processing",
                 "Explore images",
-                "XMC(L)D",
+                "Magnetism/FE",
             ],
         )
         self.assertEqual(
@@ -252,7 +252,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Drift Correction",
                 "Image processing",
                 "Explore images",
-                "XMC(L)D",
+                "Magnetism/FE",
             ],
         )
 
@@ -6094,6 +6094,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Image stack", titles)
         self.assertIn("Stack/image operations", titles)
         self.assertIn("XMC(L)D from sampling", titles)
+        self.assertIn("Domains", titles)
+        self.assertEqual(
+            self.window.processing.btn_domain_segmentation.text(),
+            "Domain segmentation",
+        )
         self.assertEqual(
             self.window.processing.btn_restore.text(),
             "Restore from backup",

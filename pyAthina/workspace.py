@@ -1148,6 +1148,86 @@ class ThresholdDialog(QDialog):
         self.spin_threshold.setEnabled(self.threshold_method() == "manual")
 
 
+class DomainSegmentationDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Domain Segmentation - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Otsu", "otsu")
+        self.cmb_method.addItem("Li minimum cross entropy", "li")
+        self.cmb_method.addItem("Yen", "yen")
+        self.cmb_method.addItem("Mean intensity", "mean")
+        self.cmb_method.addItem("Manual", "manual")
+        self.cmb_mode = QComboBox()
+        self.cmb_mode.addItem("Signed +/- domains", "signed")
+        self.cmb_mode.addItem("Bright domain mask", "bright")
+        self.cmb_mode.addItem("Dark domain mask", "dark")
+        self.cmb_mode.addItem("Connected bright domains", "connected")
+        self.spin_threshold = QDoubleSpinBox()
+        self.spin_threshold.setRange(-1.0e12, 1.0e12)
+        self.spin_threshold.setDecimals(6)
+        self.spin_threshold.setValue(0.0)
+        self.spin_sigma = QDoubleSpinBox()
+        self.spin_sigma.setRange(0.0, 100000.0)
+        self.spin_sigma.setDecimals(3)
+        self.spin_sigma.setValue(0.0)
+        self.spin_min_size = QSpinBox()
+        self.spin_min_size.setRange(0, 100000000)
+        self.spin_min_size.setValue(16)
+        self.chk_fill_holes = QCheckBox("Fill holes")
+        self.chk_fill_holes.setChecked(True)
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        self.cmb_scope.addItem("All stack layers", True)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Threshold", self.cmb_method)
+        form.addRow("Domain mode", self.cmb_mode)
+        form.addRow("Manual threshold", self.spin_threshold)
+        form.addRow("Gaussian sigma", self.spin_sigma)
+        form.addRow("Minimum domain size", self.spin_min_size)
+        form.addRow("", self.chk_fill_holes)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def threshold_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def segmentation_mode(self) -> str:
+        return str(self.cmb_mode.currentData())
+
+    def threshold_value(self) -> float:
+        return float(self.spin_threshold.value())
+
+    def smoothing_sigma(self) -> float:
+        return float(self.spin_sigma.value())
+
+    def minimum_size(self) -> int:
+        return int(self.spin_min_size.value())
+
+    def fill_holes(self) -> bool:
+        return bool(self.chk_fill_holes.isChecked())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+
+
 class XMCDSourceDialog(QDialog):
     def __init__(
         self,
@@ -3118,6 +3198,7 @@ class ProcessingPanel(QWidget):
     random_sample_xmcd_requested = pyqtSignal()
     xmld_fit_requested = pyqtSignal()
     xmld_inspect_requested = pyqtSignal()
+    domain_segmentation_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
@@ -3179,7 +3260,7 @@ class ProcessingPanel(QWidget):
                 self._build_explore_images_tab(),
                 "Explore images",
             ),
-            "xmcd": (self._build_xmcd_tab(), "XMC(L)D"),
+            "xmcd": (self._build_xmcd_tab(), "Magnetism/FE"),
         }
         self.tab_pages = {
             panel_id: (self._scrollable_page(content), title)
@@ -3855,7 +3936,7 @@ class ProcessingPanel(QWidget):
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        title = QLabel("X-ray magnetic circular/linear dichroism")
+        title = QLabel("Magnetism and ferroelectric domain analysis")
         title.setStyleSheet("font-weight: 600;")
         title.setWordWrap(True)
         self.btn_calculate_xmcd = QPushButton("Calculate XMC(L)D")
@@ -3869,6 +3950,7 @@ class ProcessingPanel(QWidget):
         )
         self.btn_fit_xmld = QPushButton("Fit XMLD map")
         self.btn_inspect_xmld = QPushButton("Inspect XMLD fit")
+        self.btn_domain_segmentation = QPushButton("Domain segmentation")
         xmld_fit_row = QHBoxLayout()
         xmld_fit_row.addWidget(self.btn_fit_xmld)
         xmld_fit_row.addWidget(self.btn_inspect_xmld)
@@ -3880,7 +3962,8 @@ class ProcessingPanel(QWidget):
             "Select exactly two image datasets in the Data Browser. "
             "Standard XMC(L)D accepts equally shaped images or stacks; "
             "interactive XMCD accepts two equally shaped single images. "
-            "Combinations and XMLD fitting operate on one selected image stack."
+            "Combinations and XMLD fitting operate on one selected image stack. "
+            "Domain segmentation uses the active displayed image."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
@@ -3892,6 +3975,7 @@ class ProcessingPanel(QWidget):
         calculation_row.addWidget(self.btn_interactive_xmcd)
         calculation_layout.addLayout(calculation_row)
         calculation_layout.addWidget(self.btn_xmcd_combinations)
+        calculation_layout.addWidget(self.btn_toggle_comb_metadata)
 
         stack_group = QGroupBox("XMC(L)D from sampling")
         stack_layout = QHBoxLayout(stack_group)
@@ -3899,17 +3983,17 @@ class ProcessingPanel(QWidget):
         stack_layout.addWidget(self.btn_split_stack_xmcd)
         stack_layout.addWidget(self.btn_random_sample_xmcd)
 
-        fit_group = QGroupBox("XMLD fitting")
-        fit_layout = QVBoxLayout(fit_group)
-        fit_layout.setContentsMargins(8, 6, 8, 8)
-        fit_layout.addLayout(xmld_fit_row)
-        fit_layout.addWidget(self.btn_toggle_comb_metadata)
+        domain_group = QGroupBox("Domains")
+        domain_layout = QVBoxLayout(domain_group)
+        domain_layout.setContentsMargins(8, 6, 8, 8)
+        domain_layout.addWidget(self.btn_domain_segmentation)
+        domain_layout.addLayout(xmld_fit_row)
 
         layout.setSpacing(6)
         layout.addWidget(title)
         layout.addWidget(calculation_group)
         layout.addWidget(stack_group)
-        layout.addWidget(fit_group)
+        layout.addWidget(domain_group)
         layout.addStretch()
         layout.addWidget(note)
         self.btn_calculate_xmcd.clicked.connect(
@@ -3929,6 +4013,9 @@ class ProcessingPanel(QWidget):
         )
         self.btn_fit_xmld.clicked.connect(self.xmld_fit_requested)
         self.btn_inspect_xmld.clicked.connect(self.xmld_inspect_requested)
+        self.btn_domain_segmentation.clicked.connect(
+            self.domain_segmentation_requested
+        )
         self.btn_toggle_comb_metadata.toggled.connect(
             self.combination_metadata_toggled
         )
