@@ -28,18 +28,7 @@ python run_pyAthina.py
 
 ## Documentation
 
-The Sphinx documentation source is in `docs/` and is configured for Read the
-Docs through `.readthedocs.yaml`.
-
-```bash
-pip install -r requirements-docs.txt
-sphinx-build -W -b html docs docs/_build/html
-```
-
-The first documentation pass covers the xarray data model, experiment
-hierarchy, provenance conventions, scripting API, file formats, project
-persistence, and image-operation API. GUI internals will be documented
-progressively as their public contracts stabilize.
+See https://evangelosgolias.gitlab.io/pyathina/
 
 ## Python scripting, Jupyter, and CLI
 
