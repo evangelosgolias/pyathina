@@ -17,10 +17,14 @@ ROI = Tuple[int, int, int, int]
 ALIGNMENT_METHOD_PHASE = "phase_correlation"
 ALIGNMENT_METHOD_CORRELATION = "correlation"
 ALIGNMENT_METHOD_ECC = "image_registration"
+ALIGNMENT_METHOD_FEATURE = "feature_registration"
 
 WARP_MODEL_TRANSLATION = "translation"
 WARP_MODEL_EUCLIDEAN = "euclidean"
 WARP_MODEL_AFFINE = "affine"
+WARP_MODEL_FEATURE_AFFINE = "feature_affine"
+ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
+ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
 
 
 def available_worker_count() -> int:
@@ -148,6 +152,59 @@ def _align_single_image(
                     cval=cval,
                 )
                 return aligned, np.asarray(shift_yx, dtype=np.float64), transform, f"{WARP_MODEL_TRANSLATION} [fallback]"
+            except Exception:
+                return (
+                    np.asarray(moving).copy(),
+                    np.zeros(2, dtype=np.float64),
+                    np.eye(3, dtype=np.float32),
+                    f"{WARP_MODEL_TRANSLATION} [identity fallback]",
+                )
+
+    if method == ALIGNMENT_METHOD_FEATURE:
+        try:
+            full_warp, model_name, _ = estimate_feature_transform(
+                reference,
+                moving,
+                roi=roi,
+                allow_rotation=allow_rotation,
+                allow_scale=allow_scale,
+                allow_skew=allow_skew,
+            )
+            shift = np.array(
+                [float(full_warp[1, 2]), float(full_warp[0, 2])],
+                dtype=np.float64,
+            )
+            aligned = apply_warp(
+                moving,
+                full_warp,
+                mode=mode,
+                cval=cval,
+            )
+            return aligned, shift, full_warp.astype(np.float32), model_name
+        except Exception:
+            try:
+                shift_yx, _, _ = estimate_shift_phase_correlation(
+                    reference,
+                    moving,
+                    roi=roi,
+                    upsample_factor=max(1, int(upsample_factor)),
+                )
+                transform = np.eye(3, dtype=np.float32)
+                transform[0, 2] = float(shift_yx[1])
+                transform[1, 2] = float(shift_yx[0])
+                aligned = apply_shift(
+                    moving,
+                    shift_yx,
+                    order=interpolation_order,
+                    mode=mode,
+                    cval=cval,
+                )
+                return (
+                    aligned,
+                    np.asarray(shift_yx, dtype=np.float64),
+                    transform,
+                    f"{WARP_MODEL_TRANSLATION} [feature fallback]",
+                )
             except Exception:
                 return (
                     np.asarray(moving).copy(),
@@ -508,6 +565,128 @@ def estimate_ecc_transform(
     return full_warp.astype(np.float32), warp_model_name, float(cc)
 
 
+def _uint8_feature_image(image: np.ndarray) -> np.ndarray:
+    arr = _normalize_to_float32(image)
+    return np.asarray(np.round(arr * 255.0), dtype=np.uint8)
+
+
+def estimate_feature_transform(
+    reference: np.ndarray,
+    moving: np.ndarray,
+    roi: Optional[ROI] = None,
+    allow_rotation: bool = True,
+    allow_scale: bool = True,
+    allow_skew: bool = False,
+    max_features: int = 2000,
+    keep_matches: int = 200,
+    ransac_reprojection_threshold: float = 3.0,
+) -> tuple[np.ndarray, str, float]:
+    """Estimate an affine transform from local ORB features and RANSAC.
+
+    The returned matrix follows the same convention as :func:`apply_warp`: it
+    maps output/reference coordinates to source/moving coordinates.
+    """
+    roi = normalize_alignment_roi(roi, reference.shape)
+    x_offset = y_offset = 0
+    if roi is not None:
+        x_offset, y_offset, _, _ = clip_roi_to_shape(roi, reference.shape)
+    ref_roi = crop_to_roi(reference, roi)
+    mov_roi = crop_to_roi(moving, roi)
+    if min(ref_roi.shape) < 8 or min(mov_roi.shape) < 8:
+        raise ValueError("Feature registration requires images at least 8 px wide.")
+
+    detector = cv2.ORB_create(nfeatures=max(32, int(max_features)))
+    ref_keypoints, ref_descriptors = detector.detectAndCompute(
+        _uint8_feature_image(ref_roi),
+        None,
+    )
+    mov_keypoints, mov_descriptors = detector.detectAndCompute(
+        _uint8_feature_image(mov_roi),
+        None,
+    )
+    if (
+        ref_descriptors is None
+        or mov_descriptors is None
+        or len(ref_keypoints) < 3
+        or len(mov_keypoints) < 3
+    ):
+        raise ValueError("Not enough image features for feature registration.")
+
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+    matches = sorted(
+        matcher.match(ref_descriptors, mov_descriptors),
+        key=lambda match: match.distance,
+    )[: max(3, int(keep_matches))]
+    if len(matches) < 3:
+        raise ValueError("Not enough feature matches for registration.")
+
+    ref_points = np.float32(
+        [ref_keypoints[match.queryIdx].pt for match in matches]
+    )
+    mov_points = np.float32(
+        [mov_keypoints[match.trainIdx].pt for match in matches]
+    )
+    if allow_skew:
+        matrix_2x3, inliers = cv2.estimateAffine2D(
+            ref_points,
+            mov_points,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=float(ransac_reprojection_threshold),
+        )
+        model_name = WARP_MODEL_FEATURE_AFFINE
+    elif allow_rotation or allow_scale:
+        matrix_2x3, inliers = cv2.estimateAffinePartial2D(
+            ref_points,
+            mov_points,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=float(ransac_reprojection_threshold),
+        )
+        model_name = (
+            WARP_MODEL_EUCLIDEAN
+            if not allow_scale
+            else WARP_MODEL_FEATURE_AFFINE
+        )
+    else:
+        deltas = mov_points - ref_points
+        if len(deltas) < 3:
+            raise ValueError("Not enough feature matches for translation.")
+        shift_x, shift_y = np.median(deltas, axis=0)
+        matrix_2x3 = np.array(
+            [[1.0, 0.0, shift_x], [0.0, 1.0, shift_y]],
+            dtype=np.float32,
+        )
+        inliers = np.ones((len(deltas), 1), dtype=np.uint8)
+        model_name = WARP_MODEL_TRANSLATION
+    if matrix_2x3 is None:
+        raise ValueError("Feature transform estimation failed.")
+    inlier_count = int(np.count_nonzero(inliers)) if inliers is not None else 0
+    if inlier_count < 3:
+        raise ValueError("Feature transform had too few RANSAC inliers.")
+
+    full_warp = np.eye(3, dtype=np.float32)
+    full_warp[:2, :] = np.asarray(matrix_2x3, dtype=np.float32)
+    if roi is not None:
+        to_roi = np.array(
+            [
+                [1.0, 0.0, -x_offset],
+                [0.0, 1.0, -y_offset],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float32,
+        )
+        from_roi = np.array(
+            [
+                [1.0, 0.0, x_offset],
+                [0.0, 1.0, y_offset],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float32,
+        )
+        full_warp = from_roi @ full_warp @ to_roi
+    score = float(inlier_count / max(1, len(matches)))
+    return full_warp.astype(np.float32), model_name, score
+
+
 def apply_warp(
     image: np.ndarray,
     warp_matrix: np.ndarray,
@@ -698,6 +877,176 @@ def align_stack_image_registration(
     return aligned, shifts, transforms, transform_models
 
 
+def align_stack_feature_registration(
+    stack: np.ndarray,
+    reference_index: int = 0,
+    roi: Optional[ROI] = None,
+    allow_rotation: bool = True,
+    allow_scale: bool = True,
+    allow_skew: bool = False,
+    mode: str = "nearest",
+    cval: float = 0.0,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    n_images = _validate_alignment_inputs(stack, reference_index)
+
+    roi = normalize_alignment_roi(roi, stack.shape[1:])
+    reference = stack[reference_index]
+    aligned = np.empty_like(stack)
+    shifts = np.zeros((n_images, 2), dtype=np.float64)
+    transforms = np.repeat(
+        np.eye(3, dtype=np.float32)[None, :, :],
+        n_images,
+        axis=0,
+    )
+    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
+
+    for i in range(n_images):
+        if i == reference_index:
+            aligned[i], shifts[i], transforms[i], transform_models[i] = (
+                _identity_transform_result(stack[i])
+            )
+        else:
+            aligned[i], shifts[i], transforms[i], transform_models[i] = (
+                _align_single_image(
+                    reference,
+                    stack[i],
+                    roi=roi,
+                    method=ALIGNMENT_METHOD_FEATURE,
+                    upsample_factor=10,
+                    allow_rotation=allow_rotation,
+                    allow_scale=allow_scale,
+                    allow_skew=allow_skew,
+                    interpolation_order=1,
+                    mode=mode,
+                    cval=cval,
+                )
+            )
+
+        if progress_callback is not None:
+            progress_callback(i + 1, n_images)
+
+    return aligned, shifts, transforms, transform_models
+
+
+def _align_stack_cumulative(
+    stack: np.ndarray,
+    reference_index: int = 0,
+    roi: Optional[ROI] = None,
+    method: str = ALIGNMENT_METHOD_PHASE,
+    upsample_factor: int = 10,
+    interpolation_order: int = 1,
+    mode: str = "nearest",
+    cval: float = 0.0,
+    allow_rotation: bool = False,
+    allow_scale: bool = False,
+    allow_skew: bool = False,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    n_images = _validate_alignment_inputs(stack, reference_index)
+    roi = normalize_alignment_roi(roi, stack.shape[1:])
+    arr = np.asarray(stack)
+    aligned = np.empty_like(arr)
+    transforms = np.repeat(
+        np.eye(3, dtype=np.float32)[None, :, :],
+        n_images,
+        axis=0,
+    )
+    shifts = np.zeros((n_images, 2), dtype=np.float64)
+    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
+
+    aligned[reference_index] = arr[reference_index]
+    done = 1
+    if progress_callback is not None:
+        progress_callback(done, n_images)
+
+    for index in range(reference_index + 1, n_images):
+        _aligned, _shift, step_transform, step_model = _align_single_image(
+            arr[index - 1],
+            arr[index],
+            roi=roi,
+            method=method,
+            upsample_factor=upsample_factor,
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        transforms[index] = (
+            np.asarray(step_transform, dtype=np.float32)
+            @ transforms[index - 1]
+        )
+        shifts[index] = np.array(
+            [transforms[index, 1, 2], transforms[index, 0, 2]],
+            dtype=np.float64,
+        )
+        transform_models[index] = f"{step_model} cumulative"
+        if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
+            aligned[index] = apply_shift(
+                arr[index],
+                shifts[index],
+                order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            )
+        else:
+            aligned[index] = apply_warp(
+                arr[index],
+                transforms[index],
+                mode=mode,
+                cval=cval,
+            )
+        done += 1
+        if progress_callback is not None:
+            progress_callback(done, n_images)
+
+    for index in range(reference_index - 1, -1, -1):
+        _aligned, _shift, step_transform, step_model = _align_single_image(
+            arr[index + 1],
+            arr[index],
+            roi=roi,
+            method=method,
+            upsample_factor=upsample_factor,
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        transforms[index] = (
+            np.asarray(step_transform, dtype=np.float32)
+            @ transforms[index + 1]
+        )
+        shifts[index] = np.array(
+            [transforms[index, 1, 2], transforms[index, 0, 2]],
+            dtype=np.float64,
+        )
+        transform_models[index] = f"{step_model} cumulative"
+        if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
+            aligned[index] = apply_shift(
+                arr[index],
+                shifts[index],
+                order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            )
+        else:
+            aligned[index] = apply_warp(
+                arr[index],
+                transforms[index],
+                mode=mode,
+                cval=cval,
+            )
+        done += 1
+        if progress_callback is not None:
+            progress_callback(done, n_images)
+
+    return aligned, shifts, transforms, transform_models
+
+
 def align_stack_to_reference(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -711,6 +1060,7 @@ def align_stack_to_reference(
     allow_scale: bool = False,
     allow_skew: bool = False,
     num_workers: int = 1,
+    reference_mode: str = ALIGNMENT_REFERENCE_GLOBAL,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
     """Align a stack to a reference frame using correlation or ECC registration.
@@ -718,6 +1068,23 @@ def align_stack_to_reference(
     The ROI is used only to estimate the transform. The resulting shift/affine parameters are
     then applied to the full image.
     """
+    reference_mode_key = str(reference_mode).strip().casefold()
+    if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:
+        return _align_stack_cumulative(
+            stack,
+            reference_index=reference_index,
+            roi=roi,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
+            progress_callback=progress_callback,
+        )
+
     if int(num_workers) > 1:
         return _align_stack_parallel(
             stack,
@@ -758,6 +1125,18 @@ def align_stack_to_reference(
         )
     if method == ALIGNMENT_METHOD_ECC:
         return align_stack_image_registration(
+            stack,
+            reference_index=reference_index,
+            roi=roi,
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
+            mode=mode,
+            cval=cval,
+            progress_callback=progress_callback,
+        )
+    if method == ALIGNMENT_METHOD_FEATURE:
+        return align_stack_feature_registration(
             stack,
             reference_index=reference_index,
             roi=roi,

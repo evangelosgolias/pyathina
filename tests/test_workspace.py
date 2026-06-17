@@ -23,7 +23,7 @@ from PyQt6.QtCore import (
     QSettings,
     Qt,
 )
-from PyQt6.QtGui import QDropEvent, QPixmap
+from PyQt6.QtGui import QCloseEvent, QDropEvent, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -102,6 +102,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window = MainWindow()
 
     def tearDown(self) -> None:
+        self.window._suppress_close_save_prompt = True
         for popup in (
             self.window.z_profile_window,
             self.window.line_profile_window,
@@ -109,7 +110,9 @@ class WorkspaceTests(unittest.TestCase):
         ):
             if popup is not None:
                 popup.close()
-        for display in list(self.window.stack_display_windows.values()):
+        for _item_id, display in list(
+            self.window._all_stack_display_entries()
+        ):
             display.close()
         for viewer in list(self.window.saved_profile_windows.values()):
             viewer.close()
@@ -183,9 +186,16 @@ class WorkspaceTests(unittest.TestCase):
         image_page = self.window.processing.tab_pages["image_processing"][0]
         window_menu = self.window.menuBar().actions()[2].menu()
 
-        self.assertIn(
+        self.assertNotIn(
             "Experimental",
             [action.text() for action in window_menu.actions()],
+        )
+        self.assertIn(
+            "Experimental Panel",
+            [
+                action.text()
+                for action in self.window.individual_panels_menu.actions()
+            ],
         )
         for button in (
             self.window.experimental.btn_pca_background,
@@ -678,7 +688,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.processing_window.isVisible())
 
     def test_workplace_spaces_is_independent_window_menu_panel(self) -> None:
-        self.assertFalse(hasattr(self.window, "layout_menu"))
+        self.assertTrue(hasattr(self.window, "layout_menu"))
         self.window.action_workplace_spaces.trigger()
         self.assertTrue(self.window.spaces_panel.isVisible())
         self.assertEqual(
@@ -691,6 +701,43 @@ class WorkspaceTests(unittest.TestCase):
                 page
                 for page, _title in self.window.processing.tab_pages.values()
             ],
+        )
+
+    def test_experimental_panel_is_in_individual_panels_menu(self) -> None:
+        window_menu = next(
+            action.menu()
+            for action in self.window.menuBar().actions()
+            if action.text() == "Window"
+        )
+        top_level = [action.text() for action in window_menu.actions()]
+        self.assertNotIn("Experimental", top_level)
+        individual_actions = [
+            action.text()
+            for action in self.window.individual_panels_menu.actions()
+            if action.text()
+        ]
+        self.assertEqual(individual_actions[0], "Experimental Panel")
+
+    def test_workplace_layout_menu_lists_saved_layouts(self) -> None:
+        layouts = self.window.experiment.metadata.setdefault(
+            "pyathina_workspace_layouts",
+            {},
+        )
+        layouts["Review"] = {}
+
+        self.window._rebuild_layout_menu()
+
+        self.assertEqual(
+            self.window.layout_menu.title(),
+            "Workplace layouts",
+        )
+        self.assertIn(
+            "Save current layout...",
+            [action.text() for action in self.window.layout_menu.actions()],
+        )
+        self.assertIn(
+            "Restore Review",
+            [action.text() for action in self.window.layout_menu.actions()],
         )
 
     def test_space_double_click_requests_rename(self) -> None:
@@ -726,6 +773,45 @@ class WorkspaceTests(unittest.TestCase):
         self.window.show_workplace_spaces()
         self.assertNotIn(f"image:{item_id}", state["assignments"])
 
+    def test_same_dataset_can_open_in_multiple_independent_graphs(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 10, 12)), name="multiple-graphs")
+        )
+        self.window.display_experiment_item(item_id)
+        first = self.window.stack_display_windows[item_id]
+        first.set_frame(1)
+        self.window.display_experiment_item(item_id)
+        second = next(
+            window
+            for window in self.window.additional_stack_display_windows.values()
+            if window.item_id == item_id
+        )
+        second.set_frame(2)
+
+        self.assertIsNot(first, second)
+        self.assertEqual(first.current_index, 1)
+        self.assertEqual(second.current_index, 2)
+        self.window._set_active_window(item_id, first)
+        self.assertIs(
+            self.window._active_context()[1],
+            first,
+        )
+        self.window._set_active_window(item_id, second)
+        self.assertIs(
+            self.window._active_context()[1],
+            second,
+        )
+
+        first.close()
+        self.app.processEvents()
+        self.assertIs(
+            self.window.stack_display_windows[item_id],
+            second,
+        )
+        self.assertEqual(len(self.window._stack_displays_for_item(item_id)), 1)
+
     def test_workspace_layout_is_saved_in_experiment_metadata(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 3, 4)), name="layout-data")
@@ -744,11 +830,27 @@ class WorkspaceTests(unittest.TestCase):
             "pyathina_workspace_layouts"
         ]["Review"]
         self.assertEqual(layout["active_item_id"], item_id)
+        self.assertEqual(layout["space_name"], "Review")
         self.assertEqual(layout["windows"][item_id]["layer"], 1)
         self.assertTrue(
             layout["individual_processing_panels"]["profilers"][
                 "visible"
             ]
+        )
+        space_state = self.window.experiment.metadata[
+            WORKPLACE_SPACES_METADATA_KEY
+        ]
+        self.assertIn(
+            "Review",
+            [space["name"] for space in space_state["spaces"]],
+        )
+        self.assertEqual(
+            space_state["assignments"][f"image:{item_id}"],
+            "Review",
+        )
+        self.assertEqual(
+            space_state["assignments"]["operation_panel:profilers"],
+            "Review",
         )
 
         self.window._show_processing_window()
@@ -764,6 +866,69 @@ class WorkspaceTests(unittest.TestCase):
                 self.window.processing.tab_pages["profilers"][0]
             ),
             -1,
+        )
+
+    def test_restored_layout_windows_join_active_space(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="space-layout-data")
+        )
+        self.window.display_experiment_item(item_id)
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Layout", True),
+        ):
+            self.window.save_workspace_layout()
+        for _item_id, display in list(
+            self.window._all_stack_display_entries()
+        ):
+            display.close()
+        self.app.processEvents()
+        self.window.show_workplace_spaces()
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Review", True),
+        ):
+            self.window.create_workplace_space()
+
+        self.window.restore_workspace_layout("Layout")
+        QTest.qWait(20)
+
+        state = self.window.experiment.metadata[
+            WORKPLACE_SPACES_METADATA_KEY
+        ]
+        self.assertEqual(state["spaces"][state["active_index"]]["name"], "Layout")
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Layout")
+
+    def test_workspace_layout_space_uses_layout_suffix_on_conflict(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="layout-conflict-data")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window.show_workplace_spaces()
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Analysis", True),
+        ):
+            self.window.create_workplace_space()
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("Analysis", True),
+        ):
+            self.window.save_workspace_layout()
+
+        layout = self.window.experiment.metadata[
+            "pyathina_workspace_layouts"
+        ]["Analysis"]
+        state = self.window.experiment.metadata[
+            WORKPLACE_SPACES_METADATA_KEY
+        ]
+        names = [space["name"] for space in state["spaces"]]
+        self.assertIn("Analysis", names)
+        self.assertIn("Analysis (Layout)", names)
+        self.assertEqual(layout["space_name"], "Analysis (Layout)")
+        self.assertEqual(
+            state["assignments"][f"image:{item_id}"],
+            "Analysis (Layout)",
         )
 
     def test_workspace_layout_restores_live_line_graph(self) -> None:
@@ -1974,6 +2139,62 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(interactive.spin_drift.value(), 1)
         self.assertEqual(interactive.drift_yx, (0.0, 0.0))
 
+    def test_interactive_image_calculation_saves_formula(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 4, 5), 5.0), name="calc-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 4, 5), np.e), name="calc-second")
+        )
+        self.window.processing.set_active_target(None, None)
+        self.assertTrue(
+            self.window.processing.btn_interactive_image_calculation.isEnabled()
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (first_id, second_id)
+
+        with patch(
+            "pyAthina.app.XMCDSourceDialog",
+            return_value=dialog,
+        ):
+            self.window.processing.btn_interactive_image_calculation.click()
+
+        interactive = self.window.interactive_xmcd_windows[-1]
+        interactive.edit_expression.setText("w1-2*log(w2)")
+        interactive.recalculate()
+        np.testing.assert_allclose(interactive.result_stack().data, 3.0)
+
+        interactive.btn_save.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "iCalc"
+        )
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "interactive_image_calculation")
+        self.assertEqual(operation["formula"], "w1-2*log(w2)")
+        self.assertEqual(operation["sources"]["w1"]["name"], "calc-first")
+        self.assertEqual(operation["sources"]["w2"]["name"], "calc-second")
+
+    def test_interactive_image_calculation_prompts_without_two_images(self) -> None:
+        self.window.processing.set_active_target(None, None)
+        self.assertTrue(
+            self.window.processing.btn_interactive_image_calculation.isEnabled()
+        )
+
+        with patch("pyAthina.app.QMessageBox.information") as information:
+            self.window.processing.btn_interactive_image_calculation.click()
+
+        information.assert_called_once()
+        self.assertEqual(self.window.interactive_xmcd_windows, [])
+
     def test_xmcd_validates_dimensions_and_interactive_single_images(
         self,
     ) -> None:
@@ -3094,6 +3315,9 @@ class WorkspaceTests(unittest.TestCase):
         ][-1]
         self.assertEqual(operation["method"], "drawn_profile")
         self.assertEqual(operation["line_roi"]["type"], "line_roi")
+        self.assertFalse(display.viewer.has_line_profile_roi())
+        self.assertFalse(display.viewer.line_profile_is_defined())
+        self.assertFalse(self.window.processing.chk_line_roi.isChecked())
 
     def test_fft_filter_removes_selected_frequency_and_saves_provenance(
         self,
@@ -3425,6 +3649,23 @@ class WorkspaceTests(unittest.TestCase):
         filtered = self.window.experiment.get(item_id)
         self.assertLess(filtered.stack.data[0, 4, 5], 100.0)
 
+        with patch("pyAthina.app.ThresholdDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.threshold_method.return_value = "manual"
+            dialog.threshold_value.return_value = 10.0
+            dialog.polarity.return_value = "bright"
+            dialog.output_mode.return_value = "binary"
+            dialog.apply_all_layers.return_value = True
+            self.window.processing.btn_threshold_image.click()
+
+        self.assertIs(
+            self.window.experiment.backup_for(item_id),
+            backup,
+        )
+        thresholded = self.window.experiment.get(item_id)
+        self.assertEqual(float(np.nanmax(thresholded.stack.data)), 1.0)
+
         with patch("pyAthina.app.EdgeDetectionDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
@@ -3444,7 +3685,11 @@ class WorkspaceTests(unittest.TestCase):
         ]
         self.assertEqual(
             operation_names,
-            ["apply_image_filter", "detect_image_edges"],
+            [
+                "apply_image_filter",
+                "threshold_image_stack",
+                "detect_image_edges",
+            ],
         )
 
     def test_insert_and_append_selected_images_update_provenance(self) -> None:
@@ -4150,6 +4395,41 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_array_equal(restored.stack.data, 1.0)
         self.assertEqual(self.window.project_path.name, "project.h5")
 
+    def test_unsaved_experiment_changes_cancel_main_window_close(
+        self,
+    ) -> None:
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
+        self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="unsaved")
+        )
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+        event = QCloseEvent()
+        with (
+            patch.object(
+                self.window,
+                "_confirm_close_with_unsaved_changes",
+                return_value=False,
+            ) as confirm,
+            patch.object(self.window, "_close_data_windows") as close_data,
+        ):
+            self.window.closeEvent(event)
+
+        confirm.assert_called_once()
+        close_data.assert_not_called()
+        self.assertFalse(event.isAccepted())
+
+    def test_successful_save_resets_unsaved_experiment_state(self) -> None:
+        self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="save-state")
+        )
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "saved-state.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+            self.window.experiment.create_folder("After save")
+            self.assertTrue(self.window._experiment_has_unsaved_changes())
+
     def test_create_new_experiment_resets_project_and_display_state(
         self,
     ) -> None:
@@ -4481,6 +4761,84 @@ class WorkspaceTests(unittest.TestCase):
             get_analysis_metadata(item)["result"]["x_label"],
             "position (um)",
         )
+
+    def test_image_processing_normalise_by_image_saves_derived_stack(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.array(
+                    [
+                        [[2.0, 6.0], [8.0, 10.0]],
+                        [[4.0, 12.0], [16.0, 20.0]],
+                    ]
+                ),
+                name="norm-source",
+            )
+        )
+        reference_id = self.window.add_stack_to_experiment(
+            ImageStack(np.array([[[2.0, 3.0], [4.0, 5.0]]]), name="flat")
+        )
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[reference_id]
+        )
+
+        self.window.processing.btn_normalize_by_image.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "norm-source_norm_img"
+        )
+        np.testing.assert_allclose(saved.stack.data, np.array(
+            [[[1.0, 2.0], [2.0, 2.0]], [[2.0, 4.0], [4.0, 4.0]]]
+        ))
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "normalise_by_image")
+        self.assertEqual(operation["reference"]["name"], "flat")
+
+    def test_image_processing_normalise_by_line_uses_profile_points(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.array([[[2.0, 4.0]], [[9.0, 12.0]], [[8.0, 16.0]]]),
+                name="line-source",
+            )
+        )
+        profile = xr.DataArray(
+            np.array([2.0, 3.0, 4.0]),
+            dims=("z",),
+            coords={"z": np.arange(3, dtype=np.float64)},
+        )
+        profile_item = self.window.experiment.add_profile(
+            profile,
+            name="line-normaliser",
+            kind="line profile",
+        )
+        self.window._refresh_browser(select_id=profile_item.item_id)
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[profile_item.item_id]
+        )
+
+        self.window.processing.btn_normalize_by_line.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "line-source_norm_line"
+        )
+        np.testing.assert_allclose(
+            saved.stack.data,
+            np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[2.0, 4.0]]]),
+        )
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "normalise_by_line")
+        self.assertEqual(operation["reference"]["points"], 3)
 
     def test_image_display_starts_unlocked_tight_and_a_restores_fit(
         self,
@@ -5691,6 +6049,18 @@ class WorkspaceTests(unittest.TestCase):
         }
         self.assertIn("Automatic drift correction", titles)
         self.assertIn("Manual drift correction", titles)
+        self.assertIn("Backup recovery", titles)
+        self.assertIn("Image stack", titles)
+        self.assertIn("Stack/image operations", titles)
+        self.assertIn("XMC(L)D from sampling", titles)
+        self.assertEqual(
+            self.window.processing.btn_restore.text(),
+            "Restore from backup",
+        )
+        self.assertIn(
+            "#1565c0",
+            self.window.processing.chk_cumulative_alignment.styleSheet(),
+        )
         self.assertEqual(
             self.window.processing.btn_linear_drift.text(),
             "Linear Drift correction",
@@ -6047,6 +6417,10 @@ class WorkspaceTests(unittest.TestCase):
             SAVED_DRIFT_CORRECTIONS_METADATA_KEY
         ]
         self.assertEqual(saved_corrections["reference_index"], 0)
+        self.assertEqual(
+            saved_corrections["reference_mode"],
+            "global_reference",
+        )
         self.assertEqual(saved_corrections["source_shape"], [2, 12, 14])
         self.assertEqual(
             saved_corrections["models"],
@@ -6075,6 +6449,51 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_restore.styleSheet(),
         )
         self.window._cleanup_alignment_thread()
+
+    def test_feature_cumulative_alignment_options_reach_worker(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14)), name="feature-cumulative")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.processing.radio_feature_registration.setChecked(True)
+        self.window.processing.chk_cumulative_alignment.setChecked(True)
+        self.window.processing.chk_allow_rotation.setChecked(True)
+        self.window.processing.chk_allow_scale.setChecked(True)
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyAthina.app.AlignmentWorker",
+                return_value=fake_worker,
+            ) as worker_factory,
+            patch(
+                "pyAthina.app.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        _args, kwargs = worker_factory.call_args
+        self.assertEqual(kwargs["method"], "feature_registration")
+        self.assertEqual(
+            kwargs["reference_mode"],
+            "frame_to_frame_cumulative",
+        )
+        self.assertTrue(kwargs["allow_rotation"])
+        self.assertTrue(kwargs["allow_scale"])
+        self.assertEqual(
+            self.window._alignment_operation_details["method"],
+            "feature_registration",
+        )
+        self.assertEqual(
+            self.window._alignment_operation_details["reference_mode"],
+            "frame_to_frame_cumulative",
+        )
+        self.window._alignment_running = False
+        self.window._alignment_thread = None
+        self.window._alignment_worker = None
 
     def test_drift_metadata_can_be_disabled(self) -> None:
         item_id = self.window.add_stack_to_experiment(

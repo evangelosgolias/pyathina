@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
@@ -9,6 +10,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QPushButton,
     QVBoxLayout,
@@ -22,6 +24,28 @@ from pyAthina.viewer import PEEMImageView
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
+
+IMAGE_CALCULATION_FUNCTIONS = {
+    "abs": np.abs,
+    "sqrt": np.sqrt,
+    "log": np.log,
+    "log10": np.log10,
+    "exp": np.exp,
+    "sin": np.sin,
+    "cos": np.cos,
+    "tan": np.tan,
+    "arcsin": np.arcsin,
+    "arccos": np.arccos,
+    "arctan": np.arctan,
+    "minimum": np.minimum,
+    "maximum": np.maximum,
+    "where": np.where,
+}
+IMAGE_CALCULATION_CONSTANTS = {
+    "pi": np.pi,
+    "e": np.e,
+    "nan": np.nan,
+}
 
 
 class CompactDoubleSpinBox(QDoubleSpinBox):
@@ -59,6 +83,119 @@ def calculate_xmcd_stack(
         },
         attrs={},
         name="xmcd",
+    )
+    return ImageStack.from_xarray(data_array, name=name)
+
+
+def _validate_image_expression_node(node: ast.AST) -> None:
+    allowed_nodes = (
+        ast.Expression,
+        ast.BinOp,
+        ast.UnaryOp,
+        ast.Call,
+        ast.Name,
+        ast.Load,
+        ast.Constant,
+        ast.Add,
+        ast.Sub,
+        ast.Mult,
+        ast.Div,
+        ast.Pow,
+        ast.Mod,
+        ast.USub,
+        ast.UAdd,
+    )
+    if not isinstance(node, allowed_nodes):
+        raise ValueError(
+            "Formula may only use w1, w2, numbers, arithmetic operators, "
+            "and supported math functions."
+        )
+    if isinstance(node, ast.Name):
+        allowed_names = {
+            "w1",
+            "w2",
+            *IMAGE_CALCULATION_FUNCTIONS,
+            *IMAGE_CALCULATION_CONSTANTS,
+        }
+        if node.id not in allowed_names:
+            raise ValueError(f"Unknown formula name: {node.id}")
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name):
+            raise ValueError("Formula functions must be named directly.")
+        if node.func.id not in IMAGE_CALCULATION_FUNCTIONS:
+            raise ValueError(f"Unsupported formula function: {node.func.id}")
+        if node.keywords:
+            raise ValueError("Formula functions do not accept keyword arguments.")
+    for child in ast.iter_child_nodes(node):
+        _validate_image_expression_node(child)
+
+
+def evaluate_image_expression(
+    expression: str,
+    w1: np.ndarray,
+    w2: np.ndarray,
+) -> np.ndarray:
+    """Evaluate a safe vectorized expression using image variables w1/w2."""
+    formula = str(expression).strip().replace("^", "**")
+    if not formula:
+        raise ValueError("Enter an image calculation formula.")
+    try:
+        tree = ast.parse(formula, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid formula: {exc.msg}") from exc
+    _validate_image_expression_node(tree)
+    namespace = {
+        "w1": np.asarray(w1, dtype=np.float64),
+        "w2": np.asarray(w2, dtype=np.float64),
+        **IMAGE_CALCULATION_FUNCTIONS,
+        **IMAGE_CALCULATION_CONSTANTS,
+    }
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        result = eval(
+            compile(tree, "<image-calculation>", "eval"),
+            {"__builtins__": {}},
+            namespace,
+        )
+    return np.asarray(result, dtype=np.float64)
+
+
+def calculate_image_expression_stack(
+    w1: ImageStack,
+    w2: ImageStack,
+    *,
+    expression: str,
+    name: str = "image_calculation",
+) -> ImageStack:
+    if w1.data.shape != w2.data.shape:
+        raise ValueError("w1 and w2 must have identical dimensions.")
+    result = evaluate_image_expression(
+        expression,
+        np.asarray(w1.data, dtype=np.float64),
+        np.asarray(w2.data, dtype=np.float64),
+    )
+    if result.shape == ():
+        result = np.full(w1.data.shape, float(result), dtype=np.float64)
+    if result.shape != w1.data.shape:
+        try:
+            result = np.broadcast_to(result, w1.data.shape).astype(
+                np.float64,
+                copy=False,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Formula result cannot be broadcast to the image shape."
+            ) from exc
+    source = w1.data_array
+    assert source is not None
+    data_array = xr.DataArray(
+        np.asarray(result, dtype=np.float64),
+        dims=("z", "y", "x"),
+        coords={
+            axis: source.coords[axis].copy(deep=True)
+            for axis in ("z", "y", "x")
+        },
+        attrs={},
+        name="image_calculation",
     )
     return ImageStack.from_xarray(data_array, name=name)
 
@@ -647,3 +784,127 @@ class InteractiveXMCDWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.closed.emit()
         super().closeEvent(event)
+
+
+class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
+    """Interactive two-image calculator with keyboard drift of w2."""
+
+    def __init__(
+        self,
+        w1: ImageStack,
+        w2: ImageStack,
+        *,
+        w1_name: str,
+        w2_name: str,
+        parent=None,
+    ) -> None:
+        self._expression_text = "w1-w2"
+        self._last_formula_error = ""
+        super().__init__(
+            w1,
+            w2,
+            w1_name=w1_name,
+            w2_name=w2_name,
+            parent=parent,
+        )
+        self.setWindowTitle(
+            f"Interactive image calculation: {w1_name}, {w2_name}"
+        )
+        self.btn_save.setText("Save calculation")
+        self.btn_show_stats.setText("Show stats")
+
+        expression_row = QHBoxLayout()
+        expression_row.addWidget(QLabel("Formula"))
+        self.edit_expression = QLineEdit(self._expression_text)
+        self.edit_expression.setPlaceholderText("Example: w1-2*log(w2)")
+        self.edit_expression.setToolTip(
+            "Use w1 and w2 with arithmetic and functions such as log, "
+            "sqrt, exp, abs, minimum, maximum, and where."
+        )
+        expression_row.addWidget(self.edit_expression, stretch=1)
+        layout = self.centralWidget().layout()
+        layout.insertLayout(1, expression_row)
+        self.edit_expression.editingFinished.connect(
+            self._expression_changed
+        )
+        self.edit_expression.returnPressed.connect(
+            self._expression_changed
+        )
+        self.recalculate()
+
+    @property
+    def expression(self) -> str:
+        if hasattr(self, "edit_expression"):
+            return self.edit_expression.text().strip()
+        return self._expression_text
+
+    def _expression_changed(self) -> None:
+        self._expression_text = self.expression
+        self.recalculate()
+
+    def recalculate(self, *_args) -> None:
+        shifted = self._w2_original.copy(deep=True)
+        shifted.data_array.data = np.asarray(
+            self._w2_shifted,
+            dtype=np.float64,
+        )
+        shifted.data = np.asarray(shifted.data_array.data)
+        try:
+            self._result = calculate_image_expression_stack(
+                self._w1,
+                shifted,
+                expression=self.expression,
+                name="iCalc",
+            )
+            self._last_formula_error = ""
+        except ValueError as exc:
+            self._last_formula_error = str(exc)
+        self._show_result(reset_view=self.viewer.current_image is None)
+        self.update_stats()
+        self.result_recalculated.emit(
+            self.item_id,
+            self._result.copy(deep=True),
+        )
+
+    def statistics(self) -> dict:
+        y_slice, x_slice = self._statistics_slices()
+        result = np.asarray(self._result.data[0], dtype=np.float64)[
+            y_slice, x_slice
+        ]
+        return {
+            "scope": "ROI" if self.viewer.has_roi() else "full image",
+            "roi_bounds": (
+                tuple(float(value) for value in self.viewer.get_roi_bounds())
+                if self.viewer.has_roi()
+                else None
+            ),
+            "formula": self.expression,
+            "drift_yx_px": self.drift_yx,
+            "formula_error": self._last_formula_error,
+            "result": self._summary(result),
+        }
+
+    def update_stats(self) -> None:
+        stats = self.statistics()
+        lines = [
+            f"Scope: {stats['scope']}",
+            f"Formula: {stats['formula']}",
+            self._format_summary("Result", stats["result"]),
+        ]
+        if stats["formula_error"]:
+            lines.append(f"Formula error: {stats['formula_error']}")
+        self.lbl_stats.setText("\n".join(lines))
+
+    def restore(self) -> None:
+        self._drift_yx = [0.0, 0.0]
+        self._w2_shifted = np.asarray(
+            self._w2_original.data,
+            dtype=np.float64,
+        ).copy()
+        self.spin_drift.blockSignals(True)
+        self.spin_drift.setValue(1.0)
+        self.spin_drift.blockSignals(False)
+        if hasattr(self, "edit_expression"):
+            self.edit_expression.setText("w1-w2")
+        self._expression_text = "w1-w2"
+        self.recalculate()

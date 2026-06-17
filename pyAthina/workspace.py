@@ -1084,6 +1084,70 @@ class EdgeDetectionDialog(QDialog):
         super().accept()
 
 
+class ThresholdDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Image Threshold - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Manual", "manual")
+        self.cmb_method.addItem("Otsu", "otsu")
+        self.cmb_method.addItem("Mean intensity", "mean")
+        self.cmb_method.addItem("Median intensity", "median")
+        self.spin_threshold = QDoubleSpinBox()
+        self.spin_threshold.setRange(-1.0e12, 1.0e12)
+        self.spin_threshold.setDecimals(6)
+        self.spin_threshold.setValue(0.0)
+        self.cmb_polarity = QComboBox()
+        self.cmb_polarity.addItem("Bright pixels >= threshold", "bright")
+        self.cmb_polarity.addItem("Dark pixels <= threshold", "dark")
+        self.cmb_output = QComboBox()
+        self.cmb_output.addItem("Binary mask (0/1)", "binary")
+        self.cmb_output.addItem("Keep foreground, zero background", "zero_below")
+        self.cmb_output.addItem("Zero foreground, keep background", "zero_above")
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Method", self.cmb_method)
+        form.addRow("Manual threshold", self.spin_threshold)
+        form.addRow("Polarity", self.cmb_polarity)
+        form.addRow("Output", self.cmb_output)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def threshold_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def threshold_value(self) -> float:
+        return float(self.spin_threshold.value())
+
+    def polarity(self) -> str:
+        return str(self.cmb_polarity.currentData())
+
+    def output_mode(self) -> str:
+        return str(self.cmb_output.currentData())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+
+
 class XMCDSourceDialog(QDialog):
     def __init__(
         self,
@@ -3060,9 +3124,13 @@ class ProcessingPanel(QWidget):
     rotate_axes_requested = pyqtSignal()
     bin_image_requested = pyqtSignal()
     resample_image_requested = pyqtSignal()
+    normalize_by_image_requested = pyqtSignal()
+    normalize_by_line_requested = pyqtSignal()
+    interactive_image_calculation_requested = pyqtSignal()
     remove_background_requested = pyqtSignal()
     flatten_background_requested = pyqtSignal()
     filter_image_requested = pyqtSignal()
+    threshold_image_requested = pyqtSignal()
     fft_filter_requested = pyqtSignal()
     detect_edges_requested = pyqtSignal()
     insert_images_requested = pyqtSignal()
@@ -3224,17 +3292,28 @@ class ProcessingPanel(QWidget):
         automatic_layout = QVBoxLayout(automatic_group)
         method_layout = QVBoxLayout()
         self.radio_registration = QRadioButton("Image registration")
+        self.radio_feature_registration = QRadioButton(
+            "Feature registration"
+        )
         self.radio_correlation = QRadioButton("Correlation")
         self.radio_phase = QRadioButton("Phase correlation")
         self.radio_registration.setChecked(True)
         self.alignment_method_group = QButtonGroup(self)
         for button in (
             self.radio_registration,
+            self.radio_feature_registration,
             self.radio_correlation,
             self.radio_phase,
         ):
             self.alignment_method_group.addButton(button)
-            method_layout.addWidget(button)
+        method_row = QHBoxLayout()
+        method_row.addWidget(self.radio_registration)
+        method_row.addWidget(self.radio_feature_registration)
+        method_layout.addLayout(method_row)
+        method_row_2 = QHBoxLayout()
+        method_row_2.addWidget(self.radio_correlation)
+        method_row_2.addWidget(self.radio_phase)
+        method_layout.addLayout(method_row_2)
 
         options_form = QFormLayout()
         self.spin_reference = QSpinBox()
@@ -3258,6 +3337,17 @@ class ProcessingPanel(QWidget):
         self.chk_alignment_roi = QCheckBox("Use ROI")
         self.chk_alignment_roi.setToolTip(
             "Estimate drift from the active image window's rectangular ROI."
+        )
+        self.chk_cumulative_alignment = QCheckBox(
+            "Frame-to-frame cumulative"
+        )
+        self.chk_cumulative_alignment.setToolTip(
+            "Estimate each step against the neighboring frame and compose "
+            "the transforms back to the reference frame. This helps when "
+            "contrast changes gradually across a stack."
+        )
+        self.chk_cumulative_alignment.setStyleSheet(
+            "QCheckBox { color: #1565c0; font-weight: 600; }"
         )
         self.chk_allow_rotation = QCheckBox("Allow rotation")
         self.chk_allow_scale = QCheckBox("Allow scale")
@@ -3304,10 +3394,15 @@ class ProcessingPanel(QWidget):
         automatic_layout.addLayout(method_layout)
         automatic_layout.addSpacing(8)
         automatic_layout.addLayout(options_form)
-        automatic_layout.addWidget(self.chk_alignment_roi)
-        automatic_layout.addWidget(self.chk_allow_rotation)
-        automatic_layout.addWidget(self.chk_allow_scale)
-        automatic_layout.addWidget(self.chk_allow_skew)
+        alignment_option_row = QHBoxLayout()
+        alignment_option_row.addWidget(self.chk_alignment_roi)
+        alignment_option_row.addWidget(self.chk_cumulative_alignment)
+        automatic_layout.addLayout(alignment_option_row)
+        transform_option_row = QHBoxLayout()
+        transform_option_row.addWidget(self.chk_allow_rotation)
+        transform_option_row.addWidget(self.chk_allow_scale)
+        transform_option_row.addWidget(self.chk_allow_skew)
+        automatic_layout.addLayout(transform_option_row)
         automatic_layout.addWidget(self.chk_save_drift_metadata)
         automatic_layout.addWidget(self.btn_align)
         automatic_layout.addWidget(self.btn_apply_saved_drift)
@@ -3362,10 +3457,14 @@ class ProcessingPanel(QWidget):
         )
         self.lbl_manual_drift.setWordWrap(True)
         self.lbl_manual_drift.setStyleSheet("color: #666;")
-        manual_layout.addWidget(self.btn_manual_drift)
-        manual_layout.addWidget(self.btn_set_manual_anchor)
-        manual_layout.addWidget(self.btn_drift_image)
-        manual_layout.addWidget(self.btn_cascade_drift)
+        manual_mode_row = QHBoxLayout()
+        manual_mode_row.addWidget(self.btn_manual_drift)
+        manual_mode_row.addWidget(self.btn_set_manual_anchor)
+        manual_layout.addLayout(manual_mode_row)
+        manual_apply_row = QHBoxLayout()
+        manual_apply_row.addWidget(self.btn_drift_image)
+        manual_apply_row.addWidget(self.btn_cascade_drift)
+        manual_layout.addLayout(manual_apply_row)
         manual_layout.addWidget(self.chk_manual_subpixel)
         manual_layout.addWidget(self.chk_click_drift)
         manual_layout.addWidget(self.btn_linear_drift)
@@ -3373,17 +3472,27 @@ class ProcessingPanel(QWidget):
         manual_layout.addLayout(global_drift_row)
         manual_layout.addWidget(self.lbl_manual_drift)
 
+        recovery_group = QGroupBox("Backup recovery")
+        recovery_layout = QVBoxLayout(recovery_group)
         self.btn_restore = QPushButton("Restore from backup")
+        self.btn_restore.setToolTip(
+            "Restore the active drift-corrected dataset from its automatic "
+            "_undo backup."
+        )
+        recovery_layout.addWidget(self.btn_restore)
 
         layout.addWidget(self.lbl_drift_target)
         layout.addSpacing(8)
         layout.addWidget(automatic_group)
         layout.addWidget(manual_group)
-        layout.addWidget(self.btn_restore)
+        layout.addWidget(recovery_group)
         layout.addStretch()
         layout.addWidget(note)
 
         self.radio_registration.toggled.connect(
+            self._update_registration_controls
+        )
+        self.radio_feature_registration.toggled.connect(
             self._update_registration_controls
         )
         self.chk_alignment_roi.toggled.connect(
@@ -3434,37 +3543,37 @@ class ProcessingPanel(QWidget):
         )
         self.lbl_operations_target.setWordWrap(True)
         self.lbl_operations_target.setStyleSheet("font-weight: 600;")
-        self.btn_insert_images = QPushButton(
-            "Insert selected images before current layer"
-        )
-        self.btn_append_images = QPushButton(
-            "Append selected images to stack"
-        )
-        self.btn_remove_images = QPushButton("Remove image(s)")
+        self.btn_insert_images = QPushButton("Insert before layer")
+        self.btn_append_images = QPushButton("Append to stack")
+        self.btn_remove_images = QPushButton("Remove")
         self.btn_operations_restore = QPushButton("Restore from backup")
         self.btn_average_stack = QPushButton("Average stack")
         self.btn_flip_stack = QPushButton("Flip stack")
         self.btn_rotate_axes = QPushButton("Rotate axes")
-        self.btn_bin_image = QPushButton("Image binning")
-        self.btn_resample_image = QPushButton("Image resampling")
+        self.btn_bin_image = QPushButton("Binning")
+        self.btn_resample_image = QPushButton("Resampling")
+        self.btn_normalize_by_image = QPushButton("Normalise by image")
+        self.btn_normalize_by_line = QPushButton("Normalise by line")
+        self.btn_interactive_image_calculation = QPushButton(
+            "Interactive calculation"
+        )
         self.btn_remove_background = QPushButton("Remove background")
         self.btn_flatten_background = QPushButton(
-            "Remove background by flattening"
+            "Flatten background"
         )
-        self.btn_filter_image = QPushButton("Apply image filter")
+        self.btn_filter_image = QPushButton("Filter")
+        self.btn_threshold_image = QPushButton("Threshold")
         self.btn_fft_filter = QPushButton("FFT filtering")
         self.btn_fft_filter.setToolTip(
             "Open an interactive Fourier-domain mask editor for the "
             "image selected in the Data Browser."
         )
-        self.btn_detect_edges = QPushButton("Image edge detection")
-        self.btn_extract_images = QPushButton("Extract image range")
+        self.btn_detect_edges = QPushButton("Edge detection")
+        self.btn_extract_images = QPushButton("Extract range")
         self.btn_unpack_to_source = QPushButton("Unpack to source")
         self.chk_operations_roi = QCheckBox("Set Rectangular ROI")
-        self.btn_partition_stack = QPushButton("Partition stack from ROI")
-        self.btn_partition_image = QPushButton(
-            "Partition current image from ROI"
-        )
+        self.btn_partition_stack = QPushButton("Stack from ROI")
+        self.btn_partition_image = QPushButton("Current image from ROI")
         note = QLabel(
             "Layer lists use 0-based entries such as 0,3,5-8. For "
             "removal, a single number means how many layers to remove "
@@ -3474,29 +3583,69 @@ class ProcessingPanel(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
 
+        def compact_group(title: str, rows: list[tuple[QWidget, ...]]) -> QGroupBox:
+            group = QGroupBox(title)
+            group_layout = QVBoxLayout(group)
+            group_layout.setContentsMargins(8, 6, 8, 8)
+            group_layout.setSpacing(4)
+            for row_widgets in rows:
+                row = QHBoxLayout()
+                row.setSpacing(6)
+                for widget in row_widgets:
+                    row.addWidget(widget)
+                group_layout.addLayout(row)
+            return group
+
+        layout.setSpacing(6)
         layout.addWidget(self.lbl_operations_target)
-        layout.addSpacing(8)
-        layout.addWidget(self.btn_insert_images)
-        layout.addWidget(self.btn_append_images)
-        layout.addWidget(self.btn_remove_images)
-        layout.addWidget(self.btn_operations_restore)
-        layout.addSpacing(8)
-        layout.addWidget(self.btn_average_stack)
-        layout.addWidget(self.btn_flip_stack)
-        layout.addWidget(self.btn_rotate_axes)
-        layout.addWidget(self.btn_bin_image)
-        layout.addWidget(self.btn_resample_image)
-        layout.addWidget(self.btn_remove_background)
-        layout.addWidget(self.btn_flatten_background)
-        layout.addWidget(self.btn_filter_image)
-        layout.addWidget(self.btn_fft_filter)
-        layout.addWidget(self.btn_detect_edges)
-        layout.addWidget(self.btn_extract_images)
-        layout.addWidget(self.btn_unpack_to_source)
-        layout.addSpacing(12)
-        layout.addWidget(self.chk_operations_roi)
-        layout.addWidget(self.btn_partition_stack)
-        layout.addWidget(self.btn_partition_image)
+        layout.addWidget(
+            compact_group(
+                "Image stack",
+                [
+                    (self.btn_insert_images, self.btn_append_images),
+                    (self.btn_extract_images, self.btn_remove_images),
+                    (self.btn_unpack_to_source, self.btn_operations_restore),
+                ],
+            )
+        )
+        layout.addWidget(
+            compact_group(
+                "Stack/image operations",
+                [
+                    (self.btn_average_stack, self.btn_flip_stack),
+                    (self.btn_rotate_axes, self.btn_bin_image),
+                    (self.btn_resample_image,),
+                ],
+            )
+        )
+        layout.addWidget(
+            compact_group(
+                "Normalise / calculate",
+                [
+                    (self.btn_normalize_by_image, self.btn_normalize_by_line),
+                    (self.btn_interactive_image_calculation,),
+                ],
+            )
+        )
+        layout.addWidget(
+            compact_group(
+                "Background / filters",
+                [
+                    (self.btn_remove_background, self.btn_flatten_background),
+                    (self.btn_filter_image, self.btn_threshold_image),
+                    (self.btn_fft_filter, self.btn_detect_edges),
+                ],
+            )
+        )
+        layout.addWidget(
+            compact_group(
+                "ROI partition",
+                [
+                    (self.chk_operations_roi,),
+                    (self.btn_partition_stack, self.btn_partition_image),
+                ],
+            )
+        )
         layout.addStretch()
         layout.addWidget(note)
 
@@ -3510,6 +3659,15 @@ class ProcessingPanel(QWidget):
         self.btn_resample_image.clicked.connect(
             self.resample_image_requested
         )
+        self.btn_normalize_by_image.clicked.connect(
+            self.normalize_by_image_requested
+        )
+        self.btn_normalize_by_line.clicked.connect(
+            self.normalize_by_line_requested
+        )
+        self.btn_interactive_image_calculation.clicked.connect(
+            self.interactive_image_calculation_requested
+        )
         self.btn_remove_background.clicked.connect(
             self.remove_background_requested
         )
@@ -3517,6 +3675,9 @@ class ProcessingPanel(QWidget):
             self.flatten_background_requested
         )
         self.btn_filter_image.clicked.connect(self.filter_image_requested)
+        self.btn_threshold_image.clicked.connect(
+            self.threshold_image_requested
+        )
         self.btn_fft_filter.clicked.connect(self.fft_filter_requested)
         self.btn_detect_edges.clicked.connect(self.detect_edges_requested)
         self.btn_remove_images.clicked.connect(self.remove_images_requested)
@@ -3617,15 +3778,28 @@ class ProcessingPanel(QWidget):
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
+        view_group = QGroupBox("Views")
+        view_layout = QVBoxLayout(view_group)
+        view_layout.setContentsMargins(8, 6, 8, 8)
+        view_row = QHBoxLayout()
+        view_row.addWidget(self.btn_save_roi_view)
+        view_row.addWidget(self.btn_apply_roi_view)
+        view_layout.addLayout(view_row)
+        view_row_all = QHBoxLayout()
+        view_row_all.addWidget(self.btn_apply_roi_view_to_all)
+        view_row_all.addWidget(self.btn_save_image_display_defaults)
+        view_layout.addLayout(view_row_all)
+
+        transform_group = QGroupBox("Compare / transform")
+        transform_layout = QHBoxLayout(transform_group)
+        transform_layout.setContentsMargins(8, 6, 8, 8)
+        transform_layout.addWidget(self.btn_linked_view)
+        transform_layout.addWidget(self.btn_rotate_image_from_metadata)
+
+        layout.setSpacing(6)
         layout.addWidget(self.lbl_explore_target)
-        layout.addSpacing(8)
-        layout.addWidget(self.btn_save_roi_view)
-        layout.addWidget(self.btn_apply_roi_view)
-        layout.addWidget(self.btn_apply_roi_view_to_all)
-        layout.addWidget(self.btn_save_image_display_defaults)
-        layout.addSpacing(12)
-        layout.addWidget(self.btn_linked_view)
-        layout.addWidget(self.btn_rotate_image_from_metadata)
+        layout.addWidget(view_group)
+        layout.addWidget(transform_group)
         layout.addWidget(measurement_group)
         layout.addWidget(scale_bar_group)
         layout.addStretch()
@@ -3710,15 +3884,32 @@ class ProcessingPanel(QWidget):
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
+        calculation_group = QGroupBox("Pair calculations")
+        calculation_layout = QVBoxLayout(calculation_group)
+        calculation_layout.setContentsMargins(8, 6, 8, 8)
+        calculation_row = QHBoxLayout()
+        calculation_row.addWidget(self.btn_calculate_xmcd)
+        calculation_row.addWidget(self.btn_interactive_xmcd)
+        calculation_layout.addLayout(calculation_row)
+        calculation_layout.addWidget(self.btn_xmcd_combinations)
+
+        stack_group = QGroupBox("XMC(L)D from sampling")
+        stack_layout = QHBoxLayout(stack_group)
+        stack_layout.setContentsMargins(8, 6, 8, 8)
+        stack_layout.addWidget(self.btn_split_stack_xmcd)
+        stack_layout.addWidget(self.btn_random_sample_xmcd)
+
+        fit_group = QGroupBox("XMLD fitting")
+        fit_layout = QVBoxLayout(fit_group)
+        fit_layout.setContentsMargins(8, 6, 8, 8)
+        fit_layout.addLayout(xmld_fit_row)
+        fit_layout.addWidget(self.btn_toggle_comb_metadata)
+
+        layout.setSpacing(6)
         layout.addWidget(title)
-        layout.addSpacing(8)
-        layout.addWidget(self.btn_calculate_xmcd)
-        layout.addWidget(self.btn_interactive_xmcd)
-        layout.addWidget(self.btn_xmcd_combinations)
-        layout.addWidget(self.btn_split_stack_xmcd)
-        layout.addWidget(self.btn_random_sample_xmcd)
-        layout.addLayout(xmld_fit_row)
-        layout.addWidget(self.btn_toggle_comb_metadata)
+        layout.addWidget(calculation_group)
+        layout.addWidget(stack_group)
+        layout.addWidget(fit_group)
         layout.addStretch()
         layout.addWidget(note)
         self.btn_calculate_xmcd.clicked.connect(
@@ -3781,12 +3972,14 @@ class ProcessingPanel(QWidget):
             self.btn_line_profile,
             self.btn_line_slice,
             self.radio_registration,
+            self.radio_feature_registration,
             self.radio_correlation,
             self.radio_phase,
             self.spin_reference,
             self.spin_upsample,
             self.spin_workers,
             self.chk_alignment_roi,
+            self.chk_cumulative_alignment,
             self.chk_allow_rotation,
             self.chk_allow_scale,
             self.chk_allow_skew,
@@ -3810,9 +4003,12 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_axes,
             self.btn_bin_image,
             self.btn_resample_image,
+            self.btn_normalize_by_image,
+            self.btn_normalize_by_line,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
+            self.btn_threshold_image,
             self.btn_detect_edges,
             self.btn_remove_images,
             self.btn_extract_images,
@@ -3834,6 +4030,7 @@ class ProcessingPanel(QWidget):
             self.btn_remove_scale_bar,
             self.btn_partition_stack,
             self.btn_partition_image,
+            self.chk_cumulative_alignment,
         ):
             widget.setEnabled(enabled)
         self.btn_average_stack.setEnabled(enabled and frame_max > 0)
@@ -3851,6 +4048,11 @@ class ProcessingPanel(QWidget):
         )
         self.btn_linked_view.setEnabled(enabled)
         self.btn_rotate_image_from_metadata.setEnabled(enabled)
+        self.btn_interactive_image_calculation.setEnabled(True)
+        if self.btn_interactive_image_calculation.toolTip().startswith(
+            "Display an image dataset"
+        ):
+            self.btn_interactive_image_calculation.setToolTip("")
         self.chk_inverse_two_pi.setEnabled(
             enabled and self.chk_reciprocal_measurement.isChecked()
         )
@@ -3870,9 +4072,12 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_axes,
             self.btn_bin_image,
             self.btn_resample_image,
+            self.btn_normalize_by_image,
+            self.btn_normalize_by_line,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
+            self.btn_threshold_image,
             self.btn_detect_edges,
         )
         if not enabled:
@@ -3887,12 +4092,14 @@ class ProcessingPanel(QWidget):
         if enabled and interactive_preview:
             for widget in (
                 self.radio_registration,
+                self.radio_feature_registration,
                 self.radio_correlation,
                 self.radio_phase,
                 self.spin_reference,
                 self.spin_upsample,
                 self.spin_workers,
                 self.chk_alignment_roi,
+                self.chk_cumulative_alignment,
                 self.chk_allow_rotation,
                 self.chk_allow_scale,
                 self.chk_allow_skew,
@@ -3953,9 +4160,12 @@ class ProcessingPanel(QWidget):
         for widget in (
             self.btn_bin_image,
             self.btn_resample_image,
+            self.btn_normalize_by_image,
+            self.btn_normalize_by_line,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
+            self.btn_threshold_image,
             self.btn_detect_edges,
             self.btn_insert_images,
             self.btn_append_images,
@@ -4147,8 +4357,14 @@ class ProcessingPanel(QWidget):
 
     def _update_registration_controls(self) -> None:
         enabled = (
-            self.radio_registration.isChecked()
-            and self.radio_registration.isEnabled()
+            (
+                self.radio_registration.isChecked()
+                or self.radio_feature_registration.isChecked()
+            )
+            and (
+                self.radio_registration.isEnabled()
+                or self.radio_feature_registration.isEnabled()
+            )
         )
         self.chk_allow_rotation.setEnabled(enabled)
         self.chk_allow_scale.setEnabled(enabled)

@@ -148,6 +148,47 @@ def average_stack(stack: ImageStack) -> ImageStack:
     )
 
 
+def normalize_stack_by_image(
+    stack: ImageStack,
+    reference: ImageStack,
+) -> ImageStack:
+    """Divide every stack layer by a single reference image."""
+    if reference.n_images != 1:
+        raise ValueError("Image normalization requires a single-image reference.")
+    if stack.shape2d != reference.shape2d:
+        raise ValueError(
+            "Image normalization reference must have the same X/Y shape "
+            "as the source stack."
+        )
+    source = np.asarray(stack.data, dtype=np.float64)
+    denominator = np.asarray(reference.data[0], dtype=np.float64)
+    result = np.full(source.shape, np.nan, dtype=np.float64)
+    np.divide(
+        source,
+        denominator[np.newaxis, :, :],
+        out=result,
+        where=denominator[np.newaxis, :, :] != 0.0,
+    )
+    return _stack_with_replaced_data(stack, result)
+
+
+def normalize_stack_by_line(
+    stack: ImageStack,
+    values: np.ndarray,
+) -> ImageStack:
+    """Divide each stack layer by one scalar from a line/profile."""
+    line = np.asarray(values, dtype=np.float64).reshape(-1)
+    if line.size != stack.n_images:
+        raise ValueError(
+            "Line normalization requires exactly one value per stack layer."
+        )
+    source = np.asarray(stack.data, dtype=np.float64)
+    result = np.full(source.shape, np.nan, dtype=np.float64)
+    denominator = line[:, np.newaxis, np.newaxis]
+    np.divide(source, denominator, out=result, where=denominator != 0.0)
+    return _stack_with_replaced_data(stack, result)
+
+
 def append_operation_name(
     attrs: dict[str, Any],
     operation: str,
@@ -539,6 +580,17 @@ EDGE_DETECTION_METHODS = {
     "laplacian",
     "canny",
 }
+THRESHOLD_METHODS = {
+    "manual",
+    "otsu",
+    "mean",
+    "median",
+}
+THRESHOLD_OUTPUT_MODES = {
+    "binary",
+    "zero_below",
+    "zero_above",
+}
 
 
 def remove_background(
@@ -856,6 +908,96 @@ def detect_image_edges(
                 ).astype(np.float64)
         edges[~finite] = np.nan
         data[index] = edges
+    return _stack_with_replaced_data(stack, data)
+
+
+def _otsu_threshold(values: np.ndarray) -> float:
+    finite = np.asarray(values, dtype=np.float64)
+    finite = finite[np.isfinite(finite)]
+    if finite.size == 0:
+        raise ValueError("Thresholding requires at least one finite pixel.")
+    if np.allclose(finite, finite[0], rtol=0.0, atol=0.0):
+        return float(finite[0])
+    counts, edges = np.histogram(finite, bins=256)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    total = float(np.sum(counts))
+    weight_background = np.cumsum(counts, dtype=np.float64)
+    weight_foreground = total - weight_background
+    mean_background = np.cumsum(counts * centers, dtype=np.float64)
+    mean_foreground = mean_background[-1] - mean_background
+    valid = (weight_background > 0.0) & (weight_foreground > 0.0)
+    score = np.zeros_like(centers, dtype=np.float64)
+    score[valid] = (
+        weight_background[valid]
+        * weight_foreground[valid]
+        * (
+            mean_background[valid] / weight_background[valid]
+            - mean_foreground[valid] / weight_foreground[valid]
+        )
+        ** 2
+    )
+    return float(centers[int(np.nanargmax(score))])
+
+
+def threshold_image_stack(
+    stack: ImageStack,
+    *,
+    method: str,
+    threshold: float = 0.0,
+    polarity: str = "bright",
+    output: str = "binary",
+    apply_all_layers: bool = True,
+    current_index: int = 0,
+) -> ImageStack:
+    """Apply manual or automatic thresholding to one or all stack layers."""
+    method_key = str(method).strip().casefold()
+    polarity_key = str(polarity).strip().casefold()
+    output_key = str(output).strip().casefold()
+    if method_key not in THRESHOLD_METHODS:
+        raise ValueError("Threshold method must be manual, otsu, mean, or median.")
+    if polarity_key not in {"bright", "dark"}:
+        raise ValueError("Threshold polarity must be bright or dark.")
+    if output_key not in THRESHOLD_OUTPUT_MODES:
+        raise ValueError(
+            "Threshold output must be binary, zero_below, or zero_above."
+        )
+    manual_threshold = float(threshold)
+    if method_key == "manual" and not np.isfinite(manual_threshold):
+        raise ValueError("Manual threshold must be finite.")
+
+    data = np.asarray(stack.data, dtype=np.float64).copy()
+    indices = _operation_layer_indices(
+        stack,
+        apply_all_layers=apply_all_layers,
+        current_index=current_index,
+    )
+    for index in indices:
+        image = data[index]
+        finite = np.isfinite(image)
+        values = image[finite]
+        if values.size == 0:
+            raise ValueError("Thresholding requires at least one finite pixel.")
+        if method_key == "manual":
+            limit = manual_threshold
+        elif method_key == "otsu":
+            limit = _otsu_threshold(values)
+        elif method_key == "mean":
+            limit = float(np.mean(values))
+        else:
+            limit = float(np.median(values))
+
+        foreground = image >= limit if polarity_key == "bright" else image <= limit
+        foreground &= finite
+        if output_key == "binary":
+            thresholded = foreground.astype(np.float64)
+            thresholded[~finite] = np.nan
+        elif output_key == "zero_below":
+            thresholded = np.where(foreground, image, 0.0)
+            thresholded[~finite] = np.nan
+        else:
+            thresholded = np.where(foreground, 0.0, image)
+            thresholded[~finite] = np.nan
+        data[index] = thresholded
     return _stack_with_replaced_data(stack, data)
 
 

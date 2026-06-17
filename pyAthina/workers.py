@@ -30,6 +30,7 @@ class AlignmentWorker(QObject):
         mode: str = "nearest",
         cval: float = 0.0,
         num_workers: int = 1,
+        reference_mode: str = "global_reference",
     ) -> None:
         super().__init__()
         self.stack = stack
@@ -44,6 +45,7 @@ class AlignmentWorker(QObject):
         self.mode = mode
         self.cval = cval
         self.num_workers = max(1, int(num_workers))
+        self.reference_mode = str(reference_mode)
 
     def run(self) -> None:
         try:
@@ -60,6 +62,7 @@ class AlignmentWorker(QObject):
                 mode=self.mode,
                 cval=self.cval,
                 num_workers=self.num_workers,
+                reference_mode=self.reference_mode,
                 progress_callback=self._emit_progress,
             )
         except Exception as exc:

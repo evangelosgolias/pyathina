@@ -15,10 +15,13 @@ from scipy.ndimage import shift as nd_shift
 from pyAthina.models import ImageStack
 from pyAthina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
+    InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
+    calculate_image_expression_stack,
     calculate_averaged_xmcd,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
+    evaluate_image_expression,
     random_sample_xmcd_indices,
     split_stack_xmcd_indices,
 )
@@ -68,6 +71,52 @@ class XMCDTests(unittest.TestCase):
                 ImageStack(np.zeros((1, 3, 4)), name="w1"),
                 ImageStack(np.zeros((1, 3, 5)), name="w2"),
             )
+
+    def test_image_expression_calculation_supports_math_functions(self) -> None:
+        w1 = ImageStack(np.full((1, 2, 2), 5.0), name="w1")
+        w2 = ImageStack(np.full((1, 2, 2), np.e), name="w2")
+
+        result = calculate_image_expression_stack(
+            w1,
+            w2,
+            expression="w1-2*log(w2)",
+        )
+
+        np.testing.assert_allclose(result.data, 3.0)
+        np.testing.assert_array_equal(result.x_coords, w1.x_coords)
+
+    def test_image_expression_rejects_unsafe_names(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unsupported formula function"):
+            evaluate_image_expression(
+                "__import__('os')",
+                np.ones((1, 2, 2)),
+                np.ones((1, 2, 2)),
+            )
+
+    def test_interactive_image_calculation_updates_formula_and_drift(self) -> None:
+        w1 = ImageStack(np.full((1, 5, 6), 5.0), name="w1")
+        w2_data = np.ones((1, 5, 6), dtype=np.float64)
+        w2_data[0, 2, 2] = np.e
+        w2 = ImageStack(w2_data, name="w2")
+
+        window = InteractiveImageCalculationWindow(
+            w1,
+            w2,
+            w1_name="w1",
+            w2_name="w2",
+        )
+        self.addCleanup(window.close)
+        window.edit_expression.setText("w1-2*log(w2)")
+        window.recalculate()
+
+        self.assertEqual(window.expression, "w1-2*log(w2)")
+        self.assertAlmostEqual(window.result_stack().data[0, 2, 2], 3.0)
+        window.spin_drift.setValue(1.0)
+        QTest.keyClick(window, Qt.Key.Key_Right)
+        self.assertEqual(window.drift_yx, (0.0, 1.0))
+        window.btn_restore.click()
+        self.assertEqual(window.expression, "w1-w2")
+        self.assertEqual(window.drift_yx, (0.0, 0.0))
 
     def test_split_stack_xmcd_uses_sequential_halves(self) -> None:
         source = ImageStack(

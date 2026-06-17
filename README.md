@@ -1,6 +1,8 @@
 # pyAthina
 
-A lightweight PyQt6 + pyqtgraph skeleton for PEEM-style image-stack workflows.
+**Experimental software: pyAthina is under active development and should be used at your own risk.**
+
+A lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
 
 ## Install
 

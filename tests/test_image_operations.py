@@ -12,6 +12,8 @@ from pyAthina.image_operations import (
     crop_stack_to_roi,
     detect_image_edges,
     insert_stack_data,
+    normalize_stack_by_image,
+    normalize_stack_by_line,
     parse_layer_selection,
     parse_remove_selection,
     remove_background,
@@ -22,11 +24,63 @@ from pyAthina.image_operations import (
     rotate_image_from_metadata,
     remove_stack_layers,
     select_stack_layers,
+    threshold_image_stack,
 )
 from pyAthina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_normalize_stack_by_image_broadcasts_reference_image(self) -> None:
+        stack = ImageStack(
+            np.array(
+                [
+                    [[2.0, 6.0], [8.0, 0.0]],
+                    [[4.0, 12.0], [16.0, 2.0]],
+                ]
+            ),
+            name="source",
+        )
+        reference = ImageStack(
+            np.array([[[2.0, 3.0], [4.0, 0.0]]]),
+            name="flat",
+        )
+
+        result = normalize_stack_by_image(stack, reference)
+
+        expected = np.array(
+            [
+                [[1.0, 2.0], [2.0, np.nan]],
+                [[2.0, 4.0], [4.0, np.nan]],
+            ]
+        )
+        np.testing.assert_allclose(result.data, expected, equal_nan=True)
+        np.testing.assert_array_equal(result.x_coords, stack.x_coords)
+        np.testing.assert_array_equal(result.z_coords, stack.z_coords)
+
+    def test_normalize_stack_by_line_uses_one_value_per_layer(self) -> None:
+        stack = ImageStack(
+            np.array(
+                [
+                    [[2.0, 4.0]],
+                    [[9.0, 12.0]],
+                    [[5.0, 10.0]],
+                ]
+            ),
+            name="source",
+        )
+
+        result = normalize_stack_by_line(stack, np.array([2.0, 3.0, 0.0]))
+
+        expected = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[np.nan, np.nan]]])
+        np.testing.assert_allclose(result.data, expected, equal_nan=True)
+
+    def test_normalize_stack_by_line_requires_matching_point_count(self) -> None:
+        with self.assertRaisesRegex(ValueError, "one value per stack layer"):
+            normalize_stack_by_line(
+                ImageStack(np.zeros((3, 2, 2)), name="source"),
+                np.array([1.0, 2.0]),
+            )
+
     def test_rotate_axes_supports_every_xyz_permutation(self) -> None:
         stack = ImageStack(
             np.arange(2 * 3 * 4).reshape(2, 3, 4),
@@ -504,6 +558,17 @@ class ImageOperationTests(unittest.TestCase):
         self.assertEqual(edges.data.shape, stack.data.shape)
         self.assertLess(filtered.data[0, 3, 4], 100.0)
         self.assertGreater(float(np.max(edges.data)), 0.0)
+
+        thresholded = threshold_image_stack(
+            stack,
+            method="manual",
+            threshold=50.0,
+            polarity="bright",
+            output="binary",
+        )
+        self.assertEqual(thresholded.data.shape, stack.data.shape)
+        self.assertEqual(float(thresholded.data[0, 3, 4]), 1.0)
+        self.assertEqual(float(thresholded.data[0, 0, 0]), 0.0)
 
         addition = ImageStack(
             np.full((1, 7, 9), 5.0),
