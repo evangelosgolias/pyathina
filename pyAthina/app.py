@@ -80,7 +80,10 @@ from pyAthina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
     ParticleAnalysisWindow,
 )
-from pyAthina.igor_io import load_browsable_experiment
+from pyAthina.igor_io import (
+    load_browsable_experiment,
+    load_h5xp_packed_data_experiment,
+)
 from pyAthina.io import (
     list_dat_files_in_folder,
     load_dat_folder,
@@ -305,10 +308,12 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("File")
         new_project = file_menu.addAction("Create a new experiment")
         open_project = file_menu.addAction("Open Experiment...")
+        open_igor_h5xp = file_menu.addAction("Open Igor Pro .h5xp ...")
         save_project = file_menu.addAction("Save Experiment")
         save_project_as = file_menu.addAction("Save Experiment As...")
         new_project.triggered.connect(self.create_new_experiment)
         open_project.triggered.connect(self.open_experiment_dialog)
+        open_igor_h5xp.triggered.connect(self.open_igor_h5xp_dialog)
         save_project.triggered.connect(self.save_experiment)
         save_project_as.triggered.connect(self.save_experiment_as_dialog)
         self.export_menu = self.menuBar().addMenu("Export")
@@ -1709,6 +1714,67 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.open_experiment_file(path)
+
+    def open_igor_h5xp_dialog(self) -> None:
+        initial = str(
+            self.settings.value(
+                "experiment/import_last_directory",
+                self.workspace.root_edit.text() or str(Path.home()),
+            )
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Igor Pro H5XP experiment",
+            initial,
+            "Igor Pro experiments (*.h5xp);;All files (*)",
+        )
+        if path:
+            self.open_igor_h5xp_file(path)
+
+    def open_igor_h5xp_file(self, path: str | Path) -> bool:
+        if self._alignment_running:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before opening a project.",
+            )
+            return False
+        source_path = Path(path).expanduser().resolve()
+        try:
+            experiment = load_h5xp_packed_data_experiment(source_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Open Igor Pro H5XP error", str(exc))
+            return False
+        self._close_data_windows()
+        self.experiment = experiment
+        self._spaces_known_windows = {
+            id(window) for _key, window in self._space_window_entries()
+        }
+        self._refresh_spaces_panel()
+        self._manual_drift_states.clear()
+        self._global_drift_reference = None
+        self._global_reference_visible = False
+        self._saved_roi_view = None
+        self._transient_auto_delete_pending.clear()
+        self._pending_background_removal = None
+        self.processing.set_roi_view_saved(False)
+        self.project_path = None
+        self._rebind_script_session()
+        self.active_window_id = None
+        self.processing.set_active_target(None, None)
+        self._sync_manual_drift_controls(None, None)
+        self.settings.setValue(
+            "experiment/import_last_directory",
+            str(source_path.parent),
+        )
+        self._refresh_browser(select_id=self.experiment.current_folder_id)
+        self._saved_experiment_fingerprint = ""
+        self._update_project_title()
+        self.workspace.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage(
+            f"Imported /Packed Data from {source_path.name}; save as .h5."
+        )
+        return True
 
     def browse_experiment_dialog(self) -> None:
         initial = str(

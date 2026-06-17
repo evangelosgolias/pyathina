@@ -1038,6 +1038,7 @@ class WorkspaceTests(unittest.TestCase):
             [
                 "Create a new experiment",
                 "Open Experiment...",
+                "Open Igor Pro .h5xp ...",
                 "Save Experiment",
                 "Save Experiment As...",
             ],
@@ -1526,6 +1527,46 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertEqual(imported.stack.source_path, str(path.resolve()))
             self.assertNotIn("ParentExperiment", imported.metadata)
+
+    def test_open_igor_h5xp_imports_packed_data_without_project_path(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "igor.h5xp"
+            outside = np.full((3, 4), 7.0, dtype=np.float32)
+            source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("outside_wave", data=outside)
+                packed = h5.create_group("Packed Data")
+                wave = packed.create_dataset("packed_wave", data=source_data)
+                wave.attrs["sfA"] = [0.5, 2.0]
+                wave.attrs["sfB"] = [10.0, -4.0]
+                packages = packed.create_group("Packages")
+                packages.create_dataset("ignored_wave", data=outside)
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileName",
+                return_value=(
+                    str(path),
+                    "Igor Pro experiments (*.h5xp)",
+                ),
+            ):
+                actions = self.window.menuBar().actions()[0].menu().actions()
+                actions[2].trigger()
+
+            self.assertIsNone(self.window.project_path)
+            self.assertTrue(self.window._experiment_has_unsaved_changes())
+            self.assertEqual(
+                [item.name for item in self.window.experiment.items()],
+                ["packed_wave"],
+            )
+            imported = self.window.experiment.items()[0]
+            np.testing.assert_array_equal(
+                imported.stack.data[0],
+                source_data.T,
+            )
+            self.assertEqual(imported.stack.source_path, str(path.resolve()))
+            self.assertIn(path.resolve(), self.window._source_data_paths())
 
     def test_import_experiment_preserves_tree_and_resolves_conflicts(
         self,

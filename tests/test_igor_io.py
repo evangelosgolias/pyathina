@@ -10,6 +10,7 @@ import numpy as np
 from pyAthina.igor_io import (
     IGOR_WAVE_METADATA_KEY,
     load_h5xp_experiment,
+    load_h5xp_packed_data_experiment,
 )
 
 
@@ -139,6 +140,24 @@ class IgorIOTests(unittest.TestCase):
 
             np.testing.assert_allclose(item.stack.x_coords, [1.0, 2.0, 4.0])
             np.testing.assert_allclose(item.stack.y_coords, [10.0, 20.0])
+
+    def test_h5xp_packed_data_import_only_reads_packed_data(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "packed.h5xp"
+            outside = np.full((2, 3), 9.0, dtype=np.float32)
+            inside = np.arange(2 * 3, dtype=np.float32).reshape(2, 3)
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("outside_wave", data=outside)
+                packed = h5.create_group("Packed Data")
+                packed.create_dataset("inside_wave", data=inside)
+                packages = packed.create_group("Packages")
+                packages.create_dataset("ignored_wave", data=outside)
+
+            experiment = load_h5xp_packed_data_experiment(path)
+
+            items = experiment.items()
+            self.assertEqual([item.name for item in items], ["inside_wave"])
+            np.testing.assert_array_equal(items[0].stack.data[0], inside.T)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyAthina"
+dynamic = ["version"]
+description = "Photoemission electron microscopy image processing workflows."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "pyAthina contributors" },
+]
+dependencies = [
+    "PyQt6",
+    "pyqtgraph>=0.13",
+    "numpy",
+    "scipy",
+    "scikit-image",
+    "scikit-learn",
+    "h5py",
+    "tifffile",
+    "opencv-python-headless",
+    "xarray",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+
+[project.optional-dependencies]
+jupyter = [
+    "ipykernel",
+    "jupyter-client",
+    "jupyterlab",
+    "qtconsole",
+]
+docs = [
+    "myst-parser",
+    "sphinx",
+    "sphinx-rtd-theme",
+]
+
+[project.scripts]
+pyAthina = "pyAthina.__main__:main"
+
+[project.urls]
+Documentation = "https://evangelosgolias.gitlab.io/pyathina/"
+Repository = "https://gitlab.com/evangelosgolias/pyathina"
+
+[tool.setuptools.dynamic]
+version = { attr = "pyAthina.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["pyAthina*"]

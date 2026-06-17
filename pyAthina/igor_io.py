@@ -15,6 +15,7 @@ from pyAthina.models import ImageStack
 
 IGOR_SOURCE_FORMAT_KEY = "source_format"
 IGOR_WAVE_METADATA_KEY = "igor_wave"
+IGOR_PACKED_DATA_PATH = "/Packed Data"
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
@@ -49,15 +50,48 @@ def load_h5xp_experiment(path: str | Path) -> Experiment:
     return experiment
 
 
+def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
+    """Import numeric Igor waves from the ``/Packed Data`` group only."""
+    source = Path(path).expanduser()
+    experiment = Experiment()
+    with h5py.File(source, "r") as h5:
+        if IGOR_PACKED_DATA_PATH not in h5:
+            raise ValueError(
+                f"Igor H5XP file does not contain {IGOR_PACKED_DATA_PATH}."
+            )
+        packed_data = h5[IGOR_PACKED_DATA_PATH]
+        if not isinstance(packed_data, h5py.Group):
+            raise ValueError(
+                f"Igor H5XP path {IGOR_PACKED_DATA_PATH} is not a group."
+            )
+        file_attrs = _h5_attrs(h5)
+        _import_h5_group(
+            packed_data,
+            experiment,
+            experiment.root_folder_id,
+            source,
+            file_attrs,
+            excluded_group_paths={f"{IGOR_PACKED_DATA_PATH}/Packages"},
+        )
+    if not experiment.items():
+        raise ValueError(
+            "No numeric 2D or 3D Igor waves were found in /Packed Data."
+        )
+    return experiment
+
+
 def _import_h5_group(
     group: h5py.Group,
     experiment: Experiment,
     parent_id: str,
     source: Path,
     file_attrs: dict[str, Any],
+    excluded_group_paths: set[str] | None = None,
 ) -> None:
     for name, obj in group.items():
         if isinstance(obj, h5py.Group):
+            if excluded_group_paths and obj.name in excluded_group_paths:
+                continue
             folder = experiment.create_folder(name, parent_id=parent_id)
             _import_h5_group(
                 obj,
@@ -65,6 +99,7 @@ def _import_h5_group(
                 folder.folder_id,
                 source,
                 file_attrs,
+                excluded_group_paths=excluded_group_paths,
             )
             continue
         if not _is_numeric_wave(obj):
