@@ -78,6 +78,7 @@ from pyAthina.workspace import (
     DisplayImageExportDialog,
     ExperimentSourceTree,
     FlattenBackgroundDialog,
+    HDF5ImportProfileDialog,
     MEASUREMENT_METADATA_KEY,
     SCALE_BAR_METADATA_KEY,
     ThumbnailLabel,
@@ -98,7 +99,17 @@ class WorkspaceTests(unittest.TestCase):
             IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
             None,
         )
+        self._saved_hdf_profiles = settings.value(
+            HDF5ImportProfileDialog.SETTINGS_KEY,
+            None,
+        )
+        self._saved_active_hdf_profile = settings.value(
+            HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
+            None,
+        )
         settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
+        settings.remove(HDF5ImportProfileDialog.SETTINGS_KEY)
+        settings.remove(HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY)
         self.window = MainWindow()
 
     def tearDown(self) -> None:
@@ -125,6 +136,20 @@ class WorkspaceTests(unittest.TestCase):
             settings.setValue(
                 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
                 self._saved_image_defaults,
+            )
+        if self._saved_hdf_profiles is None:
+            settings.remove(HDF5ImportProfileDialog.SETTINGS_KEY)
+        else:
+            settings.setValue(
+                HDF5ImportProfileDialog.SETTINGS_KEY,
+                self._saved_hdf_profiles,
+            )
+        if self._saved_active_hdf_profile is None:
+            settings.remove(HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY)
+        else:
+            settings.setValue(
+                HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
+                self._saved_active_hdf_profile,
             )
 
     def test_browser_and_processing_are_separate_panels(self) -> None:
@@ -1039,6 +1064,8 @@ class WorkspaceTests(unittest.TestCase):
                 "Create a new experiment",
                 "Open Experiment...",
                 "Open Igor Pro .h5xp ...",
+                "Set HDF Import Profile...",
+                "Full HDF5 import...",
                 "Save Experiment",
                 "Save Experiment As...",
             ],
@@ -1379,6 +1406,157 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
 
+    def test_load_selected_hdf5_without_active_profile_imports_whole_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "multi.h5"
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("first", data=np.zeros((2, 3, 4)))
+                h5.create_dataset("nested/second", data=np.ones((3, 4)))
+                h5.create_dataset("metadata/temperature", data=83.5)
+
+            self.window.load_workspace_paths([str(path)])
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 2)
+            self.assertEqual(
+                [item.stack.data.shape for item in items],
+                [(2, 3, 4), (1, 3, 4)],
+            )
+            self.assertEqual(
+                [item.stack.data_array.attrs["h5_dataset_path"] for item in items],
+                ["/first", "/nested/second"],
+            )
+
+    def test_load_selected_hdf5_uses_active_profile(self) -> None:
+        settings = QSettings("pyAthina", "pyAthina")
+        profile = {
+            "name": "Only nested",
+            "data_path": "/nested/second",
+            "axes": {},
+            "metadata": [],
+        }
+        settings.setValue(
+            HDF5ImportProfileDialog.SETTINGS_KEY,
+            json.dumps([profile]),
+        )
+        settings.setValue(
+            HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
+            "Only nested",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "multi.h5"
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("first", data=np.zeros((2, 3, 4)))
+                h5.create_dataset("nested/second", data=np.ones((3, 4)))
+
+            self.window.load_workspace_paths([str(path)])
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(
+                items[0].stack.data_array.attrs["h5_dataset_path"],
+                "/nested/second",
+            )
+            self.assertEqual(items[0].stack.data.shape, (1, 3, 4))
+
+    def test_full_hdf5_import_folder_ignores_active_profile(self) -> None:
+        settings = QSettings("pyAthina", "pyAthina")
+        profile = {
+            "name": "Only first",
+            "data_path": "/first",
+            "axes": {},
+            "metadata": [],
+        }
+        settings.setValue(
+            HDF5ImportProfileDialog.SETTINGS_KEY,
+            json.dumps([profile]),
+        )
+        settings.setValue(
+            HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
+            "Only first",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            first_file = folder / "first-file.h5"
+            second_file = folder / "second-file.h5"
+            with h5py.File(first_file, "w") as h5:
+                h5.create_dataset("first", data=np.zeros((2, 3, 4)))
+                h5.create_dataset("nested/second", data=np.ones((3, 4)))
+            with h5py.File(second_file, "w") as h5:
+                h5.create_dataset("third", data=np.full((3, 4), 2.0))
+
+            self.window._load_hdf5_folder(folder)
+
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 3)
+            self.assertEqual(
+                [item.name for item in items],
+                ["first-file.h5", "first-file.h5_0", "second-file.h5"],
+            )
+            self.assertEqual(
+                [item.stack.data_array.attrs["h5_dataset_path"] for item in items],
+                ["/first", "/nested/second", "/third"],
+            )
+
+    def test_full_hdf5_import_dialog_selects_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "full.h5"
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("first", data=np.zeros((2, 3, 4)))
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileNames",
+                return_value=([str(path)], "All files (*)"),
+            ) as get_files:
+                self.window.load_hdf5_folder_dialog()
+
+            get_files.assert_called_once()
+            args, _kwargs = get_files.call_args
+            self.assertEqual(args[1], "Select HDF5 files for full import")
+            self.assertTrue(str(args[3]).startswith("All files"))
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].name, "full.h5")
+            self.assertEqual(
+                items[0].stack.data_array.attrs["h5_dataset_path"],
+                "/first",
+            )
+
+    def test_hdf5_profile_dialog_sets_active_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.h5"
+            with h5py.File(path, "w") as h5:
+                h5.create_dataset("entry/data", data=np.zeros((2, 3, 4)))
+
+            dialog = HDF5ImportProfileDialog(path, self.window)
+            try:
+                dialog.profile_name.setText("Beamline A")
+                dialog.data_path.setText("/entry/data")
+                dialog._save_current_profile()
+                dialog._set_current_profile_active()
+
+                self.assertEqual(
+                    HDF5ImportProfileDialog.active_profile_name(),
+                    "Beamline A",
+                )
+                self.assertEqual(
+                    HDF5ImportProfileDialog.active_profile()["data_path"],
+                    "/entry/data",
+                )
+            finally:
+                dialog.close()
+
+    def test_set_hdf_import_profile_does_not_open_file_picker(self) -> None:
+        with (
+            patch("pyAthina.app.QFileDialog.getOpenFileName") as open_file,
+            patch.object(HDF5ImportProfileDialog, "exec", return_value=QDialog.DialogCode.Accepted),
+        ):
+            self.window.set_hdf_import_profile_dialog()
+
+        open_file.assert_not_called()
+
     def test_load_stack_combines_selected_files_and_stays_on_loader(
         self,
     ) -> None:
@@ -1527,6 +1705,47 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertEqual(imported.stack.source_path, str(path.resolve()))
             self.assertNotIn("ParentExperiment", imported.metadata)
+
+    def test_browse_hdf5_file_and_import_selected_dataset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "generic.h5"
+            source_data = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
+            with h5py.File(path, "w") as h5:
+                entry = h5.create_group("entry")
+                entry.create_dataset("data", data=source_data)
+                entry.create_dataset("temperature", data=83.5)
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileNames",
+                return_value=([str(path)], "All files (*)"),
+            ):
+                self.window.workspace.btn_browse_experiment.click()
+
+            self.assertEqual(self.window.experiment.items(), [])
+            browser = self.window.experiment_browser_windows[0]
+            root = browser.tree.topLevelItem(0)
+            entry_item = root.child(0)
+            dataset_item = entry_item.child(0)
+            self.assertEqual(entry_item.text(0), "entry")
+            self.assertEqual(dataset_item.text(0), "data")
+            node = dataset_item.data(0, Qt.ItemDataRole.UserRole)
+
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [node],
+                },
+                self.window.experiment.root_folder_id,
+            )
+
+            imported = self.window.experiment.items()[0]
+            self.assertEqual(imported.name, "data")
+            self.assertEqual(imported.kind, "HDF5 dataset")
+            np.testing.assert_array_equal(imported.stack.data, source_data)
+            self.assertEqual(
+                imported.stack.data_array.attrs["h5_dataset_path"],
+                "/entry/data",
+            )
 
     def test_open_igor_h5xp_imports_packed_data_without_project_path(
         self,
@@ -5689,6 +5908,90 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
         self.assertLess(color.alpha(), 255)
 
+    def test_z_profile_can_compare_dataset_and_restore_parameters(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((3, 8, 9), dtype=np.float64),
+                name="z-source",
+            )
+        )
+        compare_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                10.0 * np.ones((3, 8, 9), dtype=np.float64),
+                name="z-compare",
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+
+        self.window.plot_z_profile()
+        z_window = self.window.z_profile_window
+        z_window.edit_compare_path.setText(
+            self.window.experiment.item_path(compare_id)
+        )
+        z_window.chk_compare_profile.setChecked(True)
+
+        self.assertGreater(z_window._comparison_y.size, 0)
+        np.testing.assert_allclose(z_window._comparison_y, 200.0)
+        z_window.btn_save_parameters.click()
+        display.viewer.set_roi(0.0, 0.0, 1.0, 1.0)
+        z_window.btn_restore_parameters.click()
+
+        np.testing.assert_allclose(
+            display.viewer.get_roi_bounds(),
+            (1.0, 2.0, 3.0, 4.0),
+        )
+
+    def test_line_profile_can_compare_dataset_and_restore_parameters(self) -> None:
+        data = np.zeros((2, 12, 14), dtype=np.float64)
+        compare = np.broadcast_to(
+            np.arange(14, dtype=np.float64),
+            (2, 12, 14),
+        ).copy()
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="line-source")
+        )
+        compare_id = self.window.add_stack_to_experiment(
+            ImageStack(compare, name="line-compare")
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.line_profile_width = 3
+
+        self.window.plot_line_profile()
+        profile_window = self.window.line_profile_window
+        profile_window.edit_compare_path.setText(
+            self.window.experiment.item_path(compare_id)
+        )
+        profile_window.chk_compare_profile.setChecked(True)
+
+        self.assertGreater(profile_window._comparison_y.size, 0)
+        self.assertAlmostEqual(profile_window._comparison_y[0], 2.0)
+        self.assertAlmostEqual(profile_window._comparison_y[-1], 10.0)
+        profile_window.btn_save_parameters.click()
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 1.0),
+            QPointF(4.0, 1.0),
+        )
+        self.window.line_profile_width = 1
+        profile_window.btn_restore_parameters.click()
+
+        start, end = display.viewer.get_line_profile_points()
+        np.testing.assert_allclose(start, (2.0, 3.0))
+        np.testing.assert_allclose(end, (10.0, 3.0))
+        self.assertEqual(self.window.line_profile_width, 3)
+
     def test_save_line_profile_uses_current_folder_and_unique_name(self) -> None:
         folder = self.window.experiment.create_folder("Profiles")
         self.window.set_current_data_folder(folder.folder_id)
@@ -6082,6 +6385,28 @@ class WorkspaceTests(unittest.TestCase):
         self.window.processing.chk_alignment_roi.setChecked(False)
         self.assertFalse(display.viewer.has_roi())
         self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+
+    def test_drift_use_roi_defaults_to_active_existing_roi(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi-second")
+        )
+        self.window.display_experiment_item(first_id)
+        first_display = self.window.stack_display_windows[first_id]
+        first_display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+        first_display.viewer.show_roi(True)
+
+        self.window._set_active_window(first_id)
+        self.assertTrue(self.window.processing.chk_alignment_roi.isChecked())
+
+        self.window.display_experiment_item(second_id)
+        second_display = self.window.stack_display_windows[second_id]
+        self.assertFalse(second_display.viewer.has_roi())
+        self.window._set_active_window(second_id)
+        self.assertFalse(self.window.processing.chk_alignment_roi.isChecked())
+        self.assertFalse(second_display.viewer.has_roi())
 
     def test_drift_tab_splits_automatic_and_manual_sections(self) -> None:
         titles = {

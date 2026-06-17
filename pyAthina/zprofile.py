@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QPushButton,
     QSpinBox,
@@ -18,6 +19,9 @@ from PyQt6.QtWidgets import (
 class ZProfileWindow(QMainWindow):
     hidden = pyqtSignal()
     save_requested = pyqtSignal()
+    comparison_requested = pyqtSignal()
+    save_parameters_requested = pyqtSignal()
+    restore_parameters_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -35,6 +39,8 @@ class ZProfileWindow(QMainWindow):
         self._source_name = ""
         self._analysis_metadata = None
         self._annotation_color = "#000000"
+        self._comparison_x = np.array([], dtype=np.float64)
+        self._comparison_y = np.array([], dtype=np.float64)
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -44,6 +50,8 @@ class ZProfileWindow(QMainWindow):
         self.btn_autoscale = QPushButton("Autoscale now")
         self.btn_save_profile = QPushButton("Save profile")
         self.btn_save_profile.setEnabled(False)
+        self.btn_save_parameters = QPushButton("Save parameters")
+        self.btn_restore_parameters = QPushButton("Restore parameters")
         self.chk_autoscale = QCheckBox("Autoscale on update")
         self.chk_autoscale.setChecked(True)
         self.spin_linewidth = QSpinBox()
@@ -51,11 +59,21 @@ class ZProfileWindow(QMainWindow):
         self.spin_linewidth.setValue(2)
         controls.addWidget(self.btn_autoscale)
         controls.addWidget(self.btn_save_profile)
+        controls.addWidget(self.btn_save_parameters)
+        controls.addWidget(self.btn_restore_parameters)
         controls.addSpacing(12)
         controls.addWidget(self.chk_autoscale)
         controls.addWidget(QLabel("Line width"))
         controls.addWidget(self.spin_linewidth)
         controls.addStretch()
+
+        comparison_controls = QHBoxLayout()
+        self.chk_compare_profile = QCheckBox("Compare dataset")
+        self.edit_compare_path = QLineEdit()
+        self.edit_compare_path.setPlaceholderText("root/folder/dataset")
+        self.edit_compare_path.setEnabled(False)
+        comparison_controls.addWidget(self.chk_compare_profile)
+        comparison_controls.addWidget(self.edit_compare_path, stretch=1)
 
         self.info_label = QLabel("No z profile computed")
         self.info_label.setWordWrap(True)
@@ -83,15 +101,49 @@ class ZProfileWindow(QMainWindow):
         )
         self.plot_widget.addItem(self.current_index_line)
         self.current_index_line.hide()
+        self.comparison_view = pg.ViewBox()
+        self.plot_widget.showAxis("right")
+        self.plot_widget.scene().addItem(self.comparison_view)
+        self.plot_widget.getAxis("right").linkToView(self.comparison_view)
+        self.comparison_view.setXLink(self.plot_widget)
+        self.comparison_curve = pg.PlotDataItem(
+            [],
+            [],
+            pen=pg.mkPen("#1976d2", width=2),
+            symbol=None,
+            connect="finite",
+        )
+        self.comparison_view.addItem(self.comparison_curve)
+        self.comparison_view.hide()
+        self.plot_widget.getAxis("right").setLabel("Comparison")
+        self.plot_widget.getViewBox().sigResized.connect(
+            self._update_comparison_view
+        )
 
         outer.addLayout(controls)
+        outer.addLayout(comparison_controls)
         outer.addWidget(self.info_label)
         outer.addWidget(self.plot_widget, stretch=1)
         self.setCentralWidget(central)
 
         self.btn_autoscale.clicked.connect(self.autoscale)
         self.btn_save_profile.clicked.connect(self.save_requested)
+        self.btn_save_parameters.clicked.connect(
+            self.save_parameters_requested
+        )
+        self.btn_restore_parameters.clicked.connect(
+            self.restore_parameters_requested
+        )
         self.spin_linewidth.valueChanged.connect(self._refresh_curve)
+        self.chk_compare_profile.toggled.connect(
+            self._comparison_toggled
+        )
+        self.edit_compare_path.editingFinished.connect(
+            self.comparison_requested
+        )
+        self.edit_compare_path.returnPressed.connect(
+            self.comparison_requested
+        )
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -108,14 +160,18 @@ class ZProfileWindow(QMainWindow):
         self._export_column_name = "value"
         self._source_name = ""
         self._analysis_metadata = None
+        self._comparison_x = np.array([], dtype=np.float64)
+        self._comparison_y = np.array([], dtype=np.float64)
         self.btn_save_profile.setEnabled(False)
         self.curve.setData([], [])
+        self.clear_comparison_profile()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.current_index_line.hide()
         self.info_label.setText("No z profile computed")
         self.plot_widget.setTitle("")
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
+        self.plot_widget.getAxis("right").setLabel("Comparison")
 
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
         old_size = int(self._x.size)
@@ -145,8 +201,11 @@ class ZProfileWindow(QMainWindow):
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
+        self.comparison_view.enableAutoRange(x=False, y=True)
         self.plot_widget.autoRange()
+        self.comparison_view.autoRange()
         self.plot_widget.enableAutoRange(x=False, y=False)
+        self.comparison_view.enableAutoRange(x=False, y=False)
 
     def _refresh_curve(self) -> None:
         pen = pg.mkPen(
@@ -160,6 +219,62 @@ class ZProfileWindow(QMainWindow):
             symbol=None,
             connect="finite",
         )
+        self._refresh_comparison_curve()
+
+    def comparison_path(self) -> str:
+        return self.edit_compare_path.text().strip()
+
+    def comparison_enabled(self) -> bool:
+        return bool(self.chk_compare_profile.isChecked())
+
+    def _comparison_toggled(self, enabled: bool) -> None:
+        self.edit_compare_path.setEnabled(bool(enabled))
+        self.comparison_view.setVisible(
+            bool(enabled) and self._comparison_y.size > 0
+        )
+        self.comparison_requested.emit()
+
+    def _update_comparison_view(self) -> None:
+        self.comparison_view.setGeometry(
+            self.plot_widget.getViewBox().sceneBoundingRect()
+        )
+        self.comparison_view.linkedViewChanged(
+            self.plot_widget.getViewBox(),
+            self.comparison_view.XAxis,
+        )
+
+    def _refresh_comparison_curve(self) -> None:
+        self.comparison_curve.setData(
+            self._comparison_x,
+            self._comparison_y,
+            pen=pg.mkPen("#1976d2", width=int(self.spin_linewidth.value())),
+            symbol=None,
+            connect="finite",
+        )
+        self.comparison_view.setVisible(
+            self.comparison_enabled() and self._comparison_y.size > 0
+        )
+        self._update_comparison_view()
+
+    def set_comparison_profile(
+        self,
+        profile,
+        x_values,
+        *,
+        label: str = "Comparison",
+    ) -> None:
+        self._comparison_x = np.asarray(x_values, dtype=np.float64)
+        self._comparison_y = np.asarray(profile, dtype=np.float64)
+        self.plot_widget.getAxis("right").setLabel(str(label))
+        self._refresh_comparison_curve()
+        if self.chk_autoscale.isChecked():
+            self.autoscale()
+
+    def clear_comparison_profile(self) -> None:
+        self._comparison_x = np.array([], dtype=np.float64)
+        self._comparison_y = np.array([], dtype=np.float64)
+        self.comparison_curve.setData([], [])
+        self.comparison_view.hide()
 
     def set_annotation_color(self, color: str) -> None:
         self._annotation_color = str(color)

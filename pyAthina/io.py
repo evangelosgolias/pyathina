@@ -161,6 +161,76 @@ def _read_optional_h5_value(h5: h5py.File, path: str | None) -> Any:
     return None
 
 
+def _h5_import_profile_data_path(import_profile: dict[str, Any] | None) -> str | None:
+    if not isinstance(import_profile, dict):
+        return None
+    value = str(import_profile.get("data_path", "")).strip()
+    return _normalize_h5_path(value) if value else None
+
+
+def _h5_axis_info_from_import_profile(
+    h5: h5py.File,
+    shape: tuple[int, int, int],
+    import_profile: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(import_profile, dict):
+        return None
+    axes = import_profile.get("axes")
+    if not isinstance(axes, dict):
+        return None
+
+    axis_info = _default_pixel_index_axis_info(shape)
+    expected_sizes = {"z": shape[0], "y": shape[1], "x": shape[2]}
+    for axis in ("z", "y", "x"):
+        mapping = axes.get(axis)
+        if not isinstance(mapping, dict):
+            continue
+        path = str(mapping.get("path", "")).strip()
+        values = _as_float_1d_array(
+            _read_optional_h5_value(h5, path),
+            expected_size=expected_sizes[axis],
+        )
+        if values is not None:
+            axis_info[axis]["values"] = values
+        label = str(mapping.get("label", "")).strip()
+        units = str(mapping.get("units", "")).strip()
+        if label:
+            axis_info[axis]["label"] = label
+        if units:
+            axis_info[axis]["units"] = units
+    return axis_info
+
+
+def _h5_metadata_from_import_profile(
+    h5: h5py.File,
+    import_profile: dict[str, Any] | None,
+) -> dict[str, Any]:
+    if not isinstance(import_profile, dict):
+        return {}
+    mappings = import_profile.get("metadata")
+    if not isinstance(mappings, list):
+        return {}
+
+    result: dict[str, Any] = {}
+    for index, mapping in enumerate(mappings):
+        if not isinstance(mapping, dict):
+            continue
+        path = str(mapping.get("path", "")).strip()
+        if not path:
+            continue
+        label = str(mapping.get("label", "")).strip() or Path(path).name or f"metadata_{index + 1}"
+        units = str(mapping.get("units", "")).strip()
+        value = _read_optional_h5_value(h5, path)
+        if value is None:
+            continue
+        result[label] = {
+            "path": _normalize_h5_path(path),
+            "value": value,
+            "units": units,
+        }
+    return result
+
+
 def _extract_h5_axis_info_for_user_tags(
     h5: h5py.File,
     dataset_path: str,
@@ -381,17 +451,28 @@ def choose_h5_dataset(path: str | Path) -> str:
         return max(candidates, key=sort_key)
 
 
-def _read_h5_metadata_template(path: Path, dataset_path: str) -> dict[str, Any]:
+def _read_h5_metadata_template(
+    path: Path,
+    dataset_path: str,
+    import_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     with h5py.File(path, "r") as h5:
         ds = h5[dataset_path]
         parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
-        axis_info = _extract_h5_axis_info_for_user_tags(h5, dataset_path, _normalize_image_array(np.asarray(ds)).shape)
+        shape = _normalize_image_array(np.asarray(ds)).shape
+        axis_info = (
+            _h5_axis_info_from_import_profile(h5, shape, import_profile)
+            or _extract_h5_axis_info_for_user_tags(h5, dataset_path, shape)
+        )
+        mapped_metadata = _h5_metadata_from_import_profile(h5, import_profile)
         return {
             "h5_dataset_path": dataset_path,
             "h5_file_attrs": _read_h5_attrs(h5),
             "h5_group_attrs": _read_h5_attrs(parent),
             "h5_dataset_attrs": _read_h5_attrs(ds),
             "h5_scalar_and_string_items": _collect_h5_scalar_and_string_datasets(h5),
+            "h5_import_profile": dict(import_profile or {}),
+            "h5_mapped_metadata": mapped_metadata,
             "h5_axis_info": {
                 axis: {
                     "label": str(meta.get("label", axis)),
@@ -401,14 +482,22 @@ def _read_h5_metadata_template(path: Path, dataset_path: str) -> dict[str, Any]:
                 for axis, meta in axis_info.items()
             },
             # Placeholder for user mapping of HDF5 metadata into domain-specific attrs.
-            "user_metadata": {},
+            "user_metadata": dict(mapped_metadata),
         }
 
 
-def load_stack_from_h5(path: str | Path, dataset_path: str | None = None, dtype=np.float32) -> ImageStack:
+def load_stack_from_h5(
+    path: str | Path,
+    dataset_path: str | None = None,
+    dtype=np.float32,
+    import_profile: dict[str, Any] | None = None,
+) -> ImageStack:
     """Load a numeric HDF5 dataset as a calibrated image stack."""
     path = Path(path)
-    chosen_dataset = _normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path)
+    chosen_dataset = (
+        _h5_import_profile_data_path(import_profile)
+        or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path))
+    )
     with h5py.File(path, "r") as h5:
         if chosen_dataset not in h5:
             raise ValueError(
@@ -418,11 +507,28 @@ def load_stack_from_h5(path: str | Path, dataset_path: str | None = None, dtype=
         ds = h5[chosen_dataset]
         data = np.asarray(ds, dtype=dtype)
         arr = _normalize_image_array(data)
-        axis_info = _extract_h5_axis_info_for_user_tags(h5, chosen_dataset, arr.shape)
+        axis_info = (
+            _h5_axis_info_from_import_profile(h5, arr.shape, import_profile)
+            or _extract_h5_axis_info_for_user_tags(h5, chosen_dataset, arr.shape)
+        )
         coords = _build_coords_from_axis_info(arr.shape, axis_info)
-    metadata = _read_h5_metadata_template(path, chosen_dataset)
+    metadata = _read_h5_metadata_template(path, chosen_dataset, import_profile)
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata, coords=coords)
     return ImageStack.from_xarray(data_array, name=f"{path.name}:{chosen_dataset}", source_path=str(path))
+
+
+def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageStack]:
+    """Load every compatible numeric image dataset from an HDF5 file."""
+    path = Path(path)
+    dataset_paths = list_h5_image_datasets(path)
+    if not dataset_paths:
+        raise ValueError(
+            "No numeric 2D or 3D image datasets were found in this HDF5 file."
+        )
+    return [
+        load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)
+        for dataset_path in dataset_paths
+    ]
 
 
 def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
@@ -557,12 +663,16 @@ def load_stacks_from_files(
     *,
     dtype=np.float32,
     name: str | None = None,
+    h5_import_profile: dict[str, Any] | None = None,
 ) -> ImageStack:
     """Load compatible files and concatenate their layers."""
     if not paths:
         raise ValueError("No files were selected.")
     ordered_paths = sorted((Path(path) for path in paths), key=_natural_path_key)
-    stacks = [load_stack_auto(path, dtype=dtype) for path in ordered_paths]
+    stacks = [
+        load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)
+        for path in ordered_paths
+    ]
     if len(stacks) == 1:
         stack = stacks[0]
         if name is not None:
@@ -634,7 +744,12 @@ def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
 # Backward-compatible alias kept in case other modules import the old helper name.
 list_h5_3d_datasets = list_h5_image_datasets
 
-def load_stack_auto(path: str | Path, dataset_path: str | None = None, dtype=np.float32) -> ImageStack:
+def load_stack_auto(
+    path: str | Path,
+    dataset_path: str | None = None,
+    dtype=np.float32,
+    import_profile: dict[str, Any] | None = None,
+) -> ImageStack:
     """Load a supported image file using its filename extension."""
     path = Path(path)
     suffix = path.suffix.lower()
@@ -646,7 +761,12 @@ def load_stack_auto(path: str | Path, dataset_path: str | None = None, dtype=np.
         return load_stack_from_tiff(path, dtype=dtype)
     if suffix == ".dat":
         return load_stack_from_dat(path, dtype=dtype)
-    return load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)
+    return load_stack_from_h5(
+        path,
+        dataset_path=dataset_path,
+        dtype=dtype,
+        import_profile=import_profile,
+    )
 
 
 def save_image_tiff(path: str | Path, image: np.ndarray) -> None:

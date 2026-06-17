@@ -190,11 +190,38 @@ class XMCDTests(unittest.TestCase):
 
         self.assertEqual(window.expression, "w1-2*log(w2)")
         self.assertAlmostEqual(window.result_stack().data[0, 2, 2], 3.0)
+        self.assertEqual(window.chk_second_operation.text(), "Second operation")
+        self.assertTrue(window.edit_second_expression.isHidden())
+        self.assertTrue(window.sum_viewer.isHidden())
+        window.chk_second_operation.setChecked(True)
+        window.edit_second_expression.setText("w1+w2")
+        window.recalculate()
+        self.assertFalse(window.edit_second_expression.isHidden())
+        self.assertFalse(window.sum_viewer.isHidden())
+        np.testing.assert_allclose(
+            window.sum_viewer.current_image,
+            w1.data[0] + w2_data[0],
+        )
         window.spin_drift.setValue(1.0)
         QTest.keyClick(window, Qt.Key.Key_Right)
         self.assertEqual(window.drift_yx, (0.0, 1.0))
+        shifted = nd_shift(
+            w2_data,
+            shift=(0.0, 0.0, 1.0),
+            order=1,
+            mode="nearest",
+            prefilter=False,
+        )
+        np.testing.assert_allclose(
+            window.sum_viewer.current_image,
+            w1.data[0] + shifted[0],
+        )
         window.btn_restore.click()
         self.assertEqual(window.expression, "w1-w2")
+        self.assertEqual(window.second_expression, "w1+w2")
+        self.assertFalse(window.chk_second_operation.isChecked())
+        self.assertTrue(window.edit_second_expression.isHidden())
+        self.assertTrue(window.sum_viewer.isHidden())
         self.assertEqual(window.drift_yx, (0.0, 0.0))
 
     def test_split_stack_xmcd_uses_sequential_halves(self) -> None:
@@ -297,6 +324,14 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(window.factor, 1.0)
             self.assertEqual(window.spin_factor.text(), "1")
             self.assertEqual(window.spin_drift.text(), "1")
+            self.assertEqual(window.chk_show_sum.text(), "Show w1+w2")
+            self.assertTrue(window.sum_viewer.isHidden())
+            window.chk_show_sum.setChecked(True)
+            self.assertFalse(window.sum_viewer.isHidden())
+            np.testing.assert_array_equal(
+                window.sum_viewer.current_image,
+                first[0] + second[0],
+            )
             self.assertFalse(hasattr(window, "btn_right"))
             window.spin_drift.setValue(2)
             window.spin_factor.setFocus()
@@ -315,6 +350,10 @@ class XMCDTests(unittest.TestCase):
             np.testing.assert_array_equal(
                 window._w2_shifted,
                 expected_shifted,
+            )
+            np.testing.assert_array_equal(
+                window.sum_viewer.current_image,
+                first[0] + expected_shifted[0],
             )
             np.testing.assert_array_equal(window._w2_original.data, second)
 

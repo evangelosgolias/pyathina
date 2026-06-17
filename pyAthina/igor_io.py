@@ -10,6 +10,7 @@ import numpy as np
 import xarray as xr
 
 from pyAthina.experiment import Experiment
+from pyAthina.io import load_stack_from_h5
 from pyAthina.models import ImageStack
 
 
@@ -26,8 +27,65 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
         return load_h5xp_experiment(source)
 
     from pyAthina.project_io import load_experiment_hdf5
+    from pyAthina.project_io import PROJECT_FORMAT
 
-    return load_experiment_hdf5(source)
+    with h5py.File(source, "r") as h5:
+        file_format = _text(h5.attrs.get("pyathina_format"))
+    if file_format == PROJECT_FORMAT:
+        return load_experiment_hdf5(source)
+    return load_hdf5_dataset_experiment(source)
+
+
+def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
+    """Create a browsable experiment from numeric HDF5 image datasets."""
+    source = Path(path).expanduser()
+    experiment = Experiment()
+    with h5py.File(source, "r") as h5:
+        _import_hdf5_dataset_group(
+            h5,
+            experiment,
+            experiment.root_folder_id,
+            source,
+        )
+    if not experiment.items():
+        raise ValueError(
+            "No numeric 2D or 3D image datasets were found in this HDF5 file."
+        )
+    return experiment
+
+
+def _import_hdf5_dataset_group(
+    group: h5py.Group,
+    experiment: Experiment,
+    parent_id: str,
+    source: Path,
+) -> int:
+    imported = 0
+    for name, obj in group.items():
+        if isinstance(obj, h5py.Group):
+            folder = experiment.create_folder(name, parent_id=parent_id)
+            child_imported = _import_hdf5_dataset_group(
+                obj,
+                experiment,
+                folder.folder_id,
+                source,
+            )
+            if child_imported:
+                imported += child_imported
+            else:
+                experiment.remove_folder(folder.folder_id)
+            continue
+        if not _is_numeric_wave(obj):
+            continue
+        stack = load_stack_from_h5(source, dataset_path=obj.name)
+        experiment.add_stack(
+            stack,
+            name=name,
+            kind="HDF5 dataset",
+            parent_id=parent_id,
+        )
+        imported += 1
+    return imported
 
 
 def load_h5xp_experiment(path: str | Path) -> Experiment:

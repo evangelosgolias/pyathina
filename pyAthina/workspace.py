@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+import h5py
 import numpy as np
 import pyqtgraph.exporters
 import xarray as xr
@@ -18,6 +19,7 @@ from PyQt6.QtCore import (
     QModelIndex,
     QPointF,
     QRect,
+    QSettings,
     QSize,
     QTimer,
     Qt,
@@ -66,6 +68,8 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTreeView,
     QTreeWidget,
     QTreeWidgetItem,
@@ -216,6 +220,398 @@ def profile_thumbnail(profile) -> QPixmap:
         painter.drawLine(start, end)
     painter.end()
     return pixmap
+
+
+class HDF5ImportProfileDialog(QDialog):
+    SETTINGS_KEY = "hdf5/import_profiles"
+    ACTIVE_PROFILE_KEY = "hdf5/active_import_profile"
+
+    def __init__(
+        self,
+        h5_path: str | Path | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.h5_path = Path(h5_path) if h5_path else None
+        self.settings = QSettings("pyAthina", "pyAthina")
+        self._profiles = self._load_profiles()
+        self.setWindowTitle(
+            f"HDF5 import profile - {self.h5_path.name}"
+            if self.h5_path is not None
+            else "Set HDF import profile"
+        )
+        self.resize(980, 640)
+
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItem("New profile")
+        active_profile = self.active_profile_name(self.settings)
+        for profile in self._profiles:
+            name = str(profile.get("name", "")).strip()
+            if name:
+                self.profile_combo.addItem(name, profile)
+        self.profile_combo.currentIndexChanged.connect(self._apply_selected_profile)
+        if active_profile:
+            active_index = self.profile_combo.findText(active_profile)
+            if active_index >= 0:
+                self.profile_combo.setCurrentIndex(active_index)
+        self.active_label = QLabel()
+        self._update_active_label()
+
+        self.profile_name = QLineEdit()
+        self.profile_name.setPlaceholderText("Facility / beamline profile name")
+        self.data_path = QLineEdit()
+        self.data_path.setPlaceholderText("/entry/instrument/detector/data")
+
+        self.axis_fields: dict[str, tuple[QLineEdit, QLineEdit, QLineEdit]] = {}
+        axis_layout = QFormLayout()
+        for axis, title in (("z", "Z axis"), ("y", "Y axis"), ("x", "X axis")):
+            path_edit = QLineEdit()
+            path_edit.setPlaceholderText(f"/entry/axes/{axis}")
+            label_edit = QLineEdit()
+            label_edit.setPlaceholderText(axis)
+            units_edit = QLineEdit()
+            units_edit.setPlaceholderText("px" if axis in {"x", "y"} else "index")
+            row = QHBoxLayout()
+            row.addWidget(path_edit, 4)
+            row.addWidget(label_edit, 1)
+            row.addWidget(units_edit, 1)
+            axis_layout.addRow(title, row)
+            self.axis_fields[axis] = (path_edit, label_edit, units_edit)
+
+        self.metadata_table = QTableWidget(0, 3)
+        self.metadata_table.setHorizontalHeaderLabels(["HDF5 path", "Name", "Units"])
+        self.metadata_table.horizontalHeader().setStretchLastSection(True)
+        self.metadata_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
+        self.metadata_table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+        self._add_metadata_row()
+
+        add_row = QPushButton("Add row")
+        add_row.clicked.connect(lambda _checked=False: self._add_metadata_row())
+        remove_row = QPushButton("Remove row")
+        remove_row.clicked.connect(self._remove_metadata_row)
+        metadata_buttons = QHBoxLayout()
+        metadata_buttons.addWidget(add_row)
+        metadata_buttons.addWidget(remove_row)
+        metadata_buttons.addStretch(1)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Name", "Type", "Shape/value", "Path"])
+        self.tree.itemDoubleClicked.connect(self._insert_tree_path)
+        self._populate_tree()
+
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setMaximumHeight(120)
+        save_profile = QPushButton("Save profile")
+        save_profile.clicked.connect(self._save_current_profile)
+        set_active = QPushButton("Set active")
+        set_active.clicked.connect(self._set_current_profile_active)
+        clear_active = QPushButton("Clear active")
+        clear_active.clicked.connect(self._clear_active_profile)
+        preview_button = QPushButton("Preview")
+        preview_button.clicked.connect(self._update_preview)
+
+        left = QVBoxLayout()
+        left.addWidget(self.active_label)
+        left.addWidget(QLabel("HDF5 file structure"))
+        left.addWidget(self.tree)
+
+        form = QFormLayout()
+        form.addRow("Preset", self.profile_combo)
+        form.addRow("Profile name", self.profile_name)
+        form.addRow("Data path", self.data_path)
+        form.addRow(QLabel("Axis paths / labels / units"))
+        form.addRow(axis_layout)
+
+        right = QVBoxLayout()
+        right.addLayout(form)
+        right.addWidget(QLabel("Metadata mapping"))
+        right.addWidget(self.metadata_table)
+        right.addLayout(metadata_buttons)
+        right.addWidget(QLabel("Preview"))
+        right.addWidget(self.preview)
+        action_row = QHBoxLayout()
+        action_row.addWidget(save_profile)
+        action_row.addWidget(set_active)
+        action_row.addWidget(clear_active)
+        action_row.addWidget(preview_button)
+        action_row.addStretch(1)
+        right.addLayout(action_row)
+
+        main = QHBoxLayout()
+        main.addLayout(left, 1)
+        main.addLayout(right, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(main)
+        layout.addWidget(buttons)
+        self._update_preview()
+
+    @classmethod
+    def active_profile_name(cls, settings: QSettings | None = None) -> str:
+        target = settings or QSettings("pyAthina", "pyAthina")
+        return str(target.value(cls.ACTIVE_PROFILE_KEY, "") or "").strip()
+
+    @classmethod
+    def active_profile(
+        cls,
+        settings: QSettings | None = None,
+    ) -> dict[str, object] | None:
+        target = settings or QSettings("pyAthina", "pyAthina")
+        active_name = cls.active_profile_name(target)
+        if not active_name:
+            return None
+        raw = target.value(cls.SETTINGS_KEY, "[]")
+        try:
+            profiles = json.loads(str(raw))
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(profiles, list):
+            return None
+        for profile in profiles:
+            if (
+                isinstance(profile, dict)
+                and str(profile.get("name", "")).strip() == active_name
+            ):
+                return profile
+        return None
+
+    def profile(self) -> dict[str, object]:
+        axes = {}
+        for axis, (path_edit, label_edit, units_edit) in self.axis_fields.items():
+            axes[axis] = {
+                "path": path_edit.text().strip(),
+                "label": label_edit.text().strip(),
+                "units": units_edit.text().strip(),
+            }
+        metadata = []
+        for row in range(self.metadata_table.rowCount()):
+            path = self._table_text(row, 0)
+            if path:
+                metadata.append(
+                    {
+                        "path": path,
+                        "label": self._table_text(row, 1),
+                        "units": self._table_text(row, 2),
+                    }
+                )
+        return {
+            "name": self.profile_name.text().strip()
+            or (self.h5_path.stem if self.h5_path is not None else "HDF5 profile"),
+            "data_path": self.data_path.text().strip(),
+            "axes": axes,
+            "metadata": metadata,
+        }
+
+    def accept(self) -> None:
+        if self.profile_name.text().strip():
+            self._save_current_profile()
+        super().accept()
+
+    def _load_profiles(self) -> list[dict[str, object]]:
+        raw = self.settings.value(self.SETTINGS_KEY, "[]")
+        try:
+            profiles = json.loads(str(raw))
+        except (TypeError, ValueError):
+            return []
+        return [profile for profile in profiles if isinstance(profile, dict)]
+
+    def _write_profiles(self) -> None:
+        self.settings.setValue(self.SETTINGS_KEY, json.dumps(self._profiles))
+        self.settings.sync()
+
+    def _update_active_label(self) -> None:
+        active = self.active_profile_name(self.settings)
+        self.active_label.setText(
+            f"Active profile: {active}" if active else "Active profile: none"
+        )
+
+    def _save_current_profile(self) -> None:
+        profile = self.profile()
+        name = str(profile.get("name", "")).strip()
+        if not name:
+            return
+        self._profiles = [
+            existing
+            for existing in self._profiles
+            if str(existing.get("name", "")).strip() != name
+        ]
+        self._profiles.append(profile)
+        self._write_profiles()
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem("New profile")
+        for stored in self._profiles:
+            stored_name = str(stored.get("name", "")).strip()
+            if stored_name:
+                self.profile_combo.addItem(stored_name, stored)
+        self.profile_combo.setCurrentText(name)
+        self.profile_combo.blockSignals(False)
+        self._update_preview()
+
+    def _set_current_profile_active(self) -> None:
+        profile = self.profile()
+        name = str(profile.get("name", "")).strip()
+        if not name:
+            return
+        if not any(
+            str(existing.get("name", "")).strip() == name
+            for existing in self._profiles
+        ):
+            self._save_current_profile()
+        self.settings.setValue(self.ACTIVE_PROFILE_KEY, name)
+        self.settings.sync()
+        self._update_active_label()
+
+    def _clear_active_profile(self) -> None:
+        self.settings.setValue(self.ACTIVE_PROFILE_KEY, "")
+        self.settings.sync()
+        self._update_active_label()
+
+    def _apply_selected_profile(self, index: int) -> None:
+        profile = self.profile_combo.itemData(index)
+        if not isinstance(profile, dict):
+            return
+        self.profile_name.setText(str(profile.get("name", "")))
+        self.data_path.setText(str(profile.get("data_path", "")))
+        axes = profile.get("axes", {})
+        if not isinstance(axes, dict):
+            axes = {}
+        for axis, edits in self.axis_fields.items():
+            mapping = axes.get(axis, {})
+            if not isinstance(mapping, dict):
+                mapping = {}
+            edits[0].setText(str(mapping.get("path", "")))
+            edits[1].setText(str(mapping.get("label", "")))
+            edits[2].setText(str(mapping.get("units", "")))
+        self.metadata_table.setRowCount(0)
+        metadata = profile.get("metadata", [])
+        if isinstance(metadata, list):
+            for mapping in metadata:
+                if isinstance(mapping, dict):
+                    self._add_metadata_row(
+                        str(mapping.get("path", "")),
+                        str(mapping.get("label", "")),
+                        str(mapping.get("units", "")),
+                    )
+        if self.metadata_table.rowCount() == 0:
+            self._add_metadata_row()
+        self._update_preview()
+
+    def _populate_tree(self) -> None:
+        self.tree.clear()
+        if self.h5_path is None:
+            self.tree.addTopLevelItem(
+                QTreeWidgetItem(["No sample file selected", "", "", ""])
+            )
+            return
+        try:
+            with h5py.File(self.h5_path, "r") as h5:
+                root = QTreeWidgetItem(["/", "group", "", "/"])
+                self.tree.addTopLevelItem(root)
+                self._populate_tree_group(root, h5)
+                root.setExpanded(True)
+        except Exception as exc:
+            name = self.h5_path.name if self.h5_path is not None else "HDF5"
+            self.tree.addTopLevelItem(QTreeWidgetItem([name, "error", str(exc), ""]))
+
+    def _populate_tree_group(self, parent_item: QTreeWidgetItem, group: h5py.Group) -> None:
+        for name, obj in group.items():
+            if isinstance(obj, h5py.Dataset):
+                detail = f"{tuple(obj.shape)} {obj.dtype}"
+                if obj.ndim == 0:
+                    try:
+                        detail = str(obj[()])
+                    except Exception:
+                        pass
+                item = QTreeWidgetItem([name, "dataset", detail, obj.name])
+            elif isinstance(obj, h5py.Group):
+                item = QTreeWidgetItem([name, "group", "", obj.name])
+                self._populate_tree_group(item, obj)
+            else:
+                continue
+            parent_item.addChild(item)
+
+    def _insert_tree_path(self, item: QTreeWidgetItem) -> None:
+        path = item.text(3).strip()
+        if not path or path == "/":
+            return
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit):
+            focused.setText(path)
+            self._update_preview()
+            return
+        row = self.metadata_table.currentRow()
+        column = self.metadata_table.currentColumn()
+        if row < 0:
+            self._add_metadata_row()
+            row = self.metadata_table.rowCount() - 1
+        if column < 0:
+            column = 0
+        self.metadata_table.setItem(row, column, QTableWidgetItem(path))
+        self._update_preview()
+
+    def _add_metadata_row(self, path: str = "", label: str = "", units: str = "") -> None:
+        row = self.metadata_table.rowCount()
+        self.metadata_table.insertRow(row)
+        for column, value in enumerate((path, label, units)):
+            self.metadata_table.setItem(row, column, QTableWidgetItem(value))
+
+    def _remove_metadata_row(self) -> None:
+        rows = sorted(
+            {index.row() for index in self.metadata_table.selectedIndexes()},
+            reverse=True,
+        )
+        if not rows and self.metadata_table.currentRow() >= 0:
+            rows = [self.metadata_table.currentRow()]
+        for row in rows:
+            self.metadata_table.removeRow(row)
+        if self.metadata_table.rowCount() == 0:
+            self._add_metadata_row()
+
+    def _table_text(self, row: int, column: int) -> str:
+        item = self.metadata_table.item(row, column)
+        return item.text().strip() if item is not None else ""
+
+    def _update_preview(self) -> None:
+        lines = []
+        if self.h5_path is None:
+            self.preview.setPlainText(
+                "No sample HDF5 file selected. Existing profiles can still be selected, "
+                "set active, or edited manually."
+            )
+            return
+        try:
+            with h5py.File(self.h5_path, "r") as h5:
+                data_path = self.data_path.text().strip()
+                if data_path and data_path in h5:
+                    obj = h5[data_path]
+                    if isinstance(obj, h5py.Dataset):
+                        lines.append(
+                            f"Data: {data_path}  shape={tuple(obj.shape)} dtype={obj.dtype}"
+                        )
+                    else:
+                        lines.append(f"Data path is not a dataset: {data_path}")
+                elif data_path:
+                    lines.append(f"Data path not found: {data_path}")
+                else:
+                    lines.append("Data path is empty; automatic dataset selection will be used.")
+                for mapping in self.profile().get("metadata", []):
+                    path = str(mapping.get("path", ""))
+                    label = str(mapping.get("label", "")) or Path(path).name
+                    if path in h5 and isinstance(h5[path], h5py.Dataset):
+                        lines.append(f"{label}: {h5[path][()]}")
+                    elif path:
+                        lines.append(f"{label}: path not found")
+        except Exception as exc:
+            lines.append(str(exc))
+        self.preview.setPlainText("\n".join(lines))
 
 
 def _item_source_path(item: ExperimentItem) -> str | None:
@@ -3005,6 +3401,7 @@ class WorkspaceDock(QWidget):
                 else None
             )
             display_action = QAction("Display", menu)
+            copy_path_action = QAction("Copy full path", menu)
             rename_action = QAction("Rename dataset", menu)
             metadata_action = QAction("Show metadata", menu)
             geometry_action = QAction(
@@ -3032,6 +3429,13 @@ class WorkspaceDock(QWidget):
             average_action = QAction("Average stack", menu)
             remove_action = QAction("Remove from experiment", menu)
             display_action.triggered.connect(self._emit_display_selected)
+            copy_path_action.triggered.connect(
+                lambda: QApplication.clipboard().setText(
+                    self._experiment.item_path(node_id)
+                    if self._experiment is not None
+                    else ""
+                )
+            )
             rename_action.triggered.connect(self._emit_rename_selected)
             metadata_action.triggered.connect(self._emit_metadata_selected)
             geometry_action.triggered.connect(
@@ -3127,6 +3531,7 @@ class WorkspaceDock(QWidget):
                     self._experiment.backup_for(node_id) is not None
                 )
             menu.addAction(display_action)
+            menu.addAction(copy_path_action)
             menu.addAction(rename_action)
             menu.addAction(metadata_action)
             menu.addAction(geometry_action)
@@ -3785,7 +4190,7 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view = QPushButton("Apply view")
         self.btn_apply_roi_view_to_all = QPushButton("Apply view to all")
         self.btn_save_image_display_defaults = QPushButton(
-            "Save image dimensions as default"
+            "Grab image settings as default"
         )
         self.btn_save_image_display_defaults.setToolTip(
             "Remember this window size and its display checkboxes for "
@@ -4033,6 +4438,7 @@ class ProcessingPanel(QWidget):
         *,
         backup_available: bool = False,
         interactive_preview: bool = False,
+        roi_available: bool | None = None,
     ) -> None:
         enabled = item is not None
         self._backup_available = bool(enabled and backup_available)
@@ -4133,6 +4539,10 @@ class ProcessingPanel(QWidget):
         self.btn_apply_roi_view_to_all.setEnabled(
             enabled and self._roi_view_saved
         )
+        if roi_available is not None or not enabled:
+            self.chk_alignment_roi.blockSignals(True)
+            self.chk_alignment_roi.setChecked(bool(enabled and roi_available))
+            self.chk_alignment_roi.blockSignals(False)
         self.btn_linked_view.setEnabled(enabled)
         self.btn_rotate_image_from_metadata.setEnabled(enabled)
         self.btn_interactive_image_calculation.setEnabled(True)

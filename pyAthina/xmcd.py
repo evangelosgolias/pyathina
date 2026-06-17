@@ -6,6 +6,7 @@ import xarray as xr
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
@@ -638,6 +639,10 @@ class InteractiveXMCDWindow(QMainWindow):
             self._w2_original.data,
             dtype=np.float64,
         ).copy()
+        self._sum_image = np.asarray(
+            self._w1.data,
+            dtype=np.float64,
+        ) + self._w2_shifted
         self._drift_yx = [0.0, 0.0]
         self._result = calculate_xmcd_stack(
             self._w1,
@@ -652,9 +657,11 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_restore = QPushButton("Restore")
         self.btn_show_stats = QPushButton("Show stats")
         self.btn_show_stats.setCheckable(True)
+        self.chk_show_sum = QCheckBox("Show w1+w2")
         controls.addWidget(self.btn_save)
         controls.addWidget(self.btn_restore)
         controls.addWidget(self.btn_show_stats)
+        controls.addWidget(self.chk_show_sum)
 
         form = QFormLayout()
         self.spin_factor = CompactDoubleSpinBox()
@@ -688,6 +695,9 @@ class InteractiveXMCDWindow(QMainWindow):
 
         self.signals = PEEMSignals()
         self.viewer = PEEMImageView(self.signals)
+        self.sum_signals = PEEMSignals()
+        self.sum_viewer = PEEMImageView(self.sum_signals)
+        self.sum_viewer.hide()
         self.signals.roi_changed.connect(self._on_roi_changed)
         self.signals.line_profile_changed.connect(
             lambda *_: self.line_roi_changed.emit(self.item_id)
@@ -713,7 +723,10 @@ class InteractiveXMCDWindow(QMainWindow):
         self.lbl_stats.hide()
 
         layout.addLayout(controls)
-        layout.addWidget(self.viewer, stretch=1)
+        viewer_row = QHBoxLayout()
+        viewer_row.addWidget(self.viewer, stretch=1)
+        viewer_row.addWidget(self.sum_viewer, stretch=1)
+        layout.addLayout(viewer_row, stretch=1)
         layout.addWidget(self.lbl_stats)
         layout.addWidget(note)
         self.setCentralWidget(panel)
@@ -721,6 +734,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_save.clicked.connect(self.save_requested)
         self.btn_restore.clicked.connect(self.restore)
         self.btn_show_stats.toggled.connect(self._show_stats_toggled)
+        self.chk_show_sum.toggled.connect(self._show_sum_toggled)
         self.spin_factor.valueChanged.connect(self.recalculate)
         self.btn_lock_hist.clicked.connect(
             lambda: self._set_histogram_mode("locked")
@@ -768,6 +782,10 @@ class InteractiveXMCDWindow(QMainWindow):
             dtype=np.float64,
         )
         shifted.data = np.asarray(shifted.data_array.data)
+        self._sum_image = np.asarray(
+            self._w1.data,
+            dtype=np.float64,
+        ) + np.asarray(self._w2_shifted, dtype=np.float64)
         self._result = calculate_xmcd_stack(
             self._w1,
             shifted,
@@ -775,6 +793,7 @@ class InteractiveXMCDWindow(QMainWindow):
             name="iXMCD",
         )
         self._show_result(reset_view=self.viewer.current_image is None)
+        self._show_sum(reset_view=self.sum_viewer.current_image is None)
         self.update_stats()
         self.result_recalculated.emit(
             self.item_id,
@@ -795,6 +814,25 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         if self.btn_lock_hist_sigma.isChecked():
             self._set_histogram_mean_sigma()
+
+    def _show_sum(self, *, reset_view: bool = False) -> None:
+        if not self.chk_show_sum.isChecked():
+            return
+        self.sum_viewer.set_image(
+            self._sum_image[0],
+            x_coords=self._result.x_coords,
+            y_coords=self._result.y_coords,
+            axis_labels={
+                "x": self._result.axis_label("x"),
+                "y": self._result.axis_label("y"),
+            },
+            auto_levels=True,
+            reset_view=reset_view,
+        )
+
+    def _show_sum_toggled(self, visible: bool) -> None:
+        self.sum_viewer.setVisible(bool(visible))
+        self._show_sum(reset_view=self.sum_viewer.current_image is None)
 
     def set_stack(
         self,
@@ -1040,7 +1078,10 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         parent=None,
     ) -> None:
         self._expression_text = "w1-w2"
+        self._second_expression_text = "w1+w2"
         self._last_formula_error = ""
+        self._last_second_formula_error = ""
+        self._second_result: ImageStack | None = None
         super().__init__(
             w1,
             w2,
@@ -1053,6 +1094,9 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         )
         self.btn_save.setText("Save calculation")
         self.btn_show_stats.setText("Show stats")
+        self.chk_show_sum.setChecked(False)
+        self.chk_show_sum.hide()
+        self.sum_viewer.hide()
 
         expression_row = QHBoxLayout()
         expression_row.addWidget(QLabel("Formula"))
@@ -1063,13 +1107,34 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             "sqrt, exp, abs, minimum, maximum, and where."
         )
         expression_row.addWidget(self.edit_expression, stretch=1)
+        second_expression_row = QHBoxLayout()
+        self.chk_second_operation = QCheckBox("Second operation")
+        self.edit_second_expression = QLineEdit(self._second_expression_text)
+        self.edit_second_expression.setPlaceholderText("Example: w1+w2")
+        self.edit_second_expression.setToolTip(
+            "Use w1 and shifted w2 with the same arithmetic functions as "
+            "the primary formula."
+        )
+        second_expression_row.addWidget(self.chk_second_operation)
+        second_expression_row.addWidget(self.edit_second_expression, stretch=1)
+        self.edit_second_expression.hide()
         layout = self.centralWidget().layout()
         layout.insertLayout(1, expression_row)
+        layout.insertLayout(2, second_expression_row)
         self.edit_expression.editingFinished.connect(
             self._expression_changed
         )
         self.edit_expression.returnPressed.connect(
             self._expression_changed
+        )
+        self.chk_second_operation.toggled.connect(
+            self._second_operation_toggled
+        )
+        self.edit_second_expression.editingFinished.connect(
+            self._second_expression_changed
+        )
+        self.edit_second_expression.returnPressed.connect(
+            self._second_expression_changed
         )
         self.recalculate()
 
@@ -1082,6 +1147,28 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
     def _expression_changed(self) -> None:
         self._expression_text = self.expression
         self.recalculate()
+
+    @property
+    def second_expression(self) -> str:
+        if hasattr(self, "edit_second_expression"):
+            return self.edit_second_expression.text().strip()
+        return self._second_expression_text
+
+    def _second_expression_changed(self) -> None:
+        self._second_expression_text = self.second_expression
+        self.recalculate()
+
+    def _second_operation_toggled(self, visible: bool) -> None:
+        enabled = bool(visible)
+        self.edit_second_expression.setVisible(enabled)
+        self.sum_viewer.setVisible(enabled)
+        self.recalculate()
+
+    def _second_operation_enabled(self) -> bool:
+        return (
+            hasattr(self, "chk_second_operation")
+            and self.chk_second_operation.isChecked()
+        )
 
     def recalculate(self, *_args) -> None:
         shifted = self._w2_original.copy(deep=True)
@@ -1101,10 +1188,41 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         except ValueError as exc:
             self._last_formula_error = str(exc)
         self._show_result(reset_view=self.viewer.current_image is None)
+        if self._second_operation_enabled():
+            try:
+                self._second_result = calculate_image_expression_stack(
+                    self._w1,
+                    shifted,
+                    expression=self.second_expression,
+                    name="iCalc2",
+                )
+                self._last_second_formula_error = ""
+                self._show_second_result(
+                    reset_view=self.sum_viewer.current_image is None
+                )
+            except ValueError as exc:
+                self._last_second_formula_error = str(exc)
+        else:
+            self._last_second_formula_error = ""
         self.update_stats()
         self.result_recalculated.emit(
             self.item_id,
             self._result.copy(deep=True),
+        )
+
+    def _show_second_result(self, *, reset_view: bool = False) -> None:
+        if self._second_result is None:
+            return
+        self.sum_viewer.set_image(
+            self._second_result.data[0],
+            x_coords=self._second_result.x_coords,
+            y_coords=self._second_result.y_coords,
+            axis_labels={
+                "x": self._second_result.axis_label("x"),
+                "y": self._second_result.axis_label("y"),
+            },
+            auto_levels=True,
+            reset_view=reset_view,
         )
 
     def statistics(self) -> dict:
@@ -1112,6 +1230,13 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         result = np.asarray(self._result.data[0], dtype=np.float64)[
             y_slice, x_slice
         ]
+        second_result = None
+        if self._second_operation_enabled() and self._second_result is not None:
+            second_result = self._summary(
+                np.asarray(self._second_result.data[0], dtype=np.float64)[
+                    y_slice, x_slice
+                ]
+            )
         return {
             "scope": "ROI" if self.viewer.has_roi() else "full image",
             "roi_bounds": (
@@ -1123,6 +1248,9 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             "drift_yx_px": self.drift_yx,
             "formula_error": self._last_formula_error,
             "result": self._summary(result),
+            "second_formula": self.second_expression,
+            "second_formula_error": self._last_second_formula_error,
+            "second_result": second_result,
         }
 
     def update_stats(self) -> None:
@@ -1134,6 +1262,22 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         ]
         if stats["formula_error"]:
             lines.append(f"Formula error: {stats['formula_error']}")
+        if self._second_operation_enabled():
+            lines.extend(
+                (
+                    f"Second formula: {stats['second_formula']}",
+                    self._format_summary(
+                        "Second result",
+                        stats["second_result"],
+                    )
+                    if stats["second_result"] is not None
+                    else "Second result: unavailable",
+                )
+            )
+            if stats["second_formula_error"]:
+                lines.append(
+                    f"Second formula error: {stats['second_formula_error']}"
+                )
         self.lbl_stats.setText("\n".join(lines))
 
     def restore(self) -> None:
@@ -1147,5 +1291,12 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.spin_drift.blockSignals(False)
         if hasattr(self, "edit_expression"):
             self.edit_expression.setText("w1-w2")
+        if hasattr(self, "edit_second_expression"):
+            self.edit_second_expression.setText("w1+w2")
+        if hasattr(self, "chk_second_operation"):
+            self.chk_second_operation.setChecked(False)
         self._expression_text = "w1-w2"
+        self._second_expression_text = "w1+w2"
+        self._last_second_formula_error = ""
+        self._second_result = None
         self.recalculate()

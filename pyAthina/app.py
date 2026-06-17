@@ -10,7 +10,7 @@ import uuid
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QByteArray, QEvent, QSettings, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QEvent, QPointF, QSettings, QTimer, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
@@ -86,6 +86,7 @@ from pyAthina.igor_io import (
 )
 from pyAthina.io import (
     list_dat_files_in_folder,
+    load_all_stacks_from_h5,
     load_dat_folder,
     load_stack_auto,
     load_stacks_from_files,
@@ -148,6 +149,7 @@ from pyAthina.workspace import (
     ExperimentalWindow,
     ExperimentBrowserWindow,
     FlattenBackgroundDialog,
+    HDF5ImportProfileDialog,
     ImageFilterDialog,
     IndividualProcessingWindow,
     MEASUREMENT_METADATA_KEY,
@@ -240,6 +242,8 @@ class MainWindow(QMainWindow):
         self.line_profile_window: LineProfileWindow | None = None
         self.line_slice_window: LineSliceWindow | None = None
         self.line_profile_width = 1
+        self._saved_z_profile_parameters: dict | None = None
+        self._saved_line_profile_parameters: dict | None = None
 
         self._alignment_thread = None
         self._alignment_worker = None
@@ -311,11 +315,19 @@ class MainWindow(QMainWindow):
         new_project = file_menu.addAction("Create a new experiment")
         open_project = file_menu.addAction("Open Experiment...")
         open_igor_h5xp = file_menu.addAction("Open Igor Pro .h5xp ...")
+        set_hdf_import_profile = file_menu.addAction(
+            "Set HDF Import Profile..."
+        )
+        load_hdf5_folder = file_menu.addAction("Full HDF5 import...")
         save_project = file_menu.addAction("Save Experiment")
         save_project_as = file_menu.addAction("Save Experiment As...")
         new_project.triggered.connect(self.create_new_experiment)
         open_project.triggered.connect(self.open_experiment_dialog)
         open_igor_h5xp.triggered.connect(self.open_igor_h5xp_dialog)
+        set_hdf_import_profile.triggered.connect(
+            self.set_hdf_import_profile_dialog
+        )
+        load_hdf5_folder.triggered.connect(self.load_hdf5_folder_dialog)
         save_project.triggered.connect(self.save_experiment)
         save_project_as.triggered.connect(self.save_experiment_as_dialog)
         self.export_menu = self.menuBar().addMenu("Export")
@@ -1793,9 +1805,10 @@ class MainWindow(QMainWindow):
             self,
             "Browse experiments",
             initial,
+            "All files (*);;"
             "Browsable experiments (*.h5 *.hdf5 *.h5xp);;"
             "pyAthina experiments (*.h5 *.hdf5);;"
-            "Igor Pro experiments (*.h5xp);;All files (*)",
+            "Igor Pro experiments (*.h5xp)",
         )
         for value in paths:
             path = Path(value).expanduser().resolve()
@@ -2473,10 +2486,37 @@ class MainWindow(QMainWindow):
         if folder:
             self._load_dat_folder(folder)
 
+    def load_hdf5_folder_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select HDF5 files for full import",
+            "",
+            "All files (*);;HDF5 files (*.h5 *.hdf5 *.hdf)",
+        )
+        if paths:
+            self._full_hdf5_import(paths)
+
+    def set_hdf_import_profile_dialog(self) -> None:
+        dialog = HDF5ImportProfileDialog(parent=self)
+        dialog.exec()
+
     def load_workspace_paths(self, paths: list[str]) -> None:
         try:
             files = self._expand_loader_paths(paths)
-            stacks = [load_stack_auto(path) for path in files]
+            profile = self._active_hdf5_import_profile()
+            stacks = []
+            for path in files:
+                if self._is_hdf5_path(path) and profile is None:
+                    stacks.extend(load_all_stacks_from_h5(path))
+                else:
+                    stacks.append(
+                        load_stack_auto(
+                            path,
+                            import_profile=(
+                                profile if self._is_hdf5_path(path) else None
+                            ),
+                        )
+                    )
         except Exception as exc:
             QMessageBox.critical(
                 self,
@@ -2589,15 +2629,90 @@ class MainWindow(QMainWindow):
             raise ValueError("No image files were selected.")
         return files
 
+    @staticmethod
+    def _is_hdf5_path(path: str | Path) -> bool:
+        return Path(path).suffix.lower() in {".h5", ".hdf5", ".hdf"}
+
+    @staticmethod
+    def _list_hdf5_files_in_folder(folder: str | Path) -> list[Path]:
+        path = Path(folder)
+        if not path.is_dir():
+            raise ValueError(f"Not a folder: {path}")
+        files = [
+            child
+            for child in path.iterdir()
+            if child.is_file() and child.suffix.lower() in {".h5", ".hdf5", ".hdf"}
+        ]
+        files.sort(key=lambda item: item.name.casefold())
+        if not files:
+            raise ValueError(f"No HDF5 files were found in folder: {path}")
+        return files
+
+    def _active_hdf5_import_profile(self) -> dict[str, object] | None:
+        return HDF5ImportProfileDialog.active_profile(self.settings)
+
     def _load_files(self, paths) -> None:
         try:
-            stack = load_stacks_from_files(list(paths))
+            files = [Path(path) for path in paths]
+            profile = self._active_hdf5_import_profile()
+            if profile is None and any(self._is_hdf5_path(path) for path in files):
+                raise ValueError(
+                    "Loading HDF5 files as one stack requires an active HDF "
+                    "import profile. Use File > Set HDF Import Profile..., "
+                    "or use Load selected to import the whole HDF5 file."
+                )
+            stack = load_stacks_from_files(
+                files,
+                h5_import_profile=profile,
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Load error", str(exc))
             return
         self.add_stack_to_experiment(stack)
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
+        )
+
+    def _load_hdf5_folder(self, folder) -> None:
+        self._full_hdf5_import([folder])
+
+    def _full_hdf5_import(self, paths: list[str | Path]) -> None:
+        try:
+            files: list[Path] = []
+            seen: set[str] = set()
+            for value in paths:
+                path = Path(value)
+                if path.is_dir():
+                    candidates = self._list_hdf5_files_in_folder(path)
+                elif path.is_file() and self._is_hdf5_path(path):
+                    candidates = [path]
+                elif path.is_file():
+                    raise ValueError(f"Not an HDF5 file: {path}")
+                else:
+                    raise ValueError(f"Selected path does not exist: {path}")
+                for candidate in candidates:
+                    key = str(candidate.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        files.append(candidate)
+            if not files:
+                raise ValueError("No HDF5 files were selected.")
+            imported = []
+            for file_path in files:
+                stacks = load_all_stacks_from_h5(file_path)
+                for stack in stacks:
+                    stack.name = file_path.name
+                    imported.append(stack)
+        except Exception as exc:
+            QMessageBox.critical(self, "Full HDF5 import", str(exc))
+            return
+        last_item_id = None
+        for stack in imported:
+            item = self.experiment.add_stack(stack)
+            last_item_id = item.item_id
+        self._refresh_browser(select_id=last_item_id)
+        self.statusBar().showMessage(
+            f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
         )
 
     def _load_dat_folder(self, folder) -> None:
@@ -6729,6 +6844,7 @@ class MainWindow(QMainWindow):
             interactive_preview=(
                 item.item_id in self._interactive_xmcd_items
             ),
+            roi_available=window.viewer.has_roi(),
         )
         if item.item_id in self._interactive_xmcd_items:
             self._sync_manual_drift_controls(None, None)
@@ -6775,6 +6891,7 @@ class MainWindow(QMainWindow):
             interactive_preview=(
                 item.item_id in self._interactive_xmcd_items
             ),
+            roi_available=window.viewer.has_roi(),
         )
         if item.item_id in self._interactive_xmcd_items:
             self._sync_manual_drift_controls(None, None)
@@ -6960,6 +7077,10 @@ class MainWindow(QMainWindow):
         if not visible and self.processing.chk_alignment_roi.isChecked():
             self.processing.chk_alignment_roi.blockSignals(True)
             self.processing.chk_alignment_roi.setChecked(False)
+            self.processing.chk_alignment_roi.blockSignals(False)
+        elif visible and not self.processing.chk_alignment_roi.isChecked():
+            self.processing.chk_alignment_roi.blockSignals(True)
+            self.processing.chk_alignment_roi.setChecked(True)
             self.processing.chk_alignment_roi.blockSignals(False)
 
     def save_active_roi_view(self) -> None:
@@ -7324,6 +7445,15 @@ class MainWindow(QMainWindow):
             self.z_profile_window.save_requested.connect(
                 self.save_z_profile
             )
+            self.z_profile_window.comparison_requested.connect(
+                self.update_z_profile_comparison
+            )
+            self.z_profile_window.save_parameters_requested.connect(
+                self.save_z_profile_parameters
+            )
+            self.z_profile_window.restore_parameters_requested.connect(
+                self.restore_z_profile_parameters
+            )
         return self.z_profile_window
 
     def _ensure_line_profile_window(self) -> LineProfileWindow:
@@ -7334,6 +7464,15 @@ class MainWindow(QMainWindow):
             )
             self.line_profile_window.save_requested.connect(
                 self.save_line_profile
+            )
+            self.line_profile_window.comparison_requested.connect(
+                self.update_line_profile_comparison
+            )
+            self.line_profile_window.save_parameters_requested.connect(
+                self.save_line_profile_parameters
+            )
+            self.line_profile_window.restore_parameters_requested.connect(
+                self.restore_line_profile_parameters
             )
         return self.line_profile_window
 
@@ -7347,6 +7486,186 @@ class MainWindow(QMainWindow):
                 self.save_plane_profile
             )
         return self.line_slice_window
+
+    def _item_for_data_browser_path(self, path: str) -> ExperimentItem | None:
+        target = str(path).strip().strip("/")
+        if not target:
+            return None
+        for item in self.experiment.items():
+            if self.experiment.item_path(item.item_id) == target:
+                return item
+        casefolded = target.casefold()
+        for item in self.experiment.items():
+            if self.experiment.item_path(item.item_id).casefold() == casefolded:
+                return item
+        return None
+
+    def _comparison_stack_from_path(self, path: str) -> ExperimentItem | None:
+        item = self._item_for_data_browser_path(path)
+        if item is None or not item.is_image or item.stack is None:
+            return None
+        return item
+
+    def update_z_profile_comparison(self) -> None:
+        window = self.z_profile_window
+        if window is None:
+            return
+        if not window.comparison_enabled():
+            window.clear_comparison_profile()
+            return
+        comparison = self._comparison_stack_from_path(window.comparison_path())
+        if comparison is None or window._roi is None:
+            window.clear_comparison_profile()
+            return
+        mode = str(self.processing.cmb_zprofile_stat.currentData() or "sum")
+        try:
+            roi_px = comparison.stack.physical_roi_to_pixel(window._roi)
+            if mode == "mean":
+                profile = roi_mean_signal(comparison.stack.data, roi_px)
+                label = "Comparison mean"
+            else:
+                profile = roi_integrated_signal(comparison.stack.data, roi_px)
+                label = "Comparison sum"
+        except Exception:
+            window.clear_comparison_profile()
+            return
+        window.set_comparison_profile(
+            profile,
+            comparison.stack.z_coords,
+            label=f"{comparison.name} {label}",
+        )
+
+    def update_line_profile_comparison(self) -> None:
+        window = self.line_profile_window
+        if window is None:
+            return
+        if not window.comparison_enabled():
+            window.clear_comparison_profile()
+            return
+        comparison = self._comparison_stack_from_path(window.comparison_path())
+        if comparison is None or window._line_points is None:
+            window.clear_comparison_profile()
+            return
+        frame_index = 0
+        context = self._active_context(show_message=False)
+        if context is not None:
+            _item, display = context
+            frame_index = int(display.current_index)
+        frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
+        try:
+            start_xy, end_xy = window._line_points
+            start_px, end_px = comparison.stack.physical_line_to_pixel(
+                start_xy,
+                end_xy,
+            )
+            _, profile = line_profile_from_image(
+                comparison.stack.data[frame_index],
+                start_px,
+                end_px,
+                width_px=int(window._profile_width),
+            )
+            distance = comparison.stack.line_distance_axis(
+                start_xy,
+                end_xy,
+                profile.size,
+            )
+        except Exception:
+            window.clear_comparison_profile()
+            return
+        window.set_comparison_profile(
+            distance,
+            profile,
+            label=f"{comparison.name} signal",
+        )
+
+    def save_z_profile_parameters(self) -> None:
+        context = self._active_context(show_message=False)
+        window = self.z_profile_window
+        if context is None or window is None or window._roi is None:
+            return
+        item, display = context
+        self._saved_z_profile_parameters = {
+            "source_id": item.item_id,
+            "roi": tuple(float(value) for value in window._roi),
+            "statistic": str(
+                self.processing.cmb_zprofile_stat.currentData() or "sum"
+            ),
+            "frame_index": int(display.current_index),
+        }
+        self.statusBar().showMessage("Saved z-profile parameters.")
+
+    def restore_z_profile_parameters(self) -> None:
+        params = self._saved_z_profile_parameters
+        if not params:
+            return
+        source_id = str(params.get("source_id", ""))
+        source = self.experiment.get(source_id)
+        if source is None or not source.is_image:
+            return
+        if source_id not in self.stack_display_windows:
+            self.display_experiment_item(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is None:
+            return
+        self._set_active_window(source_id)
+        display.show_roi(True)
+        display.viewer.set_roi(*params["roi"])
+        if "frame_index" in params:
+            display.slider.setValue(int(params["frame_index"]))
+        index = self.processing.cmb_zprofile_stat.findData(
+            params.get("statistic", "sum")
+        )
+        if index >= 0:
+            self.processing.cmb_zprofile_stat.setCurrentIndex(index)
+        self.plot_z_profile(show_errors=False)
+        self.statusBar().showMessage("Restored z-profile parameters.")
+
+    def save_line_profile_parameters(self) -> None:
+        context = self._active_context(show_message=False)
+        window = self.line_profile_window
+        if context is None or window is None or window._line_points is None:
+            return
+        item, display = context
+        start_xy, end_xy = window._line_points
+        self._saved_line_profile_parameters = {
+            "source_id": item.item_id,
+            "line_points": (
+                tuple(float(value) for value in start_xy),
+                tuple(float(value) for value in end_xy),
+            ),
+            "profile_width": int(window._profile_width),
+            "frame_index": int(display.current_index),
+        }
+        self.statusBar().showMessage("Saved line-profile parameters.")
+
+    def restore_line_profile_parameters(self) -> None:
+        params = self._saved_line_profile_parameters
+        if not params:
+            return
+        source_id = str(params.get("source_id", ""))
+        source = self.experiment.get(source_id)
+        if source is None or not source.is_image:
+            return
+        if source_id not in self.stack_display_windows:
+            self.display_experiment_item(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is None:
+            return
+        self._set_active_window(source_id)
+        self.line_profile_width = int(params.get("profile_width", 1))
+        display.set_line_width(self.line_profile_width)
+        if "frame_index" in params:
+            display.slider.setValue(int(params["frame_index"]))
+        start_xy, end_xy = params["line_points"]
+        display.viewer._set_line_roi_points(
+            QPointF(float(start_xy[0]), float(start_xy[1])),
+            QPointF(float(end_xy[0]), float(end_xy[1])),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.plot_line_profile(show_errors=False)
+        self.statusBar().showMessage("Restored line-profile parameters.")
 
     @staticmethod
     def _distance_axis_attrs(item: ExperimentItem) -> dict:
@@ -7425,6 +7744,7 @@ class MainWindow(QMainWindow):
         profile_window.set_current_value(
             item.stack.z_value(display.current_index)
         )
+        self.update_z_profile_comparison()
         profile_window.show()
         profile_window.raise_()
 
@@ -7524,6 +7844,7 @@ class MainWindow(QMainWindow):
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
+        self.update_line_profile_comparison()
         profile_window.show()
         profile_window.raise_()
 
@@ -7819,6 +8140,13 @@ class MainWindow(QMainWindow):
                 ):
                     self.processing.chk_alignment_roi.blockSignals(True)
                     self.processing.chk_alignment_roi.setChecked(False)
+                    self.processing.chk_alignment_roi.blockSignals(False)
+                elif (
+                    visible
+                    and not self.processing.chk_alignment_roi.isChecked()
+                ):
+                    self.processing.chk_alignment_roi.blockSignals(True)
+                    self.processing.chk_alignment_roi.setChecked(True)
                     self.processing.chk_alignment_roi.blockSignals(False)
         if (
             item_id == self.active_window_id
@@ -8606,6 +8934,7 @@ class MainWindow(QMainWindow):
             item,
             display.current_index,
             backup_available=True,
+            roi_available=display.viewer.has_roi(),
         )
         roi = None
         if self.processing.chk_alignment_roi.isChecked():
