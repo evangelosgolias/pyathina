@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -514,6 +515,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.z_profile_requested.connect(self.plot_z_profile)
         self.processing.line_profile_requested.connect(self.plot_line_profile)
+        self.processing.draw_mode_requested.connect(
+            self.start_active_drawing
+        )
         self.processing.line_slice_requested.connect(self.plot_line_slice)
         self.processing.alignment_requested.connect(self.run_alignment)
         self.processing.apply_saved_drift_requested.connect(
@@ -5984,6 +5988,79 @@ class MainWindow(QMainWindow):
         window.activateWindow()
         self._set_active_window(item_id)
 
+    def _save_overview_profile_operation(
+        self,
+        analysis_type: str,
+        source_profile_id: str,
+        x_values,
+        result_values,
+        result_name: str,
+        details: dict,
+    ) -> None:
+        source_profile = self.experiment.get(str(source_profile_id))
+        if source_profile is None or source_profile.profile is None:
+            return
+        metadata = get_analysis_metadata(source_profile)
+        if not isinstance(metadata, dict):
+            return
+        x = np.asarray(x_values, dtype=np.float64)
+        values = np.asarray(result_values, dtype=np.float64)
+        if x.ndim != 1 or values.shape != x.shape or x.size == 0:
+            QMessageBox.warning(
+                self,
+                "Cannot save profile operation",
+                "The calculated profile has an invalid shape.",
+            )
+            return
+        derived_metadata = deepcopy(metadata)
+        parameters = dict(derived_metadata.get("parameters", {}))
+        parameters["profile_operation"] = deepcopy(dict(details))
+        parameters["operation_source_profile"] = {
+            "item_id": source_profile.item_id,
+            "name": source_profile.name,
+        }
+        derived_metadata["parameters"] = parameters
+        result_metadata = dict(derived_metadata.get("result", {}))
+        result_metadata["derived_profile_name"] = str(result_name)
+        result_metadata["operation_source"] = "saved_profiles_overview"
+        derived_metadata["result"] = result_metadata
+
+        safe_name = re.sub(
+            r"[^A-Za-z0-9_.-]+",
+            "_",
+            str(result_name),
+        ).strip("_") or "operation"
+        if str(analysis_type) == "line_profile":
+            profile = line_profile_data_array(
+                x,
+                values,
+                metadata=derived_metadata,
+                distance_attrs=result_metadata.get(
+                    "distance_axis_attrs",
+                    {"long_name": "distance"},
+                ),
+            )
+            kind = "line profile"
+        else:
+            profile = z_profile_data_array(
+                x,
+                values,
+                metadata=derived_metadata,
+                z_attrs=result_metadata.get(
+                    "z_axis_attrs",
+                    {"long_name": "z"},
+                ),
+            )
+            kind = "z profile"
+        item = self._save_line_analysis(
+            profile,
+            name=f"{source_profile.name}_{safe_name}",
+            kind=kind,
+        )
+        annotated = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(annotated)
+        self.display_experiment_item(item.item_id)
+
     def open_interactive_image_calculation(self) -> None:
         sources = self._select_xmcd_sources(
             interactive=True,
@@ -6488,6 +6565,9 @@ class MainWindow(QMainWindow):
                 closed_id,
                 None,
             )
+        )
+        window.operation_result_requested.connect(
+            self._save_overview_profile_operation
         )
         self.saved_profile_overview_windows[source_id] = window
         window.show()
@@ -7439,6 +7519,26 @@ class MainWindow(QMainWindow):
             "Press and drag in the active image window to draw a line ROI."
         )
 
+    def start_active_drawing(self, mode: str) -> None:
+        context = self._active_context(show_message=mode != "clear")
+        if context is None:
+            return
+        _, display = context
+        display.viewer.start_drawing(mode)
+        instructions = {
+            "point": "Click in the image to place a point.",
+            "line": "Drag in the image to draw a line.",
+            "rectangle": "Drag in the image to draw a rectangle.",
+            "circle": "Drag in the image to draw a circle.",
+            "ellipse": "Drag in the image to draw an ellipse.",
+            "polygon": "Click vertices; double-click to close the polygon.",
+            "select": "Selection drawing stopped; existing geometry is movable.",
+            "clear": "Drawing selection cleared.",
+        }
+        self.statusBar().showMessage(
+            instructions.get(str(mode), "Drawing tool ready.")
+        )
+
     def _ensure_z_profile_window(self) -> ZProfileWindow:
         if self.z_profile_window is None:
             self.z_profile_window = ZProfileWindow(self)
@@ -7453,6 +7553,22 @@ class MainWindow(QMainWindow):
             )
             self.z_profile_window.restore_parameters_requested.connect(
                 self.restore_z_profile_parameters
+            )
+            self.z_profile_window.operation_result_requested.connect(
+                lambda x, y, name, details: self._save_profile_operation(
+                    self.z_profile_window,
+                    "z",
+                    x,
+                    y,
+                    name,
+                    details,
+                )
+            )
+            self.z_profile_window.profiles_dropped.connect(
+                lambda item_ids: self._add_dropped_profiles(
+                    self.z_profile_window,
+                    item_ids,
+                )
             )
         return self.z_profile_window
 
@@ -7474,7 +7590,53 @@ class MainWindow(QMainWindow):
             self.line_profile_window.restore_parameters_requested.connect(
                 self.restore_line_profile_parameters
             )
+            self.line_profile_window.operation_result_requested.connect(
+                lambda x, y, name, details: self._save_profile_operation(
+                    self.line_profile_window,
+                    "line",
+                    x,
+                    y,
+                    name,
+                    details,
+                )
+            )
+            self.line_profile_window.profiles_dropped.connect(
+                lambda item_ids: self._add_dropped_profiles(
+                    self.line_profile_window,
+                    item_ids,
+                )
+            )
         return self.line_profile_window
+
+    def _add_dropped_profiles(self, window, item_ids) -> None:
+        added = []
+        rejected = []
+        for item_id in dict.fromkeys(str(value) for value in item_ids):
+            item = self.experiment.get(item_id)
+            if item is None or item.profile is None or item.profile.ndim != 1:
+                rejected.append(item_id)
+                continue
+            dimension = item.profile.dims[0]
+            window.add_dropped_profile(
+                item.item_id,
+                item.name,
+                np.asarray(item.profile.coords[dimension].values),
+                np.asarray(item.profile.values),
+            )
+            added.append(item.name)
+        if added:
+            window.autoscale()
+            self.statusBar().showMessage(
+                "Added profile line" + ("s: " if len(added) > 1 else ": ")
+                + ", ".join(added)
+            )
+        if rejected:
+            QMessageBox.information(
+                window,
+                "Profiles only",
+                "Only saved one-dimensional profiles can be dropped onto "
+                "a profile plot.",
+            )
 
     def _ensure_line_slice_window(self) -> LineSliceWindow:
         if self.line_slice_window is None:
@@ -7515,6 +7677,10 @@ class MainWindow(QMainWindow):
             return
         comparison = self._comparison_stack_from_path(window.comparison_path())
         if comparison is None or window._roi is None:
+            window.clear_comparison_profile()
+            return
+        geometry = getattr(window, "_selection_geometry", None)
+        if isinstance(geometry, dict) and geometry.get("type") != "rectangle":
             window.clear_comparison_profile()
             return
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "sum")
@@ -7679,32 +7845,66 @@ class MainWindow(QMainWindow):
         if context is None:
             return
         item, display = context
-        if not display.viewer.has_roi():
+        selection_type = display.viewer.active_selection_type()
+        if selection_type not in {
+            "point", "rectangle", "circle", "ellipse", "polygon"
+        }:
             if show_errors:
                 QMessageBox.information(
                     self,
-                    "ROI required",
-                    "Enable and position the rectangular ROI first.",
+                    "Area selection required",
+                    "Draw a point, rectangle, circle, ellipse, or polygon first.",
                 )
             return
         try:
-            roi_phys = display.viewer.get_roi_bounds()
-            roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+            geometry = display.viewer.selection_geometry()
+            mask = display.viewer.selection_mask()
+            if geometry is None or not np.any(mask):
+                raise ValueError("The active selection contains no pixels.")
+            selected = np.asarray(item.stack.data)[:, mask]
             mode = str(
                 self.processing.cmb_zprofile_stat.currentData() or "sum"
             )
             if mode == "mean":
-                profile = roi_mean_signal(item.stack.data, roi_px)
+                profile = np.mean(selected, axis=1)
                 y_label = "Mean gray value"
                 title = "Mean gray value vs z"
                 statistic = "mean gray value"
                 export_name = "mean_gray_value"
             else:
-                profile = roi_integrated_signal(item.stack.data, roi_px)
+                profile = np.sum(selected, axis=1)
                 y_label = "Summed ROI intensity"
                 title = "Summed ROI intensity vs z"
                 statistic = "summed intensity"
                 export_name = "summed_roi_intensity"
+            if selection_type == "rectangle":
+                roi_phys = display.viewer.get_roi_bounds()
+                roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+                geometry_metadata = rectangular_roi_metadata(
+                    item,
+                    roi_phys,
+                    roi_px,
+                )
+            else:
+                if "bounds" in geometry:
+                    roi_phys = tuple(float(v) for v in geometry["bounds"])
+                elif "point" in geometry:
+                    x, y = geometry["point"]
+                    roi_phys = (float(x), float(y), 0.0, 0.0)
+                else:
+                    vertices = np.asarray(geometry["points"], dtype=float)
+                    x0, y0 = np.min(vertices, axis=0)
+                    x1, y1 = np.max(vertices, axis=0)
+                    roi_phys = (float(x0), float(y0), float(x1-x0), float(y1-y0))
+                geometry_metadata = {
+                    **geometry,
+                    "coordinate_space": "physical",
+                    "pixel_count": int(np.count_nonzero(mask)),
+                    "axis_units": {
+                        "x": item.stack.axis_units("x"),
+                        "y": item.stack.axis_units("y"),
+                    },
+                }
         except Exception as exc:
             if show_errors:
                 QMessageBox.critical(self, "Z profile error", str(exc))
@@ -7713,7 +7913,7 @@ class MainWindow(QMainWindow):
         metadata = analysis_metadata(
             "z_profile",
             item,
-            rectangular_roi_metadata(item, roi_phys, roi_px),
+            geometry_metadata,
             data_browser_path=self.experiment.item_path(item.item_id),
             parameters={
                 "statistic": mode,
@@ -7744,6 +7944,7 @@ class MainWindow(QMainWindow):
         profile_window.set_current_value(
             item.stack.z_value(display.current_index)
         )
+        profile_window._selection_geometry = geometry
         self.update_z_profile_comparison()
         profile_window.show()
         profile_window.raise_()
@@ -8048,6 +8249,76 @@ class MainWindow(QMainWindow):
         )
         metadata = self._annotate_saved_analysis(item)
         self._refresh_profile_overview_for_metadata(metadata)
+
+    def _save_profile_operation(
+        self,
+        window,
+        profile_type: str,
+        x_values,
+        result_values,
+        result_name: str,
+        details: dict,
+    ) -> None:
+        if window is None or not isinstance(window._analysis_metadata, dict):
+            return
+        x = np.asarray(x_values, dtype=np.float64)
+        values = np.asarray(result_values, dtype=np.float64)
+        if x.ndim != 1 or values.shape != x.shape or x.size == 0:
+            QMessageBox.warning(
+                self,
+                "Cannot save line operation",
+                "The calculated profile has an invalid shape.",
+            )
+            return
+        metadata = deepcopy(window._analysis_metadata)
+        parameters = dict(metadata.get("parameters", {}))
+        operation_details = deepcopy(dict(details))
+        if (
+            "w2" in operation_details.get("variables", [])
+            and window.comparison_enabled()
+        ):
+            operation_details["comparison_path"] = window.comparison_path()
+        parameters["profile_operation"] = operation_details
+        metadata["parameters"] = parameters
+        result_metadata = dict(metadata.get("result", {}))
+        result_metadata["derived_profile_name"] = str(result_name)
+        result_metadata["operation_source"] = "live_profile_window"
+        metadata["result"] = result_metadata
+
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        safe_name = safe_name or "operation"
+        if profile_type == "line":
+            profile = line_profile_data_array(
+                x,
+                values,
+                metadata=metadata,
+                distance_attrs=result_metadata.get(
+                    "distance_axis_attrs",
+                    {"long_name": "distance"},
+                ),
+            )
+            kind = "line profile"
+            suffix = "lprof"
+        else:
+            profile = z_profile_data_array(
+                x,
+                values,
+                metadata=metadata,
+                z_attrs=result_metadata.get(
+                    "z_axis_attrs",
+                    {"long_name": "z"},
+                ),
+            )
+            kind = "z profile"
+            suffix = "zprof"
+        item = self._save_line_analysis(
+            profile,
+            name=f"{window._source_name}_{safe_name}_{suffix}",
+            kind=kind,
+        )
+        annotated = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(annotated)
+        self.display_experiment_item(item.item_id)
 
     def save_plane_profile(self) -> None:
         window = self.line_slice_window

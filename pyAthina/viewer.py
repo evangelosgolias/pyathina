@@ -274,6 +274,50 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         if hasattr(self.line_roi, "sigRegionChangeFinished"):
             self.line_roi.sigRegionChangeFinished.connect(self._on_line_roi_change_finished)
 
+        selection_pen = pg.mkPen("#00acc1", width=2)
+        selection_hover_pen = pg.mkPen("#ffffff", width=3)
+        self.ellipse_roi = pg.EllipseROI(
+            [0.6, 0.6],
+            [1.2, 0.8],
+            pen=selection_pen,
+            hoverPen=selection_hover_pen,
+            movable=True,
+            rotatable=False,
+            resizable=True,
+        )
+        self.ellipse_roi.addScaleHandle([1, 1], [0, 0])
+        self.ellipse_roi.addScaleHandle([0, 0], [1, 1])
+        self.ellipse_roi.setZValue(20)
+        self.plot.addItem(self.ellipse_roi)
+        self.ellipse_roi.hide()
+        self.ellipse_roi.sigRegionChanged.connect(
+            self._on_area_selection_changed
+        )
+        self.point_selection = pg.TargetItem(
+            pos=(0.0, 0.0),
+            size=13,
+            symbol="crosshair",
+            pen=selection_pen,
+            hoverPen=selection_hover_pen,
+            movable=True,
+        )
+        self.point_selection.setZValue(24)
+        self.plot.addItem(self.point_selection)
+        self.point_selection.hide()
+        self.point_selection.sigPositionChanged.connect(
+            self._on_area_selection_changed
+        )
+        self.polygon_roi = None
+        self.polygon_preview = pg.PlotDataItem(
+            pen=selection_pen,
+            symbol="o",
+            symbolSize=7,
+            symbolBrush=pg.mkBrush("#00acc1"),
+        )
+        self.polygon_preview.setZValue(20)
+        self.plot.addItem(self.polygon_preview)
+        self.polygon_preview.hide()
+
         self.proxy = pg.SignalProxy(self.plot.scene().sigMouseMoved, rateLimit=60, slot=self._mouse_moved)
         self.plot.scene().sigMouseClicked.connect(self._mouse_clicked)
         self.viewport().installEventFilter(self)
@@ -286,6 +330,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._line_drag_active = False
         self._line_profile_defined = False
         self._line_start = QPointF(0.0, 0.0)
+        self._draw_mode: str | None = None
+        self._draw_drag_active = False
+        self._draw_start = QPointF(0.0, 0.0)
+        self._polygon_points: list[QPointF] = []
+        self._selection_type: str | None = None
         self._roi_drag_active = False
         self._roi_drag_moved = False
         self._roi_drag_start = QPointF(0.0, 0.0)
@@ -853,6 +902,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         changed = self.roi.isVisible() != bool(visible)
         self.roi.setVisible(visible)
         if visible:
+            self._selection_type = "rectangle"
             self._emit_roi_changed()
         elif changed:
             x, y, width, height = self.get_roi_bounds()
@@ -860,6 +910,157 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def clear_roi(self) -> None:
         self.show_roi(False)
+
+    def start_drawing(self, mode: str) -> None:
+        mode_key = str(mode).strip().lower()
+        if mode_key == "clear":
+            self.clear_drawing_selection()
+            return
+        if mode_key == "select":
+            self._draw_mode = None
+            self._line_draw_mode = False
+            return
+        if mode_key not in {
+            "point", "line", "rectangle", "circle", "ellipse", "polygon"
+        }:
+            raise ValueError(f"Unsupported drawing mode: {mode}")
+        self._hide_drawing_selections()
+        self._draw_mode = mode_key
+        self._draw_drag_active = False
+        self._polygon_points.clear()
+        self.polygon_preview.hide()
+        if mode_key == "line":
+            self.start_line_profile_drawing()
+
+    def drawing_mode(self) -> str | None:
+        return self._draw_mode
+
+    def active_selection_type(self) -> str | None:
+        if self.line_roi.isVisible() and self._line_profile_defined:
+            return "line"
+        if self.point_selection.isVisible():
+            return "point"
+        if self.ellipse_roi.isVisible():
+            return "circle" if self._selection_type == "circle" else "ellipse"
+        if self.polygon_roi is not None and self.polygon_roi.isVisible():
+            return "polygon"
+        if self.roi.isVisible():
+            return "rectangle"
+        return self._selection_type
+
+    def clear_drawing_selection(self) -> None:
+        self._draw_mode = None
+        self._line_draw_mode = False
+        self._line_drag_active = False
+        self._draw_drag_active = False
+        self._selection_type = None
+        self._hide_drawing_selections()
+
+    def _hide_drawing_selections(self) -> None:
+        self.roi.hide()
+        self.ellipse_roi.hide()
+        self.point_selection.hide()
+        if self.polygon_roi is not None:
+            self.polygon_roi.hide()
+        self.polygon_preview.hide()
+        self.line_roi.hide()
+        self.line_profile_band.hide()
+
+    def selection_geometry(self) -> dict | None:
+        selection_type = self.active_selection_type()
+        if selection_type is None:
+            return None
+        if selection_type == "rectangle":
+            x, y, width, height = self.get_roi_bounds()
+            return {
+                "type": "rectangle",
+                "bounds": [x, y, width, height],
+            }
+        if selection_type in {"circle", "ellipse"}:
+            pos = self.ellipse_roi.pos()
+            size = self.ellipse_roi.size()
+            return {
+                "type": selection_type,
+                "bounds": [
+                    float(pos.x()),
+                    float(pos.y()),
+                    float(size.x()),
+                    float(size.y()),
+                ],
+            }
+        if selection_type == "point":
+            point = self.point_selection.pos()
+            return {
+                "type": "point",
+                "point": [float(point.x()), float(point.y())],
+            }
+        if selection_type == "line":
+            start, end = self.get_line_profile_points()
+            return {"type": "line", "points": [list(start), list(end)]}
+        if selection_type == "polygon" and self.polygon_roi is not None:
+            points = []
+            for _, scene_position in self.polygon_roi.getSceneHandlePositions():
+                view_position = self.plot.vb.mapSceneToView(scene_position)
+                points.append(
+                    [float(view_position.x()), float(view_position.y())]
+                )
+            return {"type": "polygon", "points": points}
+        return None
+
+    def selection_mask(self) -> np.ndarray:
+        if self.current_image is None:
+            return np.zeros((0, 0), dtype=bool)
+        geometry = self.selection_geometry()
+        if geometry is None:
+            return np.zeros(self.current_image.shape, dtype=bool)
+        yy, xx = np.meshgrid(self.y_coords, self.x_coords, indexing="ij")
+        geometry_type = geometry["type"]
+        if geometry_type == "point":
+            mask = np.zeros(self.current_image.shape, dtype=bool)
+            x, y = geometry["point"]
+            column = int(np.argmin(np.abs(self.x_coords - x)))
+            row = int(np.argmin(np.abs(self.y_coords - y)))
+            mask[row, column] = True
+            return mask
+        if geometry_type in {"rectangle", "circle", "ellipse"}:
+            x, y, width, height = geometry["bounds"]
+            x0, x1 = sorted((x, x + width))
+            y0, y1 = sorted((y, y + height))
+            if geometry_type == "rectangle":
+                return (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
+            rx = max((x1 - x0) / 2.0, np.finfo(float).eps)
+            ry = max((y1 - y0) / 2.0, np.finfo(float).eps)
+            cx = (x0 + x1) / 2.0
+            cy = (y0 + y1) / 2.0
+            return ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0
+        if geometry_type == "polygon":
+            vertices = np.asarray(geometry["points"], dtype=np.float64)
+            if vertices.shape[0] < 3:
+                return np.zeros(self.current_image.shape, dtype=bool)
+            inside = np.zeros(xx.shape, dtype=bool)
+            x_vertices = vertices[:, 0]
+            y_vertices = vertices[:, 1]
+            previous = len(vertices) - 1
+            for current in range(len(vertices)):
+                xi, yi = x_vertices[current], y_vertices[current]
+                xj, yj = x_vertices[previous], y_vertices[previous]
+                crossing = ((yi > yy) != (yj > yy)) & (
+                    xx
+                    < (xj - xi) * (yy - yi) / (yj - yi + 1e-300) + xi
+                )
+                inside ^= crossing
+                previous = current
+            return inside
+        return np.zeros(self.current_image.shape, dtype=bool)
+
+    def _on_area_selection_changed(self, *_args) -> None:
+        geometry = self.selection_geometry()
+        if geometry is None:
+            return
+        if geometry["type"] == "rectangle":
+            self._emit_roi_changed()
+            return
+        self.signals.roi_changed.emit(0.0, 0.0, 0.0, 0.0)
 
     def show_crosshair(
         self,
@@ -945,6 +1146,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.roi.setPos([float(x), float(y)])
         self.roi.setSize([float(w), float(h)])
         if self.roi.isVisible():
+            self._selection_type = "rectangle"
             self._emit_roi_changed()
 
     def get_roi_bounds(self) -> Tuple[float, float, float, float]:
@@ -956,6 +1158,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return bool(self.roi.isVisible())
 
     def start_line_profile_drawing(self) -> None:
+        self._hide_drawing_selections()
+        self._draw_mode = "line"
         self._line_draw_mode = True
         self._line_drag_active = False
         self._line_profile_defined = False
@@ -970,6 +1174,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def show_line_profile_roi(self) -> None:
         if self._line_profile_defined:
+            self._selection_type = "line"
             self.line_roi.show()
             self._update_line_profile_band()
 
@@ -983,6 +1188,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._line_draw_mode = False
         self._line_drag_active = False
         self._line_profile_defined = False
+        if self._selection_type == "line":
+            self._selection_type = None
         self.line_roi.hide()
         self.line_profile_band.hide()
 
@@ -1143,6 +1350,75 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 QEvent.Type.FocusOut,
             }:
                 self.clear_linked_cursor()
+            if self._draw_mode in {
+                "point", "rectangle", "circle", "ellipse", "polygon"
+            }:
+                if (
+                    etype == QEvent.Type.MouseButtonDblClick
+                    and event.button() == Qt.MouseButton.LeftButton
+                    and self._draw_mode == "polygon"
+                ):
+                    scene_pos = self.mapToScene(event.position().toPoint())
+                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    if point is not None:
+                        self._polygon_points.append(point)
+                    self._finish_polygon_selection()
+                    return True
+                if (
+                    etype == QEvent.Type.MouseButtonPress
+                    and event.button() == Qt.MouseButton.LeftButton
+                ):
+                    scene_pos = self.mapToScene(event.position().toPoint())
+                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    if point is None:
+                        return False
+                    if self._draw_mode == "point":
+                        self.point_selection.setPos(point)
+                        self.point_selection.show()
+                        self._selection_type = "point"
+                        self._draw_mode = None
+                        self._on_area_selection_changed()
+                        return True
+                    if self._draw_mode == "polygon":
+                        self._polygon_points.append(point)
+                        self._update_polygon_preview()
+                        return True
+                    self._draw_start = point
+                    self._draw_drag_active = True
+                    self._set_area_selection_from_points(
+                        self._draw_mode,
+                        point,
+                        point,
+                    )
+                    return True
+                if etype == QEvent.Type.MouseMove and self._draw_drag_active:
+                    scene_pos = self.mapToScene(event.position().toPoint())
+                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    if point is not None:
+                        self._set_area_selection_from_points(
+                            self._draw_mode,
+                            self._draw_start,
+                            point,
+                        )
+                    return True
+                if (
+                    etype == QEvent.Type.MouseButtonRelease
+                    and event.button() == Qt.MouseButton.LeftButton
+                    and self._draw_drag_active
+                ):
+                    scene_pos = self.mapToScene(event.position().toPoint())
+                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    if point is not None:
+                        self._set_area_selection_from_points(
+                            self._draw_mode,
+                            self._draw_start,
+                            point,
+                        )
+                    self._selection_type = self._draw_mode
+                    self._draw_drag_active = False
+                    self._draw_mode = None
+                    self._on_area_selection_changed()
+                    return True
             if (
                 etype == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton
@@ -1236,7 +1512,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 self._set_line_roi_points(self._line_start, end)
                 self._line_drag_active = False
                 self._line_draw_mode = False
+                self._draw_mode = None
                 self._line_profile_defined = True
+                self._selection_type = "line"
                 self._emit_line_profile_changed()
                 self._emit_line_profile_finished()
                 return True
@@ -1261,7 +1539,72 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.roi.setSize([x1 - x0, y1 - y0])
         if not self.roi.isVisible():
             self.roi.show()
+        self._selection_type = "rectangle"
         self._emit_roi_changed()
+
+    def _set_area_selection_from_points(
+        self,
+        mode: str,
+        start: QPointF,
+        end: QPointF,
+    ) -> None:
+        x0, x1 = sorted((float(start.x()), float(end.x())))
+        y0, y1 = sorted((float(start.y()), float(end.y())))
+        if mode == "circle":
+            side = max(
+                abs(float(end.x()) - float(start.x())),
+                abs(float(end.y()) - float(start.y())),
+            )
+            x_end = float(start.x()) + (
+                side if float(end.x()) >= float(start.x()) else -side
+            )
+            y_end = float(start.y()) + (
+                side if float(end.y()) >= float(start.y()) else -side
+            )
+            x0, x1 = sorted((float(start.x()), x_end))
+            y0, y1 = sorted((float(start.y()), y_end))
+        width = max(x1 - x0, np.finfo(float).eps)
+        height = max(y1 - y0, np.finfo(float).eps)
+        target = self.roi if mode == "rectangle" else self.ellipse_roi
+        target.setPos(x0, y0)
+        target.setSize((width, height))
+        target.show()
+
+    def _update_polygon_preview(self) -> None:
+        if not self._polygon_points:
+            self.polygon_preview.hide()
+            return
+        x = [float(point.x()) for point in self._polygon_points]
+        y = [float(point.y()) for point in self._polygon_points]
+        self.polygon_preview.setData(x, y)
+        self.polygon_preview.show()
+
+    def _finish_polygon_selection(self) -> None:
+        if len(self._polygon_points) < 3:
+            return
+        if self.polygon_roi is not None:
+            self.plot.removeItem(self.polygon_roi)
+        points = [
+            (float(point.x()), float(point.y()))
+            for point in self._polygon_points
+        ]
+        self.polygon_roi = pg.PolyLineROI(
+            points,
+            closed=True,
+            pen=pg.mkPen("#00acc1", width=2),
+            hoverPen=pg.mkPen("#ffffff", width=3),
+            movable=True,
+        )
+        self.polygon_roi.setZValue(20)
+        self.polygon_roi.sigRegionChanged.connect(
+            self._on_area_selection_changed
+        )
+        self.plot.addItem(self.polygon_roi)
+        self.polygon_preview.hide()
+        self._polygon_points.clear()
+        self._selection_type = "polygon"
+        self._draw_mode = None
+        self._on_area_selection_changed()
 
     def _point_inside_roi(self, point: QPointF) -> bool:
         x, y, width, height = self.get_roi_bounds()

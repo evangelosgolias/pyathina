@@ -70,6 +70,7 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QTreeView,
     QTreeWidget,
     QTreeWidgetItem,
@@ -2198,7 +2199,7 @@ class DataBrowserTree(QTreeWidget):
         drag = QDrag(self)
         drag.setMimeData(mime_data)
         drag.setPixmap(self.viewport().grab(self.visualItemRect(source)))
-        drag.exec(Qt.DropAction.MoveAction)
+        drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
@@ -3580,6 +3581,7 @@ class WorkspaceDock(QWidget):
 class ProcessingPanel(QWidget):
     show_roi_toggled = pyqtSignal(bool)
     line_roi_toggled = pyqtSignal(bool)
+    draw_mode_requested = pyqtSignal(str)
     alignment_roi_toggled = pyqtSignal(bool)
     z_profile_requested = pyqtSignal()
     line_profile_requested = pyqtSignal()
@@ -3734,6 +3736,39 @@ class ProcessingPanel(QWidget):
 
         self.chk_profile_roi = QCheckBox("Set Rectangular ROI")
         self.chk_line_roi = QCheckBox("Set Line ROI")
+        self.chk_profile_roi.hide()
+        self.chk_line_roi.hide()
+        self.btn_draw = QToolButton()
+        self.btn_draw.setText("Draw")
+        self.btn_draw.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self.btn_draw.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.draw_menu = QMenu(self.btn_draw)
+        self.draw_actions: dict[str, QAction] = {}
+        for mode, label in (
+            ("select", "Select / move"),
+            ("point", "Point"),
+            ("line", "Line"),
+            ("rectangle", "Rectangle"),
+            ("circle", "Circle"),
+            ("ellipse", "Ellipse"),
+            ("polygon", "Polygon"),
+        ):
+            action = self.draw_menu.addAction(label)
+            action.triggered.connect(
+                lambda _checked=False, key=mode, text=label: (
+                    self._request_draw_mode(key, text)
+                )
+            )
+            self.draw_actions[mode] = action
+        self.draw_menu.addSeparator()
+        clear_action = self.draw_menu.addAction("Clear selection")
+        clear_action.triggered.connect(
+            lambda: self._request_draw_mode("clear", "Draw")
+        )
+        self.draw_actions["clear"] = clear_action
+        self.btn_draw.setMenu(self.draw_menu)
         self.cmb_zprofile_stat = QComboBox()
         self.cmb_zprofile_stat.addItem("Summed ROI intensity", userData="sum")
         self.cmb_zprofile_stat.addItem("Mean gray value", userData="mean")
@@ -3750,6 +3785,7 @@ class ProcessingPanel(QWidget):
 
         layout.addWidget(self.lbl_profile_target)
         layout.addSpacing(8)
+        layout.addWidget(self.btn_draw)
         layout.addWidget(self.chk_profile_roi)
         layout.addWidget(self.cmb_zprofile_stat)
         layout.addWidget(self.btn_z_profile)
@@ -3766,6 +3802,12 @@ class ProcessingPanel(QWidget):
         self.btn_line_profile.clicked.connect(self.line_profile_requested)
         self.btn_line_slice.clicked.connect(self.line_slice_requested)
         return tab
+
+    def _request_draw_mode(self, mode: str, label: str) -> None:
+        self.btn_draw.setText(
+            "Draw" if mode in {"clear", "select"} else f"Draw: {label}"
+        )
+        self.draw_mode_requested.emit(str(mode))
 
     def _build_drift_tab(self) -> QWidget:
         tab = QWidget()
@@ -4458,6 +4500,7 @@ class ProcessingPanel(QWidget):
                 max(0, min(int(current_frame), frame_max))
             )
         for widget in (
+            self.btn_draw,
             self.chk_profile_roi,
             self.chk_line_roi,
             self.cmb_zprofile_stat,

@@ -4482,7 +4482,10 @@ class WorkspaceTests(unittest.TestCase):
             ),
             [item_id],
         )
-        self.assertEqual(captured["action"], Qt.DropAction.MoveAction)
+        self.assertEqual(
+            captured["action"],
+            Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+        )
 
     def test_dragging_multiple_selected_datasets_moves_them_together(
         self,
@@ -6143,6 +6146,91 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
         np.testing.assert_allclose(viewer._y, static_profile)
 
+        operations = overview.operation_bars["line_profile"]
+        selector = overview.operation_selectors["line_profile"]
+        self.assertEqual(operations.btn_operations.text(), "Line operations")
+        self.assertEqual(selector.count(), 2)
+        selector.setCurrentIndex(1)
+        operation_x, operation_y, operation_extras = (
+            overview._operation_profile_data("line_profile")
+        )
+        np.testing.assert_allclose(operation_y, saved[1].profile.values)
+        self.assertEqual(operation_extras[0][0], saved[0].name)
+
+        operations.result_ready.emit(
+            operation_x,
+            2.0 * operation_y,
+            "double",
+            {"operation": "expression", "expression": "2*w1"},
+        )
+        derived = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name.startswith(f"{saved[1].name}_double")
+        )
+        np.testing.assert_allclose(derived.profile.values, 2.0 * operation_y)
+        derived_metadata = get_analysis_metadata(derived)
+        self.assertEqual(
+            derived_metadata["parameters"]["profile_operation"][
+                "input_profiles"
+            ][0]["item_id"],
+            saved[1].item_id,
+        )
+
+    def test_line_operation_result_is_saved_with_provenance(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 9, dtype=np.float64).reshape(2, 8, 9),
+                name="operation-source",
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(7.0, 2.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        self.window.plot_line_profile()
+        profile_window = self.window.line_profile_window
+        expected = profile_window._y / np.max(profile_window._y)
+
+        profile_window.operation_result_requested.emit(
+            profile_window._x.copy(),
+            expected,
+            "norm_max",
+            {
+                "operation": "normalize",
+                "statistic": "max",
+                "region": [float(profile_window._x[0]), float(profile_window._x[-1])],
+                "reference_value": float(np.max(profile_window._y)),
+            },
+        )
+
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.name.startswith("operation-source_norm_max_lprof")
+        ]
+        self.assertEqual(len(saved), 1)
+        np.testing.assert_allclose(saved[0].profile.values, expected)
+        metadata = get_analysis_metadata(saved[0])
+        self.assertEqual(
+            metadata["parameters"]["profile_operation"]["statistic"],
+            "max",
+        )
+        self.window._add_dropped_profiles(
+            profile_window,
+            [saved[0].item_id],
+        )
+        self.assertEqual(len(profile_window._dropped_profiles), 1)
+        self.assertEqual(
+            profile_window._dropped_profiles[0]["name"],
+            saved[0].name,
+        )
+
     def test_save_z_and_plane_profiles_preserves_geometry_in_hdf5(self) -> None:
         folder = self.window.experiment.create_folder("Analysis")
         self.window.set_current_data_folder(folder.folder_id)
@@ -6368,6 +6456,119 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertFalse(display.viewer.has_line_profile_roi())
         self.assertFalse(display.viewer.line_profile_band.isVisible())
+
+    def test_draw_menu_line_starts_a_replacement_line_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 10, 10)), name="draw-line")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.app.processEvents()
+
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 1.0),
+            QPointF(2.0, 2.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        self.window.processing.draw_actions["line"].trigger()
+
+        self.assertTrue(display.viewer._line_draw_mode)
+        self.assertFalse(display.viewer.line_roi.isVisible())
+        self.assertEqual(self.window.processing.btn_draw.text(), "Draw: Line")
+
+        def viewport_point(x: float, y: float):
+            scene = display.viewer.plot.vb.mapViewToScene(QPointF(x, y))
+            return display.viewer.mapFromScene(scene)
+
+        start = viewport_point(2.0, 2.0)
+        end = viewport_point(8.0, 6.0)
+        QTest.mousePress(
+            display.viewer.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            start,
+        )
+        QTest.mouseMove(display.viewer.viewport(), end, delay=20)
+        QTest.mouseRelease(
+            display.viewer.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            end,
+        )
+        self.app.processEvents()
+        self.assertTrue(display.viewer.line_profile_is_defined())
+        self.assertTrue(display.viewer.has_line_profile_roi())
+
+    def test_ellipse_and_point_selections_create_z_profiles(self) -> None:
+        data = np.arange(2 * 10 * 10, dtype=np.float64).reshape(2, 10, 10)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="draw-area")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.app.processEvents()
+
+        display.viewer.start_drawing("ellipse")
+        display.viewer._set_area_selection_from_points(
+            "ellipse",
+            QPointF(2.0, 2.0),
+            QPointF(7.0, 7.0),
+        )
+        display.viewer._selection_type = "ellipse"
+        ellipse_mask = display.viewer.selection_mask()
+        self.assertGreater(np.count_nonzero(ellipse_mask), 0)
+        self.assertLess(np.count_nonzero(ellipse_mask), 36)
+        self.window.plot_z_profile()
+        np.testing.assert_allclose(
+            self.window.z_profile_window._y,
+            data[:, ellipse_mask].sum(axis=1),
+        )
+
+        display.viewer.start_drawing("point")
+        display.viewer.point_selection.setPos(4.0, 5.0)
+        display.viewer.point_selection.show()
+        display.viewer._selection_type = "point"
+        point_mask = display.viewer.selection_mask()
+        self.assertEqual(np.count_nonzero(point_mask), 1)
+
+        display.viewer.start_drawing("polygon")
+        display.viewer._polygon_points = [
+            QPointF(1.0, 1.0),
+            QPointF(8.0, 1.0),
+            QPointF(4.0, 8.0),
+        ]
+        display.viewer._finish_polygon_selection()
+        polygon_mask = display.viewer.selection_mask()
+        self.assertEqual(display.viewer.active_selection_type(), "polygon")
+        self.assertGreater(np.count_nonzero(polygon_mask), 1)
+        self.window.plot_z_profile()
+        np.testing.assert_allclose(
+            self.window.z_profile_window._y,
+            data[:, polygon_mask].sum(axis=1),
+        )
+
+        display.viewer.start_drawing("circle")
+        display.viewer._set_area_selection_from_points(
+            "circle",
+            QPointF(2.0, 2.0),
+            QPointF(7.0, 5.0),
+        )
+        display.viewer._selection_type = "circle"
+        circle_geometry = display.viewer.selection_geometry()
+        self.assertEqual(circle_geometry["type"], "circle")
+        self.assertAlmostEqual(
+            circle_geometry["bounds"][2],
+            circle_geometry["bounds"][3],
+        )
+        circle_mask = display.viewer.selection_mask()
+        self.window.plot_z_profile()
+        np.testing.assert_allclose(
+            self.window.z_profile_window._y,
+            data[:, circle_mask].sum(axis=1),
+        )
 
     def test_drift_use_roi_creates_and_removes_active_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

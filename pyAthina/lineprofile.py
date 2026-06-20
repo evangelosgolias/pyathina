@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -14,6 +19,98 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.viewer import LinkedCrosshairLine
+from pyAthina.profile_operations import (
+    ProfileDropPlotWidget,
+    ProfileOperationsBar,
+)
+
+
+class DistanceCalibrationDialog(QDialog):
+    def __init__(
+        self,
+        current_dx: float,
+        current_dy: float,
+        can_calibrate: bool = True,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._reset_requested = False
+        self._show_scale_requested = False
+        self.setWindowTitle("Set measurement scale")
+        layout = QFormLayout(self)
+        explanation = QLabel(
+            "Enter the known distances represented by the current "
+            "crosshair positions."
+        )
+        explanation.setWordWrap(True)
+        layout.addRow(explanation)
+        self.spin_x_distance = QDoubleSpinBox()
+        self.spin_y_distance = QDoubleSpinBox()
+        for spin, value in (
+            (self.spin_x_distance, current_dx),
+            (self.spin_y_distance, current_dy),
+        ):
+            spin.setRange(0.0, 1e12)
+            spin.setDecimals(6)
+            spin.setValue(float(value))
+            spin.setSingleStep(0.1)
+        if current_dx == 0.0:
+            self.spin_x_distance.setEnabled(False)
+            self.spin_x_distance.setToolTip(
+                "Move the crosshairs apart horizontally to calibrate x."
+            )
+        else:
+            self.spin_x_distance.setMinimum(1e-6)
+        if current_dy == 0.0:
+            self.spin_y_distance.setEnabled(False)
+            self.spin_y_distance.setToolTip(
+                "Move the crosshairs apart vertically to calibrate y."
+            )
+        else:
+            self.spin_y_distance.setMinimum(1e-6)
+        layout.addRow("Known Δx:", self.spin_x_distance)
+        layout.addRow("Known Δy:", self.spin_y_distance)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        reset_button = buttons.addButton(
+            "Reset scale",
+            QDialogButtonBox.ButtonRole.ResetRole,
+        )
+        show_scale_button = buttons.addButton(
+            "Show scale",
+            QDialogButtonBox.ButtonRole.ActionRole,
+        )
+        show_scale_button.setEnabled(bool(can_calibrate))
+        reset_button.clicked.connect(self._request_reset)
+        show_scale_button.clicked.connect(self._request_show_scale)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_button.setEnabled(bool(can_calibrate))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def distances(self) -> tuple[float, float]:
+        return (
+            float(self.spin_x_distance.value()),
+            float(self.spin_y_distance.value()),
+        )
+
+    def _request_reset(self) -> None:
+        self._reset_requested = True
+        self.accept()
+
+    def reset_requested(self) -> bool:
+        return self._reset_requested
+
+    def _request_show_scale(self) -> None:
+        self._show_scale_requested = True
+        self.accept()
+
+    def show_scale_requested(self) -> bool:
+        return self._show_scale_requested
 
 
 class LineProfileWindow(QMainWindow):
@@ -23,6 +120,8 @@ class LineProfileWindow(QMainWindow):
     comparison_requested = pyqtSignal()
     save_parameters_requested = pyqtSignal()
     restore_parameters_requested = pyqtSignal()
+    operation_result_requested = pyqtSignal(object, object, str, object)
+    profiles_dropped = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -40,6 +139,25 @@ class LineProfileWindow(QMainWindow):
         self._analysis_metadata = None
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
+        self._x_scale = 1.0
+        self._y_scale = 1.0
+        self._scale_kind: str | None = None
+        self._calibration_reference: tuple[float, float] | None = None
+        self._measure_points_raw: list[tuple[float, float]] = []
+        self._measure_items: list[pg.GraphicsObject] = []
+        self._measure_guides: list[pg.PlotDataItem] = []
+        self._measure_crosshairs: list[dict] = []
+        self._marked_measurements_raw: list[
+            tuple[tuple[float, float], tuple[float, float], str]
+        ] = []
+        self._marked_measurement_items: list[pg.GraphicsObject] = []
+        self._average_positions_raw: list[float] = []
+        self._average_items: list[pg.GraphicsObject] = []
+        self._dropped_profiles: list[dict] = []
+        self._scale_annotation_raw: tuple[
+            tuple[float, float], tuple[float, float]
+        ] | None = None
+        self._scale_annotation_items: list[pg.GraphicsObject] = []
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -74,20 +192,69 @@ class LineProfileWindow(QMainWindow):
         comparison_controls.addWidget(self.chk_compare_profile)
         comparison_controls.addWidget(self.edit_compare_path, stretch=1)
 
+        measurement_controls = QHBoxLayout()
+        self.btn_measure = QPushButton("Measure")
+        self.btn_measure.setCheckable(True)
+        self.btn_measure_avg = QPushButton("Measure avg")
+        self.btn_measure_avg.setCheckable(True)
+        active_style = (
+            "QPushButton:checked { background-color: #2e7d32; color: white; "
+            "font-weight: bold; }"
+        )
+        self.btn_measure.setStyleSheet(active_style)
+        self.btn_measure_avg.setStyleSheet(active_style)
+        self.btn_set_scale = QPushButton("Set scale…")
+        self.btn_mark_distance = QPushButton("Mark distance")
+        self.btn_mark_distance.setEnabled(False)
+        self.btn_mark_distance.setToolTip(
+            "Click to mark Δx. Hold Shift while clicking to mark Δy."
+        )
+        self.btn_reciprocal_mode = QPushButton("Direct mode")
+        self.btn_reciprocal_mode.setCheckable(True)
+        self.btn_reciprocal_mode.setToolTip(
+            "Red: real-space distances. Green: reciprocal distances."
+        )
+        self.btn_reciprocal_mode.setStyleSheet(
+            "QPushButton { background-color: #bdbdbd; color: #c62828; "
+            "font-weight: bold; }"
+            "QPushButton:checked { background-color: #bdbdbd; "
+            "color: #2e7d32; font-weight: bold; }"
+        )
+        self.btn_clear_measurements = QPushButton("Clear measurements")
+        measurement_controls.addWidget(self.btn_measure)
+        measurement_controls.addWidget(self.btn_measure_avg)
+        measurement_controls.addSpacing(12)
+        measurement_controls.addWidget(self.btn_set_scale)
+        measurement_controls.addWidget(self.btn_mark_distance)
+        measurement_controls.addWidget(self.btn_reciprocal_mode)
+        measurement_controls.addWidget(self.btn_clear_measurements)
+        measurement_controls.addStretch()
+
+        self.measurement_label = QLabel(
+            "Measurement off — enable Measure or Measure avg"
+        )
+        self.measurement_label.setWordWrap(True)
+        self.scale_status_label = QLabel()
+        self.scale_status_label.setStyleSheet("color: #00796b;")
+        self.scale_status_label.setWordWrap(True)
+        self._update_scale_status()
+
         self.info_label = QLabel("No line profile computed")
         self.info_label.setWordWrap(True)
 
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = ProfileDropPlotWidget()
         self.plot_widget.setBackground("w")
         self.plot_widget.setLabel("left", "Signal")
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
         self.plot_widget.setMenuEnabled(True)
+        self.legend = self.plot_widget.addLegend(offset=(10, 10))
         self.curve = self.plot_widget.plot(
             [],
             [],
             pen=pg.mkPen("k", width=2),
             symbol=None,
+            name="w1 · main line",
         )
         self.comparison_view = pg.ViewBox()
         self.plot_widget.showAxis("right")
@@ -107,11 +274,27 @@ class LineProfileWindow(QMainWindow):
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
         )
+        self.operations_bar = ProfileOperationsBar(
+            self.plot_widget,
+            self._operation_profile_data,
+            self,
+        )
+        self.operations_bar.result_ready.connect(
+            self.operation_result_requested
+        )
+        self.operations_bar.remove_profile_requested.connect(
+            self.remove_dropped_profile
+        )
+        self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
 
         outer.addLayout(controls)
         outer.addLayout(comparison_controls)
+        outer.addWidget(self.operations_bar)
+        outer.addLayout(measurement_controls)
+        outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
         outer.addWidget(self.plot_widget, stretch=1)
+        outer.addWidget(self.scale_status_label)
         self.setCentralWidget(central)
 
         self.btn_autoscale.clicked.connect(self.autoscale)
@@ -134,12 +317,25 @@ class LineProfileWindow(QMainWindow):
         self.edit_compare_path.returnPressed.connect(
             self.comparison_requested
         )
+        self.btn_measure.toggled.connect(self._measure_toggled)
+        self.btn_measure_avg.toggled.connect(self._measure_average_toggled)
+        self.btn_set_scale.clicked.connect(self._show_scale_dialog)
+        self.btn_mark_distance.clicked.connect(self.mark_distance)
+        self.btn_reciprocal_mode.toggled.connect(
+            self._reciprocal_mode_toggled
+        )
+        self.btn_clear_measurements.clicked.connect(self.clear_measurements)
+        self.plot_widget.scene().sigMouseClicked.connect(
+            self._plot_mouse_clicked
+        )
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         self.hidden.emit()
 
     def clear_profile(self) -> None:
+        self.operations_bar.cancel_region_operation()
+        self.clear_dropped_profiles()
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -157,7 +353,92 @@ class LineProfileWindow(QMainWindow):
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.info_label.setText("No line profile computed")
         self.plot_widget.setTitle("")
-        self.plot_widget.setLabel("bottom", self._x_label)
+        self._update_axis_labels()
+        self.clear_measurements()
+
+    def _operation_profile_data(self):
+        extra_profiles = []
+        if self.comparison_enabled() and self._comparison_y.size:
+            extra_profiles.append(
+                ("comparison dataset", self._comparison_x, self._comparison_y)
+            )
+        extra_profiles.extend(
+            (entry["name"], entry["x"], entry["y"])
+            for entry in self._dropped_profiles
+        )
+        return self._x, self._y, extra_profiles
+
+    def add_dropped_profile(self, item_id: str, name: str, x, y) -> None:
+        existing = next(
+            (
+                entry
+                for entry in self._dropped_profiles
+                if entry["item_id"] == str(item_id)
+            ),
+            None,
+        )
+        x_values = np.asarray(x, dtype=np.float64)
+        y_values = np.asarray(y, dtype=np.float64)
+        if existing is not None:
+            existing["x"] = x_values
+            existing["y"] = y_values
+            existing["curve"].setData(x_values, y_values)
+            return
+        colors = ("#e53935", "#43a047", "#8e24aa", "#fb8c00", "#00acc1")
+        color = colors[len(self._dropped_profiles) % len(colors)]
+        curve = self.plot_widget.plot(
+            x_values,
+            y_values,
+            pen=pg.mkPen(color, width=2),
+            connect="finite",
+        )
+        self._dropped_profiles.append(
+            {
+                "item_id": str(item_id),
+                "name": str(name),
+                "x": x_values,
+                "y": y_values,
+                "curve": curve,
+            }
+        )
+        self._refresh_profile_legend()
+        self.operations_bar.set_extra_profile_labels(
+            [entry["name"] for entry in self._dropped_profiles]
+        )
+
+    def remove_dropped_profile(self, index: int) -> None:
+        if not 0 <= int(index) < len(self._dropped_profiles):
+            return
+        entry = self._dropped_profiles.pop(int(index))
+        self.plot_widget.removeItem(entry["curve"])
+        self._refresh_profile_legend()
+        self.operations_bar.set_extra_profile_labels(
+            [item["name"] for item in self._dropped_profiles]
+        )
+
+    def clear_dropped_profiles(self) -> None:
+        for entry in self._dropped_profiles:
+            self.plot_widget.removeItem(entry["curve"])
+        self._dropped_profiles.clear()
+        self.operations_bar.set_extra_profile_labels([])
+        self._refresh_profile_legend()
+
+    def _refresh_profile_legend(self) -> None:
+        self.legend.clear()
+        self.legend.addItem(self.curve, "w1 · main line")
+        next_index = 2
+        if self.comparison_enabled() and self._comparison_y.size:
+            self.legend.addItem(
+                self.comparison_curve,
+                f"w{next_index} · comparison dataset",
+            )
+            next_index += 1
+        for entry in self._dropped_profiles:
+            self.legend.addItem(
+                entry["curve"],
+                f"w{next_index} · {entry['name']}",
+            )
+            next_index += 1
 
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
         old_size = int(self._x.size)
@@ -174,7 +455,7 @@ class LineProfileWindow(QMainWindow):
         self.spin_profile_width.blockSignals(True)
         self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.blockSignals(False)
-        self.plot_widget.setLabel("bottom", self._x_label)
+        self._update_axis_labels()
         self._refresh_curve()
 
         (x1, y1), (x2, y2) = line_points
@@ -221,6 +502,7 @@ class LineProfileWindow(QMainWindow):
             bool(enabled) and self._comparison_y.size > 0
         )
         self.comparison_requested.emit()
+        self._refresh_profile_legend()
 
     def _update_comparison_view(self) -> None:
         self.comparison_view.setGeometry(
@@ -255,6 +537,7 @@ class LineProfileWindow(QMainWindow):
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
+        self._refresh_profile_legend()
         if self.chk_autoscale.isChecked():
             self.autoscale()
 
@@ -263,3 +546,536 @@ class LineProfileWindow(QMainWindow):
         self._comparison_y = np.array([], dtype=np.float64)
         self.comparison_curve.setData([], [])
         self.comparison_view.hide()
+        self._refresh_profile_legend()
+
+    def x_scale(self) -> float:
+        return self._x_scale
+
+    def y_scale(self) -> float:
+        return self._y_scale
+
+    def _update_axis_labels(self) -> None:
+        self.plot_widget.setLabel("bottom", self._x_label)
+        self.plot_widget.setLabel("left", "Signal")
+
+    def _show_scale_dialog(self) -> None:
+        can_calibrate = len(self._measure_points_raw) == 2
+        if can_calibrate:
+            (x1, y1), (x2, y2) = self._measure_points_raw
+            current_dx = self._reported_distance(abs(x2 - x1), "x")
+            current_dy = self._reported_distance(abs(y2 - y1), "y")
+        else:
+            current_dx = 0.0
+            current_dy = 0.0
+        dialog = DistanceCalibrationDialog(
+            current_dx,
+            current_dy,
+            can_calibrate=can_calibrate,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if dialog.reset_requested():
+                self.reset_scale()
+            else:
+                self.calibrate_current_measurement(*dialog.distances())
+                if dialog.show_scale_requested():
+                    self.show_scale_annotation()
+
+    def calibrate_current_measurement(
+        self,
+        known_dx: float,
+        known_dy: float,
+    ) -> None:
+        if len(self._measure_points_raw) != 2:
+            raise ValueError("Two crosshair positions are required.")
+        (x1, y1), (x2, y2) = self._measure_points_raw
+        raw_dx = abs(x2 - x1)
+        raw_dy = abs(y2 - y1)
+        x_scale = self.x_scale()
+        y_scale = self.y_scale()
+        if raw_dx > 0.0:
+            if known_dx <= 0.0:
+                raise ValueError("Known Δx must be positive.")
+            x_scale = float(known_dx) / raw_dx
+        if raw_dy > 0.0:
+            if known_dy <= 0.0:
+                raise ValueError("Known Δy must be positive.")
+            y_scale = float(known_dy) / raw_dy
+        self._x_scale = x_scale
+        self._y_scale = y_scale
+        self._scale_kind = (
+            "reciprocal"
+            if self.btn_reciprocal_mode.isChecked()
+            else "real"
+        )
+        self._calibration_reference = (float(known_dx), float(known_dy))
+        self._update_scale_status()
+        self._refresh_measurement_outputs()
+
+    def set_axis_scales(self, x_scale: float, y_scale: float) -> None:
+        if x_scale <= 0.0 or y_scale <= 0.0:
+            raise ValueError("Axis scales must be positive.")
+        self._x_scale = float(x_scale)
+        self._y_scale = float(y_scale)
+        self._refresh_measurement_outputs()
+
+    def _refresh_measurement_outputs(self) -> None:
+        """Redraw measurement overlays once after calibration state changes."""
+        self._redraw_measurement()
+        self._redraw_marked_measurements()
+        self._redraw_scale_annotation()
+        self._redraw_average_measurements()
+        if self._average_positions_raw:
+            self._update_average_statistics(
+                final=not self.btn_measure_avg.isChecked()
+            )
+
+    def reset_scale(self) -> None:
+        self._scale_kind = None
+        self._calibration_reference = None
+        self._x_scale = 1.0
+        self._y_scale = 1.0
+        self._scale_annotation_raw = None
+        self._update_scale_status()
+        self._refresh_measurement_outputs()
+
+    def _update_scale_status(self) -> None:
+        if self._scale_kind is None:
+            self.btn_set_scale.setStyleSheet(
+                "QPushButton { background-color: #c62828; color: white; } "
+                "QPushButton:disabled { background-color: #c62828; "
+                "color: #eeeeee; }"
+            )
+            self.scale_status_label.setText(
+                "Scale not calibrated — using plot-axis distances."
+            )
+            return
+        self.btn_set_scale.setStyleSheet(
+            "QPushButton { background-color: #2e7d32; color: white; "
+            "font-weight: bold; } QPushButton:disabled { "
+            "background-color: #2e7d32; color: #eeeeee; }"
+        )
+        domain = (
+            "Reciprocal-space"
+            if self._scale_kind == "reciprocal"
+            else "Real-space"
+        )
+        reference = self._calibration_reference
+        if reference is None:
+            text = f"{domain} scale calibrated."
+        else:
+            text = (
+                f"{domain} scale calibrated at Δx={reference[0]:.6g}, "
+                f"Δy={reference[1]:.6g}."
+            )
+        self.scale_status_label.setText(text)
+
+    def _reciprocal_mode_toggled(self, enabled: bool) -> None:
+        self.btn_reciprocal_mode.setText(
+            "Reciprocal mode" if enabled else "Direct mode"
+        )
+        self._redraw_measurement()
+        self._redraw_marked_measurements()
+        self._redraw_scale_annotation()
+        if self._average_positions_raw:
+            self._update_average_statistics(
+                final=not self.btn_measure_avg.isChecked()
+            )
+
+    def _reported_distance(self, axis_distance: float, axis: str) -> float:
+        distance = abs(float(axis_distance))
+        scale = self.x_scale() if axis == "x" else self.y_scale()
+        reciprocal = self.btn_reciprocal_mode.isChecked()
+        direct_domain = (
+            self._scale_kind == ("reciprocal" if reciprocal else "real")
+        )
+        if self._scale_kind is None:
+            value = distance
+        elif direct_domain:
+            value = distance * scale
+        else:
+            value = distance * scale
+            value = np.inf if value == 0.0 else 1.0 / value
+        if reciprocal and self._scale_kind is None:
+            value = np.inf if value == 0.0 else 1.0 / value
+        return float(value)
+
+    def _distance_name(self, axis: str) -> str:
+        delta = f"Δ{axis}"
+        if self.btn_reciprocal_mode.isChecked():
+            return f"Reciprocal {delta}"
+        if self._scale_kind is not None:
+            return f"Scaled {delta}"
+        return delta
+
+    def _measure_toggled(self, enabled: bool) -> None:
+        if enabled and self.btn_measure_avg.isChecked():
+            self.btn_measure_avg.setChecked(False)
+        if enabled:
+            x_range, y_range = self.plot_widget.getViewBox().viewRange()
+            self._measure_points_raw = [
+                (
+                    x_range[0] + 0.35 * (x_range[1] - x_range[0]),
+                    y_range[0] + 0.35 * (y_range[1] - y_range[0]),
+                ),
+                (
+                    x_range[0] + 0.65 * (x_range[1] - x_range[0]),
+                    y_range[0] + 0.65 * (y_range[1] - y_range[0]),
+                ),
+            ]
+            self._redraw_measurement()
+            self.measurement_label.setText(
+                "Measure active: drag the horizontal and vertical arms of "
+                "either crosshair."
+            )
+        elif not self.btn_measure_avg.isChecked():
+            self._measure_points_raw.clear()
+            self._redraw_measurement()
+            self.btn_mark_distance.setEnabled(False)
+            self.measurement_label.setText("Measurement off")
+
+    def _measure_average_toggled(self, enabled: bool) -> None:
+        if enabled and self.btn_measure.isChecked():
+            self.btn_measure.setChecked(False)
+        if enabled:
+            self._average_positions_raw.clear()
+            self._redraw_average_measurements()
+            self.measurement_label.setText(
+                "Measure avg active: click consecutive x positions; "
+                "disable the button to finish."
+            )
+        else:
+            self._update_average_statistics(final=True)
+
+    def _plot_mouse_clicked(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if not self.btn_measure_avg.isChecked():
+            return
+        view_box = self.plot_widget.getViewBox()
+        if not view_box.sceneBoundingRect().contains(event.scenePos()):
+            return
+        point = view_box.mapSceneToView(event.scenePos())
+        self._add_average_position(point.x())
+        event.accept()
+
+    def _add_measurement_point(self, scaled_x: float, scaled_y: float) -> None:
+        raw_point = (
+            float(scaled_x),
+            float(scaled_y),
+        )
+        if not self._measure_points_raw:
+            self._measure_points_raw.append(raw_point)
+        elif len(self._measure_points_raw) == 1:
+            self._measure_points_raw.append(raw_point)
+        else:
+            self._measure_points_raw[1] = raw_point
+        self._redraw_measurement()
+
+    def _remove_items(self, items: list[pg.GraphicsObject]) -> None:
+        for item in items:
+            self.plot_widget.removeItem(item)
+        items.clear()
+
+    def _redraw_measurement(self) -> None:
+        self._remove_items(self._measure_items)
+        self._measure_guides.clear()
+        self._measure_crosshairs.clear()
+        if not self._measure_points_raw:
+            return
+        points = [
+            (x, y)
+            for x, y in self._measure_points_raw
+        ]
+        colors = ("#d32f2f", "#ef6c00")
+        for index, (x, y) in enumerate(points):
+            pen = pg.mkPen(colors[min(index, 1)], width=1.5)
+            hover_pen = pg.mkPen(colors[min(index, 1)], width=3)
+            vertical = LinkedCrosshairLine(
+                pos=x,
+                angle=90,
+                movable=True,
+                pen=pen,
+                hoverPen=hover_pen,
+                crosshair_position=lambda point_index=index: (
+                    self._scaled_measurement_point(point_index)
+                ),
+                crosshair_moved=lambda new_x, new_y, point_index=index: (
+                    self._move_crosshair(point_index, new_x, new_y)
+                ),
+            )
+            horizontal = LinkedCrosshairLine(
+                pos=y,
+                angle=0,
+                movable=True,
+                pen=pen,
+                hoverPen=hover_pen,
+                crosshair_position=lambda point_index=index: (
+                    self._scaled_measurement_point(point_index)
+                ),
+                crosshair_moved=lambda new_x, new_y, point_index=index: (
+                    self._move_crosshair(point_index, new_x, new_y)
+                ),
+            )
+            target = pg.TargetItem(
+                pos=(x, y),
+                size=11,
+                symbol="crosshair",
+                pen=pg.mkPen(colors[min(index, 1)], width=2.5),
+                hoverPen=pg.mkPen("#ffffff", width=3),
+                movable=True,
+            )
+            state = {
+                "vertical": vertical,
+                "horizontal": horizontal,
+                "target": target,
+                "syncing": False,
+            }
+            self._measure_crosshairs.append(state)
+            target.sigPositionChanged.connect(
+                lambda target_item=target, point_index=index: (
+                    self._crosshair_target_moved(point_index, target_item)
+                )
+            )
+            for item in (vertical, horizontal, target):
+                self.plot_widget.addItem(item)
+                self._measure_items.append(item)
+        if len(points) < 2:
+            self.measurement_label.setText(
+                "Measure active: click to anchor this crosshair."
+            )
+            self.btn_mark_distance.setEnabled(False)
+            return
+        (x1, y1), (x2, y2) = points
+        pen = pg.mkPen("#d32f2f", width=2, style=Qt.PenStyle.DashLine)
+        horizontal = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
+        vertical = pg.PlotDataItem([x2, x2], [y1, y2], pen=pen)
+        for item in (horizontal, vertical):
+            self.plot_widget.addItem(item)
+            self._measure_items.append(item)
+            self._measure_guides.append(item)
+        self.btn_mark_distance.setEnabled(True)
+        self.measurement_label.setText(
+            f"{self._distance_name('x')} = "
+            f"{self._reported_distance(abs(x2 - x1), 'x'):.6g} | "
+            f"{self._distance_name('y')} = "
+            f"{self._reported_distance(abs(y2 - y1), 'y'):.6g}"
+        )
+
+    def _scaled_measurement_point(
+        self,
+        point_index: int,
+    ) -> tuple[float, float]:
+        x, y = self._measure_points_raw[point_index]
+        return x, y
+
+    def _crosshair_target_moved(
+        self,
+        point_index: int,
+        target: pg.TargetItem,
+    ) -> None:
+        if point_index >= len(self._measure_crosshairs):
+            return
+        if self._measure_crosshairs[point_index]["syncing"]:
+            return
+        point = target.pos()
+        self._move_crosshair(point_index, point.x(), point.y())
+
+    def _move_crosshair(
+        self,
+        point_index: int,
+        scaled_x: float,
+        scaled_y: float,
+    ) -> None:
+        if point_index >= len(self._measure_points_raw):
+            return
+        self._measure_points_raw[point_index] = (
+            float(scaled_x),
+            float(scaled_y),
+        )
+        state = self._measure_crosshairs[point_index]
+        state["syncing"] = True
+        try:
+            state["vertical"].setPos(float(scaled_x))
+            state["horizontal"].setPos(float(scaled_y))
+            state["target"].setPos(float(scaled_x), float(scaled_y))
+        finally:
+            state["syncing"] = False
+        if len(self._measure_points_raw) != 2:
+            return
+        (x1, y1), (x2, y2) = [
+            (raw_x, raw_y)
+            for raw_x, raw_y in self._measure_points_raw
+        ]
+        if len(self._measure_guides) == 2:
+            self._measure_guides[0].setData([x1, x2], [y1, y1])
+            self._measure_guides[1].setData([x2, x2], [y1, y2])
+        self.measurement_label.setText(
+            f"{self._distance_name('x')} = "
+            f"{self._reported_distance(abs(x2 - x1), 'x'):.6g} | "
+            f"{self._distance_name('y')} = "
+            f"{self._reported_distance(abs(y2 - y1), 'y'):.6g}"
+        )
+
+    def mark_distance(self, checked=False, axis: str | None = None) -> None:
+        if len(self._measure_points_raw) != 2:
+            return
+        if axis is None:
+            axis = (
+                "y"
+                if QApplication.keyboardModifiers()
+                & Qt.KeyboardModifier.ShiftModifier
+                else "x"
+            )
+        if axis not in {"x", "y"}:
+            raise ValueError("Marked distance axis must be x or y.")
+        self._marked_measurements_raw.append(
+            (
+                self._measure_points_raw[0],
+                self._measure_points_raw[1],
+                axis,
+            )
+        )
+        self._redraw_marked_measurements()
+
+    def show_scale_annotation(self) -> None:
+        if self._scale_kind is None or len(self._measure_points_raw) != 2:
+            return
+        first, second = self._measure_points_raw
+        self._scale_annotation_raw = (
+            (first[0], first[1]),
+            (second[0], first[1]),
+        )
+        self._redraw_scale_annotation()
+
+    def _redraw_scale_annotation(self) -> None:
+        self._remove_items(self._scale_annotation_items)
+        if self._scale_annotation_raw is None or self._scale_kind is None:
+            return
+        (x1, y), (x2, _) = self._scale_annotation_raw
+        color = "#1565c0"
+        pen = pg.mkPen(color, width=3)
+        line = pg.PlotDataItem([x1, x2], [y, y], pen=pen)
+        label = pg.TextItem(
+            f"Scale = {self._reported_distance(abs(x2 - x1), 'x'):.6g}",
+            color=color,
+            fill=pg.mkBrush(255, 255, 255, 230),
+            anchor=(0.5, 1),
+        )
+        label.setPos((x1 + x2) / 2.0, y)
+        for item in (line, label):
+            self.plot_widget.addItem(item)
+            self._scale_annotation_items.append(item)
+
+    def _redraw_marked_measurements(self) -> None:
+        self._remove_items(self._marked_measurement_items)
+        pen = pg.mkPen("#6a1b9a", width=2, style=Qt.PenStyle.DashLine)
+        for first_raw, second_raw, axis in self._marked_measurements_raw:
+            x1, y1 = first_raw
+            x2, y2 = second_raw
+            if axis == "x":
+                marker = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
+                label_position = (x2, y1)
+                axis_distance = abs(x2 - x1)
+            else:
+                marker = pg.PlotDataItem([x1, x1], [y1, y2], pen=pen)
+                label_position = (x1, y2)
+                axis_distance = abs(y2 - y1)
+            label = pg.TextItem(
+                f"{self._distance_name(axis)} = "
+                f"{self._reported_distance(axis_distance, axis):.6g}",
+                color="#4a148c",
+                fill=pg.mkBrush(255, 255, 255, 230),
+                anchor=(0, 1),
+            )
+            label.setPos(*label_position)
+            for item in (marker, label):
+                self.plot_widget.addItem(item)
+                self._marked_measurement_items.append(item)
+
+    def _add_average_position(self, scaled_x: float) -> None:
+        self._average_positions_raw.append(
+            float(scaled_x)
+        )
+        self._redraw_average_measurements()
+        self._update_average_statistics(final=False)
+
+    def average_distances(self) -> np.ndarray:
+        return np.asarray(
+            [
+                self._reported_distance(distance, "x")
+                for distance in self.average_axis_distances()
+            ],
+            dtype=np.float64,
+        )
+
+    def average_axis_distances(self) -> np.ndarray:
+        positions = np.asarray(self._average_positions_raw, dtype=np.float64)
+        if positions.size < 2:
+            return np.array([], dtype=np.float64)
+        return np.abs(np.diff(positions))
+
+    def _redraw_average_measurements(self) -> None:
+        self._remove_items(self._average_items)
+        scaled_positions = [
+            position
+            for position in self._average_positions_raw
+        ]
+        for index, position in enumerate(scaled_positions, start=1):
+            line = pg.InfiniteLine(
+                pos=position,
+                angle=90,
+                movable=False,
+                pen=pg.mkPen("#1565c0", width=2),
+                label=str(index),
+                labelOpts={"position": 0.95, "color": "#0d47a1"},
+            )
+            self.plot_widget.addItem(line)
+            self._average_items.append(line)
+
+    def _update_average_statistics(self, *, final: bool) -> None:
+        axis_distances = self.average_axis_distances()
+        reported_distances = self.average_distances()
+        prefix = "Measure avg result" if final else "Measure avg active"
+        if axis_distances.size == 0:
+            self.measurement_label.setText(
+                f"{prefix}: click at least two x positions."
+            )
+            return
+        text = (
+            f"{prefix}: n={axis_distances.size} | "
+            f"axis average={np.mean(axis_distances):.6g}, "
+            f"standard deviation={np.std(axis_distances):.6g}, distances="
+            + ", ".join(f"{value:.6g}" for value in axis_distances)
+        )
+        if self._scale_kind is not None or self.btn_reciprocal_mode.isChecked():
+            value_name = (
+                "reciprocal"
+                if self.btn_reciprocal_mode.isChecked()
+                else "scaled"
+            )
+            text += (
+                f" | {value_name} average={np.mean(reported_distances):.6g}, "
+                f"standard deviation={np.std(reported_distances):.6g}, "
+                "distances="
+                + ", ".join(
+                    f"{value:.6g}" for value in reported_distances
+                )
+            )
+        self.measurement_label.setText(text)
+
+    def clear_measurements(self) -> None:
+        self._measure_points_raw.clear()
+        self._marked_measurements_raw.clear()
+        self._average_positions_raw.clear()
+        self._remove_items(self._measure_items)
+        self._remove_items(self._marked_measurement_items)
+        self._remove_items(self._average_items)
+        self.btn_mark_distance.setEnabled(False)
+        if self.btn_measure.isChecked():
+            text = "Measure active: click to anchor the first crosshair."
+        elif self.btn_measure_avg.isChecked():
+            text = "Measure avg active: click consecutive x positions."
+        else:
+            text = "Measurement off — enable Measure or Measure avg"
+        self.measurement_label.setText(text)

@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+from PyQt6.QtWidgets import QApplication
+
+from pyAthina.lineprofile import LineProfileWindow
+
+
+class LineProfileMeasurementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = LineProfileWindow()
+        self.window.set_profile(
+            np.arange(5, dtype=np.float64),
+            2 * np.arange(5, dtype=np.float64),
+            0.0,
+            "test",
+            ((0.0, 0.0), (4.0, 0.0)),
+            1,
+        )
+
+    def tearDown(self) -> None:
+        self.window.close()
+
+    def test_axis_scales_transform_curve_and_measurement(self) -> None:
+        self.assertEqual(self.window.x_scale(), 1.0)
+        self.assertEqual(self.window.y_scale(), 1.0)
+
+        self.assertFalse(hasattr(self.window, "spin_x_scale"))
+        self.assertFalse(hasattr(self.window, "spin_y_scale"))
+        self.window._add_measurement_point(1.0, 2.0)
+        self.window._add_measurement_point(4.0, 6.0)
+        self.assertIn("Δx = 3", self.window.measurement_label.text())
+        self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
+        self.assertTrue(self.window.btn_set_scale.isEnabled())
+        self.window.calibrate_current_measurement(6.0, 12.0)
+        self.assertEqual(self.window.x_scale(), 2.0)
+        self.assertEqual(self.window.y_scale(), 3.0)
+        np.testing.assert_allclose(
+            self.window.curve.xData,
+            [0.0, 1.0, 2.0, 3.0, 4.0],
+        )
+        np.testing.assert_allclose(
+            self.window.curve.yData,
+            [0.0, 2.0, 4.0, 6.0, 8.0],
+        )
+
+        self.assertIn("Δx = 6", self.window.measurement_label.text())
+        self.assertIn("Δy = 12", self.window.measurement_label.text())
+        self.window.show_scale_annotation()
+        self.assertEqual(len(self.window._scale_annotation_items), 2)
+        self.assertIn(
+            "Scale = 6",
+            self.window._scale_annotation_items[1].toPlainText(),
+        )
+        self.assertTrue(self.window.btn_mark_distance.isEnabled())
+        self.window.mark_distance()
+        self.assertEqual(len(self.window._marked_measurements_raw), 1)
+        self.assertEqual(self.window._marked_measurements_raw[0][2], "x")
+        self.assertEqual(len(self.window._marked_measurement_items), 2)
+        self.window.mark_distance(axis="y")
+        self.assertEqual(self.window._marked_measurements_raw[1][2], "y")
+        self.window.reset_scale()
+        self.assertIsNone(self.window._scale_kind)
+        self.assertEqual(self.window.x_scale(), 1.0)
+        self.assertEqual(self.window.y_scale(), 1.0)
+        self.assertEqual(len(self.window._scale_annotation_items), 0)
+        self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
+        self.assertIn("#c62828", self.window.btn_set_scale.styleSheet())
+
+    def test_measure_average_uses_consecutive_scaled_x_distances(self) -> None:
+        self.window._add_measurement_point(0.0, 0.0)
+        self.window._add_measurement_point(1.0, 1.0)
+        self.window.calibrate_current_measurement(2.0, 1.0)
+        self.window.btn_measure_avg.setChecked(True)
+        for position in (2.0, 8.0, 16.0):
+            self.window._add_average_position(position)
+
+        np.testing.assert_allclose(
+            self.window.average_distances(),
+            [12.0, 16.0],
+        )
+        np.testing.assert_allclose(
+            self.window.average_axis_distances(),
+            [6.0, 8.0],
+        )
+        self.window.btn_measure_avg.setChecked(False)
+        result = self.window.measurement_label.text()
+        self.assertIn("n=2", result)
+        self.assertIn("axis average=7", result)
+        self.assertIn("scaled average=14", result)
+        self.assertIn("standard deviation=2", result)
+
+    def test_reciprocal_mode_derives_then_accepts_direct_scale(self) -> None:
+        self.window._add_measurement_point(1.0, 2.0)
+        self.window._add_measurement_point(4.0, 6.0)
+        self.window.calibrate_current_measurement(6.0, 12.0)
+        self.assertEqual(self.window._scale_kind, "real")
+
+        self.window.btn_reciprocal_mode.setChecked(True)
+        self.assertEqual(
+            self.window.btn_reciprocal_mode.text(),
+            "Reciprocal mode",
+        )
+        self.assertAlmostEqual(
+            self.window._reported_distance(3.0, "x"),
+            1.0 / 6.0,
+        )
+        self.window.calibrate_current_measurement(0.5, 0.25)
+        self.assertEqual(self.window._scale_kind, "reciprocal")
+        self.assertAlmostEqual(
+            self.window._reported_distance(3.0, "x"),
+            0.5,
+        )
+
+        self.window.btn_reciprocal_mode.setChecked(False)
+        self.assertEqual(self.window.btn_reciprocal_mode.text(), "Direct mode")
+        self.assertAlmostEqual(
+            self.window._reported_distance(3.0, "x"),
+            2.0,
+        )
+
+    def test_measure_crosshairs_are_stationary_and_draggable(self) -> None:
+        self.window.btn_measure.setChecked(True)
+        self.assertEqual(len(self.window._measure_points_raw), 2)
+        self.assertEqual(len(self.window._measure_crosshairs), 2)
+        first_crosshair = self.window._measure_crosshairs[0]
+        self.assertTrue(first_crosshair["vertical"].movable)
+        self.assertTrue(first_crosshair["horizontal"].movable)
+        self.assertTrue(first_crosshair["target"].movable)
+
+        first_crosshair["target"].setPos(1.25, 3.5)
+        self.assertAlmostEqual(
+            self.window._measure_points_raw[0][0],
+            1.25,
+        )
+        self.assertAlmostEqual(
+            self.window._measure_points_raw[0][1],
+            3.5,
+        )
+        self.assertAlmostEqual(first_crosshair["vertical"].value(), 1.25)
+        self.assertAlmostEqual(first_crosshair["horizontal"].value(), 3.5)
+        self.assertIn("Δx", self.window.measurement_label.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

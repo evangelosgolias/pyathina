@@ -14,6 +14,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.profile_operations import ProfileOperationsBar
+from pyAthina.profile_operations import ProfileDropPlotWidget
 
 
 class ZProfileWindow(QMainWindow):
@@ -22,6 +24,8 @@ class ZProfileWindow(QMainWindow):
     comparison_requested = pyqtSignal()
     save_parameters_requested = pyqtSignal()
     restore_parameters_requested = pyqtSignal()
+    operation_result_requested = pyqtSignal(object, object, str, object)
+    profiles_dropped = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -41,6 +45,7 @@ class ZProfileWindow(QMainWindow):
         self._annotation_color = "#000000"
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
+        self._dropped_profiles: list[dict] = []
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -78,17 +83,19 @@ class ZProfileWindow(QMainWindow):
         self.info_label = QLabel("No z profile computed")
         self.info_label.setWordWrap(True)
 
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = ProfileDropPlotWidget()
         self.plot_widget.setBackground("w")
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
         self.plot_widget.setMenuEnabled(True)
+        self.legend = self.plot_widget.addLegend(offset=(10, 10))
         self.curve = self.plot_widget.plot(
             [],
             [],
             pen=pg.mkPen("k", width=2),
             symbol=None,
+            name="w1 · main line",
         )
         self.current_index_line = pg.InfiniteLine(
             angle=90,
@@ -119,9 +126,22 @@ class ZProfileWindow(QMainWindow):
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
         )
+        self.operations_bar = ProfileOperationsBar(
+            self.plot_widget,
+            self._operation_profile_data,
+            self,
+        )
+        self.operations_bar.result_ready.connect(
+            self.operation_result_requested
+        )
+        self.operations_bar.remove_profile_requested.connect(
+            self.remove_dropped_profile
+        )
+        self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
 
         outer.addLayout(controls)
         outer.addLayout(comparison_controls)
+        outer.addWidget(self.operations_bar)
         outer.addWidget(self.info_label)
         outer.addWidget(self.plot_widget, stretch=1)
         self.setCentralWidget(central)
@@ -150,6 +170,8 @@ class ZProfileWindow(QMainWindow):
         self.hidden.emit()
 
     def clear_profile(self) -> None:
+        self.operations_bar.cancel_region_operation()
+        self.clear_dropped_profiles()
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -172,6 +194,90 @@ class ZProfileWindow(QMainWindow):
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.getAxis("right").setLabel("Comparison")
+
+    def _operation_profile_data(self):
+        extra_profiles = []
+        if self.comparison_enabled() and self._comparison_y.size:
+            extra_profiles.append(
+                ("comparison dataset", self._comparison_x, self._comparison_y)
+            )
+        extra_profiles.extend(
+            (entry["name"], entry["x"], entry["y"])
+            for entry in self._dropped_profiles
+        )
+        return self._x, self._y, extra_profiles
+
+    def add_dropped_profile(self, item_id: str, name: str, x, y) -> None:
+        existing = next(
+            (
+                entry
+                for entry in self._dropped_profiles
+                if entry["item_id"] == str(item_id)
+            ),
+            None,
+        )
+        x_values = np.asarray(x, dtype=np.float64)
+        y_values = np.asarray(y, dtype=np.float64)
+        if existing is not None:
+            existing["x"] = x_values
+            existing["y"] = y_values
+            existing["curve"].setData(x_values, y_values)
+            return
+        colors = ("#e53935", "#43a047", "#8e24aa", "#fb8c00", "#00acc1")
+        color = colors[len(self._dropped_profiles) % len(colors)]
+        curve = self.plot_widget.plot(
+            x_values,
+            y_values,
+            pen=pg.mkPen(color, width=2),
+            connect="finite",
+        )
+        self._dropped_profiles.append(
+            {
+                "item_id": str(item_id),
+                "name": str(name),
+                "x": x_values,
+                "y": y_values,
+                "curve": curve,
+            }
+        )
+        self._refresh_profile_legend()
+        self.operations_bar.set_extra_profile_labels(
+            [entry["name"] for entry in self._dropped_profiles]
+        )
+
+    def remove_dropped_profile(self, index: int) -> None:
+        if not 0 <= int(index) < len(self._dropped_profiles):
+            return
+        entry = self._dropped_profiles.pop(int(index))
+        self.plot_widget.removeItem(entry["curve"])
+        self._refresh_profile_legend()
+        self.operations_bar.set_extra_profile_labels(
+            [item["name"] for item in self._dropped_profiles]
+        )
+
+    def clear_dropped_profiles(self) -> None:
+        for entry in self._dropped_profiles:
+            self.plot_widget.removeItem(entry["curve"])
+        self._dropped_profiles.clear()
+        self.operations_bar.set_extra_profile_labels([])
+        self._refresh_profile_legend()
+
+    def _refresh_profile_legend(self) -> None:
+        self.legend.clear()
+        self.legend.addItem(self.curve, "w1 · main line")
+        next_index = 2
+        if self.comparison_enabled() and self._comparison_y.size:
+            self.legend.addItem(
+                self.comparison_curve,
+                f"w{next_index} · comparison dataset",
+            )
+            next_index += 1
+        for entry in self._dropped_profiles:
+            self.legend.addItem(
+                entry["curve"],
+                f"w{next_index} · {entry['name']}",
+            )
+            next_index += 1
 
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
         old_size = int(self._x.size)
@@ -233,6 +339,7 @@ class ZProfileWindow(QMainWindow):
             bool(enabled) and self._comparison_y.size > 0
         )
         self.comparison_requested.emit()
+        self._refresh_profile_legend()
 
     def _update_comparison_view(self) -> None:
         self.comparison_view.setGeometry(
@@ -267,6 +374,7 @@ class ZProfileWindow(QMainWindow):
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
+        self._refresh_profile_legend()
         if self.chk_autoscale.isChecked():
             self.autoscale()
 
@@ -275,6 +383,7 @@ class ZProfileWindow(QMainWindow):
         self._comparison_y = np.array([], dtype=np.float64)
         self.comparison_curve.setData([], [])
         self.comparison_view.hide()
+        self._refresh_profile_legend()
 
     def set_annotation_color(self, color: str) -> None:
         self._annotation_color = str(color)
