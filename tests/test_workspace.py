@@ -837,6 +837,37 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(len(self.window._stack_displays_for_item(item_id)), 1)
 
+    def test_image_activation_does_not_reset_browser_model(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="first-image")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="second-image")
+        )
+        first_tree_item = self.window.workspace._browser_items[first_id]
+        self.window.workspace.data_tree.setCurrentItem(first_tree_item)
+
+        with patch.object(
+            self.window.workspace,
+            "refresh_experiment",
+            wraps=self.window.workspace.refresh_experiment,
+        ) as refresh:
+            self.window.display_experiment_item(first_id)
+            self.window.display_experiment_item(second_id)
+            self.app.processEvents()
+
+        refresh.assert_not_called()
+        first_item = self.window.workspace._browser_items[first_id]
+        second_item = self.window.workspace._browser_items[second_id]
+        self.assertEqual(first_item.text(0), "first-image")
+        self.assertFalse(first_item.font(0).bold())
+        self.assertEqual(second_item.text(0), "second-image  [active]")
+        self.assertTrue(second_item.font(0).bold())
+        self.assertIs(
+            self.window.workspace.data_tree.currentItem(),
+            first_tree_item,
+        )
+
     def test_workspace_layout_is_saved_in_experiment_metadata(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 3, 4)), name="layout-data")
@@ -1187,6 +1218,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(image.text("DisplayedLayer"), "1")
         self.assertEqual(image.text("SourcePath"), "/data/rendered.h5")
 
+        axes_only_image = display._render_displayed_image(
+            1200,
+            image_axes_only=True,
+        )
+        axes_only_pixels = display._qimage_rgb_array(axes_only_image)
+        border = 6
+        self.assertTrue(np.all(axes_only_pixels[:border] == 255))
+        self.assertTrue(np.all(axes_only_pixels[-border:] == 255))
+        self.assertTrue(np.all(axes_only_pixels[:, :border] == 255))
+        self.assertTrue(np.all(axes_only_pixels[:, -border:] == 255))
+
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "rendered.png"
             dialog = MagicMock()
@@ -1212,11 +1254,51 @@ class WorkspaceTests(unittest.TestCase):
             with patch(
                 "pyAthina.workspace.DisplayImageExportDialog",
                 return_value=tiff_dialog,
-            ):
+            ) as tiff_dialog_class, patch(
+                "pyAthina.workspace.tifffile.imwrite",
+                wraps=tifffile.imwrite,
+            ) as tiff_writer:
                 self.assertTrue(display.save_displayed_image())
+            tiff_writer.assert_called_once()
+            remembered_path = Path(tiff_dialog_class.call_args.args[0])
+            self.assertEqual(remembered_path.parent, Path(directory))
             self.assertTrue(tiff_path.is_file())
             tiff_view = tifffile.imread(tiff_path)
             self.assertGreater(tiff_view.shape[1], display.viewer.width())
+
+            for format_name, suffix, signature in (
+                ("PDF", ".pdf", b"%PDF"),
+                ("SVG", ".svg", b"<?xml"),
+            ):
+                vector_path = Path(directory) / f"rendered{suffix}"
+                vector_dialog = MagicMock()
+                vector_dialog.exec.return_value = (
+                    QDialog.DialogCode.Accepted
+                )
+                vector_dialog.export_settings.return_value = (
+                    vector_path,
+                    format_name,
+                    300,
+                    True,
+                )
+                with patch(
+                    "pyAthina.workspace.DisplayImageExportDialog",
+                    return_value=vector_dialog,
+                ):
+                    self.assertTrue(display.save_displayed_image())
+                self.assertTrue(vector_path.is_file())
+                self.assertTrue(
+                    vector_path.read_bytes().lstrip().startswith(signature)
+                )
+
+            self.assertIs(
+                display._display_export_target(True),
+                display.viewer.plot,
+            )
+            self.assertIs(
+                display._display_export_target(False),
+                display.viewer.scene(),
+            )
 
         self.assertTrue(display.copy_displayed_image_to_clipboard())
         clipboard_image = QApplication.clipboard().image()
@@ -1226,13 +1308,16 @@ class WorkspaceTests(unittest.TestCase):
     def test_display_export_dialog_defaults_to_tiff(self) -> None:
         dialog = DisplayImageExportDialog(Path.home() / "view")
         try:
-            path, format_name, dpi = dialog.export_settings()
+            path, format_name, dpi, image_axes_only = (
+                dialog.export_settings()
+            )
             self.assertEqual(path.suffix, ".tiff")
             self.assertEqual(format_name, "TIFF")
             self.assertEqual(dpi, 300)
+            self.assertTrue(image_axes_only)
             self.assertGreaterEqual(dialog.edit_path.minimumWidth(), 560)
             dialog.cmb_format.setCurrentText("JPEG")
-            path, format_name, _ = dialog.export_settings()
+            path, format_name, _, _ = dialog.export_settings()
             self.assertEqual(path.suffix, ".jpg")
             self.assertEqual(format_name, "JPEG")
         finally:
@@ -5938,7 +6023,7 @@ class WorkspaceTests(unittest.TestCase):
         z_window.chk_compare_profile.setChecked(True)
 
         self.assertGreater(z_window._comparison_y.size, 0)
-        np.testing.assert_allclose(z_window._comparison_y, 200.0)
+        np.testing.assert_allclose(z_window._comparison_y, 10.0)
         z_window.btn_save_parameters.click()
         display.viewer.set_roi(0.0, 0.0, 1.0, 1.0)
         z_window.btn_restore_parameters.click()
@@ -6524,8 +6609,9 @@ class WorkspaceTests(unittest.TestCase):
         self.window.plot_z_profile()
         np.testing.assert_allclose(
             self.window.z_profile_window._y,
-            data[:, ellipse_mask].sum(axis=1),
+            data[:, ellipse_mask].mean(axis=1),
         )
+        self.window.z_profile_window.btn_save_profile.click()
 
         display.viewer.start_drawing("point")
         display.viewer.point_selection.setPos(4.0, 5.0)
@@ -6533,6 +6619,12 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer._selection_type = "point"
         point_mask = display.viewer.selection_mask()
         self.assertEqual(np.count_nonzero(point_mask), 1)
+        self.window.plot_z_profile()
+        np.testing.assert_allclose(
+            self.window.z_profile_window._y,
+            data[:, point_mask].mean(axis=1),
+        )
+        self.window.z_profile_window.btn_save_profile.click()
 
         display.viewer.start_drawing("polygon")
         display.viewer._polygon_points = [
@@ -6547,8 +6639,9 @@ class WorkspaceTests(unittest.TestCase):
         self.window.plot_z_profile()
         np.testing.assert_allclose(
             self.window.z_profile_window._y,
-            data[:, polygon_mask].sum(axis=1),
+            data[:, polygon_mask].mean(axis=1),
         )
+        self.window.z_profile_window.btn_save_profile.click()
 
         display.viewer.start_drawing("circle")
         display.viewer._set_area_selection_from_points(
@@ -6567,7 +6660,28 @@ class WorkspaceTests(unittest.TestCase):
         self.window.plot_z_profile()
         np.testing.assert_allclose(
             self.window.z_profile_window._y,
-            data[:, circle_mask].sum(axis=1),
+            data[:, circle_mask].mean(axis=1),
+        )
+        self.window.z_profile_window.btn_save_profile.click()
+
+        saved_profiles = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "z profile"
+        ]
+        self.assertEqual(
+            {
+                get_analysis_metadata(item)["geometry"]["type"]
+                for item in saved_profiles
+            },
+            {"ellipse", "point", "polygon", "circle"},
+        )
+        self.assertEqual(len(display.viewer._analysis_annotations), 4)
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        self.assertEqual(
+            len(overview.image_viewer._analysis_annotations),
+            4,
         )
 
     def test_drift_use_roi_creates_and_removes_active_roi(self) -> None:
@@ -6626,6 +6740,10 @@ class WorkspaceTests(unittest.TestCase):
             "Domain segmentation",
         )
         self.assertEqual(
+            self.window.processing.btn_domain_polar_plot.text(),
+            "Make domain polar plot",
+        )
+        self.assertEqual(
             self.window.processing.btn_restore.text(),
             "Restore from backup",
         )
@@ -6640,6 +6758,43 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(
             self.window.processing.chk_manual_subpixel.isChecked()
         )
+
+    def test_domain_polar_plot_uses_prompted_equal_shape_datasets(self) -> None:
+        angles = np.arange(20, dtype=float).reshape(1, 4, 5)
+        radii = np.linspace(1.0, 2.0, 20).reshape(1, 4, 5)
+        angle_id = self.window.add_stack_to_experiment(
+            ImageStack(angles, name="angle-map")
+        )
+        radius_id = self.window.add_stack_to_experiment(
+            ImageStack(radii, name="radius-map")
+        )
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.settings.return_value = {
+            "angle_item_id": angle_id,
+            "radius_item_id": radius_id,
+            "periodicity": 180,
+            "angle_unit": "degrees",
+            "direction": "ccw",
+            "zero_location": "E",
+            "bins": 180,
+            "bin_width_degrees": 1.0,
+            "statistic": "mean",
+            "smoothing": 1,
+            "absolute_radius": True,
+            "normalize": False,
+            "fill": True,
+            "show_points": False,
+            "color": "#1565c0",
+            "title": "Domain polar plot",
+        }
+        with patch("pyAthina.app.DomainPolarDialog", return_value=dialog):
+            self.window.make_domain_polar_plot()
+
+        self.assertEqual(len(self.window.domain_polar_windows), 1)
+        polar_window = self.window.domain_polar_windows[0]
+        self.assertEqual(polar_window.settings["periodicity"], 180)
+        self.assertEqual(polar_window.profile.base_theta_degrees.size, 180)
 
     def test_manual_subpixel_mode_controls_shift_rounding(self) -> None:
         self.assertTrue(
@@ -7324,6 +7479,20 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
         display.show_roi(True)
+        display.viewer.set_roi(1.0, 1.0, 3.0, 3.0)
+
+        self.assertEqual(
+            self.window.processing.cmb_zprofile_stat.currentData(),
+            "mean",
+        )
+        self.assertEqual(
+            self.window.processing.cmb_zprofile_stat.currentText(),
+            "Mean value",
+        )
+        self.assertEqual(
+            self.window.processing.btn_z_profile.text(),
+            "Plot z-profile",
+        )
 
         self.window.plot_z_profile()
 
@@ -7331,6 +7500,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.window.z_profile_window._y.size, 3)
         self.assertFalse(hasattr(self.window.z_profile_window, "chk_grid"))
         self.assertFalse(hasattr(self.window.z_profile_window, "chk_symbols"))
+
+        z_window = self.window.z_profile_window
+        with (
+            patch.object(z_window, "show") as show_mock,
+            patch.object(z_window, "raise_") as raise_mock,
+        ):
+            display.viewer.set_roi(7.0, 7.0, 3.0, 3.0)
+
+        selected_values = np.asarray(display.stack.data)[
+            :, display.viewer.selection_mask()
+        ]
+        expected = selected_values.mean(axis=1)
+        np.testing.assert_allclose(z_window._y, expected)
+        show_mock.assert_not_called()
+        raise_mock.assert_not_called()
 
 
 if __name__ == "__main__":

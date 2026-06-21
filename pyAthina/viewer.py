@@ -631,6 +631,47 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             )
             label_position = (x, y)
             items.append(outline)
+        elif geometry_type in {"circle", "ellipse"}:
+            x, y, width, height = (
+                float(value) for value in geometry["bounds"]
+            )
+            angles = np.linspace(0.0, 2.0 * np.pi, 129)
+            center_x = x + 0.5 * width
+            center_y = y + 0.5 * height
+            outline = pg.PlotCurveItem(
+                center_x + 0.5 * width * np.cos(angles),
+                center_y + 0.5 * height * np.sin(angles),
+                pen=pen,
+            )
+            label_position = (x, y)
+            items.append(outline)
+        elif geometry_type == "polygon":
+            points = [
+                (float(point[0]), float(point[1]))
+                for point in geometry.get("points", [])
+            ]
+            if len(points) < 3:
+                return
+            closed_points = [*points, points[0]]
+            outline = pg.PlotCurveItem(
+                [point[0] for point in closed_points],
+                [point[1] for point in closed_points],
+                pen=pen,
+            )
+            label_position = points[0]
+            items.append(outline)
+        elif geometry_type == "point":
+            point = tuple(float(value) for value in geometry["point"])
+            marker = pg.ScatterPlotItem(
+                [point[0]],
+                [point[1]],
+                symbol="x",
+                size=16,
+                pen=pen,
+                brush=pg.mkBrush(color),
+            )
+            label_position = point
+            items.append(marker)
         elif geometry_type == "line_roi":
             start = tuple(
                 float(value) for value in geometry["start_physical"]

@@ -238,14 +238,24 @@ class ProfileOperationsBar(QWidget):
         )
         menu = QMenu(self.btn_operations)
         formula_action = QAction("Calculate from expression…", menu)
+        normalize_average_action = QAction(
+            "Normalise average to one",
+            menu,
+        )
+        zero_average_action = QAction("Pull average to zero", menu)
         mean_action = QAction("Normalize region mean to 1", menu)
         max_action = QAction("Normalize region maximum to 1", menu)
         menu.addAction(formula_action)
+        menu.addSeparator()
+        menu.addAction(normalize_average_action)
+        menu.addAction(zero_average_action)
         menu.addSeparator()
         menu.addAction(mean_action)
         menu.addAction(max_action)
         self.btn_operations.setMenu(menu)
         self.formula_action = formula_action
+        self.normalize_average_action = normalize_average_action
+        self.zero_average_action = zero_average_action
         self.normalize_mean_action = mean_action
         self.normalize_max_action = max_action
 
@@ -269,6 +279,12 @@ class ProfileOperationsBar(QWidget):
         layout.addStretch()
 
         formula_action.triggered.connect(self._show_formula_dialog)
+        normalize_average_action.triggered.connect(
+            lambda: self._apply_whole_line_mean("normalize")
+        )
+        zero_average_action.triggered.connect(
+            lambda: self._apply_whole_line_mean("zero")
+        )
         mean_action.triggered.connect(lambda: self._start_normalization("mean"))
         max_action.triggered.connect(lambda: self._start_normalization("max"))
         self.btn_apply.clicked.connect(self._apply_normalization)
@@ -375,6 +391,53 @@ class ProfileOperationsBar(QWidget):
                 },
             },
         )
+
+    def _apply_whole_line_mean(self, operation: str) -> None:
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before applying an operation.",
+            )
+            return
+        finite = np.isfinite(w1)
+        if not np.any(finite):
+            QMessageBox.warning(
+                self,
+                "Cannot calculate average",
+                "The line contains no finite values.",
+            )
+            return
+        average = float(np.mean(w1[finite]))
+        if operation == "normalize":
+            if average == 0.0:
+                QMessageBox.warning(
+                    self,
+                    "Cannot normalise",
+                    "The line average is zero.",
+                )
+                return
+            result = w1 / average
+            name = "norm_average"
+            details = {
+                "operation": "normalize",
+                "statistic": "whole_line_mean",
+                "reference_value": average,
+                "target_value": 1.0,
+            }
+        elif operation == "zero":
+            result = w1 - average
+            name = "zero_average"
+            details = {
+                "operation": "offset",
+                "statistic": "whole_line_mean",
+                "reference_value": average,
+                "target_value": 0.0,
+            }
+        else:
+            raise ValueError(f"Unsupported whole-line operation: {operation}")
+        self.result_ready.emit(x.copy(), result, name, details)
 
     def _start_normalization(self, statistic: str) -> None:
         x, w1, _ = self._profile_data()

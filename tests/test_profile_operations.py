@@ -82,6 +82,36 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(details["statistic"], "mean")
         self.assertAlmostEqual(np.mean(normalized[1:3]), 1.0)
 
+    def test_whole_line_average_operations_ignore_non_finite_values(self) -> None:
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.arange(5, dtype=float),
+            np.array([1.0, 2.0, np.nan, 3.0, 4.0]),
+            0.0,
+            "source",
+            ((0.0, 0.0), (4.0, 0.0)),
+            1,
+        )
+        results = []
+        window.operation_result_requested.connect(
+            lambda x, y, name, details: results.append(
+                (x, y, name, details)
+            )
+        )
+
+        window.operations_bar._apply_whole_line_mean("normalize")
+        _, normalized, name, details = results[-1]
+        self.assertEqual(name, "norm_average")
+        self.assertEqual(details["statistic"], "whole_line_mean")
+        self.assertAlmostEqual(np.nanmean(normalized), 1.0)
+
+        window.operations_bar._apply_whole_line_mean("zero")
+        _, centered, name, details = results[-1]
+        self.assertEqual(name, "zero_average")
+        self.assertEqual(details["operation"], "offset")
+        self.assertAlmostEqual(np.nanmean(centered), 0.0)
+
     def test_dropped_profiles_are_plotted_and_removable(self) -> None:
         window = LineProfileWindow()
         self.addCleanup(window.close)

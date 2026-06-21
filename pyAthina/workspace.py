@@ -10,6 +10,7 @@ from uuid import uuid4
 import h5py
 import numpy as np
 import pyqtgraph.exporters
+import tifffile
 import xarray as xr
 from PyQt6.QtCore import (
     QDir,
@@ -21,12 +22,14 @@ from PyQt6.QtCore import (
     QRect,
     QSettings,
     QSize,
+    QSizeF,
     QTimer,
     Qt,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QAction,
+    QBrush,
     QColor,
     QDrag,
     QDragEnterEvent,
@@ -37,10 +40,13 @@ from PyQt6.QtGui import (
     QImage,
     QKeySequence,
     QPainter,
+    QPageSize,
+    QPdfWriter,
     QPen,
     QPixmap,
     QShortcut,
 )
+from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1758,6 +1764,8 @@ DISPLAY_EXPORT_FORMATS = {
     "TIFF": (".tiff", "TIFF files (*.tif *.tiff)"),
     "PNG": (".png", "PNG files (*.png)"),
     "JPEG": (".jpg", "JPEG files (*.jpg *.jpeg)"),
+    "PDF": (".pdf", "PDF files (*.pdf)"),
+    "SVG": (".svg", "SVG files (*.svg)"),
     "WebP": (".webp", "WebP files (*.webp)"),
 }
 
@@ -1954,6 +1962,11 @@ class DisplayImageExportDialog(QDialog):
         self.spin_dpi.setValue(300)
         self.spin_dpi.setSuffix(" dpi")
         form.addRow("Resolution", self.spin_dpi)
+        self.chk_image_axes_only = QCheckBox(
+            "Image and axes only (exclude histogram)"
+        )
+        self.chk_image_axes_only.setChecked(True)
+        form.addRow("Content", self.chk_image_axes_only)
         layout.addLayout(form)
         note = QLabel(
             "The exported view includes axes, scale labels, contrast, ROIs, "
@@ -2000,7 +2013,7 @@ class DisplayImageExportDialog(QDialog):
                 destination = destination.with_suffix(suffix)
             self.edit_path.setText(str(destination))
 
-    def export_settings(self) -> tuple[Path, str, int]:
+    def export_settings(self) -> tuple[Path, str, int, bool]:
         path = Path(self.edit_path.text().strip()).expanduser()
         if not path.name:
             raise ValueError("Choose a filename for the exported image.")
@@ -2012,7 +2025,12 @@ class DisplayImageExportDialog(QDialog):
         }
         if path.suffix.lower() not in accepted:
             path = path.with_suffix(suffix)
-        return path, self.cmb_format.currentText(), self.spin_dpi.value()
+        return (
+            path,
+            self.cmb_format.currentText(),
+            self.spin_dpi.value(),
+            self.chk_image_axes_only.isChecked(),
+        )
 
 
 class ExperimentSourceTree(QTreeWidget):
@@ -2870,6 +2888,35 @@ class WorkspaceDock(QWidget):
         self._update_current_folder_status()
         self._update_preview()
 
+    def set_active_item(self, active_item_id: str | None) -> None:
+        """Update active-row styling without resetting the tree model."""
+        previous_id = self._active_item_id
+        self._active_item_id = active_item_id
+        for item_id in {previous_id, active_item_id}:
+            if not item_id:
+                continue
+            tree_item = self._browser_items.get(str(item_id))
+            item = (
+                self._experiment.get(str(item_id))
+                if self._experiment is not None
+                else None
+            )
+            if tree_item is None or item is None:
+                continue
+            is_active = str(item_id) == str(active_item_id or "")
+            tree_item.setText(
+                0,
+                f"{item.name}  [active]" if is_active else item.name,
+            )
+            background = (
+                QBrush(QColor("#dceeff")) if is_active else QBrush()
+            )
+            for column in range(tree_item.columnCount()):
+                tree_item.setBackground(column, background)
+            font = tree_item.font(0)
+            font.setBold(is_active)
+            tree_item.setFont(0, font)
+
     def _add_folder_children(
         self,
         parent_item: QTreeWidgetItem,
@@ -3606,6 +3653,7 @@ class ProcessingPanel(QWidget):
     xmld_fit_requested = pyqtSignal()
     xmld_inspect_requested = pyqtSignal()
     domain_segmentation_requested = pyqtSignal()
+    domain_polar_plot_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
@@ -3770,9 +3818,9 @@ class ProcessingPanel(QWidget):
         self.draw_actions["clear"] = clear_action
         self.btn_draw.setMenu(self.draw_menu)
         self.cmb_zprofile_stat = QComboBox()
+        self.cmb_zprofile_stat.addItem("Mean value", userData="mean")
         self.cmb_zprofile_stat.addItem("Summed ROI intensity", userData="sum")
-        self.cmb_zprofile_stat.addItem("Mean gray value", userData="mean")
-        self.btn_z_profile = QPushButton("Plot z-profile from ROI")
+        self.btn_z_profile = QPushButton("Plot z-profile")
 
         self.btn_line_profile = QPushButton("Plot line profile")
         self.btn_line_slice = QPushButton("Plot z-slice along line")
@@ -4398,6 +4446,7 @@ class ProcessingPanel(QWidget):
         self.btn_fit_xmld = QPushButton("Fit XMLD map")
         self.btn_inspect_xmld = QPushButton("Inspect XMLD fit")
         self.btn_domain_segmentation = QPushButton("Domain segmentation")
+        self.btn_domain_polar_plot = QPushButton("Make domain polar plot")
         xmld_fit_row = QHBoxLayout()
         xmld_fit_row.addWidget(self.btn_fit_xmld)
         xmld_fit_row.addWidget(self.btn_inspect_xmld)
@@ -4410,7 +4459,8 @@ class ProcessingPanel(QWidget):
             "Standard XMC(L)D accepts equally shaped images or stacks; "
             "interactive XMCD accepts two equally shaped single images. "
             "Combinations and XMLD fitting operate on one selected image stack. "
-            "Domain segmentation uses the active displayed image."
+            "Domain segmentation uses the active displayed image. Domain polar "
+            "plots pair equal-shaped angle and radius datasets pixel by pixel."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
@@ -4434,6 +4484,7 @@ class ProcessingPanel(QWidget):
         domain_layout = QVBoxLayout(domain_group)
         domain_layout.setContentsMargins(8, 6, 8, 8)
         domain_layout.addWidget(self.btn_domain_segmentation)
+        domain_layout.addWidget(self.btn_domain_polar_plot)
         domain_layout.addLayout(xmld_fit_row)
 
         layout.setSpacing(6)
@@ -4462,6 +4513,9 @@ class ProcessingPanel(QWidget):
         self.btn_inspect_xmld.clicked.connect(self.xmld_inspect_requested)
         self.btn_domain_segmentation.clicked.connect(
             self.domain_segmentation_requested
+        )
+        self.btn_domain_polar_plot.clicked.connect(
+            self.domain_polar_plot_requested
         )
         self.btn_toggle_comb_metadata.toggled.connect(
             self.combination_metadata_toggled
@@ -5854,10 +5908,40 @@ class StackDisplayWindow(QMainWindow):
     def set_saved_profiles_available(self, available: bool) -> None:
         self.btn_show_profiles.setVisible(bool(available))
 
-    def _render_displayed_image(self, width: int):
-        exporter = pyqtgraph.exporters.ImageExporter(self.viewer.scene())
-        exporter.parameters()["width"] = int(width)
-        image = exporter.export(toBytes=True)
+    def _display_export_target(self, image_axes_only: bool):
+        return self.viewer.plot if image_axes_only else self.viewer.scene()
+
+    def _render_displayed_image(
+        self,
+        width: int,
+        *,
+        image_axes_only: bool = False,
+    ):
+        exporter = pyqtgraph.exporters.ImageExporter(
+            self._display_export_target(image_axes_only)
+        )
+        if image_axes_only:
+            source_rect = exporter.getSourceRect()
+            padding = max(
+                16.0,
+                min(source_rect.width(), source_rect.height()) * 0.025,
+            )
+            padded_source_rect = source_rect.adjusted(
+                -padding,
+                -padding,
+                padding,
+                padding,
+            )
+            exporter.getSourceRect = lambda: padded_source_rect
+        histogram_was_visible = self.viewer.hist.isVisible()
+        if image_axes_only:
+            self.viewer.hist.hide()
+        try:
+            exporter.parameters()["width"] = int(width)
+            image = exporter.export(toBytes=True)
+        finally:
+            if image_axes_only:
+                self.viewer.hist.setVisible(histogram_was_visible)
         image.setText("Software", "pyAthina")
         image.setText("Dataset", self.windowTitle())
         image.setText("ItemId", self.item_id)
@@ -5885,16 +5969,114 @@ class StackDisplayWindow(QMainWindow):
         )
         return image
 
-    def _render_displayed_image_at_dpi(self, dpi: int):
+    def _render_displayed_image_at_dpi(
+        self,
+        dpi: int,
+        *,
+        image_axes_only: bool = False,
+    ):
         source_dpi = max(1, int(self.logicalDpiX()))
         base_width = max(1, int(self.viewer.width()))
         width = max(256, int(round(base_width * int(dpi) / source_dpi)))
-        image = self._render_displayed_image(width)
+        image = self._render_displayed_image(
+            width,
+            image_axes_only=image_axes_only,
+        )
         dots_per_meter = int(round(int(dpi) / 0.0254))
         image.setDotsPerMeterX(dots_per_meter)
         image.setDotsPerMeterY(dots_per_meter)
         image.setText("ResolutionDPI", str(int(dpi)))
         return image
+
+    @staticmethod
+    def _qimage_rgb_array(image: QImage) -> np.ndarray:
+        """Copy a QImage into an unpadded RGB array for scientific writers."""
+        converted = image.convertToFormat(QImage.Format.Format_RGB888)
+        pointer = converted.bits()
+        pointer.setsize(converted.sizeInBytes())
+        rows = np.frombuffer(pointer, dtype=np.uint8).reshape(
+            converted.height(),
+            converted.bytesPerLine(),
+        )
+        return rows[:, : converted.width() * 3].reshape(
+            converted.height(),
+            converted.width(),
+            3,
+        ).copy()
+
+    def _write_rendered_image(
+        self,
+        image: QImage,
+        destination: Path,
+        format_name: str,
+        dpi: int,
+        image_axes_only: bool,
+    ) -> None:
+        if format_name == "TIFF":
+            tifffile.imwrite(
+                destination,
+                self._qimage_rgb_array(image),
+                photometric="rgb",
+                resolution=(float(dpi), float(dpi)),
+                resolutionunit="INCH",
+                metadata={
+                    "Software": "pyAthina",
+                    "Dataset": self.windowTitle(),
+                    "ItemId": self.item_id,
+                    "DisplayedLayer": int(self.current_index),
+                },
+            )
+            return
+        if format_name == "PDF":
+            width_mm = image.width() / float(dpi) * 25.4
+            height_mm = image.height() / float(dpi) * 25.4
+            writer = QPdfWriter(str(destination))
+            writer.setResolution(int(dpi))
+            writer.setPageSize(
+                QPageSize(
+                    QSizeF(width_mm, height_mm),
+                    QPageSize.Unit.Millimeter,
+                    "pyAthina display",
+                    QPageSize.SizeMatchPolicy.ExactMatch,
+                )
+            )
+            painter = QPainter(writer)
+            try:
+                painter.drawImage(
+                    QRect(0, 0, writer.width(), writer.height()),
+                    image,
+                )
+            finally:
+                painter.end()
+            return
+        if format_name == "SVG":
+            generator = QSvgGenerator()
+            generator.setFileName(str(destination))
+            generator.setSize(QSize(image.width(), image.height()))
+            generator.setViewBox(
+                QRect(0, 0, image.width(), image.height())
+            )
+            generator.setResolution(int(dpi))
+            generator.setTitle(self.windowTitle())
+            generator.setDescription("Displayed image exported by pyAthina")
+            painter = QPainter(generator)
+            try:
+                painter.drawImage(
+                    QRect(0, 0, image.width(), image.height()),
+                    image,
+                )
+            finally:
+                painter.end()
+            return
+        quality = 95 if format_name == "JPEG" else -1
+        if not image.save(
+            str(destination),
+            format_name.encode("ascii"),
+            quality,
+        ):
+            raise ValueError(
+                f"Qt could not write the selected {format_name} format."
+            )
 
     def save_displayed_image(self) -> bool:
         invalid = '\\/:*?"<>|'
@@ -5923,18 +6105,29 @@ class StackDisplayWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         try:
-            destination, format_name, dpi = dialog.export_settings()
+            export_settings = dialog.export_settings()
+            if len(export_settings) == 3:
+                destination, format_name, dpi = export_settings
+                image_axes_only = False
+            else:
+                (
+                    destination,
+                    format_name,
+                    dpi,
+                    image_axes_only,
+                ) = export_settings
             destination.parent.mkdir(parents=True, exist_ok=True)
-            image = self._render_displayed_image_at_dpi(dpi)
-            quality = 95 if format_name == "JPEG" else -1
-            if not image.save(
-                str(destination),
-                format_name.encode("ascii"),
-                quality,
-            ):
-                raise ValueError(
-                    f"Qt could not write the selected {format_name} format."
-                )
+            image = self._render_displayed_image_at_dpi(
+                dpi,
+                image_axes_only=bool(image_axes_only),
+            )
+            self._write_rendered_image(
+                image,
+                destination,
+                format_name,
+                dpi,
+                bool(image_axes_only),
+            )
             sidecar = destination.with_suffix(
                 destination.suffix + ".metadata.json"
             )
@@ -5988,6 +6181,7 @@ class StackDisplayWindow(QMainWindow):
                 "export/last_directory",
                 str(destination.parent),
             )
+            settings.sync()
         return True
 
     def copy_displayed_image_to_clipboard(self) -> bool:

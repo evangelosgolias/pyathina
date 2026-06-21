@@ -47,6 +47,11 @@ from pyAthina.experiment import (
     Experiment,
     ExperimentItem,
 )
+from pyAthina.domain_polar import (
+    DomainPolarDialog,
+    DomainPolarPlotWindow,
+    build_domain_polar_profile,
+)
 from pyAthina.image_operations import (
     AXIS_PERMUTATIONS,
     IMAGE_OPERATIONS_METADATA_KEY,
@@ -229,6 +234,7 @@ class MainWindow(QMainWindow):
         self.fft_filter_windows: list[FFTFilterWindow] = []
         self.pca_background_windows: list[PCABackgroundWindow] = []
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
+        self.domain_polar_windows: list[DomainPolarPlotWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
         self.saved_profile_overview_windows: dict[
             str,
@@ -680,6 +686,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.domain_segmentation_requested.connect(
             self.segment_active_domains
+        )
+        self.processing.domain_polar_plot_requested.connect(
+            self.make_domain_polar_plot
         )
         self.processing.combination_metadata_toggled.connect(
             self.set_combination_metadata_visible
@@ -1232,13 +1241,14 @@ class MainWindow(QMainWindow):
             UserCommand("filter", "Apply image filter", self.filter_active_image, "Image processing", has_active),
             UserCommand("threshold", "Apply image threshold", self.threshold_active_image, "Image processing", has_active),
             UserCommand("edges", "Detect image edges", self.detect_active_edges, "Image processing", has_active),
-            UserCommand("z_profile", "Plot z-profile from ROI", self.plot_z_profile, "Profilers", has_active),
+            UserCommand("z_profile", "Plot z-profile", self.plot_z_profile, "Profilers", has_active),
             UserCommand("line_profile", "Plot line profile", self.plot_line_profile, "Profilers", has_active),
             UserCommand("line_slice", "Plot z-slice along line", self.plot_line_slice, "Profilers", has_active),
             UserCommand("xmcd", "Calculate XMC(L)D", self.calculate_selected_xmcd, "Magnetism/FE"),
             UserCommand("interactive_xmcd", "Interactive XMCD", self.open_interactive_xmcd, "Magnetism/FE"),
             UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "Magnetism/FE"),
             UserCommand("domain_segmentation", "Domain segmentation", self.segment_active_domains, "Magnetism/FE", has_active),
+            UserCommand("domain_polar", "Make domain polar plot", self.make_domain_polar_plot, "Magnetism/FE"),
             UserCommand("save_view", "Save active view", self.save_active_roi_view, "View", has_active),
             UserCommand("apply_view", "Apply saved view", self.apply_saved_roi_view, "View", has_active),
             UserCommand(
@@ -2422,6 +2432,9 @@ class MainWindow(QMainWindow):
         for window in list(self.particle_analysis_windows):
             window.close()
         self.particle_analysis_windows.clear()
+        for window in list(self.domain_polar_windows):
+            window.close()
+        self.domain_polar_windows.clear()
         for window in list(self.fft_filter_windows):
             window.close()
         self.fft_filter_windows.clear()
@@ -5230,6 +5243,81 @@ class MainWindow(QMainWindow):
             f"Saved domain segmentation as {saved.name}."
         )
 
+    def make_domain_polar_plot(self) -> None:
+        items = [item for item in self.experiment.items() if item.is_image]
+        if len(items) < 2:
+            QMessageBox.information(
+                self,
+                "Two image datasets required",
+                "Load at least two image datasets: one angle map and one "
+                "radius map.",
+            )
+            return
+        selected_ids = []
+        for item_id in self.workspace.selected_item_ids():
+            selected = self.experiment.get(item_id)
+            if selected is not None and selected.is_image:
+                selected_ids.append(item_id)
+        dialog = DomainPolarDialog(items, selected_ids[:2], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        settings = dialog.settings()
+        angle_item = self.experiment.get(settings["angle_item_id"])
+        radius_item = self.experiment.get(settings["radius_item_id"])
+        if (
+            angle_item is None
+            or radius_item is None
+            or angle_item.stack is None
+            or radius_item.stack is None
+        ):
+            return
+        if angle_item.item_id == radius_item.item_id:
+            QMessageBox.warning(
+                self,
+                "Choose different datasets",
+                "The polar-angle and radius datasets must be different.",
+            )
+            return
+        if angle_item.stack.data.shape != radius_item.stack.data.shape:
+            QMessageBox.warning(
+                self,
+                "Dimensions do not match",
+                "The polar-angle and radius datasets must have exactly the "
+                "same dimensions.",
+            )
+            return
+        try:
+            profile = build_domain_polar_profile(
+                angle_item.stack.data,
+                radius_item.stack.data,
+                periodicity=settings["periodicity"],
+                bins=settings["bins"],
+                statistic=settings["statistic"],
+                angle_unit=settings["angle_unit"],
+                absolute_radius=settings["absolute_radius"],
+                normalize=settings["normalize"],
+                smoothing=settings["smoothing"],
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot make polar plot", str(exc))
+            return
+        window = DomainPolarPlotWindow(
+            profile,
+            settings,
+            angle_item.name,
+            radius_item.name,
+            self,
+        )
+        window.closed.connect(self._remove_domain_polar_window)
+        self.domain_polar_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_domain_polar_window(self, window) -> None:
+        if window in self.domain_polar_windows:
+            self.domain_polar_windows.remove(window)
+
     def _selected_xmcd_stack(
         self,
         *,
@@ -6957,7 +7045,7 @@ class MainWindow(QMainWindow):
         if item.kind == "backup":
             self.processing.set_active_target(None, None)
             self._sync_manual_drift_controls(None, None)
-            self._refresh_browser(select_id=item_id)
+            self._update_browser_active_item(item_id)
             self.statusBar().showMessage(
                 f"Viewing protected backup: {item.name}"
             )
@@ -6995,8 +7083,12 @@ class MainWindow(QMainWindow):
         )
         self.processing.chk_line_roi.blockSignals(False)
         if item.item_id not in self._interactive_xmcd_items:
-            self._refresh_browser(select_id=item_id)
+            self._update_browser_active_item(item_id)
         self.statusBar().showMessage(f"Operations target: {item.name}")
+
+    def _update_browser_active_item(self, item_id: str) -> None:
+        """Update active styling without touching accessible selection state."""
+        self.workspace.set_active_item(item_id)
 
     def _target_for_id(
         self,
@@ -7683,7 +7775,7 @@ class MainWindow(QMainWindow):
         if isinstance(geometry, dict) and geometry.get("type") != "rectangle":
             window.clear_comparison_profile()
             return
-        mode = str(self.processing.cmb_zprofile_stat.currentData() or "sum")
+        mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         try:
             roi_px = comparison.stack.physical_roi_to_pixel(window._roi)
             if mode == "mean":
@@ -7754,7 +7846,7 @@ class MainWindow(QMainWindow):
             "source_id": item.item_id,
             "roi": tuple(float(value) for value in window._roi),
             "statistic": str(
-                self.processing.cmb_zprofile_stat.currentData() or "sum"
+                self.processing.cmb_zprofile_stat.currentData() or "mean"
             ),
             "frame_index": int(display.current_index),
         }
@@ -7779,7 +7871,7 @@ class MainWindow(QMainWindow):
         if "frame_index" in params:
             display.slider.setValue(int(params["frame_index"]))
         index = self.processing.cmb_zprofile_stat.findData(
-            params.get("statistic", "sum")
+            params.get("statistic", "mean")
         )
         if index >= 0:
             self.processing.cmb_zprofile_stat.setCurrentIndex(index)
@@ -7840,7 +7932,12 @@ class MainWindow(QMainWindow):
         unit = x_unit if x_unit == y_unit else x_unit or y_unit
         return {"long_name": "distance", "units": unit}
 
-    def plot_z_profile(self, *, show_errors: bool = True) -> None:
+    def plot_z_profile(
+        self,
+        *,
+        show_errors: bool = True,
+        bring_to_front: bool = True,
+    ) -> None:
         context = self._active_context(show_message=show_errors)
         if context is None:
             return
@@ -7863,14 +7960,14 @@ class MainWindow(QMainWindow):
                 raise ValueError("The active selection contains no pixels.")
             selected = np.asarray(item.stack.data)[:, mask]
             mode = str(
-                self.processing.cmb_zprofile_stat.currentData() or "sum"
+                self.processing.cmb_zprofile_stat.currentData() or "mean"
             )
             if mode == "mean":
                 profile = np.mean(selected, axis=1)
-                y_label = "Mean gray value"
-                title = "Mean gray value vs z"
-                statistic = "mean gray value"
-                export_name = "mean_gray_value"
+                y_label = "Mean value"
+                title = "Mean value vs z"
+                statistic = "mean value"
+                export_name = "mean_value"
             else:
                 profile = np.sum(selected, axis=1)
                 y_label = "Summed ROI intensity"
@@ -7946,8 +8043,9 @@ class MainWindow(QMainWindow):
         )
         profile_window._selection_geometry = geometry
         self.update_z_profile_comparison()
-        profile_window.show()
-        profile_window.raise_()
+        if bring_to_front:
+            profile_window.show()
+            profile_window.raise_()
 
     def _on_line_profile_width_changed(self, width: int) -> None:
         width = max(1, int(width))
@@ -8424,7 +8522,10 @@ class MainWindow(QMainWindow):
             and self.z_profile_window is not None
             and self.z_profile_window.isVisible()
         ):
-            self.plot_z_profile(show_errors=False)
+            self.plot_z_profile(
+                show_errors=False,
+                bring_to_front=False,
+            )
 
     def _on_display_line_changed(self, item_id: str) -> None:
         if item_id != self.active_window_id:

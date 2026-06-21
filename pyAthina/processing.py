@@ -1176,13 +1176,13 @@ def roi_integrated_signal(stack: np.ndarray, roi: ROI) -> np.ndarray:
 
 
 def roi_mean_signal(stack: np.ndarray, roi: ROI) -> np.ndarray:
-    """Return the ImageJ-style ROI mean gray value for each layer in a stack.
+    """Return the arithmetic mean in the ROI for each layer in a stack.
 
-    ImageJ's Image > Stacks > Plot Z-axis Profile reports the ROI selection mean
-    gray value versus slice number. This helper reproduces that statistic on a
-    stack with shape (n_images, ny, nx). Pixels outside the image are ignored by
-    clipping the ROI to the valid image area. If the ROI lies fully outside the
-    image bounds, this returns an all-zero z-profile.
+    This is the mean of all selected pixel values, independent of whether the
+    underlying data represent gray levels, intensity, or another quantity.
+    Pixels outside the image are ignored by clipping the ROI to the valid image
+    area. If the ROI lies fully outside the image bounds, this returns an
+    all-zero z-profile.
     """
     if stack.ndim != 3:
         raise ValueError("stack must have shape (n_images, ny, nx)")
