@@ -5,8 +5,8 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF
-from PyQt6.QtWidgets import QApplication, QGraphicsPolygonItem
+from PyQt6.QtGui import QBrush, QColor, QFont, QPen, QPolygonF
+from PyQt6.QtWidgets import QApplication, QGraphicsPolygonItem, QInputDialog
 
 
 def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
@@ -134,6 +134,27 @@ class LinkedCrosshairLine(pg.InfiniteLine):
         if event.isFinish():
             self.moving = False
             self.sigPositionChangeFinished.emit(self)
+
+
+class EditableMeasurementText(pg.TextItem):
+    def __init__(self, annotation_id: str, owner, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.annotation_id = str(annotation_id)
+        self.owner = owner
+
+    def mouseClickEvent(self, event) -> None:
+        if self.owner.measurement_annotation_editing():
+            self.owner.select_measurement_annotation(self.annotation_id)
+            event.accept()
+            return
+        event.ignore()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self.owner.measurement_annotation_editing():
+            self.owner.edit_measurement_annotation(self.annotation_id)
+            event.accept()
+            return
+        event.ignore()
 
 
 class PEEMImageView(pg.GraphicsLayoutWidget):
@@ -343,12 +364,14 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._analysis_annotations: dict[str, list] = {}
         self._measurement_changed_callback = None
         self._measurement_mode = "distance"
+        self._measurement_targets_syncing = False
+        self._measurement_last_positions: list[tuple[float, float]] = []
         self.measurement_targets = []
-        for color, size in (
-            ("#00acc1", 13),
-            ("#00acc1", 13),
+        for index, (color, size) in enumerate((
+            ("#d32f2f", 13),
+            ("#1976d2", 13),
             ("#d81b60", 18),
-        ):
+        )):
             target = pg.TargetItem(
                 pos=(0.0, 0.0),
                 size=size,
@@ -360,12 +383,14 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             target.setZValue(55)
             target.hide()
             target.sigPositionChanged.connect(
-                self._measurement_target_changed
+                lambda _target=None, i=index: (
+                    self._measurement_target_changed(i)
+                )
             )
             self.plot.addItem(target)
             self.measurement_targets.append(target)
         self.measurement_line = pg.PlotCurveItem(
-            pen=pg.mkPen("#00acc1", width=2.5)
+            pen=pg.mkPen("#6a1b9a", width=2.5)
         )
         self.measurement_angle_lines = pg.PlotCurveItem(
             pen=pg.mkPen("#d81b60", width=2.5)
@@ -378,6 +403,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.addItem(self.measurement_angle_lines)
         self._measurement_annotations: dict[str, list] = {}
         self._measurement_annotation_records: dict[str, dict] = {}
+        self._measurement_annotation_editing = False
+        self._selected_measurement_annotation: str | None = None
+        self._measurement_annotations_changed_callback = None
         self._scale_bar_value: float | None = None
         self._scale_bar_units = ""
         self._layer_wheel_callback = None
@@ -498,6 +526,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.measurement_targets[2].setVisible(
             self._measurement_mode == "angle"
         )
+        self._measurement_last_positions = self.measurement_points()
         self._measurement_target_changed()
 
     def measurement_points(self) -> list[tuple[float, float]]:
@@ -506,10 +535,42 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             for target in self.measurement_targets
         ]
 
-    def _measurement_target_changed(self) -> None:
+    def hide_measurement(self) -> None:
+        for target in self.measurement_targets:
+            target.hide()
+        self.measurement_line.hide()
+        self.measurement_angle_lines.hide()
+
+    def _measurement_target_changed(
+        self,
+        moved_index: int | None = None,
+    ) -> None:
         if not self.measurement_targets[0].isVisible():
             return
-        first, second, corner = self.measurement_points()
+        if self._measurement_targets_syncing:
+            return
+        points = self.measurement_points()
+        if (
+            moved_index in (0, 1)
+            and len(self._measurement_last_positions) == 3
+            and QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        ):
+            old_x, old_y = self._measurement_last_positions[moved_index]
+            new_x, new_y = points[moved_index]
+            other_index = 1 - moved_index
+            other_x, other_y = self._measurement_last_positions[other_index]
+            self._measurement_targets_syncing = True
+            try:
+                self.measurement_targets[other_index].setPos(
+                    other_x + new_x - old_x,
+                    other_y + new_y - old_y,
+                )
+            finally:
+                self._measurement_targets_syncing = False
+            points = self.measurement_points()
+        self._measurement_last_positions = points
+        first, second, corner = points
         self.measurement_line.setData(
             [first[0], second[0]],
             [first[1], second[1]],
@@ -563,20 +624,112 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             brush=pg.mkBrush(color),
             pen=pg.mkPen("#ffffff", width=1),
         )
-        text = pg.TextItem(
+        text = EditableMeasurementText(
+            annotation_id,
+            self,
             text=label,
             color=color,
-            anchor=(0.0, 1.0),
-            fill=pg.mkBrush(255, 255, 255, 220),
-            border=pen,
+            anchor=(0.5, 1.2),
+            fill=pg.mkBrush(255, 255, 255, 150),
         )
+        font = QFont(QApplication.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 2.0))
+        text.setFont(font)
+        if mode != "angle":
+            angle = float(
+                np.degrees(
+                    np.arctan2(second[1] - first[1], second[0] - first[0])
+                )
+            )
+            text.setAngle(-angle)
         text.setPos(*label_position)
+        line.setClickable(True, width=10)
+        line.sigClicked.connect(
+            lambda *_args, target_id=annotation_id: (
+                self.select_measurement_annotation(target_id)
+            )
+        )
         items = [line, markers, text]
         for item in items:
             item.setZValue(50)
             self.plot.addItem(item)
         self._measurement_annotations[annotation_id] = items
         self._measurement_annotation_records[annotation_id] = dict(record)
+
+    def set_measurement_annotations_changed_callback(self, callback) -> None:
+        self._measurement_annotations_changed_callback = callback
+
+    def measurement_annotation_editing(self) -> bool:
+        return bool(self._measurement_annotation_editing)
+
+    def set_measurement_annotation_editing(self, enabled: bool) -> None:
+        self._measurement_annotation_editing = bool(enabled)
+        if not enabled:
+            self._selected_measurement_annotation = None
+
+    def select_measurement_annotation(self, annotation_id: str) -> None:
+        if self._measurement_annotation_editing:
+            self._selected_measurement_annotation = str(annotation_id)
+
+    def edit_measurement_annotation(self, annotation_id: str) -> None:
+        if not self._measurement_annotation_editing:
+            return
+        record = self._measurement_annotation_records.get(str(annotation_id))
+        if record is None:
+            return
+        value_label = str(
+            record.get("value_label", record.get("label", ""))
+        )
+        current_prefix, separator, value_text = value_label.partition("=")
+        if not separator:
+            current_prefix = (
+                "R" if str(record.get("space")) == "reciprocal" else "D"
+            )
+            value_text = value_label
+        prefix, accepted = QInputDialog.getText(
+            self,
+            "Edit marking",
+            "Distance label:",
+            text=current_prefix.strip(),
+        )
+        if not accepted:
+            return
+        prefix = str(prefix).strip()
+        if not prefix:
+            return
+        updated_value_label = f"{prefix} = {value_text.strip()}"
+        record["value_label"] = updated_value_label
+        record["label"] = updated_value_label
+        record["name"] = prefix
+        record["note"] = ""
+        updated = dict(record)
+        self.add_measurement_annotation(updated)
+        self._selected_measurement_annotation = str(annotation_id)
+        self._notify_measurement_annotations_changed()
+
+    def delete_selected_measurement_annotation(self) -> bool:
+        annotation_id = self._selected_measurement_annotation
+        if not self._measurement_annotation_editing or annotation_id is None:
+            return False
+        self.remove_measurement_annotation(annotation_id)
+        self._selected_measurement_annotation = None
+        self._notify_measurement_annotations_changed()
+        return True
+
+    def clear_measurement_annotations(self) -> None:
+        for annotation_id in list(self._measurement_annotations):
+            self.remove_measurement_annotation(annotation_id)
+        self._selected_measurement_annotation = None
+        self._notify_measurement_annotations_changed()
+
+    def _notify_measurement_annotations_changed(self) -> None:
+        if self._measurement_annotations_changed_callback is not None:
+            self._measurement_annotations_changed_callback(
+                [
+                    dict(record)
+                    for record in self._measurement_annotation_records.values()
+                ]
+            )
 
     def remove_measurement_annotation(self, annotation_id: str) -> None:
         self._measurement_annotation_records.pop(str(annotation_id), None)
@@ -1353,6 +1506,18 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_band.setPolygon(polygon)
         self.line_profile_band.show()
 
+    def _measurement_target_at_scene_position(self, scene_pos) -> bool:
+        """Return True only when the pointer is on a live measure target."""
+        for target in self.measurement_targets[:2]:
+            if not target.isVisible():
+                continue
+            local_pos = target.mapFromScene(scene_pos)
+            if target.boundingRect().adjusted(-4, -4, 4, 4).contains(
+                local_pos
+            ):
+                return True
+        return False
+
     def eventFilter(self, watched, event):
         if watched is self.viewport() and event.type() == QEvent.Type.Wheel:
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -1372,6 +1537,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             return True
         if watched in {self, self.viewport()}:
             etype = event.type()
+            if (
+                etype == QEvent.Type.KeyPress
+                and event.key() in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}
+                and self.delete_selected_measurement_annotation()
+            ):
+                event.accept()
+                return True
             if (
                 etype == QEvent.Type.KeyRelease
                 and event.key() == Qt.Key.Key_Shift
@@ -1469,6 +1641,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 )
             ):
                 scene_pos = self.mapToScene(event.position().toPoint())
+                if self._measurement_target_at_scene_position(scene_pos):
+                    # Let the TargetItem own this drag. The paired-target
+                    # handler will translate both cursors while Shift is held.
+                    return False
                 start = self._scene_pos_to_image_point(
                     scene_pos,
                     clip=True,

@@ -39,6 +39,7 @@ from pyAthina.analysis import get_analysis_metadata
 from pyAthina.app import (
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
     PINNED_SPACE_TAG,
+    RECENT_EXPERIMENTS_SETTINGS_KEY,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
     WORKPLACE_SPACES_METADATA_KEY,
     MainWindow,
@@ -107,9 +108,19 @@ class WorkspaceTests(unittest.TestCase):
             HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
             None,
         )
+        self._saved_hdf_profile_directory = settings.value(
+            HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY,
+            None,
+        )
+        self._saved_recent_experiments = settings.value(
+            RECENT_EXPERIMENTS_SETTINGS_KEY,
+            None,
+        )
         settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
         settings.remove(HDF5ImportProfileDialog.SETTINGS_KEY)
         settings.remove(HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY)
+        settings.remove(HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY)
+        settings.remove(RECENT_EXPERIMENTS_SETTINGS_KEY)
         self.window = MainWindow()
 
     def tearDown(self) -> None:
@@ -151,6 +162,22 @@ class WorkspaceTests(unittest.TestCase):
                 HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
                 self._saved_active_hdf_profile,
             )
+        if self._saved_recent_experiments is None:
+            settings.remove(RECENT_EXPERIMENTS_SETTINGS_KEY)
+        else:
+            settings.setValue(
+                RECENT_EXPERIMENTS_SETTINGS_KEY,
+                self._saved_recent_experiments,
+            )
+        if self._saved_hdf_profile_directory is None:
+            settings.remove(
+                HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY
+            )
+        else:
+            settings.setValue(
+                HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY,
+                self._saved_hdf_profile_directory,
+            )
 
     def test_browser_and_processing_are_separate_panels(self) -> None:
         browser_tabs = self.window.workspace.tabs
@@ -179,6 +206,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing_window.windowTitle(),
             "pyAthina Operations Panel",
         )
+
         self.assertEqual(
             self.window.experimental_window.windowTitle(),
             "pyAthina Experimental Panel",
@@ -204,6 +232,37 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_apply_saved_drift.text(),
             "Apply saved drift correction",
         )
+
+    def test_recent_experiment_menu_keeps_ten_existing_h5_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [
+                Path(directory) / f"experiment_{index}.h5"
+                for index in range(12)
+            ]
+            for path in paths:
+                path.touch()
+                self.window._remember_recent_experiment(path)
+            self.assertEqual(len(self.window._recent_experiment_paths), 10)
+            self.assertEqual(
+                self.window._recent_experiment_paths[0],
+                str(paths[-1].resolve()),
+            )
+            self.window._remember_recent_experiment(paths[5])
+            self.assertEqual(len(self.window._recent_experiment_paths), 10)
+            self.assertEqual(
+                self.window._recent_experiment_paths[0],
+                str(paths[5].resolve()),
+            )
+            self.window._rebuild_recent_experiments_menu()
+            actions = self.window.recent_experiments_menu.actions()
+            self.assertIn("experiment_5.h5", actions[0].text())
+            self.assertEqual(actions[0].toolTip(), str(paths[5].resolve()))
+            paths[5].unlink()
+            self.window._rebuild_recent_experiments_menu()
+            self.assertNotIn(
+                str(paths[5].resolve()),
+                self.window._recent_experiment_paths,
+            )
 
     def test_experimental_panel_is_standalone_and_owns_analysis_tools(
         self,
@@ -353,14 +412,48 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
 
+        self.assertFalse(self.window.processing.btn_mark_distance.isEnabled())
         self.window.processing.btn_measure_distance.click()
+        self.assertTrue(
+            self.window.processing.btn_measure_distance.isChecked()
+        )
+        self.assertTrue(self.window.processing.btn_mark_distance.isEnabled())
         first, second, corner = display.viewer.measurement_targets
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
+        position_report = display.measurement_report.lbl_positions.text()
+        self.assertIn("Cursor 1", position_report)
+        self.assertIn("x=1", position_report)
+        self.assertIn("y=2", position_report)
+        self.assertIn("#d32f2f", position_report)
+        self.assertIn("Cursor 2", position_report)
+        self.assertIn("x=4", position_report)
+        self.assertIn("y=6", position_report)
+        self.assertIn("#1976d2", position_report)
         values = display.measurement_values()
         self.assertEqual(values["raw_dx"], 3.0)
         self.assertEqual(values["raw_dy"], 4.0)
         self.assertEqual(values["raw_distance"], 5.0)
+        report_text = display.measurement_report.lbl_values.text()
+        self.assertLess(
+            report_text.index("distance = 5"),
+            report_text.index("Δx = 3"),
+        )
+        display.measurement_report.close()
+        self.assertFalse(first.isVisible())
+        self.assertFalse(second.isVisible())
+        self.window.processing.btn_measure_distance.click()
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+        with patch.object(
+            QApplication,
+            "keyboardModifiers",
+            return_value=Qt.KeyboardModifier.ShiftModifier,
+        ):
+            first.setPos(2.0, 3.0)
+        self.assertEqual(tuple(second.pos()), (5.0, 7.0))
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
 
         display.set_measurement_scale(10.0)
         values = display.measurement_values()
@@ -376,7 +469,7 @@ class WorkspaceTests(unittest.TestCase):
             2.0 * np.pi / 10.0,
         )
 
-        display.start_measurement("angle")
+        self.window.processing.btn_measure_angle.click()
         first.setPos(2.0, 1.0)
         second.setPos(1.0, 2.0)
         corner.setPos(1.0, 1.0)
@@ -384,24 +477,38 @@ class WorkspaceTests(unittest.TestCase):
             display.measurement_values()["angle_degrees"],
             90.0,
         )
-        with patch.object(
-            QInputDialog,
-            "getText",
-            return_value=("crystal direction", True),
-        ):
-            self.window.processing.btn_mark_angle.click()
+        self.window.processing.btn_mark_angle.click()
 
         records = self.window.experiment.get(
             item_id
         ).stack.data_array.attrs[MEASUREMENT_METADATA_KEY]
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["type"], "angle")
-        self.assertEqual(records[0]["note"], "crystal direction")
+        self.assertEqual(records[0]["note"], "")
         self.assertIn("90", records[0]["label"])
         self.assertIn(
             records[0]["id"],
             display.viewer._measurement_annotations,
         )
+        label_item = display.viewer._measurement_annotations[
+            records[0]["id"]
+        ][2]
+        click_event = MagicMock()
+        label_item.mouseClickEvent(click_event)
+        click_event.ignore.assert_called_once()
+        display.set_measurement_annotation_editing(True)
+        with patch.object(
+            QInputDialog,
+            "getText",
+            return_value=("A", True),
+        ):
+            display.viewer.edit_measurement_annotation(records[0]["id"])
+        records = self.window.experiment.get(
+            item_id
+        ).stack.data_array.attrs[MEASUREMENT_METADATA_KEY]
+        self.assertEqual(records[0]["name"], "A")
+        self.assertEqual(records[0]["note"], "")
+        self.assertTrue(records[0]["label"].startswith("A ="))
 
         display.close()
         self.app.processEvents()
@@ -410,6 +517,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn(
             records[0]["id"],
             reopened.viewer._measurement_annotations,
+        )
+        reopened.set_measurement_annotation_editing(True)
+        reopened.viewer.select_measurement_annotation(records[0]["id"])
+        self.assertTrue(
+            reopened.viewer.delete_selected_measurement_annotation()
+        )
+        self.assertEqual(
+            self.window.experiment.get(item_id).stack.data_array.attrs[
+                MEASUREMENT_METADATA_KEY
+            ],
+            [],
         )
 
     def test_scale_bar_tracks_view_and_persists(self) -> None:
@@ -1094,6 +1212,7 @@ class WorkspaceTests(unittest.TestCase):
             [
                 "Create a new experiment",
                 "Open Experiment...",
+                "Open Recent .h5 experiment...",
                 "Open Igor Pro .h5xp ...",
                 "Set HDF Import Profile...",
                 "Full HDF5 import...",
@@ -1633,6 +1752,50 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 dialog.close()
 
+    def test_hdf5_profile_dialog_loads_json_profile_specification(self) -> None:
+        profile = {
+            "name": "Imported beamline",
+            "data_path": "/entry/detector/data",
+            "axes": {
+                "z": {"path": "/entry/z", "label": "Energy", "units": "eV"},
+                "y": {"path": "/entry/y", "label": "Y", "units": "um"},
+                "x": {"path": "/entry/x", "label": "X", "units": "um"},
+            },
+            "metadata": [
+                {
+                    "path": "/entry/temperature",
+                    "label": "Temperature",
+                    "units": "K",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "beamline-profile.json"
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            dialog = HDF5ImportProfileDialog(parent=self.window)
+            try:
+                with patch(
+                    "pyAthina.workspace.QFileDialog.getOpenFileName",
+                    return_value=(str(path), "HDF import profiles (*.json)"),
+                ):
+                    dialog.btn_load_profile.click()
+                self.assertEqual(dialog.profile_name.text(), "Imported beamline")
+                self.assertEqual(
+                    dialog.data_path.text(),
+                    "/entry/detector/data",
+                )
+                self.assertEqual(
+                    dialog.axis_fields["z"][2].text(),
+                    "eV",
+                )
+                self.assertEqual(
+                    dialog._table_text(0, 1),
+                    "Temperature",
+                )
+                self.assertEqual(dialog._profiles, [])
+            finally:
+                dialog.close()
+
     def test_set_hdf_import_profile_does_not_open_file_picker(self) -> None:
         with (
             patch("pyAthina.app.QFileDialog.getOpenFileName") as open_file,
@@ -1856,7 +2019,11 @@ class WorkspaceTests(unittest.TestCase):
                 ),
             ):
                 actions = self.window.menuBar().actions()[0].menu().actions()
-                actions[2].trigger()
+                next(
+                    action
+                    for action in actions
+                    if action.text() == "Open Igor Pro .h5xp ..."
+                ).trigger()
 
             self.assertIsNone(self.window.project_path)
             self.assertTrue(self.window._experiment_has_unsaved_changes())
@@ -6114,7 +6281,7 @@ class WorkspaceTests(unittest.TestCase):
             "#000000",
         )
 
-        self.assertEqual(profile_window.btn_save_profile.text(), "Save profile")
+        self.assertEqual(profile_window.btn_save_profile.text(), "Save")
         self.assertFalse(hasattr(profile_window, "btn_export_txt"))
         self.assertFalse(hasattr(profile_window, "btn_export_png"))
         profile_window.btn_save_profile.click()
@@ -6233,7 +6400,7 @@ class WorkspaceTests(unittest.TestCase):
 
         operations = overview.operation_bars["line_profile"]
         selector = overview.operation_selectors["line_profile"]
-        self.assertEqual(operations.btn_operations.text(), "Line operations")
+        self.assertEqual(operations.btn_operations.text(), "Operations")
         self.assertEqual(selector.count(), 2)
         selector.setCurrentIndex(1)
         operation_x, operation_y, operation_extras = (

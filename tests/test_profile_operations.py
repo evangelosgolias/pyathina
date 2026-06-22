@@ -133,10 +133,13 @@ class ProfileOperationTests(unittest.TestCase):
         _, _, extra_profiles = window._operation_profile_data()
         self.assertEqual([profile[0] for profile in extra_profiles], ["saved A", "saved B"])
         self.assertEqual(window.operations_bar.extra_profiles.count(), 2)
+        self.assertFalse(window.operations_bar.extra_profiles.isHidden())
 
         window.remove_dropped_profile(0)
         self.assertEqual(len(window._dropped_profiles), 1)
         self.assertEqual(window._dropped_profiles[0]["name"], "saved B")
+        window.remove_dropped_profile(0)
+        self.assertTrue(window.operations_bar.extra_profiles.isHidden())
 
 
 if __name__ == "__main__":

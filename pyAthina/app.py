@@ -194,6 +194,7 @@ from pyAthina.zprofile import ZProfileWindow
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
+RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
 WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
 PINNED_SPACE_TAG = "__pinned__"
 
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         self.z_profile_window: ZProfileWindow | None = None
         self.line_profile_window: LineProfileWindow | None = None
         self.line_slice_window: LineSliceWindow | None = None
+        self._last_measurement_surface = "image"
         self.line_profile_width = 1
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None
@@ -289,6 +291,14 @@ class MainWindow(QMainWindow):
         self._recent_commands = list(
             self.settings.value("commands/recent", [], type=list) or []
         )
+        self._recent_experiment_paths = list(
+            self.settings.value(
+                RECENT_EXPERIMENTS_SETTINGS_KEY,
+                [],
+                type=list,
+            )
+            or []
+        )[:10]
         self.task_center = TaskCenterWindow(self)
         self.toast = ToastLabel(self)
         self.statusBar().addPermanentWidget(self.toast)
@@ -321,6 +331,12 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("File")
         new_project = file_menu.addAction("Create a new experiment")
         open_project = file_menu.addAction("Open Experiment...")
+        self.recent_experiments_menu = file_menu.addMenu(
+            "Open Recent .h5 experiment..."
+        )
+        self.recent_experiments_menu.aboutToShow.connect(
+            self._rebuild_recent_experiments_menu
+        )
         open_igor_h5xp = file_menu.addAction("Open Igor Pro .h5xp ...")
         set_hdf_import_profile = file_menu.addAction(
             "Set HDF Import Profile..."
@@ -644,11 +660,20 @@ class MainWindow(QMainWindow):
         self.processing.measure_angle_requested.connect(
             lambda: self.start_active_measurement("angle")
         )
+        self.processing.measurement_stopped_requested.connect(
+            self.stop_active_measurement
+        )
         self.processing.mark_distance_requested.connect(
             lambda: self.mark_active_measurement("distance")
         )
         self.processing.mark_angle_requested.connect(
             lambda: self.mark_active_measurement("angle")
+        )
+        self.processing.edit_measurement_markings_toggled.connect(
+            self.set_active_measurement_marking_editing
+        )
+        self.processing.clear_measurement_markings_requested.connect(
+            self.clear_active_measurement_markings
         )
         self.processing.set_measurement_scale_requested.connect(
             self.set_active_measurement_scale
@@ -1243,7 +1268,7 @@ class MainWindow(QMainWindow):
             UserCommand("edges", "Detect image edges", self.detect_active_edges, "Image processing", has_active),
             UserCommand("z_profile", "Plot z-profile", self.plot_z_profile, "Profilers", has_active),
             UserCommand("line_profile", "Plot line profile", self.plot_line_profile, "Profilers", has_active),
-            UserCommand("line_slice", "Plot z-slice along line", self.plot_line_slice, "Profilers", has_active),
+            UserCommand("line_slice", "Plot plane profile", self.plot_line_slice, "Profilers", has_active),
             UserCommand("xmcd", "Calculate XMC(L)D", self.calculate_selected_xmcd, "Magnetism/FE"),
             UserCommand("interactive_xmcd", "Interactive XMCD", self.open_interactive_xmcd, "Magnetism/FE"),
             UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "Magnetism/FE"),
@@ -1411,11 +1436,44 @@ class MainWindow(QMainWindow):
     def _geometry_text(window) -> str:
         return bytes(window.saveGeometry().toHex()).decode("ascii")
 
-    @staticmethod
-    def _restore_geometry_text(window, value) -> None:
+    def _restore_geometry_text(self, window, value) -> None:
         text = str(value or "")
         if text:
             window.restoreGeometry(QByteArray.fromHex(text.encode()))
+        self._place_window_on_available_screen(window)
+
+    def _place_window_on_available_screen(
+        self,
+        window,
+        *,
+        force: bool = False,
+    ) -> None:
+        screens = QApplication.screens()
+        frame = window.frameGeometry()
+        if not force and any(
+            screen.availableGeometry().intersects(frame)
+            for screen in screens
+        ):
+            return
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+        width = min(window.width(), available.width())
+        height = min(window.height(), available.height())
+        parent_center = self.frameGeometry().center()
+        left = min(
+            max(parent_center.x() - width // 2, available.left()),
+            available.right() - width + 1,
+        )
+        top = min(
+            max(parent_center.y() - height // 2, available.top()),
+            available.bottom() - height + 1,
+        )
+        window.resize(width, height)
+        # Calling move explicitly before show prevents Qt from attempting to
+        # centre a large profiler over a narrow side panel off-screen.
+        window.move(left, top)
 
     def _live_profile_layout_state(self) -> dict:
         result = {}
@@ -1746,6 +1804,90 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.open_experiment_file(path)
+
+    def _remember_recent_experiment(self, path: str | Path) -> None:
+        resolved = Path(path).expanduser().resolve()
+        if resolved.suffix.lower() not in {".h5", ".hdf5"}:
+            return
+        normalized = str(resolved)
+        self._recent_experiment_paths = [
+            normalized,
+            *[
+                existing
+                for existing in self._recent_experiment_paths
+                if str(existing) != normalized
+            ],
+        ][:10]
+        self.settings.setValue(
+            RECENT_EXPERIMENTS_SETTINGS_KEY,
+            self._recent_experiment_paths,
+        )
+
+    def _forget_recent_experiment(self, path: str | Path) -> None:
+        normalized = str(Path(path).expanduser().resolve())
+        self._recent_experiment_paths = [
+            existing
+            for existing in self._recent_experiment_paths
+            if str(existing) != normalized
+        ]
+        self.settings.setValue(
+            RECENT_EXPERIMENTS_SETTINGS_KEY,
+            self._recent_experiment_paths,
+        )
+
+    def _open_recent_experiment(self, path: str) -> None:
+        candidate = Path(path).expanduser()
+        if not candidate.is_file():
+            self._forget_recent_experiment(candidate)
+            QMessageBox.information(
+                self,
+                "Recent experiment unavailable",
+                f"The experiment file no longer exists:\n{candidate}",
+            )
+            return
+        if not self.open_experiment_file(candidate):
+            self._forget_recent_experiment(candidate)
+
+    def _rebuild_recent_experiments_menu(self) -> None:
+        self.recent_experiments_menu.clear()
+        existing_paths = [
+            str(Path(path).expanduser().resolve())
+            for path in self._recent_experiment_paths
+            if Path(path).expanduser().is_file()
+        ][:10]
+        if existing_paths != self._recent_experiment_paths:
+            self._recent_experiment_paths = existing_paths
+            self.settings.setValue(
+                RECENT_EXPERIMENTS_SETTINGS_KEY,
+                existing_paths,
+            )
+        if not existing_paths:
+            empty_action = self.recent_experiments_menu.addAction(
+                "No recent experiments"
+            )
+            empty_action.setEnabled(False)
+            return
+        for index, path_text in enumerate(existing_paths, start=1):
+            path = Path(path_text)
+            label = f"{index}. {path.name} — {path.parent}"
+            action = self.recent_experiments_menu.addAction(
+                label.replace("&", "&&")
+            )
+            action.setToolTip(path_text)
+            action.triggered.connect(
+                lambda _checked=False, value=path_text: (
+                    self._open_recent_experiment(value)
+                )
+            )
+        self.recent_experiments_menu.addSeparator()
+        clear_action = self.recent_experiments_menu.addAction(
+            "Clear Recent Experiments"
+        )
+        clear_action.triggered.connect(self._clear_recent_experiments)
+
+    def _clear_recent_experiments(self) -> None:
+        self._recent_experiment_paths.clear()
+        self.settings.remove(RECENT_EXPERIMENTS_SETTINGS_KEY)
 
     def open_igor_h5xp_dialog(self) -> None:
         initial = str(
@@ -2130,6 +2272,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Opened experiment {self.project_path.name}"
         )
+        self._remember_recent_experiment(self.project_path)
         return True
 
     def save_experiment(self) -> bool:
@@ -2200,6 +2343,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Saved experiment to {self.project_path.name}"
         )
+        self._remember_recent_experiment(self.project_path)
         self._saved_experiment_fingerprint = self._experiment_fingerprint()
         return True
 
@@ -3723,15 +3867,136 @@ class MainWindow(QMainWindow):
         return display
 
     def start_active_measurement(self, mode: str) -> None:
+        if (
+            str(mode).casefold() == "distance"
+            and self._last_measurement_surface == "plane"
+            and self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            display = self._active_measurement_window()
+            if display is None:
+                return
+            for _item_id, other_display in self._all_stack_display_entries():
+                if other_display is not display:
+                    other_display.measurement_report.close()
+            display.stop_measurement()
+            report = display.measurement_report
+            if not getattr(report, "_plane_stop_connected", False):
+                report.closed.connect(
+                    self.line_slice_window.stop_distance_measurement
+                )
+                report._plane_stop_connected = True
+            self.line_slice_window.start_distance_measurement()
+            report.show()
+            report.raise_()
+            return
         display = self._active_measurement_window()
         if display is not None:
+            if self.line_slice_window is not None:
+                self.line_slice_window.stop_distance_measurement()
+            for _item_id, other_display in self._all_stack_display_entries():
+                if other_display is not display:
+                    other_display.measurement_report.close()
             display.set_measurement_reciprocal(
                 self.processing.chk_reciprocal_measurement.isChecked(),
                 two_pi=self.processing.chk_inverse_two_pi.isChecked(),
             )
             display.start_measurement(mode)
 
+    def stop_active_measurement(self) -> None:
+        if self.line_slice_window is not None:
+            self.line_slice_window.stop_distance_measurement()
+        display = self._active_stack_display_window
+        if display is not None:
+            display.stop_measurement()
+            display.measurement_report.hide()
+
+    def _measurement_report_closed(self, item_id: str) -> None:
+        if str(item_id) != str(self.active_window_id):
+            return
+        self.processing.stop_measurement_mode()
+        if self.line_slice_window is not None:
+            self.line_slice_window.stop_distance_measurement()
+
+    def _update_plane_measurement_report(self, first, second) -> None:
+        display = self._active_stack_display_window
+        if display is None:
+            return
+        if self.line_slice_window is None:
+            return
+        values = self.line_slice_window.distance_measurement_values()
+        x1, y1 = values["first"]
+        x2, y2 = values["second"]
+        dx = values["raw_dx"]
+        dy = values["raw_dy"]
+        distance = values["raw_distance"]
+        positions = (
+            '<span style="color:#d32f2f"><b>Cursor 1</b>: '
+            f"x={x1:.7g}, y={y1:.7g}</span><br>"
+            '<span style="color:#1976d2"><b>Cursor 2</b>: '
+            f"x={x2:.7g}, y={y2:.7g}</span>"
+        )
+        lines = [
+            "Original axes:",
+            f"  distance = {distance:.7g}",
+            f"  Δx = {dx:.7g}",
+            f"  Δy = {dy:.7g}",
+        ]
+        if self.processing.chk_reciprocal_measurement.isChecked():
+            factor = (
+                2.0 * np.pi
+                if self.processing.chk_inverse_two_pi.isChecked()
+                else 1.0
+            )
+
+            def inverse(value: float) -> float:
+                return np.inf if np.isclose(value, 0.0) else factor / abs(value)
+
+            lines.extend(
+                [
+                    "Reciprocal scale:",
+                    f"  R distance = {inverse(values['scaled_distance']):.7g}",
+                    f"  R horizontal = {inverse(values['scaled_dx']):.7g}",
+                    f"  R vertical = {inverse(values['scaled_dy']):.7g}",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "Scaled direct distance:",
+                    f"  D distance = {values['scaled_distance']:.7g}",
+                    f"  D horizontal = {values['scaled_dx']:.7g}",
+                    f"  D vertical = {values['scaled_dy']:.7g}",
+                ]
+            )
+        display.measurement_report.set_report(
+            "distance", "\n".join(lines), positions
+        )
+
     def set_active_measurement_scale(self) -> None:
+        if (
+            self._last_measurement_surface == "plane"
+            and self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            current = self.line_slice_window.distance_measurement_values()[
+                "raw_distance"
+            ]
+            value, accepted = QInputDialog.getDouble(
+                self,
+                "Set measurement scale",
+                "Distance between the two main cursors:",
+                max(float(current), 1e-12),
+                1e-12,
+                1e300,
+                8,
+            )
+            if accepted:
+                try:
+                    self.line_slice_window.set_measurement_scale(value)
+                except ValueError as exc:
+                    QMessageBox.warning(self, "Cannot set scale", str(exc))
+            return
         display = self._active_measurement_window()
         if display is None:
             return
@@ -3754,6 +4019,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot set scale", str(exc))
 
     def set_active_measurement_reciprocal(self, enabled: bool) -> None:
+        if (
+            self._last_measurement_surface == "plane"
+            and self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            self.line_slice_window.refresh_distance_measurement()
+            return
         display = self._active_measurement_window()
         if display is not None:
             display.set_measurement_reciprocal(
@@ -3762,6 +4034,13 @@ class MainWindow(QMainWindow):
             )
 
     def set_active_measurement_two_pi(self, enabled: bool) -> None:
+        if (
+            self._last_measurement_surface == "plane"
+            and self.line_slice_window is not None
+            and self.line_slice_window.isVisible()
+        ):
+            self.line_slice_window.refresh_distance_measurement()
+            return
         display = self._active_measurement_window()
         if display is not None:
             display.set_measurement_reciprocal(
@@ -3774,14 +4053,17 @@ class MainWindow(QMainWindow):
         if display is None:
             return
         display.start_measurement(mode)
-        note, accepted = QInputDialog.getText(
-            self,
-            "Measurement note",
-            "Optional note shown next to the marking:",
-        )
-        if not accepted:
-            return
-        display.save_measurement_mark(mode, note)
+        display.save_measurement_mark(mode)
+
+    def set_active_measurement_marking_editing(self, enabled: bool) -> None:
+        display = self._active_measurement_window()
+        if display is not None:
+            display.set_measurement_annotation_editing(enabled)
+
+    def clear_active_measurement_markings(self) -> None:
+        display = self._active_measurement_window()
+        if display is not None:
+            display.clear_measurement_annotations()
 
     def _save_image_measurement(self, item_id: str, record) -> None:
         item = self.experiment.get(str(item_id))
@@ -3798,6 +4080,17 @@ class MainWindow(QMainWindow):
             f"Saved {record.get('type', 'measurement')} marking in "
             f"{item.name} metadata."
         )
+
+    def _replace_image_measurements(self, item_id: str, records) -> None:
+        item = self.experiment.get(str(item_id))
+        if item is None or item.stack is None:
+            return
+        attrs = dict(item.stack.data_array.attrs)
+        attrs[MEASUREMENT_METADATA_KEY] = [
+            dict(record) for record in records if isinstance(record, dict)
+        ]
+        item.stack.data_array.attrs = attrs
+        self._refresh_browser(select_id=item.item_id)
 
     def add_active_scale_bar(self) -> None:
         """Prompt for and display a calibrated scale bar."""
@@ -6502,6 +6795,14 @@ class MainWindow(QMainWindow):
             self.show_saved_profiles_overview
         )
         window.measurement_saved.connect(self._save_image_measurement)
+        window.measurement_annotations_changed.connect(
+            self._replace_image_measurements
+        )
+        window.measurement_report.closed.connect(
+            lambda item_id=item.item_id: self._measurement_report_closed(
+                item_id
+            )
+        )
         window.scale_bar_changed.connect(self._save_scale_bar_state)
         window.signals.left_clicked.connect(
             lambda x, y, item_id=item.item_id: (
@@ -7034,9 +7335,14 @@ class MainWindow(QMainWindow):
         if item is None or window is None:
             return
         self.active_window_id = item_id
+        self._last_measurement_surface = "image"
         self._active_stack_display_window = (
             window if isinstance(window, StackDisplayWindow) else None
         )
+        if isinstance(window, StackDisplayWindow):
+            window.set_measurement_annotation_editing(
+                self.processing.btn_edit_measurement_markings.isChecked()
+            )
         self.processing.set_linked_view_active(
             item_id in self._linked_views
         )
@@ -7662,6 +7968,10 @@ class MainWindow(QMainWindow):
                     item_ids,
                 )
             )
+            self._place_window_on_available_screen(
+                self.z_profile_window,
+                force=True,
+            )
         return self.z_profile_window
 
     def _ensure_line_profile_window(self) -> LineProfileWindow:
@@ -7697,6 +8007,10 @@ class MainWindow(QMainWindow):
                     self.line_profile_window,
                     item_ids,
                 )
+            )
+            self._place_window_on_available_screen(
+                self.line_profile_window,
+                force=True,
             )
         return self.line_profile_window
 
@@ -7738,6 +8052,16 @@ class MainWindow(QMainWindow):
             )
             self.line_slice_window.save_requested.connect(
                 self.save_plane_profile
+            )
+            self.line_slice_window.activated.connect(
+                lambda: setattr(self, "_last_measurement_surface", "plane")
+            )
+            self.line_slice_window.distance_measurement_changed.connect(
+                self._update_plane_measurement_report
+            )
+            self._place_window_on_available_screen(
+                self.line_slice_window,
+                force=True,
             )
         return self.line_slice_window
 
@@ -8227,6 +8551,8 @@ class MainWindow(QMainWindow):
         )
         slice_window.show()
         slice_window.raise_()
+        slice_window.activateWindow()
+        self._last_measurement_surface = "plane"
 
     def _save_analysis_stack(
         self,

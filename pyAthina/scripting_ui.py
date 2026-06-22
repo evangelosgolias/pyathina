@@ -9,7 +9,7 @@ from threading import Thread
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
-from PyQt6.QtGui import QFont, QKeySequence, QShortcut
+from PyQt6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -46,8 +46,7 @@ class PythonConsoleWindow(QMainWindow):
         intro.setWordWrap(True)
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
-        font = QFont("Monospace")
-        font.setStyleHint(QFont.StyleHint.Monospace)
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.output.setFont(font)
         row = QHBoxLayout()
         self.prompt_label = QLabel(">>>")

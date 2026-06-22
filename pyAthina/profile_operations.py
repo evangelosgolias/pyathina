@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QToolButton,
     QWidget,
 )
@@ -170,6 +171,10 @@ def evaluate_profile_expression(
 class FormulaDialog(QDialog):
     def __init__(self, profile_labels: list[tuple[str, str]], parent=None) -> None:
         super().__init__(parent)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Fixed,
+        )
         self.setWindowTitle("Calculate line expression")
         layout = QFormLayout(self)
         hint = QLabel(
@@ -228,11 +233,20 @@ class ProfileOperationsBar(QWidget):
         self.data_provider = data_provider
         self._pending_normalization: str | None = None
         self._region: pg.LinearRegionItem | None = None
+        self._removal_controls_allowed = True
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.btn_operations = QToolButton()
-        self.btn_operations.setText("Line operations")
+        self.btn_operations.setText("Operations")
+        self.btn_operations.setToolTip(
+            "Calculate, normalize, or offset the selected line"
+        )
         self.btn_operations.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
         )
@@ -264,10 +278,12 @@ class ProfileOperationsBar(QWidget):
         self.btn_apply = QPushButton("Apply")
         self.btn_cancel = QPushButton("Cancel")
         self.extra_profiles = QComboBox()
-        self.extra_profiles.setPlaceholderText("Dropped lines")
-        self.extra_profiles.setMinimumContentsLength(14)
-        self.btn_remove_profile = QPushButton("Remove line")
+        self.extra_profiles.setPlaceholderText("Added lines")
+        self.extra_profiles.setMinimumContentsLength(10)
+        self.btn_remove_profile = QPushButton("Remove")
         self.btn_remove_profile.setEnabled(False)
+        self.extra_profiles.hide()
+        self.btn_remove_profile.hide()
         for widget in (self.region_label, self.btn_apply, self.btn_cancel):
             widget.hide()
         layout.addWidget(self.btn_operations)
@@ -276,7 +292,6 @@ class ProfileOperationsBar(QWidget):
         layout.addWidget(self.btn_cancel)
         layout.addWidget(self.extra_profiles)
         layout.addWidget(self.btn_remove_profile)
-        layout.addStretch()
 
         formula_action.triggered.connect(self._show_formula_dialog)
         normalize_average_action.triggered.connect(
@@ -315,10 +330,18 @@ class ProfileOperationsBar(QWidget):
                 min(max(current, 0), self.extra_profiles.count() - 1)
             )
         self.btn_remove_profile.setEnabled(self.extra_profiles.count() > 0)
+        show_removal = (
+            self._removal_controls_allowed
+            and self.extra_profiles.count() > 0
+        )
+        self.extra_profiles.setVisible(show_removal)
+        self.btn_remove_profile.setVisible(show_removal)
 
     def set_removal_controls_visible(self, visible: bool) -> None:
-        self.extra_profiles.setVisible(bool(visible))
-        self.btn_remove_profile.setVisible(bool(visible))
+        self._removal_controls_allowed = bool(visible)
+        show_removal = bool(visible) and self.extra_profiles.count() > 0
+        self.extra_profiles.setVisible(show_removal)
+        self.btn_remove_profile.setVisible(show_removal)
 
     def _remove_selected_profile(self) -> None:
         index = self.extra_profiles.currentIndex()

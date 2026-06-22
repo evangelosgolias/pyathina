@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, QRectF, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -15,6 +15,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.viewer import style_histogram_gradient_ticks
+from pyAthina.profile_measurement import (
+    TwoTargetDistanceMeasurement,
+)
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -29,12 +32,14 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
 
 class LineSliceWindow(QMainWindow):
     hidden = pyqtSignal()
+    activated = pyqtSignal()
+    distance_measurement_changed = pyqtSignal(object, object)
     profile_width_changed = pyqtSignal(int)
     save_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Z-slice from line ROI")
+        self.setWindowTitle("Plane profile")
         self.resize(980, 620)
 
         self._distance = np.array([], dtype=np.float64)
@@ -47,25 +52,27 @@ class LineSliceWindow(QMainWindow):
         self._y_label = "z"
         self._source_name = ""
         self._analysis_metadata = None
+        self._measurement_scale = 1.0
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(4)
 
         controls = QHBoxLayout()
-        self.btn_autorange = QPushButton("Fit view")
-        self.btn_save_profile = QPushButton("Save profile")
+        self.btn_save_profile = QPushButton("Save")
+        self.btn_save_profile.setToolTip("Save this z-slice to the Data Browser")
         self.btn_save_profile.setEnabled(False)
-        self.chk_autolevels = QCheckBox("Auto levels on update")
+        self.chk_autolevels = QCheckBox("Auto levels")
         self.chk_autolevels.setChecked(True)
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
-        controls.addWidget(self.btn_autorange)
+        self.spin_profile_width.setSuffix(" px")
         controls.addWidget(self.btn_save_profile)
-        controls.addSpacing(12)
+        controls.addSpacing(6)
         controls.addWidget(self.chk_autolevels)
-        controls.addWidget(QLabel("Line width (px)"))
+        controls.addWidget(QLabel("Width"))
         controls.addWidget(self.spin_profile_width)
         controls.addStretch()
 
@@ -92,6 +99,12 @@ class LineSliceWindow(QMainWindow):
         )
         self.plot.addItem(self.current_index_line)
         self.current_index_line.hide()
+        self._distance_measurement = TwoTargetDistanceMeasurement(
+            self.plot,
+            lambda first, second: self.distance_measurement_changed.emit(
+                first, second
+            ),
+        )
 
         self.graphics.nextColumn()
         self.hist = pg.HistogramLUTItem()
@@ -104,7 +117,6 @@ class LineSliceWindow(QMainWindow):
         outer.addWidget(self.graphics, stretch=1)
         self.setCentralWidget(central)
 
-        self.btn_autorange.clicked.connect(self.autorange)
         self.btn_save_profile.clicked.connect(self.save_requested)
         self.spin_profile_width.valueChanged.connect(
             self.profile_width_changed
@@ -115,6 +127,7 @@ class LineSliceWindow(QMainWindow):
         self.hidden.emit()
 
     def clear_profile(self) -> None:
+        self.stop_distance_measurement()
         self._distance = np.array([], dtype=np.float64)
         self._z_values = np.array([], dtype=np.float64)
         self._slice_image = np.empty((0, 0), dtype=np.float64)
@@ -132,6 +145,51 @@ class LineSliceWindow(QMainWindow):
         self.plot.setTitle("")
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
+
+    def start_distance_measurement(self) -> None:
+        self._distance_measurement.set_enabled(True)
+
+    def stop_distance_measurement(self) -> None:
+        self._distance_measurement.set_enabled(False)
+
+    def distance_measurement_values(self) -> dict:
+        first, second = self._distance_measurement.points()
+        dx = float(second[0] - first[0])
+        dy = float(second[1] - first[1])
+        distance = float(np.hypot(dx, dy))
+        return {
+            "first": first,
+            "second": second,
+            "raw_dx": dx,
+            "raw_dy": dy,
+            "raw_distance": distance,
+            "scaled_dx": dx * self._measurement_scale,
+            "scaled_dy": dy * self._measurement_scale,
+            "scaled_distance": distance * self._measurement_scale,
+        }
+
+    def set_measurement_scale(self, known_distance: float) -> None:
+        values = self.distance_measurement_values()
+        raw_distance = values["raw_distance"]
+        if raw_distance <= 0.0:
+            raise ValueError("The two cursors must be at different positions.")
+        value = float(known_distance)
+        if not np.isfinite(value) or value <= 0.0:
+            raise ValueError("Scale distance must be a positive number.")
+        self._measurement_scale = value / raw_distance
+        self.refresh_distance_measurement()
+
+    def refresh_distance_measurement(self) -> None:
+        points = self._distance_measurement.points()
+        self.distance_measurement_changed.emit(points[0], points[1])
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+        ):
+            self.activated.emit()
 
     def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None) -> None:
         self._distance = np.asarray(distance_axis, dtype=np.float64)
@@ -169,7 +227,7 @@ class LineSliceWindow(QMainWindow):
             f"Stack: {self._stack_name} | Line: ({x1:.3f}, {y1:.3f}) → ({x2:.3f}, {y2:.3f}) | "
             f"Profile width: {width_info} | Slice shape: {self._slice_image.shape}"
         )
-        self.plot.setTitle("Z-direction slice from line ROI")
+        self.plot.setTitle("Plane profile along line ROI")
         self.autorange()
 
     def set_current_value(self, value: float) -> None:

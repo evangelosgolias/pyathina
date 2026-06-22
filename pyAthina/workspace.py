@@ -36,6 +36,7 @@ from PyQt6.QtGui import (
     QDragMoveEvent,
     QDropEvent,
     QFileSystemModel,
+    QFontDatabase,
     QIcon,
     QImage,
     QKeySequence,
@@ -232,6 +233,7 @@ def profile_thumbnail(profile) -> QPixmap:
 class HDF5ImportProfileDialog(QDialog):
     SETTINGS_KEY = "hdf5/import_profiles"
     ACTIVE_PROFILE_KEY = "hdf5/active_import_profile"
+    PROFILE_FILE_DIRECTORY_KEY = "hdf5/profile_file_directory"
 
     def __init__(
         self,
@@ -309,6 +311,11 @@ class HDF5ImportProfileDialog(QDialog):
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setMaximumHeight(120)
+        self.btn_load_profile = QPushButton("Load profile…")
+        self.btn_load_profile.setToolTip(
+            "Load an HDF import-profile specification from a JSON file"
+        )
+        self.btn_load_profile.clicked.connect(self._load_profile_file)
         save_profile = QPushButton("Save profile")
         save_profile.clicked.connect(self._save_current_profile)
         set_active = QPushButton("Set active")
@@ -338,6 +345,7 @@ class HDF5ImportProfileDialog(QDialog):
         right.addWidget(QLabel("Preview"))
         right.addWidget(self.preview)
         action_row = QHBoxLayout()
+        action_row.addWidget(self.btn_load_profile)
         action_row.addWidget(save_profile)
         action_row.addWidget(set_active)
         action_row.addWidget(clear_active)
@@ -485,6 +493,9 @@ class HDF5ImportProfileDialog(QDialog):
         profile = self.profile_combo.itemData(index)
         if not isinstance(profile, dict):
             return
+        self._apply_profile(profile)
+
+    def _apply_profile(self, profile: dict) -> None:
         self.profile_name.setText(str(profile.get("name", "")))
         self.data_path.setText(str(profile.get("data_path", "")))
         axes = profile.get("axes", {})
@@ -510,6 +521,96 @@ class HDF5ImportProfileDialog(QDialog):
         if self.metadata_table.rowCount() == 0:
             self._add_metadata_row()
         self._update_preview()
+
+    @staticmethod
+    def _profile_from_file_payload(payload) -> dict:
+        if isinstance(payload, dict) and isinstance(
+            payload.get("profile"), dict
+        ):
+            payload = payload["profile"]
+        elif isinstance(payload, dict) and isinstance(
+            payload.get("profiles"), list
+        ):
+            payload = payload["profiles"]
+        if isinstance(payload, list):
+            profiles = [item for item in payload if isinstance(item, dict)]
+            if len(profiles) != 1:
+                raise ValueError(
+                    "The profile file must contain exactly one profile."
+                )
+            payload = profiles[0]
+        if not isinstance(payload, dict):
+            raise ValueError("The profile file does not contain a JSON object.")
+        axes = payload.get("axes", {})
+        metadata = payload.get("metadata", [])
+        if not isinstance(axes, dict):
+            raise ValueError("The profile 'axes' field must be an object.")
+        if not isinstance(metadata, list) or not all(
+            isinstance(mapping, dict) for mapping in metadata
+        ):
+            raise ValueError(
+                "The profile 'metadata' field must be a list of objects."
+            )
+        normalized_axes = {}
+        for axis in ("z", "y", "x"):
+            mapping = axes.get(axis, {})
+            if not isinstance(mapping, dict):
+                raise ValueError(
+                    f"The profile axis '{axis}' must be an object."
+                )
+            normalized_axes[axis] = {
+                "path": str(mapping.get("path", "")),
+                "label": str(mapping.get("label", "")),
+                "units": str(mapping.get("units", "")),
+            }
+        return {
+            "name": str(payload.get("name", "Imported HDF5 profile")),
+            "data_path": str(payload.get("data_path", "")),
+            "axes": normalized_axes,
+            "metadata": [
+                {
+                    "path": str(mapping.get("path", "")),
+                    "label": str(mapping.get("label", "")),
+                    "units": str(mapping.get("units", "")),
+                }
+                for mapping in metadata
+            ],
+        }
+
+    def _load_profile_file(self) -> None:
+        initial = str(
+            self.settings.value(
+                self.PROFILE_FILE_DIRECTORY_KEY,
+                str(Path.home()),
+            )
+        )
+        filename, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "Load HDF import profile",
+            initial,
+            "HDF import profiles (*.json);;All files (*)",
+        )
+        if not filename:
+            return
+        path = Path(filename).expanduser()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            profile = self._profile_from_file_payload(payload)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot load profile",
+                f"Could not load the HDF import profile:\n{exc}",
+            )
+            return
+        self.settings.setValue(
+            self.PROFILE_FILE_DIRECTORY_KEY,
+            str(path.parent.resolve()),
+        )
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.setCurrentIndex(0)
+        self.profile_combo.blockSignals(False)
+        self._apply_profile(profile)
 
     def _populate_tree(self) -> None:
         self.tree.clear()
@@ -3684,8 +3785,11 @@ class ProcessingPanel(QWidget):
     rotate_image_from_metadata_requested = pyqtSignal()
     measure_distance_requested = pyqtSignal()
     measure_angle_requested = pyqtSignal()
+    measurement_stopped_requested = pyqtSignal()
     mark_distance_requested = pyqtSignal()
     mark_angle_requested = pyqtSignal()
+    edit_measurement_markings_toggled = pyqtSignal(bool)
+    clear_measurement_markings_requested = pyqtSignal()
     set_measurement_scale_requested = pyqtSignal()
     reciprocal_measurement_toggled = pyqtSignal(bool)
     inverse_two_pi_toggled = pyqtSignal(bool)
@@ -3823,7 +3927,7 @@ class ProcessingPanel(QWidget):
         self.btn_z_profile = QPushButton("Plot z-profile")
 
         self.btn_line_profile = QPushButton("Plot line profile")
-        self.btn_line_slice = QPushButton("Plot z-slice along line")
+        self.btn_line_slice = QPushButton("Plot plane profile")
         note = QLabel(
             "Profiler operations apply to the image window most recently "
             "brought to the front."
@@ -4306,6 +4410,16 @@ class ProcessingPanel(QWidget):
         measurement_mode_row = QHBoxLayout()
         self.btn_measure_distance = QPushButton("Measure distance")
         self.btn_measure_angle = QPushButton("Measure angle")
+        measurement_mode_style = (
+            "QPushButton { background-color: #f2f2f2; color: #c62828; "
+            "border: 1px solid #c62828; border-radius: 4px; "
+            "padding: 3px 10px; font-weight: 600; }"
+            "QPushButton:checked { background-color: #e8f5e9; "
+            "color: #2e7d32; border-color: #2e7d32; }"
+        )
+        for button in (self.btn_measure_distance, self.btn_measure_angle):
+            button.setCheckable(True)
+            button.setStyleSheet(measurement_mode_style)
         measurement_mode_row.addWidget(self.btn_measure_distance)
         measurement_mode_row.addWidget(self.btn_measure_angle)
         mark_row = QHBoxLayout()
@@ -4313,12 +4427,33 @@ class ProcessingPanel(QWidget):
         self.btn_mark_angle = QPushButton("Mark angle")
         mark_row.addWidget(self.btn_mark_distance)
         mark_row.addWidget(self.btn_mark_angle)
+        edit_row = QHBoxLayout()
+        self.btn_edit_measurement_markings = QPushButton("Edit markings")
+        self.btn_edit_measurement_markings.setCheckable(True)
+        self.btn_edit_measurement_markings.setStyleSheet(
+            "QPushButton { background-color: #eeeeee; color: #c62828; "
+            "font-weight: 600; }"
+            "QPushButton:checked { background-color: #eeeeee; "
+            "color: #2e7d32; }"
+        )
+        self.btn_clear_measurement_markings = QPushButton("Clear markings")
+        edit_row.addWidget(self.btn_edit_measurement_markings)
+        edit_row.addWidget(self.btn_clear_measurement_markings)
         self.btn_set_measurement_scale = QPushButton("Set scale...")
         self.chk_reciprocal_measurement = QCheckBox("Reciprocal space")
         self.chk_inverse_two_pi = QCheckBox("Adjust inverse scale by 2π")
         self.chk_inverse_two_pi.setEnabled(False)
+        self._measurement_dependent_controls = (
+            self.btn_mark_distance,
+            self.btn_mark_angle,
+            self.btn_set_measurement_scale,
+            self.chk_reciprocal_measurement,
+            self.chk_inverse_two_pi,
+        )
+        self._set_measurement_controls_active(False)
         measurement_layout.addLayout(measurement_mode_row)
         measurement_layout.addLayout(mark_row)
+        measurement_layout.addLayout(edit_row)
         measurement_layout.addWidget(self.btn_set_measurement_scale)
         measurement_layout.addWidget(self.chk_reciprocal_measurement)
         measurement_layout.addWidget(self.chk_inverse_two_pi)
@@ -4396,16 +4531,22 @@ class ProcessingPanel(QWidget):
         self.btn_rotate_image_from_metadata.clicked.connect(
             self.rotate_image_from_metadata_requested
         )
-        self.btn_measure_distance.clicked.connect(
-            self.measure_distance_requested
+        self.btn_measure_distance.toggled.connect(
+            self._measure_distance_toggled
         )
-        self.btn_measure_angle.clicked.connect(
-            self.measure_angle_requested
+        self.btn_measure_angle.toggled.connect(
+            self._measure_angle_toggled
         )
         self.btn_mark_distance.clicked.connect(
             self.mark_distance_requested
         )
         self.btn_mark_angle.clicked.connect(self.mark_angle_requested)
+        self.btn_edit_measurement_markings.toggled.connect(
+            self.edit_measurement_markings_toggled
+        )
+        self.btn_clear_measurement_markings.clicked.connect(
+            self.clear_measurement_markings_requested
+        )
         self.btn_set_measurement_scale.clicked.connect(
             self.set_measurement_scale_requested
         )
@@ -4425,8 +4566,42 @@ class ProcessingPanel(QWidget):
         return tab
 
     def _reciprocal_measurement_changed(self, checked: bool) -> None:
-        self.chk_inverse_two_pi.setEnabled(bool(checked))
+        active = (
+            self.btn_measure_distance.isChecked()
+            or self.btn_measure_angle.isChecked()
+        )
+        self.chk_inverse_two_pi.setEnabled(bool(checked) and active)
         self.reciprocal_measurement_toggled.emit(bool(checked))
+
+    def _set_measurement_controls_active(self, active: bool) -> None:
+        for widget in self._measurement_dependent_controls:
+            widget.setEnabled(bool(active))
+        self.chk_inverse_two_pi.setEnabled(
+            bool(active) and self.chk_reciprocal_measurement.isChecked()
+        )
+
+    def _measure_distance_toggled(self, enabled: bool) -> None:
+        if enabled and self.btn_measure_angle.isChecked():
+            self.btn_measure_angle.setChecked(False)
+        self._set_measurement_controls_active(enabled)
+        if enabled:
+            self.measure_distance_requested.emit()
+        elif not self.btn_measure_angle.isChecked():
+            self.measurement_stopped_requested.emit()
+
+    def _measure_angle_toggled(self, enabled: bool) -> None:
+        if enabled and self.btn_measure_distance.isChecked():
+            self.btn_measure_distance.setChecked(False)
+        self._set_measurement_controls_active(enabled)
+        if enabled:
+            self.measure_angle_requested.emit()
+        elif not self.btn_measure_distance.isChecked():
+            self.measurement_stopped_requested.emit()
+
+    def stop_measurement_mode(self) -> None:
+        self.btn_measure_distance.setChecked(False)
+        self.btn_measure_angle.setChecked(False)
+        self._set_measurement_controls_active(False)
 
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()
@@ -4614,6 +4789,8 @@ class ProcessingPanel(QWidget):
             self.btn_measure_angle,
             self.btn_mark_distance,
             self.btn_mark_angle,
+            self.btn_edit_measurement_markings,
+            self.btn_clear_measurement_markings,
             self.btn_set_measurement_scale,
             self.chk_reciprocal_measurement,
             self.btn_add_scale_bar,
@@ -4729,6 +4906,13 @@ class ProcessingPanel(QWidget):
         )
         self.set_saved_drift_available(self._saved_drift_available)
         self._update_registration_controls()
+        self._set_measurement_controls_active(
+            enabled
+            and (
+                self.btn_measure_distance.isChecked()
+                or self.btn_measure_angle.isChecked()
+            )
+        )
 
     def set_alignment_running(self, running: bool) -> None:
         enabled = not running and self.spin_reference.isEnabled()
@@ -4777,6 +4961,8 @@ class ProcessingPanel(QWidget):
             self.btn_measure_angle,
             self.btn_mark_distance,
             self.btn_mark_angle,
+            self.btn_edit_measurement_markings,
+            self.btn_clear_measurement_markings,
             self.btn_set_measurement_scale,
             self.chk_reciprocal_measurement,
             self.btn_add_scale_bar,
@@ -4785,6 +4971,13 @@ class ProcessingPanel(QWidget):
             self.btn_partition_image,
         ):
             widget.setEnabled(enabled)
+        self._set_measurement_controls_active(
+            enabled
+            and (
+                self.btn_measure_distance.isChecked()
+                or self.btn_measure_angle.isChecked()
+            )
+        )
         self.btn_average_stack.setEnabled(
             enabled and self.spin_reference.maximum() > 0
         )
@@ -5171,13 +5364,21 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
 
 
 class MeasurementReportWindow(QDialog):
+    closed = pyqtSignal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Image measurements")
-        self.resize(430, 250)
+        self.resize(470, 350)
+        self.setMinimumHeight(330)
         layout = QVBoxLayout(self)
         self.lbl_mode = QLabel()
         self.lbl_mode.setStyleSheet("font-weight: 700;")
+        self.lbl_positions = QLabel()
+        self.lbl_positions.setWordWrap(True)
+        self.lbl_positions.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self.lbl_values = QLabel()
         self.lbl_values.setWordWrap(True)
         self.lbl_values.setTextInteractionFlags(
@@ -5185,25 +5386,39 @@ class MeasurementReportWindow(QDialog):
         )
         self.lbl_values.setStyleSheet(
             "background: #f5f5f5; border: 1px solid #bbb; "
-            "padding: 10px; font-family: monospace;"
+            "padding: 10px;"
+        )
+        self.lbl_values.setFont(
+            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
         note = QLabel(
-            "Drag the cyan crosshairs on the image. In angle mode, drag the "
-            "larger magenta crosshair to set the corner."
+            "Drag red cursor 1 and blue cursor 2 on the image. In angle "
+            "mode, drag the larger magenta crosshair to set the corner."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
         layout.addWidget(self.lbl_mode)
+        layout.addWidget(self.lbl_positions)
         layout.addWidget(self.lbl_values)
         layout.addWidget(note)
 
-    def set_report(self, mode: str, text: str) -> None:
+    def set_report(
+        self,
+        mode: str,
+        text: str,
+        positions_html: str = "",
+    ) -> None:
         self.lbl_mode.setText(
             "Angle measurement"
             if str(mode) == "angle"
             else "Distance measurement"
         )
+        self.lbl_positions.setText(str(positions_html))
         self.lbl_values.setText(str(text))
+
+    def closeEvent(self, event) -> None:
+        self.closed.emit()
+        super().closeEvent(event)
 
 
 class StackDisplayWindow(QMainWindow):
@@ -5216,6 +5431,7 @@ class StackDisplayWindow(QMainWindow):
     source_geometry_requested = pyqtSignal(str)
     profile_overview_requested = pyqtSignal(str)
     measurement_saved = pyqtSignal(str, object)
+    measurement_annotations_changed = pyqtSignal(str, object)
     scale_bar_changed = pyqtSignal(str, object)
 
     def __init__(
@@ -5243,6 +5459,7 @@ class StackDisplayWindow(QMainWindow):
         self._tight_resize_levels = None
         self._tight_resize_ready = False
         self.measurement_report = MeasurementReportWindow(self)
+        self.measurement_report.closed.connect(self.stop_measurement)
         self.signals = PEEMSignals()
         self.setWindowTitle(title)
         self.resize(950, 720)
@@ -5336,6 +5553,11 @@ class StackDisplayWindow(QMainWindow):
         )
         self.viewer.set_measurement_changed_callback(
             self._update_measurement_report
+        )
+        self.viewer.set_measurement_annotations_changed_callback(
+            lambda records: self.measurement_annotations_changed.emit(
+                self.item_id, records
+            )
         )
         self._contrast_update_timer = QTimer(self)
         self._contrast_update_timer.setSingleShot(True)
@@ -5693,6 +5915,9 @@ class StackDisplayWindow(QMainWindow):
             self._measurement_two_pi = bool(two_pi)
         self._update_measurement_report()
 
+    def stop_measurement(self) -> None:
+        self.viewer.hide_measurement()
+
     def set_measurement_scale(self, value: float) -> None:
         raw = self.measurement_values()["raw_distance"]
         if raw <= 0.0:
@@ -5767,12 +5992,27 @@ class StackDisplayWindow(QMainWindow):
         values = self.measurement_values()
         unit = self._measurement_units()
         suffix = f" {unit}" if unit else ""
+        first, second, corner = values["points"]
+        positions = [
+            '<span style="color:#d32f2f"><b>Cursor 1</b>: '
+            f"x={self._measurement_number(first[0])}{suffix}, "
+            f"y={self._measurement_number(first[1])}{suffix}</span>",
+            '<span style="color:#1976d2"><b>Cursor 2</b>: '
+            f"x={self._measurement_number(second[0])}{suffix}, "
+            f"y={self._measurement_number(second[1])}{suffix}</span>",
+        ]
+        if self._measurement_mode == "angle":
+            positions.append(
+                '<span style="color:#d81b60"><b>Angle corner</b>: '
+                f"x={self._measurement_number(corner[0])}{suffix}, "
+                f"y={self._measurement_number(corner[1])}{suffix}</span>"
+            )
         lines = [
             "Original axes:",
-            f"  Δx = {self._measurement_number(values['raw_dx'])}{suffix}",
-            f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
             "  distance = "
             f"{self._measurement_number(values['raw_distance'])}{suffix}",
+            f"  Δx = {self._measurement_number(values['raw_dx'])}{suffix}",
+            f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
         ]
         if self._measurement_reciprocal:
             inverse_unit = f" {unit}⁻¹" if unit else ""
@@ -5780,14 +6020,14 @@ class StackDisplayWindow(QMainWindow):
             lines.extend(
                 [
                     f"Reciprocal scale ({prefix}distance):",
+                    "  R distance = "
+                    f"{self._measurement_number(values['reciprocal_distance'])}"
+                    f"{inverse_unit}",
                     "  R horizontal = "
                     f"{self._measurement_number(values['reciprocal_dx'])}"
                     f"{inverse_unit}",
                     "  R vertical = "
                     f"{self._measurement_number(values['reciprocal_dy'])}"
-                    f"{inverse_unit}",
-                    "  R distance = "
-                    f"{self._measurement_number(values['reciprocal_distance'])}"
                     f"{inverse_unit}",
                 ]
             )
@@ -5795,13 +6035,13 @@ class StackDisplayWindow(QMainWindow):
             lines.extend(
                 [
                     "Scaled direct distance:",
+                    "  D distance = "
+                    f"{self._measurement_number(values['scaled_distance'])}"
+                    f"{suffix}",
                     "  D horizontal = "
                     f"{self._measurement_number(values['scaled_dx'])}{suffix}",
                     "  D vertical = "
                     f"{self._measurement_number(values['scaled_dy'])}{suffix}",
-                    "  D distance = "
-                    f"{self._measurement_number(values['scaled_distance'])}"
-                    f"{suffix}",
                 ]
             )
         if self._measurement_mode == "angle":
@@ -5817,6 +6057,7 @@ class StackDisplayWindow(QMainWindow):
         self.measurement_report.set_report(
             self._measurement_mode,
             "\n".join(lines),
+            "<br>".join(positions),
         )
 
     def measurement_label(self, mode: str) -> str:
@@ -5847,7 +6088,8 @@ class StackDisplayWindow(QMainWindow):
             "angle" if str(mode).casefold() == "angle" else "distance"
         )
         values = self.measurement_values()
-        label = self.measurement_label(measurement_type)
+        value_label = self.measurement_label(measurement_type)
+        label = value_label
         if str(note).strip():
             label += f"  {str(note).strip()}"
         record = {
@@ -5860,6 +6102,8 @@ class StackDisplayWindow(QMainWindow):
                 ]
             ],
             "label": label,
+            "value_label": value_label,
+            "name": "",
             "note": str(note).strip(),
             "color": (
                 "#d81b60" if measurement_type == "angle" else "#00838f"
@@ -5876,6 +6120,12 @@ class StackDisplayWindow(QMainWindow):
         self.viewer.add_measurement_annotation(record)
         self.measurement_saved.emit(self.item_id, record)
         return record
+
+    def set_measurement_annotation_editing(self, enabled: bool) -> None:
+        self.viewer.set_measurement_annotation_editing(enabled)
+
+    def clear_measurement_annotations(self) -> None:
+        self.viewer.clear_measurement_annotations()
 
     def _load_measurement_annotations(self) -> None:
         records = self.stack.data_array.attrs.get(

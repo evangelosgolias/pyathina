@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
+
+from pyAthina.lineslice import LineSliceWindow
+from pyAthina.zprofile import ZProfileWindow
+
+
+class ProfileMeasurementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_z_profile_has_two_colored_cursors(self) -> None:
+        window = ZProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.arange(5, dtype=float),
+            np.arange(5, dtype=float),
+            (0.0, 0.0, 2.0, 2.0),
+            "test",
+        )
+        window.btn_measure.setChecked(True)
+        self.assertFalse(window.btn_measure_avg.isHidden())
+        self.assertFalse(window.btn_set_scale.isHidden())
+        self.assertFalse(window.btn_mark_distance.isHidden())
+        text = window.measurement_label.text()
+        self.assertIn("Cursor 1", text)
+        self.assertIn("Cursor 2", text)
+        self.assertIn("#d32f2f", text)
+        self.assertIn("#1976d2", text)
+        self.assertIn("Δx", text)
+        self.assertIn("Δy", text)
+        window.mark_distance(axis="x")
+        self.assertEqual(len(window._marked_measurements_raw), 1)
+        window.calibrate_current_measurement(2.0, 3.0)
+        self.assertIsNotNone(window._scale_kind)
+        window.btn_reciprocal_mode.setChecked(True)
+        self.assertEqual(window.btn_reciprocal_mode.text(), "Reciprocal mode")
+
+    def test_plane_profile_has_two_colored_cursors(self) -> None:
+        window = LineSliceWindow()
+        self.addCleanup(window.close)
+        self.assertFalse(hasattr(window, "btn_measure"))
+        window.set_slice(
+            np.arange(4, dtype=float),
+            np.arange(3, dtype=float),
+            np.arange(12, dtype=float).reshape(3, 4),
+            "test",
+            ((0.0, 0.0), (3.0, 2.0)),
+            1,
+        )
+        changes = []
+        window.distance_measurement_changed.connect(
+            lambda first, second: changes.append((first, second))
+        )
+        window.start_distance_measurement()
+        self.assertTrue(changes)
+        self.assertEqual(
+            window._distance_measurement.targets[0].pen.color().name(),
+            "#d32f2f",
+        )
+        self.assertEqual(
+            window._distance_measurement.targets[1].pen.color().name(),
+            "#1976d2",
+        )
+        first_before, second_before = window._distance_measurement.points()
+        with patch.object(
+            QApplication,
+            "keyboardModifiers",
+            return_value=Qt.KeyboardModifier.ShiftModifier,
+        ):
+            window._distance_measurement.targets[0].setPos(
+                first_before[0] + 0.5,
+                first_before[1] + 0.25,
+            )
+        first_after, second_after = window._distance_measurement.points()
+        self.assertAlmostEqual(first_after[0] - first_before[0], 0.5)
+        self.assertAlmostEqual(second_after[0] - second_before[0], 0.5)
+        self.assertAlmostEqual(first_after[1] - first_before[1], 0.25)
+        self.assertAlmostEqual(second_after[1] - second_before[1], 0.25)
+        raw_distance = window.distance_measurement_values()["raw_distance"]
+        window.set_measurement_scale(2.0 * raw_distance)
+        self.assertAlmostEqual(
+            window.distance_measurement_values()["scaled_distance"],
+            2.0 * raw_distance,
+        )
+        window.stop_distance_measurement()
+        self.assertFalse(window._distance_measurement.targets[0].isVisible())
+        self.assertFalse(window._distance_measurement.targets[1].isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,7 @@ import ast
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
+from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -718,7 +719,10 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.lbl_stats.setStyleSheet(
             "background: #f4f4f4; border: 1px solid #bbb; "
-            "padding: 8px; font-family: monospace;"
+            "padding: 8px;"
+        )
+        self.lbl_stats.setFont(
+            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
         self.lbl_stats.hide()
 

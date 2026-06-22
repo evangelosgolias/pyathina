@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QCheckBox,
     QApplication,
@@ -14,8 +15,10 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -23,6 +26,11 @@ from pyAthina.viewer import LinkedCrosshairLine
 from pyAthina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
+)
+from pyAthina.profile_measurement import (
+    CURSOR_COLORS,
+    measurement_button_style,
+    measurement_readout_html,
 )
 
 
@@ -161,50 +169,64 @@ class LineProfileWindow(QMainWindow):
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(4)
 
         controls = QHBoxLayout()
-        self.btn_autoscale = QPushButton("Autoscale now")
-        self.btn_save_profile = QPushButton("Save profile")
+        self.btn_save_profile = QPushButton("Save")
+        self.btn_save_profile.setToolTip("Save this profile to the Data Browser")
         self.btn_save_profile.setEnabled(False)
         self.btn_save_parameters = QPushButton("Save parameters")
         self.btn_restore_parameters = QPushButton("Restore parameters")
-        self.chk_autoscale = QCheckBox("Autoscale on update")
-        self.chk_autoscale.setChecked(True)
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
-        controls.addWidget(self.btn_autoscale)
+        self.spin_profile_width.setSuffix(" px")
+        self.spin_profile_width.setToolTip(
+            "Number of pixels averaged perpendicular to the profile line"
+        )
+        self.btn_parameter_menu = QToolButton()
+        self.btn_parameter_menu.setText("Presets")
+        self.btn_parameter_menu.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        parameter_menu = QMenu(self.btn_parameter_menu)
+        save_parameters_action = QAction("Save current parameters", parameter_menu)
+        restore_parameters_action = QAction("Restore saved parameters", parameter_menu)
+        parameter_menu.addAction(save_parameters_action)
+        parameter_menu.addAction(restore_parameters_action)
+        self.btn_parameter_menu.setMenu(parameter_menu)
+        save_parameters_action.triggered.connect(self.btn_save_parameters.click)
+        restore_parameters_action.triggered.connect(
+            self.btn_restore_parameters.click
+        )
         controls.addWidget(self.btn_save_profile)
-        controls.addWidget(self.btn_save_parameters)
-        controls.addWidget(self.btn_restore_parameters)
-        controls.addSpacing(12)
-        controls.addWidget(self.chk_autoscale)
-        controls.addWidget(QLabel("Average width (px)"))
+        controls.addWidget(self.btn_parameter_menu)
+        controls.addSpacing(6)
+        controls.addWidget(QLabel("Profile width"))
         controls.addWidget(self.spin_profile_width)
-        controls.addStretch()
-
-        comparison_controls = QHBoxLayout()
+        controls.addSpacing(10)
         self.chk_compare_profile = QCheckBox("Compare dataset")
         self.edit_compare_path = QLineEdit()
         self.edit_compare_path.setPlaceholderText("root/folder/dataset")
         self.edit_compare_path.setEnabled(False)
-        comparison_controls.addWidget(self.chk_compare_profile)
-        comparison_controls.addWidget(self.edit_compare_path, stretch=1)
+        self.edit_compare_path.setVisible(False)
 
         measurement_controls = QHBoxLayout()
         self.btn_measure = QPushButton("Measure")
         self.btn_measure.setCheckable(True)
-        self.btn_measure_avg = QPushButton("Measure avg")
-        self.btn_measure_avg.setCheckable(True)
-        active_style = (
-            "QPushButton:checked { background-color: #2e7d32; color: white; "
-            "font-weight: bold; }"
+        self.btn_measure_avg = QPushButton("Spacing")
+        self.btn_measure_avg.setToolTip(
+            "Measure consecutive line spacings and report statistics"
         )
+        self.btn_measure_avg.setCheckable(True)
+        # Keep the state visible without turning these compact toolbar controls
+        # into large blocks of warning colour.
+        active_style = measurement_button_style()
         self.btn_measure.setStyleSheet(active_style)
         self.btn_measure_avg.setStyleSheet(active_style)
-        self.btn_set_scale = QPushButton("Set scale…")
-        self.btn_mark_distance = QPushButton("Mark distance")
+        self.btn_set_scale = QPushButton("Scale…")
+        self.btn_mark_distance = QPushButton("Mark Δ")
         self.btn_mark_distance.setEnabled(False)
         self.btn_mark_distance.setToolTip(
             "Click to mark Δx. Hold Shift while clicking to mark Δy."
@@ -220,8 +242,16 @@ class LineProfileWindow(QMainWindow):
             "QPushButton:checked { background-color: #bdbdbd; "
             "color: #2e7d32; font-weight: bold; }"
         )
-        self.btn_clear_measurements = QPushButton("Clear measurements")
-        measurement_controls.addWidget(self.btn_measure)
+        self.btn_clear_measurements = QPushButton("Clear")
+        self._measurement_detail_buttons = (
+            self.btn_measure_avg,
+            self.btn_set_scale,
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        )
+        for button in self._measurement_detail_buttons:
+            button.hide()
         measurement_controls.addWidget(self.btn_measure_avg)
         measurement_controls.addSpacing(12)
         measurement_controls.addWidget(self.btn_set_scale)
@@ -231,9 +261,10 @@ class LineProfileWindow(QMainWindow):
         measurement_controls.addStretch()
 
         self.measurement_label = QLabel(
-            "Measurement off — enable Measure or Measure avg"
+            "Measurement off — enable Measure"
         )
         self.measurement_label.setWordWrap(True)
+        self.measurement_label.hide()
         self.scale_status_label = QLabel()
         self.scale_status_label.setStyleSheet("color: #00796b;")
         self.scale_status_label.setWordWrap(True)
@@ -254,8 +285,8 @@ class LineProfileWindow(QMainWindow):
             [],
             pen=pg.mkPen("k", width=2),
             symbol=None,
-            name="w1 · main line",
         )
+        self.legend.hide()
         self.comparison_view = pg.ViewBox()
         self.plot_widget.showAxis("right")
         self.plot_widget.scene().addItem(self.comparison_view)
@@ -271,6 +302,7 @@ class LineProfileWindow(QMainWindow):
         self.comparison_view.addItem(self.comparison_curve)
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
+        self.plot_widget.hideAxis("right")
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
         )
@@ -287,9 +319,22 @@ class LineProfileWindow(QMainWindow):
         )
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
 
+        controls.addWidget(self.operations_bar)
+        controls.addWidget(self.btn_measure)
+        controls.addWidget(self.chk_compare_profile)
+        controls.addWidget(self.edit_compare_path, stretch=1)
+        controls.addStretch()
+        for widget in (
+            self.btn_save_profile,
+            self.btn_parameter_menu,
+            self.spin_profile_width,
+            self.operations_bar,
+            self.btn_measure,
+            self.chk_compare_profile,
+            self.edit_compare_path,
+        ):
+            controls.setAlignment(widget, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(controls)
-        outer.addLayout(comparison_controls)
-        outer.addWidget(self.operations_bar)
         outer.addLayout(measurement_controls)
         outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
@@ -297,7 +342,6 @@ class LineProfileWindow(QMainWindow):
         outer.addWidget(self.scale_status_label)
         self.setCentralWidget(central)
 
-        self.btn_autoscale.clicked.connect(self.autoscale)
         self.btn_save_profile.clicked.connect(self.save_requested)
         self.btn_save_parameters.clicked.connect(
             self.save_parameters_requested
@@ -425,6 +469,12 @@ class LineProfileWindow(QMainWindow):
 
     def _refresh_profile_legend(self) -> None:
         self.legend.clear()
+        show_legend = bool(self._dropped_profiles) or (
+            self.comparison_enabled() and self._comparison_y.size > 0
+        )
+        self.legend.setVisible(show_legend)
+        if not show_legend:
+            return
         self.legend.addItem(self.curve, "w1 · main line")
         next_index = 2
         if self.comparison_enabled() and self._comparison_y.size:
@@ -441,7 +491,6 @@ class LineProfileWindow(QMainWindow):
             next_index += 1
 
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
-        old_size = int(self._x.size)
         self._x = np.asarray(distance_axis, dtype=np.float64)
         self._y = np.asarray(profile, dtype=np.float64)
         self._frame_value = float(frame_value)
@@ -466,8 +515,7 @@ class LineProfileWindow(QMainWindow):
             f"Profile width: {width_info} | Points: {self._y.size}"
         )
         self.plot_widget.setTitle("Line profile for current frame")
-        if self.chk_autoscale.isChecked() or old_size == 0 or old_size != self._x.size:
-            self.autoscale()
+        self.autoscale()
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
@@ -498,11 +546,18 @@ class LineProfileWindow(QMainWindow):
 
     def _comparison_toggled(self, enabled: bool) -> None:
         self.edit_compare_path.setEnabled(bool(enabled))
-        self.comparison_view.setVisible(
-            bool(enabled) and self._comparison_y.size > 0
-        )
+        self.edit_compare_path.setVisible(bool(enabled))
+        self._update_comparison_visibility()
         self.comparison_requested.emit()
         self._refresh_profile_legend()
+
+    def _update_comparison_visibility(self) -> None:
+        visible = self.comparison_enabled() and self._comparison_y.size > 0
+        self.comparison_view.setVisible(visible)
+        if visible:
+            self.plot_widget.showAxis("right")
+        else:
+            self.plot_widget.hideAxis("right")
 
     def _update_comparison_view(self) -> None:
         self.comparison_view.setGeometry(
@@ -521,9 +576,7 @@ class LineProfileWindow(QMainWindow):
             symbol=None,
             connect="finite",
         )
-        self.comparison_view.setVisible(
-            self.comparison_enabled() and self._comparison_y.size > 0
-        )
+        self._update_comparison_visibility()
         self._update_comparison_view()
 
     def set_comparison_profile(
@@ -538,14 +591,13 @@ class LineProfileWindow(QMainWindow):
         self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
         self._refresh_profile_legend()
-        if self.chk_autoscale.isChecked():
-            self.autoscale()
+        self.autoscale()
 
     def clear_comparison_profile(self) -> None:
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
         self.comparison_curve.setData([], [])
-        self.comparison_view.hide()
+        self._update_comparison_visibility()
         self._refresh_profile_legend()
 
     def x_scale(self) -> float:
@@ -724,15 +776,12 @@ class LineProfileWindow(QMainWindow):
                 ),
             ]
             self._redraw_measurement()
-            self.measurement_label.setText(
-                "Measure active: drag the horizontal and vertical arms of "
-                "either crosshair."
-            )
         elif not self.btn_measure_avg.isChecked():
             self._measure_points_raw.clear()
             self._redraw_measurement()
             self.btn_mark_distance.setEnabled(False)
             self.measurement_label.setText("Measurement off")
+        self._update_measurement_controls_visibility()
 
     def _measure_average_toggled(self, enabled: bool) -> None:
         if enabled and self.btn_measure.isChecked():
@@ -746,6 +795,16 @@ class LineProfileWindow(QMainWindow):
             )
         else:
             self._update_average_statistics(final=True)
+        self._update_measurement_controls_visibility()
+
+    def _update_measurement_controls_visibility(self) -> None:
+        visible = (
+            self.btn_measure.isChecked()
+            or self.btn_measure_avg.isChecked()
+        )
+        for button in self._measurement_detail_buttons:
+            button.setVisible(visible)
+        self.measurement_label.setVisible(visible)
 
     def _plot_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -787,10 +846,10 @@ class LineProfileWindow(QMainWindow):
             (x, y)
             for x, y in self._measure_points_raw
         ]
-        colors = ("#d32f2f", "#ef6c00")
         for index, (x, y) in enumerate(points):
-            pen = pg.mkPen(colors[min(index, 1)], width=1.5)
-            hover_pen = pg.mkPen(colors[min(index, 1)], width=3)
+            color = CURSOR_COLORS[min(index, 1)]
+            pen = pg.mkPen(color, width=1.5)
+            hover_pen = pg.mkPen(color, width=3)
             vertical = LinkedCrosshairLine(
                 pos=x,
                 angle=90,
@@ -821,7 +880,7 @@ class LineProfileWindow(QMainWindow):
                 pos=(x, y),
                 size=11,
                 symbol="crosshair",
-                pen=pg.mkPen(colors[min(index, 1)], width=2.5),
+                pen=pg.mkPen(color, width=2.5),
                 hoverPen=pg.mkPen("#ffffff", width=3),
                 movable=True,
             )
@@ -855,11 +914,20 @@ class LineProfileWindow(QMainWindow):
             self._measure_items.append(item)
             self._measure_guides.append(item)
         self.btn_mark_distance.setEnabled(True)
+        self._update_cursor_measurement_label()
+
+    def _update_cursor_measurement_label(self) -> None:
+        if len(self._measure_points_raw) != 2:
+            return
+        (x1, y1), (x2, y2) = self._measure_points_raw
         self.measurement_label.setText(
-            f"{self._distance_name('x')} = "
-            f"{self._reported_distance(abs(x2 - x1), 'x'):.6g} | "
-            f"{self._distance_name('y')} = "
-            f"{self._reported_distance(abs(y2 - y1), 'y'):.6g}"
+            measurement_readout_html(
+                self._measure_points_raw,
+                delta_x=self._reported_distance(abs(x2 - x1), "x"),
+                delta_y=self._reported_distance(abs(y2 - y1), "y"),
+                delta_x_name=self._distance_name("x"),
+                delta_y_name=self._distance_name("y"),
+            )
         )
 
     def _scaled_measurement_point(
@@ -910,12 +978,7 @@ class LineProfileWindow(QMainWindow):
         if len(self._measure_guides) == 2:
             self._measure_guides[0].setData([x1, x2], [y1, y1])
             self._measure_guides[1].setData([x2, x2], [y1, y2])
-        self.measurement_label.setText(
-            f"{self._distance_name('x')} = "
-            f"{self._reported_distance(abs(x2 - x1), 'x'):.6g} | "
-            f"{self._distance_name('y')} = "
-            f"{self._reported_distance(abs(y2 - y1), 'y'):.6g}"
-        )
+        self._update_cursor_measurement_label()
 
     def mark_distance(self, checked=False, axis: str | None = None) -> None:
         if len(self._measure_points_raw) != 2:
@@ -983,7 +1046,7 @@ class LineProfileWindow(QMainWindow):
                 axis_distance = abs(y2 - y1)
             label = pg.TextItem(
                 f"{self._distance_name(axis)} = "
-                f"{self._reported_distance(axis_distance, axis):.6g}",
+                f"{self._reported_distance(axis_distance, axis):.4g}",
                 color="#4a148c",
                 fill=pg.mkBrush(255, 255, 255, 230),
                 anchor=(0, 1),

@@ -31,6 +31,21 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.window.close()
 
     def test_axis_scales_transform_curve_and_measurement(self) -> None:
+        self.assertEqual(self.window.btn_save_profile.text(), "Save")
+        self.assertEqual(self.window.btn_parameter_menu.text(), "Presets")
+        self.assertTrue(self.window.btn_measure_avg.isHidden())
+        self.assertTrue(self.window.btn_set_scale.isHidden())
+        self.assertTrue(self.window.measurement_label.isHidden())
+        self.assertTrue(self.window.edit_compare_path.isHidden())
+        self.window.chk_compare_profile.setChecked(True)
+        self.assertFalse(self.window.edit_compare_path.isHidden())
+        self.window.chk_compare_profile.setChecked(False)
+        self.window.btn_measure.setChecked(True)
+        self.assertFalse(self.window.btn_measure_avg.isHidden())
+        self.assertFalse(self.window.btn_set_scale.isHidden())
+        self.assertFalse(self.window.measurement_label.isHidden())
+        self.window.btn_measure.setChecked(False)
+        self.assertTrue(self.window.btn_measure_avg.isHidden())
         self.assertEqual(self.window.x_scale(), 1.0)
         self.assertEqual(self.window.y_scale(), 1.0)
 
@@ -38,6 +53,10 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertFalse(hasattr(self.window, "spin_y_scale"))
         self.window._add_measurement_point(1.0, 2.0)
         self.window._add_measurement_point(4.0, 6.0)
+        self.assertIn("Cursor 1", self.window.measurement_label.text())
+        self.assertIn("Cursor 2", self.window.measurement_label.text())
+        self.assertIn("#d32f2f", self.window.measurement_label.text())
+        self.assertIn("#1976d2", self.window.measurement_label.text())
         self.assertIn("Δx = 3", self.window.measurement_label.text())
         self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
         self.assertTrue(self.window.btn_set_scale.isEnabled())
@@ -66,6 +85,10 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(len(self.window._marked_measurements_raw), 1)
         self.assertEqual(self.window._marked_measurements_raw[0][2], "x")
         self.assertEqual(len(self.window._marked_measurement_items), 2)
+        self.assertIn(
+            "Scaled Δx = 6",
+            self.window._marked_measurement_items[1].toPlainText(),
+        )
         self.window.mark_distance(axis="y")
         self.assertEqual(self.window._marked_measurements_raw[1][2], "y")
         self.window.reset_scale()
@@ -75,6 +98,33 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(len(self.window._scale_annotation_items), 0)
         self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
         self.assertIn("#c62828", self.window.btn_set_scale.styleSheet())
+
+    def test_marked_distance_uses_four_significant_digits(self) -> None:
+        self.window._measure_points_raw = [(0.0, 0.0), (1.234567, 0.0)]
+        self.window.mark_distance(axis="x")
+        self.assertEqual(
+            self.window._marked_measurement_items[1].toPlainText(),
+            "Δx = 1.235",
+        )
+
+    def test_comparison_axis_and_legend_are_conditional(self) -> None:
+        right_axis = self.window.plot_widget.getAxis("right")
+        self.assertFalse(right_axis.isVisible())
+        self.assertFalse(self.window.legend.isVisible())
+
+        self.window.chk_compare_profile.setChecked(True)
+        self.assertFalse(right_axis.isVisible())
+        self.assertFalse(self.window.legend.isVisible())
+        self.window.set_comparison_profile(
+            np.arange(5, dtype=np.float64),
+            np.arange(5, dtype=np.float64),
+        )
+        self.assertTrue(right_axis.isVisible())
+        self.assertTrue(self.window.legend.isVisible())
+
+        self.window.clear_comparison_profile()
+        self.assertFalse(right_axis.isVisible())
+        self.assertFalse(self.window.legend.isVisible())
 
     def test_measure_average_uses_consecutive_scaled_x_distances(self) -> None:
         self.window._add_measurement_point(0.0, 0.0)
