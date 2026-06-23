@@ -378,6 +378,59 @@ def _normalize_image_array(data: np.ndarray) -> np.ndarray:
     )
 
 
+def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
+    """Convert RGB/RGBA samples to Rec. 709 luminance values.
+
+    Alpha is deliberately ignored: pyAthina stores scientific scalar images,
+    rather than compositing them against an arbitrary display background.
+    """
+    rgb = np.moveaxis(np.asarray(data), int(sample_axis), -1)
+    if rgb.shape[-1] not in {3, 4}:
+        raise ValueError("RGB data must contain three or four colour samples.")
+    values = rgb[..., :3].astype(np.float64, copy=False)
+    return np.tensordot(
+        values,
+        np.asarray([0.2126, 0.7152, 0.0722], dtype=np.float64),
+        axes=([-1], [0]),
+    )
+
+
+def _normalize_tiff_image_array(
+    data: np.ndarray,
+    axes: str,
+    photometric: str = "",
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Normalize TIFF scalar/stack data and identify colour sample axes."""
+    arr = np.asarray(data)
+    axis_names = str(axes or "").upper()
+    sample_axis = next(
+        (
+            index
+            for index, name in enumerate(axis_names)
+            if name in {"S", "C"} and arr.shape[index] in {3, 4}
+        ),
+        None,
+    )
+    # Some plain TIFF writers omit useful axes metadata. A final RGB(A)
+    # dimension is nevertheless unambiguous for ordinary 2-D colour images.
+    if (
+        sample_axis is None
+        and "RGB" in str(photometric).upper()
+        and arr.ndim == 3
+        and arr.shape[-1] in {3, 4}
+    ):
+        sample_axis = arr.ndim - 1
+    if sample_axis is None:
+        return _normalize_image_array(arr), {}
+    channels = int(arr.shape[sample_axis])
+    gray = rgb_to_grayscale(arr, sample_axis=sample_axis)
+    return _normalize_image_array(gray), {
+        "source_color_mode": "RGBA" if channels == 4 else "RGB",
+        "color_conversion": "Rec. 709 luminance",
+        "source_tiff_axes": axis_names,
+    }
+
+
 def _build_xarray_from_numpy(
     data: np.ndarray,
     *,
@@ -542,9 +595,20 @@ def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
 def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load a TIFF image or stack."""
     path = Path(path)
-    data = tifffile.imread(path)
-    data = np.asarray(_normalize_image_array(data), dtype=dtype)
-    metadata = {"user_metadata": {}, "source_format": "tiff"}
+    with tifffile.TiffFile(path) as tiff:
+        series = tiff.series[0]
+        raw = series.asarray()
+        data, color_metadata = _normalize_tiff_image_array(
+            raw,
+            getattr(series, "axes", ""),
+            str(getattr(tiff.pages[0].photometric, "name", "")),
+        )
+    data = np.asarray(data, dtype=dtype)
+    metadata = {
+        "user_metadata": {},
+        "source_format": "tiff",
+        **color_metadata,
+    }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
 

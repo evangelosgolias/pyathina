@@ -24,7 +24,7 @@ from skimage import filters, measure, morphology
 
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView
+from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
@@ -691,6 +691,8 @@ class InteractiveXMCDWindow(QMainWindow):
         self.histogram_mode_group.setExclusive(True)
         self.histogram_mode_group.addButton(self.btn_lock_hist)
         self.histogram_mode_group.addButton(self.btn_lock_hist_sigma)
+        self.btn_hist = QPushButton("Hist")
+        controls.addWidget(self.btn_hist)
         controls.addWidget(self.btn_lock_hist)
         controls.addWidget(self.btn_lock_hist_sigma)
 
@@ -699,6 +701,12 @@ class InteractiveXMCDWindow(QMainWindow):
         self.sum_signals = PEEMSignals()
         self.sum_viewer = PEEMImageView(self.sum_signals)
         self.sum_viewer.hide()
+        configure_histogram_toggle(
+            self.btn_hist,
+            self.viewer.hist,
+            self.sum_viewer.hist,
+            visible=False,
+        )
         self.signals.roi_changed.connect(self._on_roi_changed)
         self.signals.line_profile_changed.connect(
             lambda *_: self.line_roi_changed.emit(self.item_id)

@@ -96,7 +96,7 @@ from pyAthina.experiment import (
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView
+from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyAthina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
@@ -2088,6 +2088,43 @@ class DisplayImageExportDialog(QDialog):
             self._replace_path_suffix
         )
         self._replace_path_suffix()
+        self._place_on_available_screen()
+
+    def _place_on_available_screen(self) -> None:
+        """Centre the dialog while keeping it wholly on a known screen."""
+        parent_window = self.parentWidget()
+        if parent_window is not None:
+            parent_window = parent_window.window()
+            parent_center = parent_window.frameGeometry().center()
+        else:
+            parent_center = None
+        screen = (
+            QApplication.screenAt(parent_center)
+            if parent_center is not None
+            else None
+        )
+        if screen is None and parent_window is not None:
+            screen = parent_window.screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+        if available.isEmpty():
+            return
+        width = min(self.width(), available.width())
+        height = min(self.height(), available.height())
+        self.resize(width, height)
+        center = parent_center or available.center()
+        left = min(
+            max(center.x() - width // 2, available.left()),
+            available.right() - width + 1,
+        )
+        top = min(
+            max(center.y() - height // 2, available.top()),
+            available.bottom() - height + 1,
+        )
+        self.move(left, top)
 
     def _replace_path_suffix(self, *_args) -> None:
         path = Path(self.edit_path.text().strip()).expanduser()
@@ -3761,6 +3798,8 @@ class ProcessingPanel(QWidget):
     rotate_axes_requested = pyqtSignal()
     bin_image_requested = pyqtSignal()
     resample_image_requested = pyqtSignal()
+    rgb_to_grayscale_requested = pyqtSignal()
+    grayscale_to_rgb_requested = pyqtSignal()
     normalize_by_image_requested = pyqtSignal()
     normalize_by_line_requested = pyqtSignal()
     interactive_image_calculation_requested = pyqtSignal()
@@ -4232,6 +4271,19 @@ class ProcessingPanel(QWidget):
         self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Binning")
         self.btn_resample_image = QPushButton("Resampling")
+        self.btn_rgb_to_grayscale = QPushButton("RGB → Grayscale")
+        self.btn_grayscale_to_rgb = QPushButton(
+            "Grayscale → RGB (false colour)"
+        )
+        self.btn_rgb_to_grayscale.setToolTip(
+            "Convert a legacy three-layer RGB or four-layer RGBA dataset "
+            "to one scientific luminance image. RGB TIFF imports are "
+            "converted automatically."
+        )
+        self.btn_grayscale_to_rgb.setToolTip(
+            "Apply a false-colour map to the active grayscale display. "
+            "The numerical image remains unchanged."
+        )
         self.btn_normalize_by_image = QPushButton("Normalise by image")
         self.btn_normalize_by_line = QPushButton("Normalise by line")
         self.btn_interactive_image_calculation = QPushButton(
@@ -4295,6 +4347,7 @@ class ProcessingPanel(QWidget):
                     (self.btn_average_stack, self.btn_flip_stack),
                     (self.btn_rotate_axes, self.btn_bin_image),
                     (self.btn_resample_image,),
+                    (self.btn_rgb_to_grayscale, self.btn_grayscale_to_rgb),
                 ],
             )
         )
@@ -4338,6 +4391,12 @@ class ProcessingPanel(QWidget):
         self.btn_bin_image.clicked.connect(self.bin_image_requested)
         self.btn_resample_image.clicked.connect(
             self.resample_image_requested
+        )
+        self.btn_rgb_to_grayscale.clicked.connect(
+            self.rgb_to_grayscale_requested
+        )
+        self.btn_grayscale_to_rgb.clicked.connect(
+            self.grayscale_to_rgb_requested
         )
         self.btn_normalize_by_image.clicked.connect(
             self.normalize_by_image_requested
@@ -4768,6 +4827,8 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_axes,
             self.btn_bin_image,
             self.btn_resample_image,
+            self.btn_rgb_to_grayscale,
+            self.btn_grayscale_to_rgb,
             self.btn_normalize_by_image,
             self.btn_normalize_by_line,
             self.btn_remove_background,
@@ -4803,6 +4864,10 @@ class ProcessingPanel(QWidget):
         self.btn_average_stack.setEnabled(enabled and frame_max > 0)
         self.btn_flip_stack.setEnabled(enabled and frame_max > 0)
         self.btn_rotate_axes.setEnabled(enabled and frame_max > 0)
+        self.btn_rgb_to_grayscale.setEnabled(
+            enabled and item is not None and item.stack.n_images in {3, 4}
+        )
+        self.btn_grayscale_to_rgb.setEnabled(enabled)
         self.btn_restore.setEnabled(enabled and self._backup_available)
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
@@ -5467,7 +5532,7 @@ class StackDisplayWindow(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         primary_controls = QHBoxLayout()
-        primary_controls.setSpacing(4)
+        primary_controls.setSpacing(2)
         secondary_controls = QHBoxLayout()
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
@@ -5477,6 +5542,7 @@ class StackDisplayWindow(QMainWindow):
         self.btn_hist_mean_sigma.setToolTip(
             "Set histogram levels to mean plus or minus three sigma"
         )
+        self.btn_hist = QPushButton("Hist")
         self.btn_show_acquisition = QPushButton(
             "Show acquisition geometry"
         )
@@ -5494,6 +5560,7 @@ class StackDisplayWindow(QMainWindow):
         for button, width in (
             (self.btn_auto_contrast, 48),
             (self.btn_hist_mean_sigma, 52),
+            (self.btn_hist, 42),
             (self.btn_save_display, 48),
             (self.btn_copy_display, 48),
         ):
@@ -5501,11 +5568,11 @@ class StackDisplayWindow(QMainWindow):
         self.chk_lock_levels = QCheckBox("Lock contrast")
         self.chk_lock_levels.setChecked(False)
         self.chk_lock_aspect = QCheckBox("Aspect 1:1")
-        self.chk_lock_aspect.setChecked(True)
+        self.chk_lock_aspect.setChecked(False)
         self.chk_lock_aspect.setToolTip(
             "Lock the calibrated X and Y axis scale to a 1:1 aspect ratio."
         )
-        self.chk_tight_area = QCheckBox("Tight area")
+        self.chk_tight_area = QCheckBox("Tight display")
         self.chk_tight_area.setChecked(False)
         for checkbox in (
             self.chk_lock_levels,
@@ -5516,10 +5583,10 @@ class StackDisplayWindow(QMainWindow):
                 QSizePolicy.Policy.Minimum,
                 QSizePolicy.Policy.Preferred,
             )
-            checkbox.setMinimumWidth(checkbox.sizeHint().width() + 6)
+            checkbox.setMinimumWidth(checkbox.sizeHint().width() + 1)
         self.chk_tight_area.setToolTip(
-            "Resize the window so the calibrated image approximately fills "
-            "the plot area without large white margins."
+            "Resize the window so the calibrated image fills the display "
+            "without large white margins."
         )
         self.lbl_frame = QLabel()
         self.lbl_frame.hide()
@@ -5535,6 +5602,7 @@ class StackDisplayWindow(QMainWindow):
         self.lbl_active.hide()
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
+        primary_controls.addWidget(self.btn_hist)
         primary_controls.addWidget(self.btn_save_display)
         primary_controls.addWidget(self.btn_copy_display)
         primary_controls.addWidget(self.btn_show_acquisition)
@@ -5547,6 +5615,11 @@ class StackDisplayWindow(QMainWindow):
         secondary_controls.addStretch()
 
         self.viewer = PEEMImageView(self.signals)
+        configure_histogram_toggle(
+            self.btn_hist,
+            self.viewer.hist,
+            visible=False,
+        )
         self.viewer.set_layer_wheel_callback(
             lambda step: self.set_frame(self.current_index + step),
             enabled=lambda: self.stack.n_images > 1,
@@ -5579,9 +5652,9 @@ class StackDisplayWindow(QMainWindow):
         )
         self._tight_ready_timer = QTimer(self)
         self._tight_ready_timer.setSingleShot(True)
-        self._tight_ready_timer.setInterval(300)
+        self._tight_ready_timer.setInterval(0)
         self._tight_ready_timer.timeout.connect(
-            lambda: setattr(self, "_tight_resize_ready", True)
+            self._tight_display_became_ready
         )
         self.viewer.plot.vb.sigRangeChanged.connect(
             self._schedule_visible_contrast_update
@@ -5638,6 +5711,9 @@ class StackDisplayWindow(QMainWindow):
         self.btn_hist_mean_sigma.clicked.connect(
             self.histogram_mean_3sigma
         )
+        self.btn_hist.toggled.connect(
+            self._refresh_tight_fit_after_layout_change
+        )
         self.btn_show_acquisition.clicked.connect(
             lambda: self.source_geometry_requested.emit(self.item_id)
         )
@@ -5663,7 +5739,7 @@ class StackDisplayWindow(QMainWindow):
             lambda *_: self.line_roi_finished.emit(self.item_id)
         )
         self.set_frame(0)
-        self._set_aspect_locked(True)
+        self._set_aspect_locked(self.chk_lock_aspect.isChecked())
         self._load_measurement_annotations()
         self._load_scale_bar()
         self.viewer.set_measurement_annotation_layer(self.current_index)
@@ -5677,8 +5753,11 @@ class StackDisplayWindow(QMainWindow):
             "viewer_width": int(self.viewer.width()),
             "viewer_height": int(self.viewer.height()),
             "lock_contrast": bool(self.chk_lock_levels.isChecked()),
-            "aspect_1_to_1": bool(self.chk_lock_aspect.isChecked()),
-            "tight_area": bool(self.chk_tight_area.isChecked()),
+            # These are deliberately per-window controls. New display windows
+            # always start with both disabled, even when older settings files
+            # contain persisted values for them.
+            "aspect_1_to_1": False,
+            "tight_area": False,
             "contrast_mode": str(self._contrast_mode),
         }
 
@@ -5696,10 +5775,8 @@ class StackDisplayWindow(QMainWindow):
             available = screen.availableGeometry()
             width = min(width, max(480, available.width()))
             height = min(height, max(420, available.height()))
-        aspect_locked = bool(defaults.get("aspect_1_to_1", True))
-        tight_area = bool(defaults.get("tight_area", False))
-        if tight_area:
-            aspect_locked = True
+        aspect_locked = False
+        tight_area = False
         contrast_mode = str(
             defaults.get("contrast_mode", "mean_sigma")
         )
@@ -5719,6 +5796,13 @@ class StackDisplayWindow(QMainWindow):
         self.chk_tight_area.blockSignals(True)
         self.chk_tight_area.setChecked(tight_area)
         self.chk_tight_area.blockSignals(False)
+        if tight_area:
+            # Saved viewer dimensions describe the previous toolbar/histogram
+            # layout. Restoring them asynchronously would undo the initial
+            # tight window geometry immediately after the window is shown.
+            if self.isVisible():
+                self._set_tight_area(True)
+            return
         try:
             viewer_width = max(320, int(defaults["viewer_width"]))
             viewer_height = max(240, int(defaults["viewer_height"]))
@@ -5757,6 +5841,8 @@ class StackDisplayWindow(QMainWindow):
 
     def _set_aspect_locked(self, locked: bool) -> None:
         self.viewer.set_aspect_locked(locked)
+        if not locked and self.chk_tight_area.isChecked():
+            self.chk_tight_area.setChecked(False)
 
     def _set_tight_area(self, enabled: bool) -> None:
         if enabled:
@@ -5765,6 +5851,30 @@ class StackDisplayWindow(QMainWindow):
                 self.chk_lock_aspect.setChecked(True)
             self.viewer.fit_image_tight()
             self._schedule_tight_area_resize()
+        else:
+            self._tight_resize_timer.stop()
+            self._tight_contrast_timer.stop()
+            self._tight_resize_levels = None
+
+    def _tight_display_became_ready(self) -> None:
+        """Run the initial tight pass after the shown layout has settled."""
+        self._tight_resize_ready = True
+        if self.chk_tight_area.isChecked():
+            # set_frame() already fitted the image range. Only correct the
+            # window geometry here; a delayed view fit could overwrite a zoom,
+            # linked range, or saved view applied just after opening.
+            self._tight_resize_timer.stop()
+            self._apply_tight_area_resize()
+
+    def _refresh_tight_fit_after_layout_change(self, *_args) -> None:
+        """Reapply tight fitting after histogram geometry changes."""
+        if not self.chk_tight_area.isChecked():
+            return
+        # The graphics layout updates after the toggle signal returns. Fit the
+        # view on the next event-loop pass and let the existing delayed resize
+        # use the histogram's settled width.
+        QTimer.singleShot(0, self.viewer.fit_image_tight)
+        self._schedule_tight_area_resize("width")
 
     def _schedule_tight_area_resize(self, axis: str | None = None) -> None:
         if axis in {"width", "height"}:
@@ -6590,7 +6700,11 @@ class StackDisplayWindow(QMainWindow):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._tight_resize_ready:
-            self._tight_ready_timer.start()
+            # super().showEvent() gives the graphics layout real dimensions;
+            # complete the initial resize synchronously so no pending startup
+            # callback can overwrite a view applied immediately afterwards.
+            self._tight_ready_timer.stop()
+            self._tight_display_became_ready()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

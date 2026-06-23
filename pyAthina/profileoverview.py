@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QPushButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -19,7 +20,11 @@ from pyAthina.experiment import ExperimentItem
 from pyAthina.models import ImageStack
 from pyAthina.profile_operations import ProfileOperationsBar
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView, style_histogram_gradient_ticks
+from pyAthina.viewer import (
+    PEEMImageView,
+    configure_histogram_toggle,
+    style_histogram_gradient_ticks,
+)
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -65,11 +70,18 @@ class SavedProfilesOverviewWindow(QMainWindow):
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, source.stack.n_images - 1))
         controls.addWidget(self.spin_layer)
+        self.btn_source_hist = QPushButton("Hist")
+        controls.addWidget(self.btn_source_hist)
         controls.addStretch()
         outer.addLayout(controls)
 
         content = QHBoxLayout()
         self.image_viewer = PEEMImageView(PEEMSignals())
+        configure_histogram_toggle(
+            self.btn_source_hist,
+            self.image_viewer.hist,
+            visible=False,
+        )
         self.image_viewer.set_layer_wheel_callback(
             lambda step: self.spin_layer.setValue(
                 self.spin_layer.value() + step
@@ -283,6 +295,8 @@ class SavedProfilesOverviewWindow(QMainWindow):
         for item in self.plane_items:
             self.cmb_plane.addItem(item.name, item.item_id)
         selector_row.addWidget(self.cmb_plane)
+        self.btn_plane_hist = QPushButton("Hist")
+        selector_row.addWidget(self.btn_plane_hist)
         selector_row.addStretch()
         layout.addLayout(selector_row)
         self.plane_graphics = pg.GraphicsLayoutWidget()
@@ -295,6 +309,11 @@ class SavedProfilesOverviewWindow(QMainWindow):
         style_histogram_gradient_ticks(self.plane_hist)
         self.plane_hist.setImageItem(self.plane_image)
         self.plane_graphics.addItem(self.plane_hist)
+        configure_histogram_toggle(
+            self.btn_plane_hist,
+            self.plane_hist,
+            visible=False,
+        )
         layout.addWidget(self.plane_graphics, stretch=1)
         self.cmb_plane.currentIndexChanged.connect(self._show_plane)
         self.tabs.addTab(panel, "Plane profiles")

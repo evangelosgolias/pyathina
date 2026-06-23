@@ -1427,6 +1427,12 @@ class WorkspaceTests(unittest.TestCase):
     def test_display_export_dialog_defaults_to_tiff(self) -> None:
         dialog = DisplayImageExportDialog(Path.home() / "view")
         try:
+            screen = dialog.screen() or QApplication.primaryScreen()
+            self.assertIsNotNone(screen)
+            available = screen.availableGeometry().adjusted(
+                12, 12, -12, -12
+            )
+            self.assertTrue(available.contains(dialog.geometry()))
             path, format_name, dpi, image_axes_only = (
                 dialog.export_settings()
             )
@@ -5355,7 +5361,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["operation"], "normalise_by_line")
         self.assertEqual(operation["reference"]["points"], 3)
 
-    def test_image_display_starts_unlocked_tight_and_a_restores_fit(
+    def test_image_display_starts_without_aspect_or_tight_and_a_restores_fit(
         self,
     ) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -5371,9 +5377,10 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
         self.app.processEvents()
 
-        self.assertTrue(display.chk_lock_aspect.isChecked())
+        self.assertFalse(display.chk_lock_aspect.isChecked())
         self.assertFalse(display.chk_tight_area.isChecked())
-        self.assertTrue(display.viewer.plot.vb.state["aspectLocked"])
+        self.assertEqual(display.chk_tight_area.text(), "Tight display")
+        self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
         for checkbox in (
             display.chk_lock_levels,
             display.chk_lock_aspect,
@@ -5522,6 +5529,35 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(third.chk_lock_aspect.isChecked())
         self.assertFalse(third.chk_tight_area.isChecked())
         self.assertEqual(third._contrast_mode, "auto")
+
+    def test_old_saved_settings_cannot_enable_aspect_or_tight_by_default(
+        self,
+    ) -> None:
+        self.window.settings.setValue(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            json.dumps(
+                {
+                    "width": 1080,
+                    "height": 720,
+                    "viewer_width": 1040,
+                    "viewer_height": 560,
+                    "lock_contrast": False,
+                    "aspect_1_to_1": True,
+                    "tight_area": True,
+                    "contrast_mode": "mean_sigma",
+                }
+            ),
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 100, 100)), name="tight-saved-size")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        QTest.qWait(220)
+
+        self.assertFalse(display.chk_lock_aspect.isChecked())
+        self.assertFalse(display.chk_tight_area.isChecked())
+        self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
 
     def test_histogram_mean_three_sigma_button_sets_levels(self) -> None:
         image = np.tile(
@@ -7563,6 +7599,34 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
 
         self.assertLessEqual(display.width(), 340)
+
+    def test_image_histogram_is_hidden_and_toggled_by_hist_button(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 8, 9)), name="hist-toggle")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        self.assertFalse(display.btn_hist.isChecked())
+        self.assertFalse(display.viewer.hist.isVisible())
+        self.assertIn("#c62828", display.btn_hist.styleSheet())
+
+        display.btn_hist.click()
+        self.assertTrue(display.btn_hist.isChecked())
+        self.assertTrue(display.viewer.hist.isVisible())
+        self.assertIn("#2e7d32", display.btn_hist.styleSheet())
+
+        display.btn_hist.click()
+        self.assertFalse(display.viewer.hist.isVisible())
+
+        display.chk_tight_area.setChecked(True)
+        with patch.object(
+            display,
+            "_schedule_tight_area_resize",
+        ) as schedule:
+            display.btn_hist.click()
+            self.app.processEvents()
+        schedule.assert_called_with("width")
 
     def test_thumbnail_label_uses_compact_preview_size(self) -> None:
         label = ThumbnailLabel()

@@ -14,7 +14,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.viewer import style_histogram_gradient_ticks
+from pyAthina.viewer import (
+    configure_histogram_toggle,
+    style_histogram_gradient_ticks,
+)
 from pyAthina.profile_measurement import (
     TwoTargetDistanceMeasurement,
 )
@@ -63,6 +66,7 @@ class LineSliceWindow(QMainWindow):
         self.btn_save_profile = QPushButton("Save")
         self.btn_save_profile.setToolTip("Save this z-slice to the Data Browser")
         self.btn_save_profile.setEnabled(False)
+        self.btn_hist = QPushButton("Hist")
         self.chk_autolevels = QCheckBox("Auto levels")
         self.chk_autolevels.setChecked(True)
         self.spin_profile_width = QSpinBox()
@@ -70,6 +74,7 @@ class LineSliceWindow(QMainWindow):
         self.spin_profile_width.setValue(1)
         self.spin_profile_width.setSuffix(" px")
         controls.addWidget(self.btn_save_profile)
+        controls.addWidget(self.btn_hist)
         controls.addSpacing(6)
         controls.addWidget(self.chk_autolevels)
         controls.addWidget(QLabel("Width"))
@@ -111,6 +116,11 @@ class LineSliceWindow(QMainWindow):
         style_histogram_gradient_ticks(self.hist)
         self.hist.setImageItem(self.image_item)
         self.graphics.addItem(self.hist)
+        configure_histogram_toggle(
+            self.btn_hist,
+            self.hist,
+            visible=False,
+        )
 
         outer.addLayout(controls)
         outer.addWidget(self.info_label)

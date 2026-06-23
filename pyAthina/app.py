@@ -73,6 +73,7 @@ from pyAthina.image_operations import (
     normalize_stack_by_line,
     resample_stack,
     reverse_stack,
+    rgb_stack_to_grayscale,
     rotate_axes,
     rotate_image_from_metadata,
     remove_stack_layers,
@@ -581,6 +582,12 @@ class MainWindow(QMainWindow):
         self.processing.bin_image_requested.connect(self.bin_active_image)
         self.processing.resample_image_requested.connect(
             self.resample_active_image
+        )
+        self.processing.rgb_to_grayscale_requested.connect(
+            self.convert_active_rgb_to_grayscale
+        )
+        self.processing.grayscale_to_rgb_requested.connect(
+            self.apply_false_color_to_active_image
         )
         self.processing.normalize_by_image_requested.connect(
             self.normalize_active_stack_by_image
@@ -3663,6 +3670,74 @@ class MainWindow(QMainWindow):
             return
         item, _ = context
         self.average_experiment_item(item.item_id)
+
+    def convert_active_rgb_to_grayscale(self) -> None:
+        """Convert a legacy channel stack into a scalar luminance image."""
+        context = self._active_context()
+        if context is None:
+            return
+        item, _display = context
+        assert item.stack is not None
+        try:
+            result = rgb_stack_to_grayscale(item.stack)
+        except ValueError as exc:
+            QMessageBox.information(self, "RGB to grayscale", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "rgb_to_grayscale",
+            function_name="rgb_stack_to_grayscale",
+            weights=[0.2126, 0.7152, 0.0722],
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_grayscale",
+            kind="grayscale",
+        )
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Converted {item.name} to Rec. 709 luminance as {saved.name}."
+        )
+
+    def apply_false_color_to_active_image(self) -> None:
+        """Apply an RGB false-colour LUT without changing scalar data."""
+        context = self._active_context()
+        if context is None:
+            return
+        _item, display = context
+        presets = [
+            "thermal",
+            "flame",
+            "yellowy",
+            "bipolar",
+            "spectrum",
+            "cyclic",
+            "grey",
+        ]
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Grayscale to RGB false colour",
+            "Colour map (display/export only):",
+            presets,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            display.viewer.hist.gradient.loadPreset(str(selected))
+        except KeyError:
+            QMessageBox.warning(
+                self,
+                "Cannot apply colour map",
+                f"The colour map '{selected}' is not available.",
+            )
+            return
+        display.viewer.hist.gradient.showTicks(False)
+        self.statusBar().showMessage(
+            f"Applied {selected} false colour; numerical data is unchanged."
+        )
 
     def average_experiment_item(self, item_id: str) -> None:
         item = self.experiment.get(item_id)

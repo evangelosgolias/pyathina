@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -20,7 +21,7 @@ from scipy.optimize import least_squares
 
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView
+from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
 
 
 DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*cos(2*(x + K2))"
@@ -91,10 +92,19 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.lbl_pixel.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        outer.addWidget(self.lbl_pixel)
+        header = QHBoxLayout()
+        header.addWidget(self.lbl_pixel, stretch=1)
+        self.btn_hist = QPushButton("Hist")
+        header.addWidget(self.btn_hist)
+        outer.addLayout(header)
         content = QHBoxLayout()
         self.signals = PEEMSignals()
         self.viewer = PEEMImageView(self.signals)
+        configure_histogram_toggle(
+            self.btn_hist,
+            self.viewer.hist,
+            visible=False,
+        )
         phase_index = (
             result.parameter_names.index("K2")
             if "K2" in result.parameter_names

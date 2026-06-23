@@ -25,6 +25,35 @@ def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
     histogram.gradient.sigTicksChanged.connect(apply_outline)
 
 
+HISTOGRAM_TOGGLE_STYLE = (
+    "QPushButton { background-color: #f2f2f2; color: #c62828; "
+    "border: 1px solid #c62828; border-radius: 4px; "
+    "padding: 3px 9px; font-weight: 600; }"
+    "QPushButton:checked { background-color: #e8f5e9; "
+    "color: #2e7d32; border-color: #2e7d32; }"
+)
+
+
+def configure_histogram_toggle(
+    button,
+    *histograms: pg.HistogramLUTItem,
+    visible: bool = False,
+) -> None:
+    """Bind a red/green Hist button to one or more histogram widgets."""
+    button.setText("Hist")
+    button.setCheckable(True)
+    button.setChecked(bool(visible))
+    button.setStyleSheet(HISTOGRAM_TOGGLE_STYLE)
+    button.setToolTip("Show or hide the image histogram and colour map")
+
+    def update(shown: bool) -> None:
+        for histogram in histograms:
+            histogram.setVisible(bool(shown))
+
+    button.toggled.connect(update)
+    update(bool(visible))
+
+
 def _coord_edges(values: np.ndarray) -> np.ndarray:
     vals = np.asarray(values, dtype=np.float64)
     if vals.size == 1:
@@ -178,6 +207,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         style_histogram_gradient_ticks(self.hist)
         self.hist.setImageItem(self.image_item)
         self.addItem(self.hist)
+        self.hist.hide()
 
         self.roi = pg.ROI([0.5, 0.5], [1.0, 1.0], movable=True, resizable=True, rotatable=False)
         self.roi.addScaleHandle([1, 1], [0, 0])

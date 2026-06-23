@@ -148,6 +148,55 @@ def average_stack(stack: ImageStack) -> ImageStack:
     )
 
 
+def rgb_stack_to_grayscale(stack: ImageStack) -> ImageStack:
+    """Convert a legacy three/four-layer RGB(A) stack to luminance."""
+    if stack.n_images not in {3, 4}:
+        raise ValueError(
+            "RGB conversion requires a three-layer RGB or four-layer RGBA "
+            "dataset. New colour TIFF files are converted automatically."
+        )
+    da = stack.data_array
+    assert da is not None
+    rgb = np.asarray(da.data[:3], dtype=np.float64)
+    luminance = np.tensordot(
+        np.asarray([0.2126, 0.7152, 0.0722], dtype=np.float64),
+        rgb,
+        axes=([0], [0]),
+    )
+    attrs = subset_layer_metadata(
+        dict(da.attrs),
+        list(range(stack.n_images)),
+        n_images=stack.n_images,
+        source_name=stack.name,
+    )
+    attrs.update(
+        {
+            "source_color_mode": "RGBA" if stack.n_images == 4 else "RGB",
+            "color_conversion": "Rec. 709 luminance",
+        }
+    )
+    result = xr.DataArray(
+        luminance[np.newaxis, :, :],
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(
+                [0.0],
+                dims=("z",),
+                attrs=dict(da.coords["z"].attrs),
+            ),
+            "y": da.coords["y"].copy(deep=True),
+            "x": da.coords["x"].copy(deep=True),
+        },
+        attrs=attrs,
+        name=da.name,
+    )
+    return ImageStack.from_xarray(
+        result,
+        name=stack.name,
+        source_path=stack.source_path,
+    )
+
+
 def normalize_stack_by_image(
     stack: ImageStack,
     reference: ImageStack,
