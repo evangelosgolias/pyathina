@@ -18,6 +18,8 @@ from pyAthina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
+    _affine_matrix_from_point_pairs,
+    _warp_image_with_affine,
     calculate_image_expression_stack,
     calculate_averaged_xmcd,
     calculate_xmcd_combinations,
@@ -44,6 +46,7 @@ class XMCDTests(unittest.TestCase):
             ),
             name="w1",
         )
+
         w2 = ImageStack(
             np.array(
                 [
@@ -66,6 +69,20 @@ class XMCDTests(unittest.TestCase):
         np.testing.assert_array_equal(result.x_coords, w1.x_coords)
         np.testing.assert_array_equal(result.y_coords, w1.y_coords)
         np.testing.assert_array_equal(result.z_coords, w1.z_coords)
+
+    def test_three_point_affine_matrix_and_image_warp(self) -> None:
+        source = np.asarray([[1.0, 1.0], [5.0, 1.0], [1.0, 5.0]])
+        destination = source + np.asarray([2.0, -1.0])
+        matrix = _affine_matrix_from_point_pairs(source, destination)
+        np.testing.assert_allclose(
+            matrix,
+            [[1.0, 0.0, 2.0], [0.0, 1.0, -1.0]],
+            atol=1e-12,
+        )
+        image = np.zeros((8, 8), dtype=np.float64)
+        image[4, 2] = 1.0
+        warped = _warp_image_with_affine(image, matrix)
+        self.assertAlmostEqual(warped[3, 4], 1.0)
 
     def test_calculation_rejects_mismatched_dimensions(self) -> None:
         with self.assertRaisesRegex(ValueError, "identical dimensions"):
@@ -324,7 +341,7 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(window.factor, 1.0)
             self.assertEqual(window.spin_factor.text(), "1")
             self.assertEqual(window.spin_drift.text(), "1")
-            self.assertEqual(window.chk_show_sum.text(), "Show w1+w2")
+            self.assertEqual(window.chk_show_sum.text(), "Show Sum")
             self.assertTrue(window.sum_viewer.isHidden())
             window.chk_show_sum.setChecked(True)
             self.assertFalse(window.sum_viewer.isHidden())
@@ -363,6 +380,126 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(window.spin_drift.value(), 1)
             self.assertEqual(window.drift_yx, (0.0, 0.0))
             np.testing.assert_array_equal(window._w2_shifted, second)
+        finally:
+            window.close()
+
+    def test_interactive_sum_button_and_three_cursor_warp(self) -> None:
+        first = np.full((1, 9, 9), 5.0)
+        second = np.zeros((1, 9, 9))
+        second[0, 4, 5] = 2.0
+        window = InteractiveXMCDWindow(
+            ImageStack(first, name="w1"),
+            ImageStack(second, name="w2"),
+            w1_name="w1",
+            w2_name="w2",
+        )
+        try:
+            self.assertFalse(window.chk_show_sum.isChecked())
+            self.assertIn("#c62828", window.chk_show_sum.styleSheet())
+            window.chk_show_sum.click()
+            self.assertTrue(window.chk_show_sum.isChecked())
+            self.assertFalse(window.sum_viewer.isHidden())
+            self.assertIn("#2e7d32", window.chk_show_sum.styleSheet())
+            np.testing.assert_array_equal(
+                window.sum_viewer.current_image,
+                first[0] + second[0],
+            )
+
+            self.assertTrue(window.btn_set_warp_reference.isHidden())
+            window.btn_warp_image.click()
+            self.assertFalse(window.btn_set_warp_reference.isHidden())
+            self.assertIsNotNone(window._warp_window)
+            np.testing.assert_array_equal(
+                window._warp_window.viewer.current_image,
+                first[0],
+            )
+            self.assertTrue(
+                all(target.isVisible() for target in window._warp_targets)
+            )
+            self.assertIn(
+                "#c62828", window.btn_set_warp_reference.styleSheet()
+            )
+            window.btn_set_warp_reference.click()
+            reference = window._warp_reference_points.copy()
+            np.testing.assert_array_equal(
+                window._warp_window.viewer.current_image,
+                second[0],
+            )
+            self.assertIn(
+                "#2e7d32", window.btn_set_warp_reference.styleSheet()
+            )
+
+            window.drift(0, 1)
+            translated = nd_shift(
+                second[0],
+                shift=(0.0, 1.0),
+                order=1,
+                mode="nearest",
+                prefilter=False,
+            )
+            np.testing.assert_allclose(
+                window._warp_window.viewer.current_image,
+                translated,
+            )
+            window.drift(0, -1)
+
+            moved = reference + np.asarray([1.0, 0.0])
+            window._set_target_positions(moved)
+            window._warp_target_moved(0)
+            np.testing.assert_allclose(
+                window._warp_matrix,
+                [[1.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+                atol=1e-10,
+            )
+            expected = nd_shift(
+                second,
+                shift=(0.0, 0.0, -1.0),
+                order=1,
+                mode="nearest",
+                prefilter=False,
+            )
+            np.testing.assert_allclose(
+                window._w2_shifted,
+                expected,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                window.sum_viewer.current_image,
+                first[0] + expected[0],
+            )
+
+            window.restore()
+            np.testing.assert_allclose(
+                window._warp_reference_points,
+                reference,
+            )
+            np.testing.assert_allclose(
+                window._target_positions(),
+                reference,
+            )
+            np.testing.assert_allclose(
+                window._warp_matrix,
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            )
+            np.testing.assert_array_equal(window._w2_shifted, second)
+            self.assertIn(
+                "#2e7d32", window.btn_set_warp_reference.styleSheet()
+            )
+
+            window.chk_show_sum.click()
+            self.assertTrue(window.sum_viewer.isHidden())
+            self.assertIsNone(window.sum_viewer.current_image)
+            window.btn_warp_image.click()
+            self.assertTrue(window.btn_set_warp_reference.isHidden())
+            self.assertIsNone(window._warp_window)
+            self.assertEqual(window._warp_targets, [])
+            window.btn_warp_image.click()
+            self.assertIsNone(window._warp_reference_points)
+            np.testing.assert_array_equal(
+                window._warp_window.viewer.current_image,
+                first[0],
+            )
+            window.btn_warp_image.click()
         finally:
             window.close()
 

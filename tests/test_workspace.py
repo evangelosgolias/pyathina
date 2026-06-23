@@ -2644,6 +2644,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["operation"], "interactive_xmcd")
         self.assertEqual(operation["factor"], 2.0)
         self.assertEqual(operation["drift_yx_px"], (2.0, 2.0))
+        self.assertIn("warp", operation)
+        self.assertEqual(
+            operation["warp"]["affine_matrix_xy"],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        )
         self.assertEqual(operation["statistics"]["scope"], "full image")
         self.assertEqual(operation["statistics"]["factor"], 2.0)
         self.assertIn("w1", operation["statistics"])

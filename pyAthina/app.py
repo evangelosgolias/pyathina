@@ -6625,6 +6625,7 @@ class MainWindow(QMainWindow):
             formula="(w1-f*w2)/(w1+f*w2)",
             factor=window.factor,
             drift_yx_px=window.drift_yx,
+            warp=window.warp_state(),
             statistics=window.statistics(),
         )
         saved = self._save_derived_image(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import numpy as np
+import pyqtgraph as pg
 import xarray as xr
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase
@@ -29,6 +30,63 @@ from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
 DOMAIN_SEGMENTATION_METADATA_KEY = "DomainSegmentation"
+
+INTERACTIVE_TOGGLE_STYLE = (
+    "QPushButton { background-color: #f2f2f2; color: #c62828; "
+    "border: 1px solid #c62828; border-radius: 4px; "
+    "padding: 3px 9px; font-weight: 600; }"
+    "QPushButton:checked { background-color: #e8f5e9; "
+    "color: #2e7d32; border-color: #2e7d32; }"
+)
+
+
+def _affine_matrix_from_point_pairs(
+    source_points: np.ndarray,
+    destination_points: np.ndarray,
+) -> np.ndarray:
+    """Return the 2x3 forward affine matrix for three point pairs."""
+    source = np.asarray(source_points, dtype=np.float64)
+    destination = np.asarray(destination_points, dtype=np.float64)
+    if source.shape != (3, 2) or destination.shape != (3, 2):
+        raise ValueError("Affine warping requires exactly three 2D points.")
+    design = np.column_stack((source, np.ones(3, dtype=np.float64)))
+    coefficients, _residuals, rank, _singular = np.linalg.lstsq(
+        design,
+        destination,
+        rcond=None,
+    )
+    if rank < 3:
+        raise ValueError("Warp cursors must not be collinear.")
+    matrix = coefficients.T
+    if abs(float(np.linalg.det(matrix[:, :2]))) <= 1e-10:
+        raise ValueError("The warp transformation is singular.")
+    return matrix
+
+
+def _warp_image_with_affine(
+    image: np.ndarray,
+    forward_xy: np.ndarray,
+) -> np.ndarray:
+    """Warp a 2D image using a forward source-XY to destination-XY matrix."""
+    values = np.asarray(image, dtype=np.float64)
+    matrix = np.asarray(forward_xy, dtype=np.float64)
+    if values.ndim != 2 or matrix.shape != (2, 3):
+        raise ValueError("Expected a 2D image and a 2x3 affine matrix.")
+    linear_xy = matrix[:, :2]
+    translation_xy = matrix[:, 2]
+    inverse_xy = np.linalg.inv(linear_xy)
+    swap = np.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+    inverse_yx = swap @ inverse_xy @ swap
+    offset_yx = swap @ (-inverse_xy @ translation_xy)
+    return ndi.affine_transform(
+        values,
+        inverse_yx,
+        offset=offset_yx,
+        output_shape=values.shape,
+        order=1,
+        mode="nearest",
+        prefilter=False,
+    )
 
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
@@ -606,6 +664,87 @@ def calculate_xmcd_combinations(
     return ImageStack.from_xarray(data_array, name=name)
 
 
+class InteractiveWarpWindow(QMainWindow):
+    """Auxiliary w1/w2 landmark window for interactive affine alignment."""
+
+    closed = pyqtSignal()
+    target_moved = pyqtSignal(int)
+
+    def __init__(self, points: np.ndarray, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle("XMCD warp reference: w1")
+        self.resize(760, 680)
+        panel = QWidget(self)
+        layout = QVBoxLayout(panel)
+        controls = QHBoxLayout()
+        self.lbl_stage = QLabel(
+            "Position the three cursors on w1, then press Set Reference."
+        )
+        self.lbl_stage.setWordWrap(True)
+        self.btn_hist = QPushButton("Hist")
+        controls.addWidget(self.lbl_stage, stretch=1)
+        controls.addWidget(self.btn_hist)
+        self.viewer = PEEMImageView(PEEMSignals())
+        configure_histogram_toggle(
+            self.btn_hist,
+            self.viewer.hist,
+            visible=False,
+        )
+        layout.addLayout(controls)
+        layout.addWidget(self.viewer, stretch=1)
+        self.setCentralWidget(panel)
+
+        self.targets: list[pg.TargetItem] = []
+        colors = ("#d32f2f", "#1976d2", "#2e7d32")
+        for index, (point, color) in enumerate(zip(points, colors)):
+            target = pg.TargetItem(
+                pos=tuple(point),
+                size=16,
+                symbol="crosshair",
+                pen=pg.mkPen(color, width=2),
+                hoverPen=pg.mkPen(color, width=3),
+                movable=True,
+                label=str(index + 1),
+                labelOpts={"color": color},
+            )
+            target.setZValue(60)
+            target.sigPositionChanged.connect(
+                lambda _target, i=index: self.target_moved.emit(i)
+            )
+            self.viewer.plot.addItem(target)
+            self.targets.append(target)
+
+    def show_image(self, stack: ImageStack, image: np.ndarray, stage: str) -> None:
+        is_reference = str(stage) == "reference"
+        self.setWindowTitle(
+            "XMCD warp reference: " + ("w1" if is_reference else "w2")
+        )
+        self.lbl_stage.setText(
+            "Position the three cursors on w1, then press Set Reference."
+            if is_reference
+            else (
+                "w2 alignment: move the cursors to corresponding landmarks. "
+                "Arrow-key translation in the main window is mirrored here."
+            )
+        )
+        self.viewer.set_image(
+            np.asarray(image, dtype=np.float64),
+            x_coords=stack.x_coords,
+            y_coords=stack.y_coords,
+            axis_labels={
+                "x": stack.axis_label("x"),
+                "y": stack.axis_label("y"),
+            },
+            auto_levels=True,
+            reset_view=self.viewer.current_image is None,
+        )
+
+    def closeEvent(self, event) -> None:
+        self.closed.emit()
+        super().closeEvent(event)
+
+
 class InteractiveXMCDWindow(QMainWindow):
     save_requested = pyqtSignal()
     closed = pyqtSignal()
@@ -645,6 +784,13 @@ class InteractiveXMCDWindow(QMainWindow):
             dtype=np.float64,
         ) + self._w2_shifted
         self._drift_yx = [0.0, 0.0]
+        self._warp_reference_points: np.ndarray | None = None
+        self._warp_current_points: np.ndarray | None = None
+        self._warp_matrix = np.asarray(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            dtype=np.float64,
+        )
+        self._syncing_warp_targets = False
         self._result = calculate_xmcd_stack(
             self._w1,
             self._w2_original,
@@ -658,11 +804,29 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_restore = QPushButton("Restore")
         self.btn_show_stats = QPushButton("Show stats")
         self.btn_show_stats.setCheckable(True)
-        self.chk_show_sum = QCheckBox("Show w1+w2")
+        self.chk_show_sum = QPushButton("Show Sum")
+        self.chk_show_sum.setCheckable(True)
+        self.chk_show_sum.setStyleSheet(INTERACTIVE_TOGGLE_STYLE)
+        self.chk_show_sum.setToolTip(
+            "Show or hide the live w1+w2 image. The sum updates after "
+            "translations, warping, and other interactive changes."
+        )
+        self.btn_warp_image = QPushButton("Warp Image")
+        self.btn_warp_image.setCheckable(True)
+        self.btn_warp_image.setStyleSheet(INTERACTIVE_TOGGLE_STYLE)
+        self.btn_warp_image.setToolTip(
+            "Experimental: position three cursors, capture their reference "
+            "positions, then move them to warp w2 interactively."
+        )
+        self.btn_set_warp_reference = QPushButton("Set Reference")
+        self.btn_set_warp_reference.hide()
+        self._set_warp_reference_button_state(False)
         controls.addWidget(self.btn_save)
         controls.addWidget(self.btn_restore)
         controls.addWidget(self.btn_show_stats)
         controls.addWidget(self.chk_show_sum)
+        controls.addWidget(self.btn_warp_image)
+        controls.addWidget(self.btn_set_warp_reference)
 
         form = QFormLayout()
         self.spin_factor = CompactDoubleSpinBox()
@@ -701,6 +865,9 @@ class InteractiveXMCDWindow(QMainWindow):
         self.sum_signals = PEEMSignals()
         self.sum_viewer = PEEMImageView(self.sum_signals)
         self.sum_viewer.hide()
+        self._warp_window: InteractiveWarpWindow | None = None
+        self._closing_warp_window = False
+        self._warp_targets: list[pg.TargetItem] = []
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -716,7 +883,8 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         note = QLabel(
             "Use the keyboard arrow keys to translate a private copy of w2. "
-            "The Data Browser sources are never modified."
+            "Experimental warp uses three point pairs and always resamples "
+            "from the original. The Data Browser sources are never modified."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
@@ -747,6 +915,10 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_restore.clicked.connect(self.restore)
         self.btn_show_stats.toggled.connect(self._show_stats_toggled)
         self.chk_show_sum.toggled.connect(self._show_sum_toggled)
+        self.btn_warp_image.toggled.connect(self._warp_mode_toggled)
+        self.btn_set_warp_reference.clicked.connect(
+            self._capture_warp_reference
+        )
         self.spin_factor.valueChanged.connect(self.recalculate)
         self.btn_lock_hist.clicked.connect(
             lambda: self._set_histogram_mode("locked")
@@ -758,6 +930,210 @@ class InteractiveXMCDWindow(QMainWindow):
         for child in panel.findChildren(QWidget):
             child.installEventFilter(self)
         self.recalculate()
+
+    def _default_warp_points(self) -> np.ndarray:
+        x_values = np.asarray(self._w1.x_coords, dtype=np.float64)
+        y_values = np.asarray(self._w1.y_coords, dtype=np.float64)
+        x0, x1 = float(np.min(x_values)), float(np.max(x_values))
+        y0, y1 = float(np.min(y_values)), float(np.max(y_values))
+        return np.asarray(
+            [
+                [x0 + 0.28 * (x1 - x0), y0 + 0.28 * (y1 - y0)],
+                [x0 + 0.72 * (x1 - x0), y0 + 0.28 * (y1 - y0)],
+                [x0 + 0.50 * (x1 - x0), y0 + 0.72 * (y1 - y0)],
+            ],
+            dtype=np.float64,
+        )
+
+    def _open_warp_window(self) -> None:
+        points = self._default_warp_points()
+        self._warp_current_points = points.copy()
+        self._warp_reference_points = None
+        self._warp_matrix = np.asarray(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            dtype=np.float64,
+        )
+        self._resample_w2()
+        self.recalculate()
+        window = InteractiveWarpWindow(points, self)
+        window.target_moved.connect(self._warp_target_moved)
+        window.closed.connect(self._warp_window_closed)
+        self._warp_window = window
+        self._warp_targets = window.targets
+        window.show_image(self._w1, self._w1.data[0], "reference")
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _warp_window_closed(self) -> None:
+        self._warp_window = None
+        self._warp_targets = []
+        if not self._closing_warp_window and self.btn_warp_image.isChecked():
+            self.btn_warp_image.setChecked(False)
+
+    def _close_warp_window(self) -> None:
+        window = self._warp_window
+        if window is None:
+            return
+        self._closing_warp_window = True
+        try:
+            window.close()
+        finally:
+            self._closing_warp_window = False
+            self._warp_window = None
+            self._warp_targets = []
+
+    def _translated_w2_image(self) -> np.ndarray:
+        return nd_shift(
+            np.asarray(self._w2_original.data[0], dtype=np.float64),
+            shift=tuple(self._drift_yx),
+            order=1,
+            mode="nearest",
+            prefilter=False,
+        )
+
+    def _show_warp_preview(self) -> None:
+        if self._warp_window is None:
+            return
+        if self._warp_reference_points is None:
+            self._warp_window.show_image(
+                self._w1, self._w1.data[0], "reference"
+            )
+        else:
+            self._warp_window.show_image(
+                self._w2_original,
+                self._translated_w2_image(),
+                "alignment",
+            )
+
+    def _set_warp_reference_button_state(self, captured: bool) -> None:
+        color = "#2e7d32" if captured else "#c62828"
+        background = "#e8f5e9" if captured else "#f2f2f2"
+        self.btn_set_warp_reference.setStyleSheet(
+            "QPushButton { "
+            f"background-color: {background}; color: {color}; "
+            f"border: 1px solid {color}; border-radius: 4px; "
+            "padding: 3px 9px; font-weight: 600; }"
+        )
+
+    def _warp_mode_toggled(self, enabled: bool) -> None:
+        visible = bool(enabled)
+        self.btn_set_warp_reference.setVisible(visible)
+        if visible:
+            self._set_warp_reference_button_state(False)
+            self.btn_set_warp_reference.setToolTip(
+                "Capture the three cursor positions on w1 as the reference."
+            )
+            self._open_warp_window()
+        else:
+            self._close_warp_window()
+
+    def _target_positions(self) -> np.ndarray:
+        if not self._warp_targets:
+            return (
+                self._default_warp_points()
+                if self._warp_current_points is None
+                else self._warp_current_points.copy()
+            )
+        return np.asarray(
+            [[float(target.pos().x()), float(target.pos().y())]
+             for target in self._warp_targets],
+            dtype=np.float64,
+        )
+
+    def _set_target_positions(self, points: np.ndarray) -> None:
+        self._syncing_warp_targets = True
+        try:
+            for target, point in zip(self._warp_targets, points):
+                target.setPos(float(point[0]), float(point[1]))
+        finally:
+            self._syncing_warp_targets = False
+        self._warp_current_points = np.asarray(points, dtype=np.float64).copy()
+
+    def _capture_warp_reference(self) -> None:
+        points = self._target_positions()
+        self._warp_current_points = points.copy()
+        self._warp_reference_points = points.copy()
+        self._warp_matrix = np.asarray(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            dtype=np.float64,
+        )
+        self._set_warp_reference_button_state(True)
+        self.btn_set_warp_reference.setToolTip(
+            "Reference captured. Move any cursor to warp w2 into alignment."
+        )
+        self._resample_w2()
+        self.recalculate()
+        self._show_warp_preview()
+
+    def _warp_target_moved(self, _index: int) -> None:
+        if self._syncing_warp_targets:
+            return
+        self._warp_current_points = self._target_positions()
+        if self._warp_reference_points is None:
+            return
+        try:
+            source_pixels = self._warp_points_to_pixels(
+                self._warp_current_points
+            )
+            reference_pixels = self._warp_points_to_pixels(
+                self._warp_reference_points
+            )
+            self._warp_matrix = _affine_matrix_from_point_pairs(
+                source_pixels,
+                reference_pixels,
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.btn_set_warp_reference.setToolTip(str(exc))
+            return
+        self.btn_set_warp_reference.setToolTip(
+            "Reference captured. The affine transform updates as cursors move."
+        )
+        self._resample_w2()
+        self.recalculate()
+
+    def _warp_points_to_pixels(self, points: np.ndarray) -> np.ndarray:
+        return np.asarray(
+            [
+                [
+                    self._w2_original.coord_to_pixel_float_extrapolated(
+                        "x", float(x)
+                    ),
+                    self._w2_original.coord_to_pixel_float_extrapolated(
+                        "y", float(y)
+                    ),
+                ]
+                for x, y in np.asarray(points, dtype=np.float64)
+            ],
+            dtype=np.float64,
+        )
+
+    def _resample_w2(self) -> None:
+        translated = self._translated_w2_image()
+        if self._warp_reference_points is None:
+            transformed = translated
+        else:
+            transformed = _warp_image_with_affine(
+                translated,
+                self._warp_matrix,
+            )
+        self._w2_shifted = transformed[np.newaxis, :, :]
+
+    def warp_state(self) -> dict:
+        return {
+            "enabled": bool(self.btn_warp_image.isChecked()),
+            "reference_points": (
+                None
+                if self._warp_reference_points is None
+                else self._warp_reference_points.tolist()
+            ),
+            "current_points": (
+                None
+                if self._warp_current_points is None
+                else self._warp_current_points.tolist()
+            ),
+            "affine_matrix_xy": self._warp_matrix.tolist(),
+        }
 
     @property
     def stack(self) -> ImageStack:
@@ -778,13 +1154,7 @@ class InteractiveXMCDWindow(QMainWindow):
         step = float(self.spin_drift.value())
         self._drift_yx[0] += int(direction_y) * step
         self._drift_yx[1] += int(direction_x) * step
-        self._w2_shifted = nd_shift(
-            np.asarray(self._w2_original.data, dtype=np.float64),
-            shift=(0.0, *self._drift_yx),
-            order=1,
-            mode="nearest",
-            prefilter=False,
-        )
+        self._resample_w2()
         self.recalculate()
 
     def recalculate(self, *_args) -> None:
@@ -806,6 +1176,7 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self._show_result(reset_view=self.viewer.current_image is None)
         self._show_sum(reset_view=self.sum_viewer.current_image is None)
+        self._show_warp_preview()
         self.update_stats()
         self.result_recalculated.emit(
             self.item_id,
@@ -844,7 +1215,10 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def _show_sum_toggled(self, visible: bool) -> None:
         self.sum_viewer.setVisible(bool(visible))
-        self._show_sum(reset_view=self.sum_viewer.current_image is None)
+        if visible:
+            self._show_sum(reset_view=self.sum_viewer.current_image is None)
+        else:
+            self.sum_viewer.clear_image()
 
     def set_stack(
         self,
@@ -1057,10 +1431,29 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def restore(self) -> None:
         self._drift_yx = [0.0, 0.0]
-        self._w2_shifted = np.asarray(
-            self._w2_original.data,
+        reference = (
+            None
+            if self._warp_reference_points is None
+            else self._warp_reference_points.copy()
+        )
+        self._warp_matrix = np.asarray(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             dtype=np.float64,
-        ).copy()
+        )
+        if reference is None:
+            self._set_target_positions(self._default_warp_points())
+            self._set_warp_reference_button_state(False)
+            self.btn_set_warp_reference.setToolTip(
+                "Capture the current three cursor positions as the reference."
+            )
+        else:
+            self._warp_reference_points = reference
+            self._set_target_positions(reference)
+            self._set_warp_reference_button_state(True)
+            self.btn_set_warp_reference.setToolTip(
+                "Restored all cursors to the captured w1 reference positions."
+            )
+        self._resample_w2()
         self.spin_factor.blockSignals(True)
         self.spin_drift.blockSignals(True)
         self.spin_factor.setValue(1.0)
@@ -1073,6 +1466,7 @@ class InteractiveXMCDWindow(QMainWindow):
         return self._result.copy(deep=True)
 
     def closeEvent(self, event) -> None:
+        self._close_warp_window()
         self.closed.emit()
         super().closeEvent(event)
 
@@ -1108,6 +1502,8 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.btn_show_stats.setText("Show stats")
         self.chk_show_sum.setChecked(False)
         self.chk_show_sum.hide()
+        self.btn_warp_image.hide()
+        self.btn_set_warp_reference.hide()
         self.sum_viewer.hide()
 
         expression_row = QHBoxLayout()
