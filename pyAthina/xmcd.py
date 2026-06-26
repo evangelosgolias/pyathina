@@ -4,13 +4,12 @@ import ast
 import numpy as np
 import pyqtgraph as pg
 import xarray as xr
-from PyQt6.QtCore import QEvent, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import (
-    QButtonGroup,
+    QApplication,
     QCheckBox,
     QDoubleSpinBox,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -791,6 +790,14 @@ class InteractiveXMCDWindow(QMainWindow):
             dtype=np.float64,
         )
         self._syncing_warp_targets = False
+        self._tight_resize_running = False
+        self._tight_resize_axis = "width"
+        self._tight_resize_timer = QTimer(self)
+        self._tight_resize_timer.setSingleShot(True)
+        self._tight_resize_timer.setInterval(120)
+        self._tight_resize_timer.timeout.connect(
+            self._apply_tight_display_resize
+        )
         self._result = calculate_xmcd_stack(
             self._w1,
             self._w2_original,
@@ -799,8 +806,13 @@ class InteractiveXMCDWindow(QMainWindow):
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        controls = QHBoxLayout()
-        self.btn_save = QPushButton("Save iXMC(L)D")
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+        action_controls = QHBoxLayout()
+        action_controls.setSpacing(4)
+        view_controls = QHBoxLayout()
+        view_controls.setSpacing(5)
+        self.btn_save = QPushButton("Save XMCD")
         self.btn_restore = QPushButton("Restore")
         self.btn_show_stats = QPushButton("Show stats")
         self.btn_show_stats.setCheckable(True)
@@ -821,44 +833,48 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_set_warp_reference = QPushButton("Set Reference")
         self.btn_set_warp_reference.hide()
         self._set_warp_reference_button_state(False)
-        controls.addWidget(self.btn_save)
-        controls.addWidget(self.btn_restore)
-        controls.addWidget(self.btn_show_stats)
-        controls.addWidget(self.chk_show_sum)
-        controls.addWidget(self.btn_warp_image)
-        controls.addWidget(self.btn_set_warp_reference)
+        action_controls.addWidget(self.btn_save)
+        action_controls.addWidget(self.btn_restore)
+        action_controls.addWidget(self.btn_show_stats)
+        action_controls.addWidget(self.chk_show_sum)
+        action_controls.addWidget(self.btn_warp_image)
+        action_controls.addWidget(self.btn_set_warp_reference)
+        action_controls.addStretch()
 
-        form = QFormLayout()
         self.spin_factor = CompactDoubleSpinBox()
         self.spin_factor.setDecimals(6)
         self.spin_factor.setRange(-1_000_000.0, 1_000_000.0)
         self.spin_factor.setSingleStep(0.01)
         self.spin_factor.setValue(1.0)
         self.spin_factor.setKeyboardTracking(False)
+        self.spin_factor.setFixedWidth(82)
         self.spin_drift = CompactDoubleSpinBox()
         self.spin_drift.setDecimals(6)
         self.spin_drift.setRange(0.000001, 1_000_000.0)
         self.spin_drift.setSingleStep(0.1)
         self.spin_drift.setValue(1.0)
         self.spin_drift.setKeyboardTracking(False)
-        form.addRow("Factor f", self.spin_factor)
-        form.addRow("Drift (px)", self.spin_drift)
-        controls.addLayout(form)
-        controls.addStretch()
+        self.spin_drift.setFixedWidth(82)
+        view_controls.addWidget(QLabel("Factor"))
+        view_controls.addWidget(self.spin_factor)
+        view_controls.addWidget(QLabel("Drift px"))
+        view_controls.addWidget(self.spin_drift)
 
-        self.btn_lock_hist = QPushButton("Lock hist")
-        self.btn_lock_hist.setCheckable(True)
-        self.btn_lock_hist_sigma = QPushButton("Lock hist µ±3σ")
+        self.btn_lock_hist_sigma = QPushButton("µ±3σ")
         self.btn_lock_hist_sigma.setCheckable(True)
         self.btn_lock_hist_sigma.setChecked(True)
-        self.histogram_mode_group = QButtonGroup(self)
-        self.histogram_mode_group.setExclusive(True)
-        self.histogram_mode_group.addButton(self.btn_lock_hist)
-        self.histogram_mode_group.addButton(self.btn_lock_hist_sigma)
+        self.btn_lock_hist_sigma.setToolTip(
+            "Checked: update XMCD contrast to mean ± 3σ after each change. "
+            "Unchecked: keep the current histogram levels."
+        )
         self.btn_hist = QPushButton("Hist")
-        controls.addWidget(self.btn_hist)
-        controls.addWidget(self.btn_lock_hist)
-        controls.addWidget(self.btn_lock_hist_sigma)
+        self.chk_aspect_1_to_1 = QCheckBox("Aspect 1:1")
+        self.chk_tight_display = QCheckBox("Tight display")
+        view_controls.addWidget(self.btn_hist)
+        view_controls.addWidget(self.btn_lock_hist_sigma)
+        view_controls.addWidget(self.chk_aspect_1_to_1)
+        view_controls.addWidget(self.chk_tight_display)
+        view_controls.addStretch()
 
         self.signals = PEEMSignals()
         self.viewer = PEEMImageView(self.signals)
@@ -902,7 +918,8 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.lbl_stats.hide()
 
-        layout.addLayout(controls)
+        layout.addLayout(action_controls)
+        layout.addLayout(view_controls)
         viewer_row = QHBoxLayout()
         viewer_row.addWidget(self.viewer, stretch=1)
         viewer_row.addWidget(self.sum_viewer, stretch=1)
@@ -915,16 +932,22 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_restore.clicked.connect(self.restore)
         self.btn_show_stats.toggled.connect(self._show_stats_toggled)
         self.chk_show_sum.toggled.connect(self._show_sum_toggled)
+        self.btn_hist.toggled.connect(
+            self._schedule_tight_display_resize
+        )
         self.btn_warp_image.toggled.connect(self._warp_mode_toggled)
         self.btn_set_warp_reference.clicked.connect(
             self._capture_warp_reference
         )
         self.spin_factor.valueChanged.connect(self.recalculate)
-        self.btn_lock_hist.clicked.connect(
-            lambda: self._set_histogram_mode("locked")
+        self.btn_lock_hist_sigma.toggled.connect(
+            self._histogram_sigma_toggled
         )
-        self.btn_lock_hist_sigma.clicked.connect(
-            lambda: self._set_histogram_mode("mean_sigma")
+        self.chk_aspect_1_to_1.toggled.connect(
+            self._set_viewer_aspect_locked
+        )
+        self.chk_tight_display.toggled.connect(
+            self._set_tight_display
         )
         panel.installEventFilter(self)
         for child in panel.findChildren(QWidget):
@@ -961,6 +984,13 @@ class InteractiveXMCDWindow(QMainWindow):
         self._warp_window = window
         self._warp_targets = window.targets
         window.show_image(self._w1, self._w1.data[0], "reference")
+        placer = getattr(
+            self.parent(),
+            "_place_window_on_available_screen",
+            None,
+        )
+        if callable(placer):
+            placer(window, force=True)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -1197,6 +1227,8 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         if self.btn_lock_hist_sigma.isChecked():
             self._set_histogram_mean_sigma()
+        if self.chk_tight_display.isChecked():
+            self.viewer.fit_image_tight()
 
     def _show_sum(self, *, reset_view: bool = False) -> None:
         if not self.chk_show_sum.isChecked():
@@ -1212,13 +1244,21 @@ class InteractiveXMCDWindow(QMainWindow):
             auto_levels=True,
             reset_view=reset_view,
         )
+        if self.chk_tight_display.isChecked():
+            self.sum_viewer.fit_image_tight()
 
     def _show_sum_toggled(self, visible: bool) -> None:
         self.sum_viewer.setVisible(bool(visible))
         if visible:
             self._show_sum(reset_view=self.sum_viewer.current_image is None)
+            self.sum_viewer.set_aspect_locked(
+                self.chk_aspect_1_to_1.isChecked()
+            )
+            if self.chk_tight_display.isChecked():
+                self.sum_viewer.fit_image_tight()
         else:
             self.sum_viewer.clear_image()
+        self._schedule_tight_display_resize()
 
     def set_stack(
         self,
@@ -1374,12 +1414,107 @@ class InteractiveXMCDWindow(QMainWindow):
     def set_line_width(self, width_px: int) -> None:
         self.viewer.set_line_profile_width(width_px)
 
-    def _set_histogram_mode(self, mode: str) -> None:
-        if mode == "mean_sigma":
-            self.btn_lock_hist_sigma.setChecked(True)
+    def _histogram_sigma_toggled(self, enabled: bool) -> None:
+        if enabled:
             self._set_histogram_mean_sigma()
+
+    def _set_viewer_aspect_locked(self, locked: bool) -> None:
+        self.viewer.set_aspect_locked(bool(locked))
+        self.sum_viewer.set_aspect_locked(bool(locked))
+        if not locked and self.chk_tight_display.isChecked():
+            self.chk_tight_display.setChecked(False)
+
+    def _set_tight_display(self, enabled: bool) -> None:
+        if not enabled:
+            self._tight_resize_timer.stop()
             return
-        self.btn_lock_hist.setChecked(True)
+        if not self.chk_aspect_1_to_1.isChecked():
+            self.chk_aspect_1_to_1.setChecked(True)
+        self.viewer.fit_image_tight()
+        if self.sum_viewer.current_image is not None:
+            self.sum_viewer.fit_image_tight()
+        self._schedule_tight_display_resize("width")
+
+    def _schedule_tight_display_resize(
+        self,
+        axis: str | bool | None = None,
+    ) -> None:
+        if not self.chk_tight_display.isChecked():
+            return
+        if axis in {"width", "height"}:
+            self._tight_resize_axis = str(axis)
+        self._tight_resize_timer.start()
+
+    def _apply_tight_display_resize(self) -> None:
+        if (
+            self._tight_resize_running
+            or not self.chk_tight_display.isChecked()
+            or not self.chk_aspect_1_to_1.isChecked()
+            or self.viewer.current_image is None
+        ):
+            return
+        image_rect = self.viewer._image_rect()
+        image_width = abs(float(image_rect.width()))
+        image_height = abs(float(image_rect.height()))
+        plot_rect = self.viewer.plot.vb.sceneBoundingRect()
+        plot_width = float(plot_rect.width())
+        plot_height = float(plot_rect.height())
+        if min(image_width, image_height, plot_width, plot_height) <= 0.0:
+            return
+        desired_ratio = image_width / image_height
+        current_ratio = plot_width / plot_height
+        if abs(current_ratio / desired_ratio - 1.0) <= 0.035:
+            return
+
+        width = self.width()
+        height = self.height()
+        viewer_count = 2 if not self.sum_viewer.isHidden() else 1
+        width_candidate = round(
+            width
+            + viewer_count
+            * (plot_height * desired_ratio - plot_width)
+        )
+        height_candidate = round(
+            height + plot_width / desired_ratio - plot_height
+        )
+        screen = self.screen() or QApplication.primaryScreen()
+        maximum_width = 1_000_000
+        maximum_height = 1_000_000
+        if screen is not None:
+            available = screen.availableGeometry().adjusted(
+                12, 12, -12, -12
+            )
+            maximum_width = available.width()
+            maximum_height = available.height()
+        minimum_width = self.minimumSizeHint().width()
+        minimum_height = self.minimumSizeHint().height()
+        width_candidate = min(
+            maximum_width,
+            max(minimum_width, width_candidate),
+        )
+        height_candidate = min(
+            maximum_height,
+            max(minimum_height, height_candidate),
+        )
+
+        if self._tight_resize_axis == "height":
+            target_width, target_height = width, height_candidate
+        elif self._tight_resize_axis == "width":
+            target_width, target_height = width_candidate, height
+        else:
+            width_error = abs(width_candidate - width)
+            height_error = abs(height_candidate - height)
+            if width_error <= height_error:
+                target_width, target_height = width_candidate, height
+            else:
+                target_width, target_height = width, height_candidate
+        if abs(target_width - width) < 2 and abs(target_height - height) < 2:
+            return
+        self._tight_resize_running = True
+        try:
+            self.resize(target_width, target_height)
+        finally:
+            self._tight_resize_running = False
 
     def _set_histogram_mean_sigma(self) -> None:
         values = np.asarray(self._result.data[0], dtype=np.float64)
@@ -1420,6 +1555,19 @@ class InteractiveXMCDWindow(QMainWindow):
         ):
             self.activated.emit(self.item_id)
         return super().event(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if (
+            self._tight_resize_running
+            or not hasattr(self, "chk_tight_display")
+            or not self.chk_tight_display.isChecked()
+        ):
+            return
+        width_change = abs(event.size().width() - event.oldSize().width())
+        height_change = abs(event.size().height() - event.oldSize().height())
+        companion = "height" if width_change >= height_change else "width"
+        self._schedule_tight_display_resize(companion)
 
     def keyPressEvent(self, event) -> None:
         direction = self._arrow_direction(event.key())

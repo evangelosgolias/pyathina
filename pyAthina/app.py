@@ -6439,6 +6439,7 @@ class MainWindow(QMainWindow):
             self._on_interactive_xmcd_recalculated
         )
         self.interactive_xmcd_windows.append(window)
+        self._place_window_on_available_screen(window, force=True)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -6578,6 +6579,7 @@ class MainWindow(QMainWindow):
             self._on_interactive_xmcd_recalculated
         )
         self.interactive_xmcd_windows.append(window)
+        self._place_window_on_available_screen(window, force=True)
         window.show()
         window.raise_()
         window.activateWindow()

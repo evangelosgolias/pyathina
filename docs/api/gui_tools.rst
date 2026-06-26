@@ -1,0 +1,27 @@
+GUI tools API
+=============
+
+These modules contain GUI-facing analysis helpers. They are documented here
+because several functions are useful for tests, scripting glue, and future
+panels even though the widgets themselves are primarily desktop UI classes.
+
+Profile measurement helpers
+---------------------------
+
+.. automodule:: pyAthina.profile_measurement
+   :members:
+   :show-inheritance:
+
+Domain polar plots
+------------------
+
+.. automodule:: pyAthina.domain_polar
+   :members:
+   :show-inheritance:
+
+Interactive XMCD and image calculations
+---------------------------------------
+
+.. automodule:: pyAthina.xmcd
+   :members:
+   :show-inheritance:

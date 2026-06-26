@@ -39,3 +39,24 @@ Primary workflow
 4. Inspect the generated dataset metadata and processing history.
 5. Save the experiment as pyAthina HDF5, preserving datasets, coordinates,
    notebooks, notes, and provenance metadata.
+
+Common first tasks
+------------------
+
+The most-used desktop workflows are documented as short how-to guides:
+
+* :doc:`how_to_display_export` covers contrast, histogram visibility,
+  rendered image export, value export, linked views, and RGB/grayscale
+  conversion.
+* :doc:`how_to_profiles` covers rectangular and non-rectangular ROIs,
+  z-profiles, line profiles, plane profiles, and distance measurements.
+* :doc:`how_to_xmcd_domains` covers interactive XMCD, sum display, experimental
+  affine warping, and domain polar plots.
+
+Recent experiments
+------------------
+
+pyAthina remembers recently opened pyAthina ``.h5`` experiments. Use
+``File > Open Recent .h5 experiment`` to reopen one without browsing the file
+system. The list is limited to the most recent entries and is updated when an
+experiment is opened or saved.

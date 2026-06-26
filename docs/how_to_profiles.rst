@@ -1,0 +1,98 @@
+Profiles, ROIs, and measurements how-to
+=======================================
+
+Drawing ROIs and profiles
+-------------------------
+
+The Profiler panel provides a compact ``Draw`` selector for choosing the
+geometry you want to place on the active image. Rectangles, lines, circles,
+ellipses, points, and polygons can be used as visual annotations and, where
+supported, as profile ROIs.
+
+Essential shortcuts remain available:
+
+* Shift-drag draws a rectangular ROI.
+* Shift-click removes the active rectangular ROI.
+* Line ROIs can be dragged by their endpoints or body after they are created.
+
+Z profiles
+----------
+
+Choose an ROI statistic, then press ``Plot z-profile``. The default statistic
+is ``mean value``: each layer contributes the mean intensity inside the ROI.
+
+Rectangular, circular, elliptical, and polygonal ROIs can be used for z
+profiles. Non-rectangular saved z-profile areas are redrawn on the source image
+when the saved profile or ``Show all saved profiles`` view is opened.
+
+Line profiles
+-------------
+
+Use a line ROI to extract intensity along a spatial line. The profile width is
+controlled by ``Profile width`` and is reported in the profile window. Line
+profiles can be saved with their acquisition geometry, and saved geometries can
+be shown again on the source image.
+
+Multiple saved line profiles can be shown together in the ``Show all line
+profiles`` panel. The operations there include:
+
+``Normalise average to one``
+   Divide a selected curve by the average value in the selected range.
+
+``Pull average to zero``
+   Subtract the average value in the selected range.
+
+These operations are intended for comparing line shapes without changing the
+original saved profile records.
+
+Plane profiles
+--------------
+
+``Plot plane profile`` extracts a slice through a stack along a line ROI. The
+horizontal axis follows distance along the line; the vertical axis follows the
+stack/layer coordinate. Image-distance measurements for plane-profile windows
+reuse the Explore Images measurement logic, including scale handling and cursor
+colors.
+
+Measuring distances in profile graphs
+-------------------------------------
+
+The line-profile and z-profile graph windows share the same measurement
+principles:
+
+1. Press ``Measure``. The button turns green and the measurement controls
+   appear.
+2. Drag the red cursor 1 and blue cursor 2 to the desired positions.
+3. Read cursor positions first, followed by Δx, Δy, and total distance.
+4. Press ``Scale...`` to enter X and Y scale values. Scaling is used internally
+   for measurements and does not change the plotted axes.
+5. Toggle ``Direct mode``/``Reciprocal mode`` when you need reciprocal
+   distances.
+6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
+   pressing the button to mark the Y distance.
+
+When no scale has been set, the UI reports axis-referenced measurements and
+does not label them as scaled. When a scale is set, both original-axis and
+scaled distances are reported. The scale indicator is shown discreetly on the
+graph.
+
+Measurement markings
+--------------------
+
+Marked distances use a compact label with a lightly transparent background and
+four significant digits. In edit mode, double-click the ``D = ...`` or
+``R = ...`` label text to rename only the leading distance symbol/label. Press
+Delete to remove the selected marking. Use ``Clear markings`` to remove all
+measurement markings from the active display.
+
+Explore Images distance measurements
+------------------------------------
+
+The Explore Images ``Measure distance`` tool places a red cursor 1 and a blue
+cursor 2 on the active image. Drag either cursor to update the report. If the
+mouse press starts on a measurement cursor, Shift-drag moves both cursors
+together while preserving their separation. This cursor-specific rule avoids
+colliding with Shift-drag rectangular ROI creation.
+
+Closing the measurement report ends the measurement operation and removes its
+cursors.

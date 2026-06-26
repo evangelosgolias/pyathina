@@ -66,6 +66,21 @@ visibility, screen anchor, style, and update time. These annotations therefore
 remain associated with the dataset when its display window or experiment is
 reopened.
 
+Profile and image measurement scale settings are intentionally display
+metadata. Setting a scale changes reported and marked distances, but it does
+not rewrite the X or Y coordinates of the source dataset. Measurement records
+therefore keep both the original axis-referenced values and any scaled or
+reciprocal values needed to reproduce the displayed annotation.
+
+Interactive XMCD
+----------------
+
+Interactive XMCD saves the factor, keyboard drift, optional affine-warp matrix,
+three-point reference and moving cursor coordinates, and statistics snapshot
+with the result. The source datasets are never modified by drift or warping;
+saved metadata describes how the private working copy of ``w2`` was transformed
+to produce the derived XMCD dataset.
+
 Interactive FFT filtering
 -------------------------
 

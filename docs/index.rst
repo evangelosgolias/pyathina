@@ -11,6 +11,9 @@ system, and analysis geometry.
    :caption: User guide
 
    getting_started
+   how_to_display_export
+   how_to_profiles
+   how_to_xmcd_domains
    data_model
    provenance
    scripting
@@ -28,6 +31,7 @@ system, and analysis geometry.
    api/io
    api/project_io
    api/scripting
+   api/gui_tools
 
 Documentation status
 --------------------

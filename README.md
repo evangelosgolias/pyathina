@@ -36,6 +36,15 @@ python run_pyAthina.py
 
 See https://evangelosgolias.gitlab.io/pyathina/
 
+The manuals now include task-oriented guides for:
+
+- display, histogram visibility, contrast, RGB/grayscale conversion, and image
+  export;
+- ROI drawing, z/line/plane profiles, saved profile geometry, and distance
+  measurements;
+- interactive XMCD, live sum images, experimental three-point affine warping,
+  and domain polar plots.
+
 ## Python scripting, Jupyter, and CLI
 
 The **Scripting > Python console** menu opens a live Python console with:
@@ -164,6 +173,12 @@ deviation, and RMS values for W1, factor-scaled W2, and XMCD, plus their
 average-intensity ratio. Statistics follow factor and keyboard-drift updates
 and automatically use only the rectangular ROI while one is active. The
 statistics snapshot and ROI bounds are stored when the XMCD result is saved.
+
+The same panel has compact display controls for histogram visibility,
+mean ± 3σ contrast locking, aspect ratio, and tight display. **Show Sum** opens
+a live auxiliary `(W1 + W2)` view. The experimental **Warp Image** workflow uses
+three cursor pairs to affine-warp the private W2 working copy against W1 and
+updates the XMCD calculation interactively.
 
 The XMC(L)D tab also provides two single-stack averaging operations:
 

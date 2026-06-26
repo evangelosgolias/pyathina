@@ -535,6 +535,49 @@ class XMCDTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_interactive_xmcd_controls_allow_compact_window(self) -> None:
+        window = InteractiveXMCDWindow(
+            ImageStack(np.zeros((1, 8, 9)), name="w1"),
+            ImageStack(np.ones((1, 8, 9)), name="w2"),
+            w1_name="w1",
+            w2_name="w2",
+        )
+        try:
+            window.show()
+            self.app.processEvents()
+            self.assertLessEqual(window.minimumSizeHint().width(), 650)
+            window.resize(650, 600)
+            self.app.processEvents()
+            self.assertLessEqual(window.width(), 660)
+        finally:
+            window.close()
+
+    def test_interactive_tight_display_resizes_window_to_image_aspect(
+        self,
+    ) -> None:
+        window = InteractiveXMCDWindow(
+            ImageStack(np.full((1, 100, 100), 2.0), name="w1"),
+            ImageStack(np.ones((1, 100, 100)), name="w2"),
+            w1_name="w1",
+            w2_name="w2",
+        )
+        try:
+            window.show()
+            self.app.processEvents()
+            original_width = window.width()
+            window.chk_tight_display.click()
+            QTest.qWait(240)
+
+            plot_rect = window.viewer.plot.vb.sceneBoundingRect()
+            self.assertLess(
+                abs(plot_rect.width() / plot_rect.height() - 1.0),
+                0.08,
+            )
+            self.assertLess(window.width(), original_width)
+            self.assertTrue(window.chk_aspect_1_to_1.isChecked())
+        finally:
+            window.close()
+
     def test_interactive_stats_follow_factor_drift_and_roi(self) -> None:
         first = np.arange(1, 17, dtype=np.float64).reshape(1, 4, 4)
         second = np.arange(17, 33, dtype=np.float64).reshape(1, 4, 4)
@@ -607,8 +650,10 @@ class XMCDTests(unittest.TestCase):
         )
         try:
             self.assertTrue(window.btn_lock_hist_sigma.isChecked())
+            self.assertEqual(window.btn_lock_hist_sigma.text(), "µ±3σ")
+            self.assertFalse(hasattr(window, "btn_lock_hist"))
             initial = tuple(window.viewer.hist.getLevels())
-            window.btn_lock_hist.click()
+            window.btn_lock_hist_sigma.click()
             window.spin_factor.setValue(1.5)
             self.assertEqual(tuple(window.viewer.hist.getLevels()), initial)
 
@@ -626,6 +671,15 @@ class XMCDTests(unittest.TestCase):
             before = tuple(window.viewer.hist.getLevels())
             QTest.keyClick(window, Qt.Key.Key_Right)
             self.assertNotEqual(tuple(window.viewer.hist.getLevels()), before)
+
+            self.assertFalse(window.chk_aspect_1_to_1.isChecked())
+            self.assertFalse(window.chk_tight_display.isChecked())
+            window.chk_tight_display.click()
+            self.assertTrue(window.chk_tight_display.isChecked())
+            self.assertTrue(window.chk_aspect_1_to_1.isChecked())
+            self.assertTrue(window.viewer.plot.vb.state["aspectLocked"])
+            window.chk_aspect_1_to_1.click()
+            self.assertFalse(window.chk_tight_display.isChecked())
         finally:
             window.close()
 

@@ -1,0 +1,94 @@
+Display, contrast, and export how-to
+====================================
+
+Opening and navigating images
+-----------------------------
+
+Open an image or stack from the Data Browser with the display action. The image
+window is intentionally lightweight: it shows the active layer, optional stack
+navigation, contrast controls, the physical axes when coordinate metadata are
+available, and any active ROI or measurement annotations.
+
+Useful display controls:
+
+``Auto``
+   Recalculate contrast from the currently visible image area. If a rectangular
+   ROI is visible, the ROI is used instead.
+
+``µ±3σ``
+   Set contrast to mean plus/minus three standard deviations. As with
+   ``Auto``, a visible rectangular ROI limits the statistics.
+
+``Hist``
+   Show or hide the histogram/color-scale panel. The button is red when the
+   histogram is hidden and green when it is visible.
+
+``Aspect 1:1``
+   Lock the display so one X-axis unit and one Y-axis unit occupy the same
+   screen length. This is useful for calibrated spatial images.
+
+``Tight display``
+   Fit the plotted image tightly into the available graph area. Toggle it when
+   you want the window to behave more like a compact figure view.
+
+New display windows leave ``Aspect 1:1`` and ``Tight display`` off by default,
+so opening data does not unexpectedly resize or constrain the view. Enable
+them only when the figure geometry matters.
+
+Saving rendered images
+----------------------
+
+Use the display-window ``Save`` button when you want a publication-style image
+of what you see on screen. The export includes axes, visible ROIs, profile
+geometry, measurement markings, and saved annotations.
+
+The export dialog supports raster formats such as TIFF, PNG, JPEG, BMP, and
+WebP, and vector/page formats such as PDF and SVG where supported by the
+current export path. The dialog remembers the last directory used, so repeated
+exports from a session start in the same folder.
+
+For figure-only output, keep the ``image with axes only`` option checked. This
+exports the plot area and axes without auxiliary interface panels such as the
+histogram.
+
+Saving dataset values
+---------------------
+
+Use ``Export > Image/stack...`` when you need numerical dataset values instead
+of a rendered figure. This route is better for data exchange or downstream
+processing:
+
+* single images can be exported as common image files;
+* stacks can be exported as multi-image TIFF, multi-page PDF, animated GIF, or
+  animated WebP;
+* TIFF keeps numerical values, coordinates, and metadata;
+* rendered formats receive a JSON sidecar with metadata.
+
+RGB and grayscale conversion
+----------------------------
+
+RGB/RGBA TIFF images loaded into pyAthina are converted to a scalar luminance
+image for normal PEEM-style processing. The conversion uses standard Rec.709
+luma weights so color channels become a false-scale grayscale intensity image.
+Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the
+file layout is not a color image.
+
+The Image Processing panel also contains explicit conversions:
+
+``RGB → Grayscale``
+   Convert a legacy three-layer RGB or four-layer RGBA stack into one
+   luminance image.
+
+``Grayscale → RGB (false colour)``
+   Render a scalar image through a false-color map for visual export or
+   communication. This is a display/format conversion rather than a new
+   physical signal.
+
+Linked views
+------------
+
+The Explore Images panel can link two display windows with matching X/Y units.
+After ``Linked view`` is enabled, panning or zooming either image applies the
+same calibrated view range to the other. Holding Shift while moving over an
+image shows a hollow marker at the corresponding physical position in the
+linked window.
