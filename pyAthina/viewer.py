@@ -1180,6 +1180,19 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._selection_type = None
         self._hide_drawing_selections()
 
+    def clear_area_selection(self) -> None:
+        """Clear point/area selections without disturbing a line ROI."""
+        self._draw_mode = None
+        self._draw_drag_active = False
+        if self._selection_type != "line":
+            self._selection_type = None
+        self.show_roi(False)
+        self.ellipse_roi.hide()
+        self.point_selection.hide()
+        if self.polygon_roi is not None:
+            self.polygon_roi.hide()
+        self.polygon_preview.hide()
+
     def _hide_drawing_selections(self) -> None:
         self.roi.hide()
         self.ellipse_roi.hide()

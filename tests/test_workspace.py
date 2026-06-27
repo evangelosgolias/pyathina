@@ -37,6 +37,8 @@ from PyQt6.QtWidgets import (
 
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.app import (
+    ALIGNMENT_SETTINGS_KEY,
+    COMMAND_SHORTCUTS_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
     PINNED_SPACE_TAG,
     RECENT_EXPERIMENTS_SETTINGS_KEY,
@@ -44,6 +46,7 @@ from pyAthina.app import (
     WORKPLACE_SPACES_METADATA_KEY,
     MainWindow,
 )
+from pyAthina.ui_features import UserCommand
 from pyAthina.experiment import (
     COPY_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
@@ -87,6 +90,7 @@ from pyAthina.workspace import (
 )
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyAthina.xmld import fit_xmld_map
+from pyAthina.zprofile import ZProfileScaleDialog
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -116,11 +120,21 @@ class WorkspaceTests(unittest.TestCase):
             RECENT_EXPERIMENTS_SETTINGS_KEY,
             None,
         )
+        self._saved_shortcuts = settings.value(
+            COMMAND_SHORTCUTS_SETTINGS_KEY,
+            None,
+        )
+        self._saved_alignment_settings = settings.value(
+            ALIGNMENT_SETTINGS_KEY,
+            None,
+        )
         settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
         settings.remove(HDF5ImportProfileDialog.SETTINGS_KEY)
         settings.remove(HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY)
         settings.remove(HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY)
         settings.remove(RECENT_EXPERIMENTS_SETTINGS_KEY)
+        settings.remove(COMMAND_SHORTCUTS_SETTINGS_KEY)
+        settings.remove(ALIGNMENT_SETTINGS_KEY)
         self.window = MainWindow()
 
     def tearDown(self) -> None:
@@ -168,6 +182,20 @@ class WorkspaceTests(unittest.TestCase):
             settings.setValue(
                 RECENT_EXPERIMENTS_SETTINGS_KEY,
                 self._saved_recent_experiments,
+            )
+        if self._saved_shortcuts is None:
+            settings.remove(COMMAND_SHORTCUTS_SETTINGS_KEY)
+        else:
+            settings.setValue(
+                COMMAND_SHORTCUTS_SETTINGS_KEY,
+                self._saved_shortcuts,
+            )
+        if self._saved_alignment_settings is None:
+            settings.remove(ALIGNMENT_SETTINGS_KEY)
+        else:
+            settings.setValue(
+                ALIGNMENT_SETTINGS_KEY,
+                self._saved_alignment_settings,
             )
         if self._saved_hdf_profile_directory is None:
             settings.remove(
@@ -224,6 +252,10 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_align.text(),
             "Drift correction",
         )
+        self.assertEqual(
+            self.window.processing.btn_auto_align.text(),
+            "Auto drift correction",
+        )
         self.assertIn(
             "#1976d2",
             self.window.processing.btn_align.styleSheet(),
@@ -232,6 +264,109 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_apply_saved_drift.text(),
             "Apply saved drift correction",
         )
+        self.assertEqual(self.window.processing.spin_auto_roi_count.value(), 5)
+
+    def test_command_shortcuts_have_athina_defaults(self) -> None:
+        shortcuts = self.window._effective_command_shortcuts()
+
+        self.assertEqual(shortcuts["average"], "A")
+        self.assertEqual(shortcuts["background"], "B")
+        self.assertEqual(shortcuts["auto_drift"], "D")
+        self.assertEqual(shortcuts["manual_drift"], "Shift+D")
+        self.assertEqual(shortcuts["z_profile"], "Z")
+        self.assertEqual(shortcuts["line_profile"], "L")
+        self.assertEqual(shortcuts["range_panel"], "R")
+        self.assertEqual(shortcuts["save_view"], "S")
+        self.assertEqual(shortcuts["apply_view"], "Shift+S")
+        self.assertNotIn("save_display_defaults", shortcuts)
+        self.assertEqual(shortcuts["unpack_to_sources"], "Ctrl+Shift+U")
+        self.assertEqual(
+            self.window._shortcut_to_command["D"],
+            "auto_drift",
+        )
+
+    def test_command_shortcuts_persist_custom_and_cleared_values(self) -> None:
+        self.window._command_shortcuts = {
+            "average": "Alt+A",
+            "background": "",
+        }
+        self.window._save_command_shortcuts()
+
+        settings = QSettings("pyAthina", "pyAthina")
+        stored = json.loads(
+            str(settings.value(COMMAND_SHORTCUTS_SETTINGS_KEY))
+        )
+
+        self.assertEqual(stored["average"], "Alt+A")
+        self.assertEqual(stored["background"], "")
+        loaded = self.window._load_command_shortcuts()
+        self.assertEqual(loaded["average"], "Alt+A")
+        self.assertEqual(loaded["background"], "")
+
+    def test_command_shortcut_triggers_registered_callback(self) -> None:
+        called = []
+        self.window._commands["test_shortcut"] = UserCommand(
+            "test_shortcut",
+            "Test shortcut",
+            lambda: called.append(True),
+            "Tests",
+            None,
+            "Alt+T",
+        )
+        self.window._install_command_shortcuts()
+
+        QTest.keyClick(
+            self.window,
+            Qt.Key.Key_T,
+            Qt.KeyboardModifier.AltModifier,
+        )
+
+        self.assertEqual(called, [True])
+
+    def test_d_shortcut_opens_drift_options_panel(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="shortcut-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        self.window.run_command("auto_drift")
+
+        panel = self.window.individual_processing_windows.get("drift")
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel.isVisible())
+        self.assertFalse(self.window._alignment_running)
+
+    def test_shift_d_opens_manual_drift_panel_and_enables_crosshair(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="shortcut-manual-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.run_command("manual_drift")
+
+        panel = self.window.individual_processing_windows.get("drift")
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel.isVisible())
+        self.assertTrue(self.window.processing.btn_manual_drift.isChecked())
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+
+    def test_l_shortcut_opens_profile_window_and_starts_line_drawing(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="shortcut-line")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.run_command("line_profile")
+
+        self.assertIsNotNone(self.window.line_profile_window)
+        self.assertTrue(self.window.line_profile_window.isVisible())
+        self.assertTrue(self.window.processing.chk_line_roi.isChecked())
+        self.assertTrue(display.viewer._line_draw_mode)
 
     def test_recent_experiment_menu_keeps_ten_existing_h5_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -5366,7 +5501,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["operation"], "normalise_by_line")
         self.assertEqual(operation["reference"]["points"], 3)
 
-    def test_image_display_starts_without_aspect_or_tight_and_a_restores_fit(
+    def test_image_display_starts_without_aspect_or_tight_and_restores_fit(
         self,
     ) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -5408,7 +5543,7 @@ class WorkspaceTests(unittest.TestCase):
             yRange=(-10.0, 20.0),
             padding=0.0,
         )
-        QTest.keyClick(display, Qt.Key.Key_A)
+        display.viewer.fit_image_tight()
         self.app.processEvents()
 
         view_x, view_y = display.viewer.plot.vb.viewRange()
@@ -6204,6 +6339,30 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
         self.assertLess(color.alpha(), 255)
 
+    def test_closing_line_profile_clears_source_line_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 12, 14)), name="line-close")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_profile()
+        self.assertTrue(display.viewer.has_line_profile_roi())
+        self.window.line_profile_window.close()
+        self.app.processEvents()
+
+        self.assertFalse(display.viewer.has_line_profile_roi())
+        self.assertFalse(display.viewer.line_profile_band.isVisible())
+        self.assertFalse(self.window.processing.chk_line_roi.isChecked())
+
     def test_z_profile_can_compare_dataset_and_restore_parameters(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(
@@ -6239,6 +6398,133 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(
             display.viewer.get_roi_bounds(),
             (1.0, 2.0, 3.0, 4.0),
+        )
+
+    def test_closing_z_profile_clears_source_area_selection(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 9), dtype=np.float64), name="z-close")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+
+        self.window.plot_z_profile()
+        self.assertEqual(display.viewer.active_selection_type(), "rectangle")
+        self.window.z_profile_window.close()
+        self.app.processEvents()
+
+        self.assertIsNone(display.viewer.active_selection_type())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+        self.assertFalse(self.window.processing.chk_operations_roi.isChecked())
+        self.assertFalse(self.window.processing.chk_alignment_roi.isChecked())
+
+    def test_z_profile_scale_dialog_calculates_third_value(self) -> None:
+        dialog = ZProfileScaleDialog(
+            point_count=4,
+            start=10.0,
+            step=2.0,
+            end=99.0,
+            calculated="end",
+        )
+        try:
+            self.assertEqual(dialog.spin_end.value(), 16.0)
+
+            index = dialog.cmb_calculated.findData("step")
+            dialog.cmb_calculated.setCurrentIndex(index)
+            dialog.spin_end.setValue(40.0)
+
+            self.assertAlmostEqual(dialog.spin_step.value(), 10.0)
+            self.assertEqual(dialog.scale_values()["calculated"], "step")
+        finally:
+            dialog.close()
+
+    def test_z_profile_display_scale_updates_marker_without_source_change(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((4, 8, 9), dtype=np.float64),
+                name="z-scale-source",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+        source = self.window.experiment.get(item_id)
+        source_z = np.asarray(source.stack.z_coords).copy()
+
+        self.window.plot_z_profile()
+        z_window = self.window.z_profile_window
+        self.assertEqual(z_window.btn_set_z_scale.text(), "Set Scale")
+        z_window.set_z_display_scale(
+            start=100.0,
+            step=2.5,
+            end=107.5,
+            calculated="end",
+        )
+
+        np.testing.assert_allclose(
+            z_window._x,
+            np.array([100.0, 102.5, 105.0, 107.5]),
+        )
+        np.testing.assert_allclose(source.stack.z_coords, source_z)
+        self.assertIn("start=100", z_window.z_scale_note.text())
+        self.assertIn(
+            "display_z_scale",
+            z_window._analysis_metadata["parameters"],
+        )
+
+        display.slider.setValue(2)
+        self.app.processEvents()
+
+        self.assertAlmostEqual(z_window.current_index_line.value(), 105.0)
+        self.assertTrue(z_window.current_value_text.isVisible())
+        self.assertEqual(
+            z_window.current_value_text.textItem.toPlainText(),
+            "105",
+        )
+        z_window.autoscale()
+        _x_range, y_range = z_window.plot_widget.getViewBox().viewRange()
+        self.assertLess(float(y_range[1] - y_range[0]), 5.0)
+
+    def test_dragging_z_profile_marker_changes_source_layer(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((4, 8, 9), dtype=np.float64),
+                name="z-marker-drag",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+
+        self.window.plot_z_profile()
+        z_window = self.window.z_profile_window
+        z_window.set_z_display_scale(
+            start=100.0,
+            step=2.5,
+            end=107.5,
+            calculated="end",
+        )
+
+        self.assertTrue(z_window.current_index_line.movable)
+        z_window.current_index_line.setPos(106.8)
+        z_window._current_marker_dragged(z_window.current_index_line)
+        z_window._current_marker_drag_finished(z_window.current_index_line)
+        self.app.processEvents()
+
+        self.assertEqual(display.current_index, 3)
+        self.assertEqual(display.slider.value(), 3)
+        self.assertAlmostEqual(z_window.current_index_line.value(), 107.5)
+        self.assertEqual(
+            z_window.current_value_text.textItem.toPlainText(),
+            "107.5",
         )
 
     def test_line_profile_can_compare_dataset_and_restore_parameters(self) -> None:
@@ -6727,6 +7013,30 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(display.viewer.line_profile_width_px, 5)
         np.testing.assert_allclose(slice_window._slice_image, expected)
 
+    def test_closing_plane_profile_clears_source_line_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14)), name="plane-close")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_slice()
+        self.assertTrue(display.viewer.has_line_profile_roi())
+        self.window.line_slice_window.close()
+        self.app.processEvents()
+
+        self.assertFalse(display.viewer.has_line_profile_roi())
+        self.assertFalse(display.viewer.line_profile_band.isVisible())
+        self.assertFalse(self.window.processing.chk_line_roi.isChecked())
+
     def test_line_roi_checkbox_starts_and_hides_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 12, 14)), name="line-roi")
@@ -6966,6 +7276,54 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(
             self.window.processing.chk_manual_subpixel.isChecked()
         )
+
+    def test_alignment_options_are_restored_from_settings(self) -> None:
+        settings = QSettings("pyAthina", "pyAthina")
+        settings.setValue(
+            ALIGNMENT_SETTINGS_KEY,
+            json.dumps(
+                {
+                    "method": "phase_correlation",
+                    "reference_mode": "frame_to_frame_cumulative",
+                    "upsample_factor": 17,
+                    "workers": 2,
+                    "auto_roi_count": 7,
+                    "allow_rotation": True,
+                    "allow_scale": True,
+                    "allow_skew": True,
+                    "save_metadata": False,
+                    "manual_subpixel": False,
+                    "global_drift_scope": "image",
+                },
+                sort_keys=True,
+            ),
+        )
+
+        restored = MainWindow()
+        restored._suppress_close_save_prompt = True
+        try:
+            self.assertTrue(restored.processing.radio_phase.isChecked())
+            self.assertTrue(
+                restored.processing.chk_cumulative_alignment.isChecked()
+            )
+            self.assertEqual(restored.processing.spin_upsample.value(), 17)
+            self.assertEqual(restored.processing.spin_workers.value(), 2)
+            self.assertEqual(
+                restored.processing.spin_auto_roi_count.value(),
+                7,
+            )
+            self.assertTrue(restored.processing.chk_allow_rotation.isChecked())
+            self.assertTrue(restored.processing.chk_allow_scale.isChecked())
+            self.assertTrue(restored.processing.chk_allow_skew.isChecked())
+            self.assertFalse(
+                restored.processing.chk_save_drift_metadata.isChecked()
+            )
+            self.assertFalse(
+                restored.processing.chk_manual_subpixel.isChecked()
+            )
+            self.assertEqual(restored.processing.global_drift_scope(), "image")
+        finally:
+            restored.close()
 
     def test_domain_polar_plot_uses_prompted_equal_shape_datasets(self) -> None:
         angles = np.arange(20, dtype=float).reshape(1, 4, 5)
@@ -7426,6 +7784,57 @@ class WorkspaceTests(unittest.TestCase):
             self.window._alignment_operation_details["reference_mode"],
             "frame_to_frame_cumulative",
         )
+        self.window._alignment_running = False
+        self.window._alignment_thread = None
+        self.window._alignment_worker = None
+
+    def test_auto_drift_selects_roi_and_reaches_worker(self) -> None:
+        reference = np.zeros((96, 112), dtype=np.float32)
+        reference[28:36, 44:52] = 1.0
+        reference[40:48, 66:82] = 0.8
+        reference[58:72, 54:64] = 0.65
+        stack = np.stack([reference, reference.copy()])
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(stack, name="auto-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyAthina.app.AlignmentWorker",
+                return_value=fake_worker,
+            ) as worker_factory,
+            patch(
+                "pyAthina.app.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment(auto_roi=True)
+
+        _args, kwargs = worker_factory.call_args
+        self.assertIsNotNone(kwargs["roi"])
+        self.assertEqual(len(kwargs["roi"]), 4)
+        self.assertIsNotNone(kwargs["rois"])
+        self.assertGreaterEqual(len(kwargs["rois"]), 2)
+        self.assertEqual(kwargs["method"], "correlation")
+        self.assertTrue(self.window.processing.chk_alignment_roi.isChecked())
+        self.assertTrue(
+            self.window._alignment_operation_details["auto_roi"]
+        )
+        self.assertGreaterEqual(
+            len(self.window._alignment_operation_details["rois_pixel"]),
+            2,
+        )
+        self.assertEqual(
+            self.window._alignment_operation_details["auto_roi_details"][
+                "method"
+            ],
+            "auto_feature_roi_v1",
+        )
+        fake_thread.start.assert_called_once()
         self.window._alignment_running = False
         self.window._alignment_thread = None
         self.window._alignment_worker = None

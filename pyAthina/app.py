@@ -14,13 +14,19 @@ import xarray as xr
 from PyQt6.QtCore import QByteArray, QEvent, QPointF, QSettings, QTimer, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
     QInputDialog,
+    QKeySequenceEdit,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QProgressDialog,
+    QTextEdit,
 )
 
 from pyAthina.analysis import (
@@ -116,6 +122,7 @@ from pyAthina.processing import (
     normalize_alignment_roi,
     roi_integrated_signal,
     roi_mean_signal,
+    suggest_alignment_rois,
 )
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.profileoverview import SavedProfilesOverviewWindow
@@ -135,6 +142,7 @@ from pyAthina.theme import configure_plot_theme
 from pyAthina.text_export import export_profile_item_txt
 from pyAthina.ui_features import (
     CommandPaletteDialog,
+    ShortcutEditorDialog,
     TaskCenterWindow,
     ToastLabel,
     UserCommand,
@@ -196,6 +204,8 @@ from pyAthina.zprofile import ZProfileWindow
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
 RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
+COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
+ALIGNMENT_SETTINGS_KEY = "alignment/options"
 WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
 PINNED_SPACE_TAG = "__pinned__"
 
@@ -286,6 +296,10 @@ class MainWindow(QMainWindow):
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
         self._commands: dict[str, UserCommand] = {}
+        self._shortcut_to_command: dict[str, str] = {}
+        self._command_shortcuts: dict[str, str] = (
+            self._load_command_shortcuts()
+        )
         self._favorite_commands = set(
             self.settings.value("commands/favorites", [], type=list) or []
         )
@@ -313,6 +327,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.workspace)
         self.processing = ProcessingPanel()
         self.processing.set_worker_range(available_worker_count())
+        self._restore_alignment_settings()
+        self._connect_alignment_settings_persistence()
         self.processing_window = ProcessingWindow(self.processing, self)
         self.experimental = ExperimentalPanel()
         self.experimental_window = ExperimentalWindow(
@@ -449,9 +465,16 @@ class MainWindow(QMainWindow):
         self.action_command_palette.triggered.connect(
             self.show_command_palette
         )
+        self.action_shortcut_editor = self.commands_menu.addAction(
+            "Keyboard shortcuts..."
+        )
+        self.action_shortcut_editor.triggered.connect(
+            self.show_shortcut_editor
+        )
         self.favorites_menu = self.commands_menu.addMenu("Favorites")
         self.recent_menu = self.commands_menu.addMenu("Recent")
         self._build_command_registry()
+        self._install_command_shortcuts()
         self._rebuild_command_menus()
         self._refresh_browser()
         self.statusBar().showMessage(
@@ -543,6 +566,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.line_slice_requested.connect(self.plot_line_slice)
         self.processing.alignment_requested.connect(self.run_alignment)
+        self.processing.automatic_alignment_requested.connect(
+            lambda: self.run_alignment(auto_roi=True)
+        )
         self.processing.apply_saved_drift_requested.connect(
             self.apply_selected_saved_drift
         )
@@ -857,7 +883,10 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched, event) -> bool:
         """Track the last active pyAthina window and adopt new windows."""
-        if event.type() == QEvent.Type.WindowActivate:
+        if event.type() == QEvent.Type.KeyPress:
+            if self._handle_command_shortcut(watched, event):
+                return True
+        elif event.type() == QEvent.Type.WindowActivate:
             if watched not in {self, self.spaces_panel}:
                 key = self._space_key_for_window(watched)
                 if key is not None:
@@ -869,6 +898,68 @@ class MainWindow(QMainWindow):
                 lambda target=watched: self._register_space_window(target),
             )
         return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _shortcut_text_from_event(event) -> str:
+        key = int(event.key())
+        modifier_keys = {
+            int(Qt.Key.Key_Shift),
+            int(Qt.Key.Key_Control),
+            int(Qt.Key.Key_Alt),
+            int(Qt.Key.Key_Meta),
+        }
+        if key in modifier_keys:
+            return ""
+        modifiers = event.modifiers() & (
+            Qt.KeyboardModifier.ShiftModifier
+            | Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        modifier_value = (
+            int(modifiers.value)
+            if hasattr(modifiers, "value")
+            else int(modifiers)
+        )
+        return QKeySequence(modifier_value | key).toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+
+    @staticmethod
+    def _shortcut_text_from_string(value: str) -> str:
+        return QKeySequence(str(value)).toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+
+    @staticmethod
+    def _shortcut_focus_is_editing(widget) -> bool:
+        if widget is None:
+            return False
+        editing_types = (
+            QAbstractSpinBox,
+            QComboBox,
+            QKeySequenceEdit,
+            QLineEdit,
+            QPlainTextEdit,
+            QTextEdit,
+        )
+        return isinstance(widget, editing_types)
+
+    def _handle_command_shortcut(self, watched, event) -> bool:
+        if event.isAutoRepeat():
+            return False
+        focus = QApplication.focusWidget()
+        if self._shortcut_focus_is_editing(focus):
+            return False
+        sequence = self._shortcut_text_from_event(event)
+        command_id = self._shortcut_to_command.get(sequence)
+        if not command_id:
+            return False
+        command = self._commands.get(command_id)
+        if command is None or not command.is_enabled():
+            return False
+        self.run_command(command_id)
+        return True
 
     def _register_space_window(self, window) -> None:
         """Assign a newly shown window only while Spaces is open."""
@@ -1202,8 +1293,12 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 continue
 
-    def _show_processing_window(self) -> None:
+    def _show_processing_window(self, panel_id: str | None = None) -> None:
         self._reattach_all_processing_tabs()
+        if not isinstance(panel_id, str):
+            panel_id = None
+        if panel_id is not None:
+            self.processing.select_tab(panel_id)
         self.processing_window.show()
         self.processing_window.raise_()
 
@@ -1228,14 +1323,69 @@ class MainWindow(QMainWindow):
             self.individual_processing_windows[str(panel_id)] = window
         return window
 
-    def _show_individual_processing_window(self, panel_id: str) -> None:
+    def _show_individual_processing_window(
+        self,
+        panel_id: str,
+    ) -> IndividualProcessingWindow | None:
         window = self._individual_processing_window(panel_id)
         page = self.processing.detach_tab(panel_id)
         if window is None or page is None:
-            return
+            return None
         window.set_panel_widget(page)
         window.show()
         window.raise_()
+        return window
+
+    def _place_window_beside_active_display(self, window) -> None:
+        context = self._active_context(show_message=False)
+        if context is None:
+            self._place_window_on_available_screen(window)
+            return
+        _item, display = context
+        screen = display.screen() or self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+        frame = display.frameGeometry()
+        width = min(window.width(), available.width())
+        height = min(window.height(), available.height())
+        window.resize(width, height)
+        gap = 10
+        right_left = frame.right() + gap
+        if right_left + width <= available.right():
+            left = right_left
+        else:
+            left = frame.left() - width - gap
+            if left < available.left():
+                left = min(
+                    max(frame.center().x() - width // 2, available.left()),
+                    max(available.left(), available.right() - width + 1),
+                )
+        top = min(
+            max(frame.top(), available.top()),
+            max(available.top(), available.bottom() - height + 1),
+        )
+        window.move(left, top)
+
+    def _show_processing_panel_sidecar(
+        self,
+        panel_id: str,
+        *,
+        focus_widget=None,
+    ) -> IndividualProcessingWindow | None:
+        window = self._show_individual_processing_window(panel_id)
+        if window is None:
+            self._show_processing_window(panel_id)
+            return None
+        self._place_window_beside_active_display(window)
+        if focus_widget is not None:
+            QTimer.singleShot(
+                0,
+                lambda widget=focus_widget: widget.setFocus(
+                    Qt.FocusReason.ShortcutFocusReason
+                ),
+            )
+        return window
 
     def _reattach_processing_tab(self, panel_id: str) -> None:
         window = self.individual_processing_windows.get(str(panel_id))
@@ -1254,6 +1404,231 @@ class MainWindow(QMainWindow):
         self.task_center.show()
         self.task_center.raise_()
 
+    def _active_display(self) -> StackDisplayWindow | None:
+        context = self._active_context(show_message=False)
+        if context is None:
+            return None
+        _item, display = context
+        return display if isinstance(display, StackDisplayWindow) else None
+
+    def toggle_active_histogram(self) -> None:
+        display = self._active_display()
+        if display is None:
+            QMessageBox.information(
+                self,
+                "No active image",
+                "Activate a displayed image window first.",
+            )
+            return
+        display.btn_hist.setChecked(not display.btn_hist.isChecked())
+
+    def toggle_active_square_image(self) -> None:
+        display = self._active_display()
+        if display is None:
+            QMessageBox.information(
+                self,
+                "No active image",
+                "Activate a displayed image window first.",
+            )
+            return
+        display.chk_lock_aspect.setChecked(
+            not display.chk_lock_aspect.isChecked()
+        )
+
+    def show_auto_drift_panel(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        self._save_alignment_settings()
+        self._show_processing_panel_sidecar(
+            "drift",
+            focus_widget=self.processing.btn_auto_align,
+        )
+        self.notify(
+            "Choose drift options, then press Auto drift correction."
+        )
+
+    def show_manual_drift_panel(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        self._save_alignment_settings()
+        self._show_processing_panel_sidecar(
+            "drift",
+            focus_widget=self.processing.btn_set_manual_anchor,
+        )
+        self.set_manual_drift_enabled(True)
+        display.raise_()
+        display.activateWindow()
+        self._set_active_window(item.item_id, display)
+        self.notify(
+            "Manual drift ready: place the crosshair on a feature, "
+            "then set the anchor."
+        )
+
+    def toggle_manual_drift_shortcut(self) -> None:
+        self.show_manual_drift_panel()
+
+    def launch_line_profile_shortcut(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        _item, display = context
+        profile_window = self._ensure_line_profile_window()
+        if display.viewer.has_line_profile_roi():
+            self.plot_line_profile(show_errors=False)
+            return
+        profile_window.show()
+        profile_window.raise_()
+        display.set_line_width(self.line_profile_width)
+        if self.processing.chk_line_roi.isChecked():
+            self.show_active_line_roi(True)
+        else:
+            self.processing.chk_line_roi.setChecked(True)
+        display.raise_()
+        display.activateWindow()
+        self.notify("Draw a line ROI in the active image window.")
+
+    def copy_active_image_shortcut(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _display = context
+        self.make_experiment_copy(item.item_id)
+        copied = self.workspace.selected_item_id()
+        if copied is not None:
+            self.display_experiment_item(copied)
+
+    def set_shortcut_current_data_folder(self) -> None:
+        folder_id = self.workspace.selected_folder_id()
+        if folder_id is None:
+            folders = [
+                folder
+                for folder in self.experiment.folders(
+                    self.experiment.root_folder_id
+                )
+                if folder.folder_id != self.experiment.root_folder_id
+            ]
+            folder_id = folders[0].folder_id if folders else self.experiment.root_folder_id
+        self.set_current_data_folder(folder_id)
+
+    def _alignment_method_buttons(self) -> dict[str, object]:
+        return {
+            ALIGNMENT_METHOD_ECC: self.processing.radio_registration,
+            ALIGNMENT_METHOD_FEATURE: (
+                self.processing.radio_feature_registration
+            ),
+            ALIGNMENT_METHOD_CORRELATION: self.processing.radio_correlation,
+            ALIGNMENT_METHOD_PHASE: self.processing.radio_phase,
+        }
+
+    def _set_alignment_method(self, method: str) -> None:
+        button = self._alignment_method_buttons().get(str(method))
+        if button is None:
+            button = self.processing.radio_registration
+        for candidate in self._alignment_method_buttons().values():
+            candidate.blockSignals(True)
+        try:
+            button.setChecked(True)
+        finally:
+            for candidate in self._alignment_method_buttons().values():
+                candidate.blockSignals(False)
+        self.processing._update_registration_controls()
+
+    def _alignment_settings_payload(self) -> dict:
+        return {
+            "method": self._current_alignment_method(),
+            "reference_mode": self._current_alignment_reference_mode(),
+            "upsample_factor": int(self.processing.spin_upsample.value()),
+            "workers": int(self.processing.spin_workers.value()),
+            "auto_roi_count": int(
+                self.processing.spin_auto_roi_count.value()
+            ),
+            "allow_rotation": self.processing.chk_allow_rotation.isChecked(),
+            "allow_scale": self.processing.chk_allow_scale.isChecked(),
+            "allow_skew": self.processing.chk_allow_skew.isChecked(),
+            "save_metadata": (
+                self.processing.chk_save_drift_metadata.isChecked()
+            ),
+            "manual_subpixel": (
+                self.processing.chk_manual_subpixel.isChecked()
+            ),
+            "global_drift_scope": self.processing.global_drift_scope(),
+        }
+
+    def _restore_alignment_settings(self) -> None:
+        raw = self.settings.value(ALIGNMENT_SETTINGS_KEY, "")
+        if not isinstance(raw, str) or not raw:
+            return
+        try:
+            settings = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(settings, dict):
+            return
+
+        self._set_alignment_method(str(settings.get("method", "")))
+        reference_mode = str(settings.get("reference_mode", ""))
+        self.processing.chk_cumulative_alignment.setChecked(
+            reference_mode == ALIGNMENT_REFERENCE_CUMULATIVE
+        )
+        for key, widget in (
+            ("upsample_factor", self.processing.spin_upsample),
+            ("workers", self.processing.spin_workers),
+            ("auto_roi_count", self.processing.spin_auto_roi_count),
+        ):
+            try:
+                value = int(settings[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            widget.setValue(
+                max(widget.minimum(), min(value, widget.maximum()))
+            )
+        for key, widget in (
+            ("allow_rotation", self.processing.chk_allow_rotation),
+            ("allow_scale", self.processing.chk_allow_scale),
+            ("allow_skew", self.processing.chk_allow_skew),
+            ("save_metadata", self.processing.chk_save_drift_metadata),
+            ("manual_subpixel", self.processing.chk_manual_subpixel),
+        ):
+            if key in settings:
+                widget.setChecked(bool(settings[key]))
+        scope = str(settings.get("global_drift_scope", ""))
+        index = self.processing.cmb_global_drift_scope.findData(scope)
+        if index >= 0:
+            self.processing.cmb_global_drift_scope.setCurrentIndex(index)
+        self.processing._update_registration_controls()
+
+    def _connect_alignment_settings_persistence(self) -> None:
+        for button in self._alignment_method_buttons().values():
+            button.toggled.connect(self._save_alignment_settings)
+        for spin in (
+            self.processing.spin_upsample,
+            self.processing.spin_workers,
+            self.processing.spin_auto_roi_count,
+        ):
+            spin.valueChanged.connect(self._save_alignment_settings)
+        for checkbox in (
+            self.processing.chk_cumulative_alignment,
+            self.processing.chk_allow_rotation,
+            self.processing.chk_allow_scale,
+            self.processing.chk_allow_skew,
+            self.processing.chk_save_drift_metadata,
+            self.processing.chk_manual_subpixel,
+        ):
+            checkbox.toggled.connect(self._save_alignment_settings)
+        self.processing.cmb_global_drift_scope.currentIndexChanged.connect(
+            self._save_alignment_settings
+        )
+
+    def _save_alignment_settings(self, *_args) -> None:
+        self.settings.setValue(
+            ALIGNMENT_SETTINGS_KEY,
+            json.dumps(self._alignment_settings_payload(), sort_keys=True),
+        )
+        self.settings.sync()
+
     def notify(self, message: str, timeout_ms: int = 3500) -> None:
         self.statusBar().showMessage(str(message), timeout_ms)
         self.toast.show_message(str(message), timeout_ms)
@@ -1262,27 +1637,270 @@ class MainWindow(QMainWindow):
         has_active = lambda: self._active_context(show_message=False) is not None
         has_selection = lambda: self.workspace.selected_item_id() is not None
         commands = [
-            UserCommand("display", "Display selected dataset", lambda: self.workspace._emit_display_selected(), "Data", has_selection),
-            UserCommand("metadata", "Show selected metadata", lambda: self.workspace._emit_metadata_selected(), "Data", has_selection),
-            UserCommand("scaling", "Set dataset scaling", lambda: self.workspace._emit_scaling_selected(), "Data", has_selection),
-            UserCommand("average", "Average active stack", self.average_active_stack, "Image processing", has_active),
-            UserCommand("rotate", "Rotate axes", self.rotate_active_axes, "Image processing", has_active),
-            UserCommand("bin", "Image binning", self.bin_active_image, "Image processing", has_active),
-            UserCommand("resample", "Image resampling", self.resample_active_image, "Image processing", has_active),
-            UserCommand("background", "Remove background", self.remove_active_background, "Image processing", has_active),
-            UserCommand("filter", "Apply image filter", self.filter_active_image, "Image processing", has_active),
-            UserCommand("threshold", "Apply image threshold", self.threshold_active_image, "Image processing", has_active),
-            UserCommand("edges", "Detect image edges", self.detect_active_edges, "Image processing", has_active),
-            UserCommand("z_profile", "Plot z-profile", self.plot_z_profile, "Profilers", has_active),
-            UserCommand("line_profile", "Plot line profile", self.plot_line_profile, "Profilers", has_active),
-            UserCommand("line_slice", "Plot plane profile", self.plot_line_slice, "Profilers", has_active),
-            UserCommand("xmcd", "Calculate XMC(L)D", self.calculate_selected_xmcd, "Magnetism/FE"),
-            UserCommand("interactive_xmcd", "Interactive XMCD", self.open_interactive_xmcd, "Magnetism/FE"),
-            UserCommand("xmld", "Fit XMLD map", self.fit_selected_xmld_map, "Magnetism/FE"),
-            UserCommand("domain_segmentation", "Domain segmentation", self.segment_active_domains, "Magnetism/FE", has_active),
-            UserCommand("domain_polar", "Make domain polar plot", self.make_domain_polar_plot, "Magnetism/FE"),
-            UserCommand("save_view", "Save active view", self.save_active_roi_view, "View", has_active),
-            UserCommand("apply_view", "Apply saved view", self.apply_saved_roi_view, "View", has_active),
+            UserCommand(
+                "display",
+                "Display selected dataset",
+                lambda: self.workspace._emit_display_selected(),
+                "Data",
+                has_selection,
+            ),
+            UserCommand(
+                "metadata",
+                "Show selected metadata",
+                lambda: self.workspace._emit_metadata_selected(),
+                "Data",
+                has_selection,
+            ),
+            UserCommand(
+                "scaling",
+                "Set dataset scaling",
+                lambda: self.workspace._emit_scaling_selected(),
+                "Data",
+                has_selection,
+            ),
+            UserCommand(
+                "average",
+                "Average active stack",
+                self.average_active_stack,
+                "Image processing",
+                has_active,
+                "A",
+            ),
+            UserCommand(
+                "rotate",
+                "Rotate axes",
+                self.rotate_active_axes,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "bin",
+                "Image binning",
+                self.bin_active_image,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "resample",
+                "Image resampling",
+                self.resample_active_image,
+                "Image processing",
+                has_active,
+                "Shift+R",
+            ),
+            UserCommand(
+                "background",
+                "Remove background",
+                self.remove_active_background,
+                "Image processing",
+                has_active,
+                "B",
+            ),
+            UserCommand(
+                "filter",
+                "Apply image filter",
+                self.filter_active_image,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "threshold",
+                "Apply image threshold",
+                self.threshold_active_image,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "edges",
+                "Detect image edges",
+                self.detect_active_edges,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "z_profile",
+                "Plot z-profile",
+                self.plot_z_profile,
+                "Profilers",
+                has_active,
+                "Z",
+            ),
+            UserCommand(
+                "line_profile",
+                "Plot line profile",
+                self.launch_line_profile_shortcut,
+                "Profilers",
+                has_active,
+                "L",
+            ),
+            UserCommand(
+                "line_slice",
+                "Plot plane profile",
+                self.plot_line_slice,
+                "Profilers",
+                has_active,
+                "P",
+            ),
+            UserCommand(
+                "xmcd",
+                "Calculate XMC(L)D",
+                self.calculate_selected_xmcd,
+                "Magnetism/FE",
+                None,
+                "X",
+            ),
+            UserCommand(
+                "interactive_xmcd",
+                "Interactive XMCD",
+                self.open_interactive_xmcd,
+                "Magnetism/FE",
+            ),
+            UserCommand(
+                "xmld",
+                "Fit XMLD map",
+                self.fit_selected_xmld_map,
+                "Magnetism/FE",
+            ),
+            UserCommand(
+                "domain_segmentation",
+                "Domain segmentation",
+                self.segment_active_domains,
+                "Magnetism/FE",
+                has_active,
+            ),
+            UserCommand(
+                "domain_polar",
+                "Make domain polar plot",
+                self.make_domain_polar_plot,
+                "Magnetism/FE",
+            ),
+            UserCommand(
+                "save_view",
+                "Save active view",
+                self.save_active_roi_view,
+                "View",
+                has_active,
+                "S",
+            ),
+            UserCommand(
+                "apply_view",
+                "Apply saved view to active window",
+                self.apply_saved_roi_view,
+                "View",
+                has_active,
+                "Shift+S",
+            ),
+            UserCommand(
+                "apply_view_all",
+                "Apply saved view to all",
+                self.apply_saved_roi_view_to_all,
+                "View",
+                None,
+                "Shift+Q",
+            ),
+            UserCommand(
+                "range_panel",
+                "Show contrast/range panel",
+                self.toggle_active_histogram,
+                "View",
+                has_active,
+                "R",
+            ),
+            UserCommand(
+                "square_image",
+                "Toggle square image",
+                self.toggle_active_square_image,
+                "View",
+                has_active,
+                "N",
+            ),
+            UserCommand(
+                "save_display_defaults",
+                "Save axes and display defaults",
+                self.save_active_image_display_defaults,
+                "View",
+                has_active,
+            ),
+            UserCommand(
+                "auto_drift",
+                "Automatic drift correction panel",
+                self.show_auto_drift_panel,
+                "Drift correction",
+                has_active,
+                "D",
+            ),
+            UserCommand(
+                "manual_drift",
+                "Manual drift correction panel",
+                self.show_manual_drift_panel,
+                "Drift correction",
+                has_active,
+                "Shift+D",
+            ),
+            UserCommand(
+                "restore_drift_backup",
+                "Restore image from backup",
+                self.restore_original_stack,
+                "Drift correction",
+                has_active,
+                "Shift+B",
+            ),
+            UserCommand(
+                "measure_distance",
+                "Measure distance",
+                lambda: self.start_active_measurement("distance"),
+                "Measurements",
+                has_active,
+                "I",
+            ),
+            UserCommand(
+                "extract_layers",
+                "Extract stack layers",
+                self.extract_active_images,
+                "Image processing",
+                has_active,
+                "Shift+E",
+            ),
+            UserCommand(
+                "fft_filter",
+                "FFT magnitude / power spectrum",
+                self.open_fft_filter,
+                "Image processing",
+                has_selection,
+                "Shift+F",
+            ),
+            UserCommand(
+                "linked_view",
+                "Link or unlink graph sliders",
+                self.toggle_linked_view,
+                "View",
+                has_active,
+                "Shift+L",
+            ),
+            UserCommand(
+                "copy_active_image",
+                "Make copy of active image",
+                self.copy_active_image_shortcut,
+                "Data",
+                has_active,
+                "Shift+O",
+            ),
+            UserCommand(
+                "unpack_to_sources",
+                "Unpack stack layers to source waves",
+                self.unpack_active_stack_to_sources,
+                "Image processing",
+                has_active,
+                "Ctrl+Shift+U",
+            ),
+            UserCommand(
+                "current_data_folder",
+                "Set selected/top folder current",
+                self.set_shortcut_current_data_folder,
+                "Data",
+                None,
+                "F",
+            ),
             UserCommand(
                 "save_layout",
                 "Save workplace layout",
@@ -1295,9 +1913,30 @@ class MainWindow(QMainWindow):
                 self.show_workplace_spaces,
                 "Workspace",
             ),
-            UserCommand("tasks", "Show background tasks", self._show_task_center, "Workspace"),
-            UserCommand("processing", "Show Operations Panel", self._show_processing_window, "Workspace"),
-            UserCommand("experimental", "Show Experimental Panel", self._show_experimental_window, "Workspace"),
+            UserCommand(
+                "tasks",
+                "Show background tasks",
+                self._show_task_center,
+                "Workspace",
+            ),
+            UserCommand(
+                "processing",
+                "Show Operations Panel",
+                self._show_processing_window,
+                "Workspace",
+            ),
+            UserCommand(
+                "experimental",
+                "Show Experimental Panel",
+                self._show_experimental_window,
+                "Workspace",
+            ),
+            UserCommand(
+                "shortcuts",
+                "Keyboard shortcuts",
+                self.show_shortcut_editor,
+                "Workspace",
+            ),
         ]
         self._commands = {command.command_id: command for command in commands}
 
@@ -1328,6 +1967,79 @@ class MainWindow(QMainWindow):
         self.settings.setValue("commands/recent", self._recent_commands)
         self._rebuild_command_menus()
 
+    def _command_default_shortcuts(self) -> dict[str, str]:
+        return {
+            command_id: self._shortcut_text_from_string(
+                command.default_shortcut
+            )
+            for command_id, command in self._commands.items()
+            if command.default_shortcut
+        }
+
+    def _load_command_shortcuts(self) -> dict[str, str]:
+        raw = self.settings.value(COMMAND_SHORTCUTS_SETTINGS_KEY, "")
+        if not isinstance(raw, str) or not raw:
+            return {}
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(decoded, dict):
+            return {}
+        return {
+            str(command_id): self._shortcut_text_from_string(str(shortcut))
+            for command_id, shortcut in decoded.items()
+        }
+
+    def _save_command_shortcuts(self) -> None:
+        defaults = self._command_default_shortcuts()
+        overrides = {
+            command_id: shortcut
+            for command_id, shortcut in self._command_shortcuts.items()
+            if shortcut != defaults.get(command_id, "")
+        }
+        self.settings.setValue(
+            COMMAND_SHORTCUTS_SETTINGS_KEY,
+            json.dumps(overrides, sort_keys=True),
+        )
+        self.settings.sync()
+
+    def _effective_command_shortcuts(self) -> dict[str, str]:
+        shortcuts = self._command_default_shortcuts()
+        shortcuts.update(self._command_shortcuts)
+        return {
+            command_id: shortcut
+            for command_id, shortcut in shortcuts.items()
+            if command_id in self._commands and shortcut
+        }
+
+    def _install_command_shortcuts(self) -> None:
+        shortcuts = self._effective_command_shortcuts()
+        self._shortcut_to_command = {}
+        for command_id, shortcut in shortcuts.items():
+            if shortcut not in self._shortcut_to_command:
+                self._shortcut_to_command[shortcut] = command_id
+
+    def show_shortcut_editor(self) -> None:
+        defaults = self._command_default_shortcuts()
+        shortcuts = self._effective_command_shortcuts()
+        dialog = ShortcutEditorDialog(
+            list(self._commands.values()),
+            shortcuts,
+            defaults,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._command_shortcuts = {
+            command_id: self._shortcut_text_from_string(shortcut)
+            for command_id, shortcut in dialog.shortcuts().items()
+        }
+        self._save_command_shortcuts()
+        self._install_command_shortcuts()
+        self._rebuild_command_menus()
+        self.notify("Keyboard shortcuts saved.")
+
     def set_command_favorite(self, command_id: str, pinned: bool) -> None:
         if pinned:
             self._favorite_commands.add(str(command_id))
@@ -1340,6 +2052,7 @@ class MainWindow(QMainWindow):
         self._rebuild_command_menus()
 
     def _rebuild_command_menus(self) -> None:
+        shortcuts = self._effective_command_shortcuts()
         for menu, ids in (
             (self.favorites_menu, sorted(self._favorite_commands)),
             (self.recent_menu, self._recent_commands),
@@ -1349,7 +2062,13 @@ class MainWindow(QMainWindow):
                 command = self._commands.get(command_id)
                 if command is None:
                     continue
-                action = menu.addAction(command.label)
+                shortcut = shortcuts.get(command_id, "")
+                label = (
+                    f"{command.label}\t{shortcut}"
+                    if shortcut
+                    else command.label
+                )
+                action = menu.addAction(label)
                 action.setEnabled(command.is_enabled())
                 action.triggered.connect(
                     lambda _checked=False, value=command_id: self.run_command(value)
@@ -1492,6 +2211,7 @@ class MainWindow(QMainWindow):
         ):
             result["z_profile"] = {
                 "geometry": self._geometry_text(z_window),
+                "raw_x": z_window._raw_x.tolist(),
                 "x": z_window._x.tolist(),
                 "y": z_window._y.tolist(),
                 "stack_name": z_window._stack_name,
@@ -1506,6 +2226,9 @@ class MainWindow(QMainWindow):
                 "line_width": int(z_window.spin_linewidth.value()),
                 "view_range": z_window.plot_widget.plotItem.vb.viewRange(),
                 "current_value": float(z_window.current_index_line.value()),
+                "current_frame_index": z_window._current_frame_index,
+                "current_raw_value": z_window._current_raw_value,
+                "z_display_scale": z_window.z_display_scale_state(),
             }
         line_window = self.line_profile_window
         if (
@@ -1701,7 +2424,7 @@ class MainWindow(QMainWindow):
             window.spin_linewidth.setValue(int(state.get("line_width", 2)))
             window.set_profile(
                 state.get("y", []),
-                state.get("x", []),
+                state.get("raw_x", state.get("x", [])),
                 state.get("roi", (0.0, 0.0, 0.0, 0.0)),
                 state.get("stack_name", ""),
                 x_label=state.get("x_label", "z"),
@@ -1717,7 +2440,24 @@ class MainWindow(QMainWindow):
             window.set_annotation_color(
                 state.get("annotation_color", "#000000")
             )
-            window.set_current_value(float(state.get("current_value", 0.0)))
+            z_display_scale = state.get("z_display_scale")
+            if isinstance(z_display_scale, dict):
+                window.set_z_display_scale(
+                    start=float(z_display_scale.get("start", 0.0)),
+                    step=float(z_display_scale.get("step", 1.0)),
+                    end=float(z_display_scale.get("end", 0.0)),
+                    calculated=str(
+                        z_display_scale.get("calculated", "end")
+                    ),
+                    autoscale=False,
+                )
+            if state.get("current_frame_index") is not None:
+                window.set_current_frame(
+                    int(state.get("current_frame_index", 0)),
+                    raw_value=state.get("current_raw_value"),
+                )
+            else:
+                window.set_current_value(float(state.get("current_value", 0.0)))
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot_widget, state)
             window.show()
@@ -7995,6 +8735,72 @@ class MainWindow(QMainWindow):
             "Press and drag in the active image window to draw a line ROI."
         )
 
+    def _display_for_profile_window(self, window) -> StackDisplayWindow | None:
+        metadata = getattr(window, "_analysis_metadata", None)
+        source_id = ""
+        if isinstance(metadata, dict):
+            source = metadata.get("source", {})
+            if isinstance(source, dict):
+                source_id = str(source.get("item_id", ""))
+        if (
+            source_id
+            and self._active_stack_display_window is not None
+            and self._active_stack_display_window.item_id == source_id
+        ):
+            return self._active_stack_display_window
+        if source_id:
+            display = self.stack_display_windows.get(source_id)
+            if display is not None:
+                return display
+            for (
+                _display_id,
+                candidate,
+            ) in self.additional_stack_display_windows.items():
+                if candidate.item_id == source_id:
+                    return candidate
+        return None
+
+    def _clear_line_profile_overlay(self, window=None) -> None:
+        profile_window = window or self.line_profile_window
+        if profile_window is None:
+            return
+        display = self._display_for_profile_window(profile_window)
+        if display is None:
+            return
+        display.viewer.clear_line_profile_roi()
+        if display.item_id == self.active_window_id:
+            self.processing.chk_line_roi.blockSignals(True)
+            self.processing.chk_line_roi.setChecked(False)
+            self.processing.chk_line_roi.blockSignals(False)
+
+    def _clear_z_profile_overlay(self) -> None:
+        profile_window = self.z_profile_window
+        if profile_window is None:
+            return
+        display = self._display_for_profile_window(profile_window)
+        if display is None:
+            return
+        display.viewer.clear_area_selection()
+        if display.item_id == self.active_window_id:
+            for checkbox in (
+                self.processing.chk_profile_roi,
+                self.processing.chk_operations_roi,
+                self.processing.chk_alignment_roi,
+            ):
+                checkbox.blockSignals(True)
+                checkbox.setChecked(False)
+                checkbox.blockSignals(False)
+
+    def _set_z_profile_source_frame(self, index: int) -> None:
+        profile_window = self.z_profile_window
+        if profile_window is None:
+            return
+        display = self._display_for_profile_window(profile_window)
+        if display is None or not isinstance(display, StackDisplayWindow):
+            return
+        frame_index = max(0, min(int(index), display.stack.n_images - 1))
+        display.set_frame(frame_index)
+
     def start_active_drawing(self, mode: str) -> None:
         context = self._active_context(show_message=mode != "clear")
         if context is None:
@@ -8046,6 +8852,12 @@ class MainWindow(QMainWindow):
                     item_ids,
                 )
             )
+            self.z_profile_window.hidden.connect(
+                self._clear_z_profile_overlay
+            )
+            self.z_profile_window.layer_change_requested.connect(
+                self._set_z_profile_source_frame
+            )
             self._place_window_on_available_screen(
                 self.z_profile_window,
                 force=True,
@@ -8084,6 +8896,11 @@ class MainWindow(QMainWindow):
                 lambda item_ids: self._add_dropped_profiles(
                     self.line_profile_window,
                     item_ids,
+                )
+            )
+            self.line_profile_window.hidden.connect(
+                lambda: self._clear_line_profile_overlay(
+                    self.line_profile_window
                 )
             )
             self._place_window_on_available_screen(
@@ -8136,6 +8953,11 @@ class MainWindow(QMainWindow):
             )
             self.line_slice_window.distance_measurement_changed.connect(
                 self._update_plane_measurement_report
+            )
+            self.line_slice_window.hidden.connect(
+                lambda: self._clear_line_profile_overlay(
+                    self.line_slice_window
+                )
             )
             self._place_window_on_available_screen(
                 self.line_slice_window,
@@ -8440,8 +9262,9 @@ class MainWindow(QMainWindow):
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
-        profile_window.set_current_value(
-            item.stack.z_value(display.current_index)
+        profile_window.set_current_frame(
+            display.current_index,
+            raw_value=item.stack.z_value(display.current_index),
         )
         profile_window._selection_geometry = geometry
         self.update_z_profile_comparison()
@@ -8883,7 +9706,10 @@ class MainWindow(QMainWindow):
             max(0, item.stack.n_images - 1)
         )
         if self.z_profile_window is not None and self.z_profile_window.isVisible():
-            self.z_profile_window.set_current_value(item.stack.z_value(index))
+            self.z_profile_window.set_current_frame(
+                index,
+                raw_value=item.stack.z_value(index),
+            )
         if (
             self.line_slice_window is not None
             and self.line_slice_window.isVisible()
@@ -9666,10 +10492,11 @@ class MainWindow(QMainWindow):
             f"to {target.name}."
         )
 
-    def run_alignment(self) -> None:
+    def run_alignment(self, auto_roi: bool = False) -> None:
         context = self._active_context()
         if context is None:
             return
+        self._save_alignment_settings()
         if self._alignment_running:
             QMessageBox.information(
                 self,
@@ -9694,6 +10521,45 @@ class MainWindow(QMainWindow):
                 str(exc),
             )
             return
+        reference_index = max(
+            0,
+            min(
+                int(self.processing.spin_reference.value()),
+                item.stack.n_images - 1,
+            ),
+        )
+        roi = None
+        auto_rois = None
+        auto_roi_details = None
+        alignment_method = self._current_alignment_method()
+        if auto_roi:
+            auto_roi_count = int(self.processing.spin_auto_roi_count.value())
+            self.statusBar().showMessage(
+                f"Searching automatic drift ROIs for {item.name}..."
+            )
+            QApplication.processEvents()
+            try:
+                auto_rois, auto_roi_details = suggest_alignment_rois(
+                    item.stack.data,
+                    reference_index=reference_index,
+                    roi_count=auto_roi_count,
+                )
+            except ValueError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Automatic drift ROIs not found",
+                    str(exc),
+                )
+                return
+            roi = auto_rois[0]
+            physical_roi = item.stack.pixel_roi_to_physical(roi)
+            display.viewer.set_roi(*physical_roi)
+            display.viewer.show_roi(True)
+            if alignment_method not in (
+                ALIGNMENT_METHOD_CORRELATION,
+                ALIGNMENT_METHOD_PHASE,
+            ):
+                alignment_method = ALIGNMENT_METHOD_CORRELATION
         backup = self.experiment.backup_for(item.item_id)
         if backup is None:
             try:
@@ -9712,8 +10578,18 @@ class MainWindow(QMainWindow):
             backup_available=True,
             roi_available=display.viewer.has_roi(),
         )
-        roi = None
-        if self.processing.chk_alignment_roi.isChecked():
+        self.processing.spin_reference.setValue(reference_index)
+        if auto_roi:
+            self.processing.chk_alignment_roi.blockSignals(True)
+            self.processing.chk_alignment_roi.setChecked(True)
+            self.processing.chk_alignment_roi.blockSignals(False)
+            self.processing.chk_profile_roi.blockSignals(True)
+            self.processing.chk_profile_roi.setChecked(True)
+            self.processing.chk_profile_roi.blockSignals(False)
+            self.processing.chk_operations_roi.blockSignals(True)
+            self.processing.chk_operations_roi.setChecked(True)
+            self.processing.chk_operations_roi.blockSignals(False)
+        elif self.processing.chk_alignment_roi.isChecked():
             display.show_roi(True)
             self.processing.chk_profile_roi.blockSignals(True)
             self.processing.chk_profile_roi.setChecked(True)
@@ -9729,10 +10605,20 @@ class MainWindow(QMainWindow):
         self._alignment_running = True
         self._alignment_target_id = item.item_id
         self._alignment_operation_details = {
-            "method": self._current_alignment_method(),
+            "method": alignment_method,
             "reference_mode": self._current_alignment_reference_mode(),
-            "reference_index": int(self.processing.spin_reference.value()),
+            "reference_index": reference_index,
             "roi_pixel": roi,
+            "rois_pixel": (
+                None
+                if auto_rois is None
+                else [[int(value) for value in roi_i] for roi_i in auto_rois]
+            ),
+            "auto_roi": bool(auto_roi),
+            "auto_roi_count": int(
+                self.processing.spin_auto_roi_count.value()
+            ),
+            "auto_roi_details": auto_roi_details,
             "upsample_factor": int(self.processing.spin_upsample.value()),
             "allow_rotation": self.processing.chk_allow_rotation.isChecked(),
             "allow_scale": self.processing.chk_allow_scale.isChecked(),
@@ -9743,10 +10629,11 @@ class MainWindow(QMainWindow):
         self.processing.set_alignment_running(True)
         self._alignment_worker = AlignmentWorker(
             stack=item.stack.data,
-            reference_index=int(self.processing.spin_reference.value()),
+            reference_index=reference_index,
             roi=roi,
-            method=self._current_alignment_method(),
+            method=alignment_method,
             upsample_factor=int(self.processing.spin_upsample.value()),
+            rois=auto_rois,
             allow_rotation=self.processing.chk_allow_rotation.isChecked(),
             allow_scale=self.processing.chk_allow_scale.isChecked(),
             allow_skew=self.processing.chk_allow_skew.isChecked(),
@@ -9909,6 +10796,13 @@ class MainWindow(QMainWindow):
                     "transforms": np.asarray(transforms).tolist(),
                     "models": list(transform_models),
                 }
+                auto_roi_details = self._alignment_operation_details.get(
+                    "auto_roi_details"
+                )
+                if auto_roi_details is not None:
+                    attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY][
+                        "auto_roi"
+                    ] = dict(auto_roi_details)
             else:
                 for key in (
                     "alignment_shifts",

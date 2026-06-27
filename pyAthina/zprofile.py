@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,12 +30,144 @@ from pyAthina.profile_measurement import measurement_button_style
 from pyAthina.lineprofile import LineProfileWindow
 
 
+class ZProfileScaleDialog(QDialog):
+    """Set a linear display scale for the z-profile x-axis."""
+
+    def __init__(
+        self,
+        *,
+        point_count: int,
+        start: float,
+        step: float,
+        end: float,
+        calculated: str = "end",
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Set z-profile scale")
+        self._point_count = max(1, int(point_count))
+        self._updating = False
+        self._reset_requested = False
+
+        layout = QFormLayout(self)
+        note = QLabel(
+            "Set two values; the selected third value is calculated by "
+            "layer index. The source stack z-axis is unchanged."
+        )
+        note.setWordWrap(True)
+        layout.addRow(note)
+
+        self.spin_start = QDoubleSpinBox()
+        self.spin_step = QDoubleSpinBox()
+        self.spin_end = QDoubleSpinBox()
+        for spin, value in (
+            (self.spin_start, start),
+            (self.spin_step, step),
+            (self.spin_end, end),
+        ):
+            spin.setRange(-1.0e15, 1.0e15)
+            spin.setDecimals(9)
+            spin.setSingleStep(1.0)
+            spin.setValue(float(value))
+            spin.valueChanged.connect(self._update_calculated_value)
+
+        self.cmb_calculated = QComboBox()
+        self.cmb_calculated.addItem("End", "end")
+        self.cmb_calculated.addItem("Step", "step")
+        self.cmb_calculated.addItem("Start", "start")
+        index = self.cmb_calculated.findData(str(calculated))
+        self.cmb_calculated.setCurrentIndex(max(0, index))
+        self.cmb_calculated.currentIndexChanged.connect(
+            self._update_calculated_value
+        )
+
+        layout.addRow("Start", self.spin_start)
+        layout.addRow("Step", self.spin_step)
+        layout.addRow("End", self.spin_end)
+        layout.addRow("Calculate", self.cmb_calculated)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        reset_button = buttons.addButton(
+            "Use source scale",
+            QDialogButtonBox.ButtonRole.ResetRole,
+        )
+        reset_button.clicked.connect(self._request_reset)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+        self._update_calculated_value()
+
+    def calculated_field(self) -> str:
+        return str(self.cmb_calculated.currentData() or "end")
+
+    def reset_requested(self) -> bool:
+        return self._reset_requested
+
+    def scale_values(self) -> dict:
+        self._update_calculated_value()
+        return {
+            "start": float(self.spin_start.value()),
+            "step": float(self.spin_step.value()),
+            "end": float(self.spin_end.value()),
+            "calculated": self.calculated_field(),
+        }
+
+    def _request_reset(self) -> None:
+        self._reset_requested = True
+        self.accept()
+
+    def _set_spin_value(self, spin: QDoubleSpinBox, value: float) -> None:
+        spin.blockSignals(True)
+        try:
+            spin.setValue(float(value))
+        finally:
+            spin.blockSignals(False)
+
+    def _update_calculated_value(self) -> None:
+        if self._updating:
+            return
+        self._updating = True
+        try:
+            calculated = self.calculated_field()
+            interval_count = max(0, self._point_count - 1)
+            for name, spin in (
+                ("start", self.spin_start),
+                ("step", self.spin_step),
+                ("end", self.spin_end),
+            ):
+                spin.setEnabled(name != calculated)
+            start = float(self.spin_start.value())
+            step = float(self.spin_step.value())
+            end = float(self.spin_end.value())
+            if calculated == "end":
+                self._set_spin_value(
+                    self.spin_end,
+                    start + step * interval_count,
+                )
+            elif calculated == "step":
+                value = 0.0 if interval_count == 0 else (
+                    end - start
+                ) / interval_count
+                self._set_spin_value(self.spin_step, value)
+            elif calculated == "start":
+                self._set_spin_value(
+                    self.spin_start,
+                    end - step * interval_count,
+                )
+        finally:
+            self._updating = False
+
+
 class ZProfileWindow(QMainWindow):
     hidden = pyqtSignal()
     save_requested = pyqtSignal()
     comparison_requested = pyqtSignal()
     save_parameters_requested = pyqtSignal()
     restore_parameters_requested = pyqtSignal()
+    layer_change_requested = pyqtSignal(int)
     operation_result_requested = pyqtSignal(object, object, str, object)
     profiles_dropped = pyqtSignal(object)
 
@@ -37,6 +176,7 @@ class ZProfileWindow(QMainWindow):
         self.setWindowTitle("Z profile (summed ROI intensity)")
         self.resize(900, 560)
 
+        self._raw_x = np.array([], dtype=np.float64)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -65,6 +205,12 @@ class ZProfileWindow(QMainWindow):
         self._scale_annotation_raw = None
         self._scale_annotation_items = []
         self._dropped_profiles: list[dict] = []
+        self._comparison_raw_x = np.array([], dtype=np.float64)
+        self._z_display_scale: dict | None = None
+        self._z_scale_calculated = "end"
+        self._current_frame_index: int | None = None
+        self._current_raw_value: float | None = None
+        self._last_requested_frame_index: int | None = None
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -96,6 +242,11 @@ class ZProfileWindow(QMainWindow):
         save_parameters_action.triggered.connect(self.btn_save_parameters.click)
         restore_parameters_action.triggered.connect(
             self.btn_restore_parameters.click
+        )
+        self.btn_set_z_scale = QPushButton("Set Scale")
+        self.btn_set_z_scale.setToolTip(
+            "Set the displayed z-profile x-axis scale without changing "
+            "the source stack."
         )
         controls.addWidget(self.btn_save_profile)
         controls.addWidget(self.btn_parameter_menu)
@@ -156,6 +307,9 @@ class ZProfileWindow(QMainWindow):
 
         self.info_label = QLabel("No z profile computed")
         self.info_label.setWordWrap(True)
+        self.z_scale_note = QLabel()
+        self.z_scale_note.setWordWrap(True)
+        self.z_scale_note.setStyleSheet("color: #555;")
         self.measurement_label = QLabel()
         self.measurement_label.setWordWrap(True)
         self.measurement_label.hide()
@@ -163,6 +317,7 @@ class ZProfileWindow(QMainWindow):
         self.scale_status_label.setStyleSheet("color: #00796b;")
         self.scale_status_label.setWordWrap(True)
         self._update_scale_status()
+        self._update_z_scale_note()
 
         self.plot_widget = ProfileDropPlotWidget()
         self.plot_widget.setBackground("w")
@@ -180,15 +335,35 @@ class ZProfileWindow(QMainWindow):
         self.legend.hide()
         self.current_index_line = pg.InfiniteLine(
             angle=90,
-            movable=False,
+            movable=True,
             pen=pg.mkPen(
-                "k",
+                "#d32f2f",
                 style=Qt.PenStyle.DashLine,
-                width=1,
+                width=1.5,
             ),
         )
-        self.plot_widget.addItem(self.current_index_line)
+        self.current_index_line.setToolTip(
+            "Drag to change the displayed layer in the source image."
+        )
+        self.plot_widget.addItem(self.current_index_line, ignoreBounds=True)
         self.current_index_line.hide()
+        self.current_value_text = pg.TextItem(
+            "",
+            color="#d32f2f",
+            anchor=(0.0, 0.0),
+        )
+        self.current_value_text.setZValue(30)
+        self.plot_widget.addItem(self.current_value_text, ignoreBounds=True)
+        self.current_value_text.hide()
+        self.plot_widget.getViewBox().sigRangeChanged.connect(
+            lambda *_: self._update_current_value_text_position()
+        )
+        self.current_index_line.sigDragged.connect(
+            self._current_marker_dragged
+        )
+        self.current_index_line.sigPositionChangeFinished.connect(
+            self._current_marker_drag_finished
+        )
         self.comparison_view = pg.ViewBox()
         self.plot_widget.showAxis("right")
         self.plot_widget.scene().addItem(self.comparison_view)
@@ -221,6 +396,7 @@ class ZProfileWindow(QMainWindow):
         )
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
 
+        controls.addWidget(self.btn_set_z_scale)
         controls.addWidget(self.operations_bar)
         controls.addWidget(self.btn_measure)
         controls.addWidget(self.chk_compare_profile)
@@ -230,6 +406,7 @@ class ZProfileWindow(QMainWindow):
             self.btn_save_profile,
             self.btn_parameter_menu,
             self.spin_linewidth,
+            self.btn_set_z_scale,
             self.operations_bar,
             self.btn_measure,
             self.chk_compare_profile,
@@ -240,6 +417,7 @@ class ZProfileWindow(QMainWindow):
         outer.addLayout(measurement_controls)
         outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
+        outer.addWidget(self.z_scale_note)
         outer.addWidget(self.plot_widget, stretch=1)
         outer.addWidget(self.scale_status_label)
         self.setCentralWidget(central)
@@ -252,6 +430,7 @@ class ZProfileWindow(QMainWindow):
             self.restore_parameters_requested
         )
         self.spin_linewidth.valueChanged.connect(self._refresh_curve)
+        self.btn_set_z_scale.clicked.connect(self._show_z_scale_dialog)
         self.btn_measure.toggled.connect(self._measure_toggled)
         self.btn_measure_avg.toggled.connect(self._measure_average_toggled)
         self.btn_set_scale.clicked.connect(self._show_scale_dialog)
@@ -281,6 +460,7 @@ class ZProfileWindow(QMainWindow):
         self.btn_measure.setChecked(False)
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
+        self._raw_x = np.array([], dtype=np.float64)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -291,6 +471,12 @@ class ZProfileWindow(QMainWindow):
         self._export_column_name = "value"
         self._source_name = ""
         self._analysis_metadata = None
+        self._z_display_scale = None
+        self._z_scale_calculated = "end"
+        self._current_frame_index = None
+        self._current_raw_value = None
+        self._last_requested_frame_index = None
+        self._comparison_raw_x = np.array([], dtype=np.float64)
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
         self.btn_save_profile.setEnabled(False)
@@ -298,7 +484,9 @@ class ZProfileWindow(QMainWindow):
         self.clear_comparison_profile()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.current_index_line.hide()
+        self.current_value_text.hide()
         self.info_label.setText("No z profile computed")
+        self._update_z_scale_note()
         self.plot_widget.setTitle("")
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
@@ -348,6 +536,273 @@ class ZProfileWindow(QMainWindow):
     )
     _update_average_statistics = LineProfileWindow._update_average_statistics
     clear_measurements = LineProfileWindow.clear_measurements
+
+    def _source_z_scale_values(self) -> dict:
+        if self._raw_x.size == 0:
+            return {
+                "start": 0.0,
+                "step": 1.0,
+                "end": 0.0,
+                "calculated": self._z_scale_calculated,
+            }
+        start = float(self._raw_x[0])
+        end = float(self._raw_x[-1])
+        step = 0.0 if self._raw_x.size == 1 else (
+            end - start
+        ) / float(self._raw_x.size - 1)
+        return {
+            "start": start,
+            "step": float(step),
+            "end": end,
+            "calculated": self._z_scale_calculated,
+        }
+
+    def z_display_scale_state(self) -> dict | None:
+        return None if self._z_display_scale is None else dict(
+            self._z_display_scale
+        )
+
+    def _current_z_scale_values(self) -> dict:
+        if self._z_display_scale is None:
+            return self._source_z_scale_values()
+        return dict(self._z_display_scale)
+
+    def _x_values_from_scale(self) -> np.ndarray:
+        if self._z_display_scale is None:
+            return np.asarray(self._raw_x, dtype=np.float64).copy()
+        count = int(self._raw_x.size)
+        if count <= 0:
+            return np.array([], dtype=np.float64)
+        start = float(self._z_display_scale["start"])
+        step = float(self._z_display_scale["step"])
+        return start + step * np.arange(count, dtype=np.float64)
+
+    @staticmethod
+    def _format_scale_value(value: float) -> str:
+        return f"{float(value):.6g}"
+
+    def _scale_note_text(self) -> str:
+        values = self._current_z_scale_values()
+        prefix = (
+            "Z scale: source"
+            if self._z_display_scale is None
+            else "Z scale: custom"
+        )
+        return (
+            f"{prefix} | start={self._format_scale_value(values['start'])}, "
+            f"step={self._format_scale_value(values['step'])}, "
+            f"end={self._format_scale_value(values['end'])}"
+        )
+
+    def _update_z_scale_note(self) -> None:
+        text = self._scale_note_text()
+        self.z_scale_note.setText(text)
+        self.btn_set_z_scale.setToolTip(
+            text + "\nThe source stack z-axis is unchanged."
+        )
+
+    def _update_analysis_metadata_z_scale(self) -> None:
+        if not isinstance(self._analysis_metadata, dict):
+            return
+        metadata = deepcopy(self._analysis_metadata)
+        parameters = dict(metadata.get("parameters", {}))
+        if self._z_display_scale is None:
+            parameters.pop("display_z_scale", None)
+        else:
+            parameters["display_z_scale"] = {
+                **dict(self._z_display_scale),
+                "point_count": int(self._raw_x.size),
+                "source_z_axis_unchanged": True,
+            }
+        metadata["parameters"] = parameters
+        self._analysis_metadata = metadata
+
+    def _apply_z_display_scale(self, *, autoscale: bool = True) -> None:
+        self._x = self._x_values_from_scale()
+        if (
+            self._comparison_raw_x.size
+            and self._comparison_raw_x.size == self._x.size
+        ):
+            self._comparison_x = (
+                self._x.copy()
+                if self._z_display_scale is not None
+                else self._comparison_raw_x.copy()
+            )
+        self._refresh_curve()
+        self._update_z_scale_note()
+        self._update_analysis_metadata_z_scale()
+        self._update_current_marker()
+        if autoscale:
+            self.autoscale()
+
+    def set_z_display_scale(
+        self,
+        *,
+        start: float,
+        step: float,
+        end: float | None = None,
+        calculated: str = "end",
+        autoscale: bool = True,
+    ) -> None:
+        count = int(self._raw_x.size)
+        interval_count = max(0, count - 1)
+        if count <= 1:
+            step = 0.0
+            end = float(start)
+        elif end is None:
+            end = float(start) + float(step) * interval_count
+        self._z_scale_calculated = str(calculated or "end")
+        self._z_display_scale = {
+            "start": float(start),
+            "step": float(step),
+            "end": float(end),
+            "calculated": self._z_scale_calculated,
+        }
+        self._apply_z_display_scale(autoscale=autoscale)
+
+    def clear_z_display_scale(self, *, autoscale: bool = True) -> None:
+        self._z_display_scale = None
+        self._apply_z_display_scale(autoscale=autoscale)
+
+    def _show_z_scale_dialog(self) -> None:
+        values = self._current_z_scale_values()
+        dialog = ZProfileScaleDialog(
+            point_count=int(max(1, self._raw_x.size)),
+            start=float(values["start"]),
+            step=float(values["step"]),
+            end=float(values["end"]),
+            calculated=str(values.get("calculated", "end")),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dialog.reset_requested():
+            self.clear_z_display_scale()
+            return
+        scale = dialog.scale_values()
+        self.set_z_display_scale(
+            start=scale["start"],
+            step=scale["step"],
+            end=scale["end"],
+            calculated=scale["calculated"],
+        )
+
+    def _display_value_for_frame(self, index: int) -> float:
+        if self._x.size == 0:
+            return float("nan")
+        index = max(0, min(int(index), self._x.size - 1))
+        return float(self._x[index])
+
+    def _set_current_marker_bounds(self) -> None:
+        if self._x.size == 0:
+            self.current_index_line.setBounds(None)
+            return
+        x_values = np.asarray(self._x, dtype=np.float64)
+        finite = x_values[np.isfinite(x_values)]
+        if finite.size == 0:
+            self.current_index_line.setBounds(None)
+            return
+        self.current_index_line.setBounds(
+            (float(np.min(finite)), float(np.max(finite)))
+        )
+
+    def _frame_index_for_raw_value(self, value: float) -> int | None:
+        if self._raw_x.size == 0:
+            return None
+        raw = np.asarray(self._raw_x, dtype=np.float64)
+        finite = np.isfinite(raw)
+        if not np.any(finite):
+            return None
+        distances = np.abs(raw - float(value))
+        distances[~finite] = np.inf
+        return int(np.argmin(distances))
+
+    def _frame_index_for_display_value(self, value: float) -> int | None:
+        if self._x.size == 0:
+            return None
+        x_values = np.asarray(self._x, dtype=np.float64)
+        finite = np.isfinite(x_values)
+        if not np.any(finite):
+            return None
+        distances = np.abs(x_values - float(value))
+        distances[~finite] = np.inf
+        return int(np.argmin(distances))
+
+    def _update_current_value_text_position(
+        self,
+        display_value: float | None = None,
+    ) -> None:
+        if not self.current_index_line.isVisible():
+            return
+        if display_value is None:
+            display_value = float(self.current_index_line.value())
+        _x_range, y_range = self.plot_widget.getViewBox().viewRange()
+        y0, y1 = (float(value) for value in y_range)
+        y = y1 - 0.10 * (y1 - y0) if np.isfinite(y1 - y0) else 0.0
+        self.current_value_text.setPos(float(display_value), float(y))
+
+    def _update_current_marker(self) -> None:
+        self._set_current_marker_bounds()
+        if self._x.size == 0:
+            self.current_index_line.hide()
+            self.current_value_text.hide()
+            return
+        if self._current_frame_index is None:
+            index = (
+                self._frame_index_for_raw_value(self._current_raw_value)
+                if self._current_raw_value is not None
+                else None
+            )
+        else:
+            index = self._current_frame_index
+        if index is None:
+            self.current_index_line.hide()
+            self.current_value_text.hide()
+            return
+        index = max(0, min(int(index), self._x.size - 1))
+        display_value = self._display_value_for_frame(index)
+        self.current_index_line.setPos(display_value)
+        self.current_index_line.show()
+        self.current_value_text.setText(
+            self._format_scale_value(display_value)
+        )
+        self.current_value_text.show()
+        self._update_current_value_text_position(display_value)
+
+    def _current_marker_dragged(self, *_args) -> None:
+        if self._x.size == 0 or not self.current_index_line.isVisible():
+            return
+        index = self._frame_index_for_display_value(
+            float(self.current_index_line.value())
+        )
+        if index is None:
+            return
+        index = max(0, min(int(index), self._x.size - 1))
+        self._current_frame_index = index
+        if self._raw_x.size:
+            self._current_raw_value = float(self._raw_x[index])
+        display_value = self._display_value_for_frame(index)
+        self.current_value_text.setText(
+            self._format_scale_value(display_value)
+        )
+        self.current_value_text.show()
+        self._update_current_value_text_position(
+            float(self.current_index_line.value())
+        )
+        if index != self._last_requested_frame_index:
+            self._last_requested_frame_index = index
+            self.layer_change_requested.emit(index)
+
+    def _current_marker_drag_finished(self, *_args) -> None:
+        index = self._frame_index_for_display_value(
+            float(self.current_index_line.value())
+        )
+        if index is None:
+            return
+        if index != self._last_requested_frame_index:
+            self._last_requested_frame_index = index
+            self.layer_change_requested.emit(index)
+        self.set_current_frame(index)
 
     def _operation_profile_data(self):
         extra_profiles = []
@@ -440,7 +895,14 @@ class ZProfileWindow(QMainWindow):
             next_index += 1
 
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
-        self._x = np.asarray(z_values, dtype=np.float64)
+        raw_x = np.asarray(z_values, dtype=np.float64)
+        previous_scale = (
+            dict(self._z_display_scale)
+            if self._z_display_scale is not None
+            and raw_x.size == self._raw_x.size
+            else None
+        )
+        self._raw_x = raw_x
         self._y = np.asarray(profile, dtype=np.float64)
         self._stack_name = str(stack_name)
         self._roi = tuple(float(v) for v in roi)
@@ -453,15 +915,33 @@ class ZProfileWindow(QMainWindow):
         self.btn_save_profile.setEnabled(self._y.size > 0)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
-        self._refresh_curve()
+        self._z_display_scale = previous_scale
+        self._apply_z_display_scale(autoscale=False)
         rx, ry, rw, rh = self._roi
         self.info_label.setText(f"Stack: {self._stack_name} | ROI: x={rx:.3f}, y={ry:.3f}, w={rw:.3f}, h={rh:.3f} | Statistic: {statistic_text} | Points: {self._y.size}")
         self.plot_widget.setTitle(self._title)
         self.autoscale()
 
     def set_current_value(self, value: float) -> None:
-        self.current_index_line.setPos(float(value))
-        self.current_index_line.show()
+        self._current_raw_value = float(value)
+        self._current_frame_index = self._frame_index_for_raw_value(value)
+        self._last_requested_frame_index = self._current_frame_index
+        self._update_current_marker()
+
+    def set_current_frame(
+        self,
+        index: int,
+        *,
+        raw_value: float | None = None,
+    ) -> None:
+        self._current_frame_index = max(0, int(index))
+        if raw_value is not None:
+            self._current_raw_value = float(raw_value)
+        elif self._raw_x.size:
+            clamped = max(0, min(self._current_frame_index, self._raw_x.size - 1))
+            self._current_raw_value = float(self._raw_x[clamped])
+        self._last_requested_frame_index = self._current_frame_index
+        self._update_current_marker()
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
@@ -533,7 +1013,15 @@ class ZProfileWindow(QMainWindow):
         *,
         label: str = "Comparison",
     ) -> None:
-        self._comparison_x = np.asarray(x_values, dtype=np.float64)
+        self._comparison_raw_x = np.asarray(x_values, dtype=np.float64)
+        if (
+            self._z_display_scale is not None
+            and self._comparison_raw_x.size
+            and self._comparison_raw_x.size == self._x.size
+        ):
+            self._comparison_x = self._x.copy()
+        else:
+            self._comparison_x = self._comparison_raw_x.copy()
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self.plot_widget.getAxis("right").setLabel(str(label))
         self._refresh_comparison_curve()
@@ -541,6 +1029,7 @@ class ZProfileWindow(QMainWindow):
         self.autoscale()
 
     def clear_comparison_profile(self) -> None:
+        self._comparison_raw_x = np.array([], dtype=np.float64)
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
         self.comparison_curve.setData([], [])

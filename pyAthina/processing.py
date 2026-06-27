@@ -25,6 +25,7 @@ WARP_MODEL_AFFINE = "affine"
 WARP_MODEL_FEATURE_AFFINE = "feature_affine"
 ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
 ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
+AUTO_ALIGNMENT_ROI_METHOD = "auto_feature_roi_v1"
 
 
 def available_worker_count() -> int:
@@ -375,6 +376,311 @@ def bin_image(image: np.ndarray, bin_y: int, bin_x: Optional[int] = None) -> np.
 
 def bin_stack(stack: np.ndarray, bin_y: int, bin_x: Optional[int] = None) -> np.ndarray:
     return np.stack([bin_image(img, bin_y, bin_x) for img in stack], axis=0)
+
+
+def _axis_window_positions(length: int, window: int, step: int) -> list[int]:
+    if window >= length:
+        return [0]
+    last = length - window
+    positions = list(range(0, last + 1, max(1, int(step))))
+    if positions[-1] != last:
+        positions.append(last)
+    return positions
+
+
+def _auto_roi_shape(
+    shape: Sequence[int],
+    roi_size: int | Sequence[int] | None,
+) -> tuple[int, int]:
+    ny, nx = int(shape[0]), int(shape[1])
+    min_dim = min(ny, nx)
+    if min_dim < 8:
+        raise ValueError("Automatic drift correction requires images at least 8 px wide.")
+
+    if roi_size is None:
+        side = min(min_dim, max(64, min(512, min_dim // 4)))
+        return int(side), int(side)
+
+    if isinstance(roi_size, Sequence) and not isinstance(roi_size, (str, bytes)):
+        values = [int(value) for value in roi_size]
+        if len(values) != 2:
+            raise ValueError("Automatic ROI size must be an integer or a (height, width) pair.")
+        height, width = values
+    else:
+        height = width = int(roi_size)
+
+    height = max(8, min(ny, height))
+    width = max(8, min(nx, width))
+    return int(height), int(width)
+
+
+def _integral_image(values: np.ndarray) -> np.ndarray:
+    return np.pad(
+        np.asarray(values, dtype=np.float64).cumsum(axis=0).cumsum(axis=1),
+        ((1, 0), (1, 0)),
+        mode="constant",
+    )
+
+
+def _integral_sum(integral: np.ndarray, x: int, y: int, w: int, h: int) -> float:
+    return float(integral[y + h, x + w] - integral[y, x + w] - integral[y + h, x] + integral[y, x])
+
+
+def _auto_alignment_sample_indices(
+    n_images: int,
+    reference_index: int,
+    sample_count: int,
+) -> list[int]:
+    if n_images <= 1 or sample_count <= 0:
+        return []
+    count = min(n_images, max(1, int(sample_count)))
+    candidates = np.linspace(0, n_images - 1, count, dtype=np.float64)
+    indices = [int(round(value)) for value in candidates]
+    indices.extend([0, n_images - 1])
+    unique: list[int] = []
+    for index in indices:
+        clipped = max(0, min(int(index), n_images - 1))
+        if clipped == reference_index or clipped in unique:
+            continue
+        unique.append(clipped)
+    return unique[: max(0, int(sample_count))]
+
+
+def _corner_count(image: np.ndarray) -> int:
+    if min(image.shape) < 8:
+        return 0
+    points = cv2.goodFeaturesToTrack(
+        _uint8_feature_image(image),
+        maxCorners=200,
+        qualityLevel=0.01,
+        minDistance=max(4, min(image.shape) // 24),
+    )
+    return 0 if points is None else int(len(points))
+
+
+def _roi_overlap_fraction(first: ROI, second: ROI) -> float:
+    x0, y0, w0, h0 = first
+    x1, y1, w1, h1 = second
+    left = max(x0, x1)
+    top = max(y0, y1)
+    right = min(x0 + w0, x1 + w1)
+    bottom = min(y0 + h0, y1 + h1)
+    overlap = max(0, right - left) * max(0, bottom - top)
+    smaller_area = max(1, min(w0 * h0, w1 * h1))
+    return float(overlap / smaller_area)
+
+
+def _selected_auto_roi_details(candidate: dict, roi: ROI) -> dict:
+    return {
+        "roi_pixel": [int(value) for value in roi],
+        "score": float(candidate["score"]),
+        "texture_score": float(candidate["texture_score"]),
+        "contrast": float(candidate["contrast"]),
+        "edge_score": float(candidate["edge_score"]),
+        "feature_count": int(candidate["feature_count"]),
+        "stability_score": float(candidate["stability_score"]),
+        "valid_sample_fraction": float(candidate["valid_sample_fraction"]),
+    }
+
+
+def suggest_alignment_rois(
+    stack: np.ndarray,
+    reference_index: int = 0,
+    roi_size: int | Sequence[int] | None = None,
+    roi_count: int = 5,
+    max_candidates: int = 32,
+    sample_count: int = 7,
+) -> tuple[list[ROI], dict]:
+    """Choose textured, stable ROIs for automatic drift correction.
+
+    The chosen ROIs are intended only for estimating drift. The resulting
+    correction can then be applied to the full-size images.
+    """
+    n_images = _validate_alignment_inputs(stack, reference_index)
+    arr = np.asarray(stack)
+    ny, nx = int(arr.shape[1]), int(arr.shape[2])
+    roi_h, roi_w = _auto_roi_shape((ny, nx), roi_size)
+
+    reference = _normalize_to_float32(arr[reference_index])
+    grad_x = cv2.Sobel(reference, cv2.CV_32F, 1, 0, ksize=3)
+    grad_y = cv2.Sobel(reference, cv2.CV_32F, 0, 1, ksize=3)
+    edge_energy = np.asarray(grad_x * grad_x + grad_y * grad_y, dtype=np.float32)
+
+    image_integral = _integral_image(reference)
+    image2_integral = _integral_image(reference * reference)
+    edge_integral = _integral_image(edge_energy)
+
+    step_y = max(1, roi_h // 2)
+    step_x = max(1, roi_w // 2)
+    candidate_scores: list[dict] = []
+    area = float(roi_h * roi_w)
+    for y in _axis_window_positions(ny, roi_h, step_y):
+        for x in _axis_window_positions(nx, roi_w, step_x):
+            mean = _integral_sum(image_integral, x, y, roi_w, roi_h) / area
+            mean2 = _integral_sum(image2_integral, x, y, roi_w, roi_h) / area
+            variance = max(0.0, mean2 - mean * mean)
+            contrast = float(np.sqrt(variance))
+            edge = _integral_sum(edge_integral, x, y, roi_w, roi_h) / area
+            texture_score = contrast * float(np.log1p(1000.0 * edge))
+            if texture_score <= np.finfo(float).eps:
+                continue
+            candidate_scores.append(
+                {
+                    "roi": (int(x), int(y), int(roi_w), int(roi_h)),
+                    "texture_score": float(texture_score),
+                    "contrast": contrast,
+                    "edge_score": float(edge),
+                }
+            )
+
+    if not candidate_scores:
+        raise ValueError("Could not find a textured ROI for automatic drift correction.")
+
+    top_candidates = sorted(
+        candidate_scores,
+        key=lambda candidate: candidate["texture_score"],
+        reverse=True,
+    )[: max(1, int(max_candidates))]
+    sample_indices = _auto_alignment_sample_indices(
+        n_images,
+        reference_index,
+        sample_count,
+    )
+
+    best_candidate: dict | None = None
+    for candidate in top_candidates:
+        roi = candidate["roi"]
+        x, y, w, h = roi
+        feature_count = _corner_count(reference[y:y + h, x:x + w])
+        feature_bonus = min(1.0, feature_count / 50.0)
+
+        correlation_scores: list[float] = []
+        for index in sample_indices:
+            try:
+                _shift, score = estimate_shift_correlation(
+                    reference,
+                    arr[index],
+                    roi=roi,
+                )
+            except Exception:
+                continue
+            if np.isfinite(score):
+                correlation_scores.append(float(np.clip(score, 0.0, 1.0)))
+
+        if sample_indices:
+            stability = float(np.median(correlation_scores)) if correlation_scores else 0.0
+            valid_fraction = len(correlation_scores) / len(sample_indices)
+        else:
+            stability = 1.0
+            valid_fraction = 1.0
+
+        final_score = (
+            candidate["texture_score"]
+            * (0.75 + 0.75 * feature_bonus)
+            * (0.25 + 0.75 * stability)
+            * (0.5 + 0.5 * valid_fraction)
+        )
+        candidate["feature_count"] = int(feature_count)
+        candidate["stability_score"] = stability
+        candidate["valid_sample_fraction"] = float(valid_fraction)
+        candidate["score"] = float(final_score)
+        if best_candidate is None or final_score > best_candidate["score"]:
+            best_candidate = candidate
+
+    if best_candidate is None:
+        raise ValueError("Could not validate an automatic drift-correction ROI.")
+
+    selected: list[dict] = []
+    requested_count = max(1, int(roi_count))
+    ranked_candidates = sorted(
+        (candidate for candidate in top_candidates if "score" in candidate),
+        key=lambda candidate: candidate["score"],
+        reverse=True,
+    )
+    for candidate in ranked_candidates:
+        roi_candidate = normalize_alignment_roi(candidate["roi"], (ny, nx))
+        if roi_candidate is None:
+            continue
+        if any(
+            _roi_overlap_fraction(roi_candidate, selected_candidate["roi"])
+            > 0.25
+            for selected_candidate in selected
+        ):
+            continue
+        candidate = dict(candidate)
+        candidate["roi"] = roi_candidate
+        selected.append(candidate)
+        if len(selected) >= requested_count:
+            break
+
+    if not selected:
+        roi = normalize_alignment_roi(best_candidate["roi"], (ny, nx))
+        if roi is None:
+            raise ValueError("Automatic drift-correction ROI is empty.")
+        best_candidate = dict(best_candidate)
+        best_candidate["roi"] = roi
+        selected = [best_candidate]
+
+    if len(selected) < requested_count:
+        for candidate in ranked_candidates:
+            roi_candidate = normalize_alignment_roi(candidate["roi"], (ny, nx))
+            if roi_candidate is None or any(
+                roi_candidate == selected_candidate["roi"]
+                for selected_candidate in selected
+            ):
+                continue
+            candidate = dict(candidate)
+            candidate["roi"] = roi_candidate
+            selected.append(candidate)
+            if len(selected) >= requested_count:
+                break
+
+    rois = [candidate["roi"] for candidate in selected]
+    selected_details = [
+        _selected_auto_roi_details(candidate, candidate["roi"])
+        for candidate in selected
+    ]
+
+    details = {
+        "method": AUTO_ALIGNMENT_ROI_METHOD,
+        "strategy": "multi_roi_translation",
+        "roi_count": int(len(rois)),
+        "requested_roi_count": int(requested_count),
+        "roi_pixel": [int(value) for value in rois[0]],
+        "rois_pixel": [[int(value) for value in roi] for roi in rois],
+        "roi_size": [int(rois[0][2]), int(rois[0][3])],
+        "score": float(selected[0]["score"]),
+        "selected_rois": selected_details,
+        "sample_indices": [int(index) for index in sample_indices],
+        "evaluated_candidates": int(len(top_candidates)),
+    }
+    return rois, details
+
+
+def suggest_alignment_roi(
+    stack: np.ndarray,
+    reference_index: int = 0,
+    roi_size: int | Sequence[int] | None = None,
+    max_candidates: int = 32,
+    sample_count: int = 7,
+) -> tuple[ROI, dict]:
+    """Choose the best textured, stable ROI for automatic drift correction."""
+    rois, details = suggest_alignment_rois(
+        stack,
+        reference_index=reference_index,
+        roi_size=roi_size,
+        roi_count=1,
+        max_candidates=max_candidates,
+        sample_count=sample_count,
+    )
+    roi = rois[0]
+    selected = details.get("selected_rois", [{}])[0]
+    single_details = dict(details)
+    single_details.update(selected)
+    single_details["roi_pixel"] = [int(value) for value in roi]
+    single_details["rois_pixel"] = [[int(value) for value in roi]]
+    single_details["roi_count"] = 1
+    return roi, single_details
 
 
 def estimate_shift_phase_correlation(
@@ -831,6 +1137,385 @@ def align_stack_correlation(
             progress_callback(i + 1, n_images)
 
     return aligned, shifts, transforms, transform_models
+
+
+def _translation_transform_from_shift(shift_yx: Sequence[float]) -> np.ndarray:
+    transform = np.eye(3, dtype=np.float32)
+    transform[0, 2] = float(shift_yx[1])
+    transform[1, 2] = float(shift_yx[0])
+    return transform
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    values = np.asarray(values, dtype=np.float64)
+    weights = np.asarray(weights, dtype=np.float64)
+    valid = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
+    if not np.any(valid):
+        return float(np.median(values[np.isfinite(values)]))
+    values = values[valid]
+    weights = weights[valid]
+    order = np.argsort(values)
+    values = values[order]
+    weights = weights[order]
+    cumulative = np.cumsum(weights)
+    cutoff = 0.5 * float(cumulative[-1])
+    return float(values[min(int(np.searchsorted(cumulative, cutoff)), values.size - 1)])
+
+
+def _combine_roi_shift_measurements(
+    measurements: list[tuple[np.ndarray, float]],
+) -> tuple[np.ndarray, int, int]:
+    if not measurements:
+        raise ValueError("No valid ROI drift measurements were available.")
+
+    shifts = np.asarray([shift for shift, _score in measurements], dtype=np.float64)
+    weights = np.asarray(
+        [max(float(score), 1e-6) for _shift, score in measurements],
+        dtype=np.float64,
+    )
+    if shifts.shape[0] >= 3:
+        center = np.median(shifts, axis=0)
+        distances = np.linalg.norm(shifts - center, axis=1)
+        median_distance = float(np.median(distances))
+        mad = float(np.median(np.abs(distances - median_distance)))
+        threshold = median_distance + max(1.0, 3.0 * 1.4826 * mad)
+        inliers = distances <= threshold
+        if np.count_nonzero(inliers) >= 2:
+            shifts = shifts[inliers]
+            weights = weights[inliers]
+
+    combined = np.array(
+        [
+            _weighted_median(shifts[:, 0], weights),
+            _weighted_median(shifts[:, 1], weights),
+        ],
+        dtype=np.float64,
+    )
+    return combined, int(shifts.shape[0]), int(len(measurements))
+
+
+def _estimate_shift_multi_roi(
+    reference: np.ndarray,
+    moving: np.ndarray,
+    rois: Sequence[ROI],
+    *,
+    method: str,
+    upsample_factor: int,
+) -> tuple[np.ndarray, int, int]:
+    measurements: list[tuple[np.ndarray, float]] = []
+    for roi in rois:
+        try:
+            if method == ALIGNMENT_METHOD_PHASE:
+                shift_yx, error, _phasediff = estimate_shift_phase_correlation(
+                    reference,
+                    moving,
+                    roi=roi,
+                    upsample_factor=upsample_factor,
+                )
+                score = 1.0 / (1.0 + max(0.0, float(error)))
+            else:
+                shift_yx, score = estimate_shift_correlation(
+                    reference,
+                    moving,
+                    roi=roi,
+                )
+        except Exception:
+            continue
+        shift = np.asarray(shift_yx, dtype=np.float64)
+        if shift.shape == (2,) and np.all(np.isfinite(shift)) and np.isfinite(score):
+            measurements.append((shift, float(np.clip(score, 0.0, 1.0))))
+    return _combine_roi_shift_measurements(measurements)
+
+
+def _align_single_multi_roi_translation(
+    reference: np.ndarray,
+    moving: np.ndarray,
+    rois: Sequence[ROI],
+    *,
+    method: str,
+    upsample_factor: int,
+    interpolation_order: int,
+    mode: str,
+    cval: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    try:
+        shift, inlier_count, measurement_count = _estimate_shift_multi_roi(
+            reference,
+            moving,
+            rois,
+            method=method,
+            upsample_factor=upsample_factor,
+        )
+    except Exception:
+        return (
+            np.asarray(moving).copy(),
+            np.zeros(2, dtype=np.float64),
+            np.eye(3, dtype=np.float32),
+            f"{WARP_MODEL_TRANSLATION} [multi-roi fallback]",
+        )
+
+    aligned = apply_shift(
+        moving,
+        shift,
+        order=interpolation_order,
+        mode=mode,
+        cval=cval,
+    )
+    transform = _translation_transform_from_shift(shift)
+    model = (
+        f"multi_roi_{method}"
+        f" ({inlier_count}/{measurement_count} ROI inliers)"
+    )
+    return aligned, shift, transform, model
+
+
+def _normalize_alignment_rois(
+    rois: Sequence[ROI],
+    shape: Sequence[int],
+) -> list[ROI]:
+    normalized = [
+        roi
+        for roi in (normalize_alignment_roi(tuple(value), shape) for value in rois)
+        if roi is not None
+    ]
+    if not normalized:
+        raise ValueError("At least one valid ROI is required for multi-ROI alignment.")
+    return normalized
+
+
+def _align_stack_multi_roi_global(
+    stack: np.ndarray,
+    reference_index: int,
+    rois: Sequence[ROI],
+    *,
+    method: str,
+    upsample_factor: int,
+    interpolation_order: int,
+    mode: str,
+    cval: float,
+    num_workers: int,
+    progress_callback: Optional[Callable[[int, int], None]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    n_images = _validate_alignment_inputs(stack, reference_index)
+    arr = np.asarray(stack)
+    rois = _normalize_alignment_rois(rois, arr.shape[1:])
+    reference = arr[reference_index]
+    aligned = np.empty_like(arr)
+    shifts = np.zeros((n_images, 2), dtype=np.float64)
+    transforms = np.repeat(
+        np.eye(3, dtype=np.float32)[None, :, :],
+        n_images,
+        axis=0,
+    )
+    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
+
+    (
+        aligned[reference_index],
+        shifts[reference_index],
+        transforms[reference_index],
+        transform_models[reference_index],
+    ) = _identity_transform_result(arr[reference_index])
+    done = 1
+    if progress_callback is not None:
+        progress_callback(done, n_images)
+    if n_images == 1:
+        return aligned, shifts, transforms, transform_models
+
+    try:
+        cv2.setNumThreads(1)
+    except Exception:
+        pass
+
+    def align_index(index: int) -> tuple[int, np.ndarray, np.ndarray, str]:
+        aligned_image, shift, transform, model = _align_single_multi_roi_translation(
+            reference,
+            arr[index],
+            rois,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        return index, aligned_image, shift, transform, model
+
+    worker_count = min(max(1, int(num_workers)), max(1, n_images - 1))
+    if worker_count <= 1:
+        for index in range(n_images):
+            if index == reference_index:
+                continue
+            idx, aligned_image, shift, transform, model = align_index(index)
+            aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
+            shifts[idx] = np.asarray(shift, dtype=np.float64)
+            transforms[idx] = np.asarray(transform, dtype=np.float32)
+            transform_models[idx] = str(model)
+            done += 1
+            if progress_callback is not None:
+                progress_callback(done, n_images)
+        return aligned, shifts, transforms, transform_models
+
+    with ThreadPoolExecutor(
+        max_workers=worker_count,
+        thread_name_prefix="pyathina-align-multi-roi",
+    ) as executor:
+        futures = [
+            executor.submit(align_index, index)
+            for index in range(n_images)
+            if index != reference_index
+        ]
+        for future in as_completed(futures):
+            idx, aligned_image, shift, transform, model = future.result()
+            aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
+            shifts[idx] = np.asarray(shift, dtype=np.float64)
+            transforms[idx] = np.asarray(transform, dtype=np.float32)
+            transform_models[idx] = str(model)
+            done += 1
+            if progress_callback is not None:
+                progress_callback(done, n_images)
+    return aligned, shifts, transforms, transform_models
+
+
+def _align_stack_multi_roi_cumulative(
+    stack: np.ndarray,
+    reference_index: int,
+    rois: Sequence[ROI],
+    *,
+    method: str,
+    upsample_factor: int,
+    interpolation_order: int,
+    mode: str,
+    cval: float,
+    progress_callback: Optional[Callable[[int, int], None]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    n_images = _validate_alignment_inputs(stack, reference_index)
+    arr = np.asarray(stack)
+    rois = _normalize_alignment_rois(rois, arr.shape[1:])
+    aligned = np.empty_like(arr)
+    shifts = np.zeros((n_images, 2), dtype=np.float64)
+    transforms = np.repeat(
+        np.eye(3, dtype=np.float32)[None, :, :],
+        n_images,
+        axis=0,
+    )
+    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
+    (
+        aligned[reference_index],
+        shifts[reference_index],
+        transforms[reference_index],
+        transform_models[reference_index],
+    ) = _identity_transform_result(arr[reference_index])
+    done = 1
+    if progress_callback is not None:
+        progress_callback(done, n_images)
+
+    for index in range(reference_index + 1, n_images):
+        _aligned, _shift, step_transform, step_model = _align_single_multi_roi_translation(
+            arr[index - 1],
+            arr[index],
+            rois,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        transforms[index] = (
+            np.asarray(step_transform, dtype=np.float32)
+            @ transforms[index - 1]
+        )
+        shifts[index] = np.array(
+            [transforms[index, 1, 2], transforms[index, 0, 2]],
+            dtype=np.float64,
+        )
+        transform_models[index] = f"{step_model} cumulative"
+        aligned[index] = apply_shift(
+            arr[index],
+            shifts[index],
+            order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        done += 1
+        if progress_callback is not None:
+            progress_callback(done, n_images)
+
+    for index in range(reference_index - 1, -1, -1):
+        _aligned, _shift, step_transform, step_model = _align_single_multi_roi_translation(
+            arr[index + 1],
+            arr[index],
+            rois,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        transforms[index] = (
+            np.asarray(step_transform, dtype=np.float32)
+            @ transforms[index + 1]
+        )
+        shifts[index] = np.array(
+            [transforms[index, 1, 2], transforms[index, 0, 2]],
+            dtype=np.float64,
+        )
+        transform_models[index] = f"{step_model} cumulative"
+        aligned[index] = apply_shift(
+            arr[index],
+            shifts[index],
+            order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        done += 1
+        if progress_callback is not None:
+            progress_callback(done, n_images)
+
+    return aligned, shifts, transforms, transform_models
+
+
+def align_stack_multi_roi_translation(
+    stack: np.ndarray,
+    rois: Sequence[ROI],
+    reference_index: int = 0,
+    method: str = ALIGNMENT_METHOD_CORRELATION,
+    upsample_factor: int = 10,
+    interpolation_order: int = 1,
+    mode: str = "nearest",
+    cval: float = 0.0,
+    num_workers: int = 1,
+    reference_mode: str = ALIGNMENT_REFERENCE_GLOBAL,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Align a stack by robustly combining translation estimates from ROIs."""
+    method_key = str(method).strip().casefold()
+    if method_key not in (ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE):
+        method_key = ALIGNMENT_METHOD_CORRELATION
+
+    reference_mode_key = str(reference_mode).strip().casefold()
+    if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:
+        return _align_stack_multi_roi_cumulative(
+            stack,
+            reference_index,
+            rois,
+            method=method_key,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+            progress_callback=progress_callback,
+        )
+    return _align_stack_multi_roi_global(
+        stack,
+        reference_index,
+        rois,
+        method=method_key,
+        upsample_factor=upsample_factor,
+        interpolation_order=interpolation_order,
+        mode=mode,
+        cval=cval,
+        num_workers=num_workers,
+        progress_callback=progress_callback,
+    )
 
 
 def align_stack_image_registration(

@@ -39,13 +39,11 @@ from PyQt6.QtGui import (
     QFontDatabase,
     QIcon,
     QImage,
-    QKeySequence,
     QPainter,
     QPageSize,
     QPdfWriter,
     QPen,
     QPixmap,
-    QShortcut,
 )
 from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
@@ -3772,6 +3770,7 @@ class ProcessingPanel(QWidget):
     line_profile_requested = pyqtSignal()
     line_slice_requested = pyqtSignal()
     alignment_requested = pyqtSignal()
+    automatic_alignment_requested = pyqtSignal()
     apply_saved_drift_requested = pyqtSignal()
     restore_requested = pyqtSignal()
     manual_drift_enabled_toggled = pyqtSignal(bool)
@@ -3897,7 +3896,7 @@ class ProcessingPanel(QWidget):
         index = self.tabs.indexOf(page)
         if index >= 0:
             self.tabs.removeTab(index)
-        page.setParent(None)
+            page.setParent(None)
         return page
 
     def attach_tab(self, panel_id: str) -> None:
@@ -3917,6 +3916,17 @@ class ProcessingPanel(QWidget):
     def attach_all_tabs(self) -> None:
         for panel_id in self.tab_pages:
             self.attach_tab(panel_id)
+
+    def select_tab(self, panel_id: str) -> bool:
+        entry = self.tab_pages.get(str(panel_id))
+        if entry is None:
+            return False
+        page, _title = entry
+        index = self.tabs.indexOf(page)
+        if index < 0:
+            return False
+        self.tabs.setCurrentIndex(index)
+        return True
 
     def _build_profilers_tab(self) -> QWidget:
         tab = QWidget()
@@ -4042,10 +4052,14 @@ class ProcessingPanel(QWidget):
         self.spin_upsample.setValue(10)
         self.spin_workers = QSpinBox()
         self.spin_workers.setMinimum(1)
+        self.spin_auto_roi_count = QSpinBox()
+        self.spin_auto_roi_count.setRange(1, 12)
+        self.spin_auto_roi_count.setValue(5)
         for spin in (
             self.spin_reference,
             self.spin_upsample,
             self.spin_workers,
+            self.spin_auto_roi_count,
         ):
             spin.setMinimumWidth(96)
             spin.setStyleSheet(
@@ -4085,6 +4099,7 @@ class ProcessingPanel(QWidget):
         options_form.addRow("Reference frame", self.spin_reference)
         options_form.addRow("Phase upsample", self.spin_upsample)
         options_form.addRow("Worker processes", self.spin_workers)
+        options_form.addRow("Auto ROI count", self.spin_auto_roi_count)
 
         self.btn_align = QPushButton("Drift correction")
         self.btn_align.setStyleSheet(
@@ -4096,6 +4111,23 @@ class ProcessingPanel(QWidget):
             "QPushButton:pressed { background-color: #0d47a1; }"
             "QPushButton:disabled {"
             "background-color: #90caf9; color: #f5f5f5; font-weight: 700;"
+            "}"
+        )
+        self.btn_auto_align = QPushButton("Auto drift correction")
+        self.btn_auto_align.setToolTip(
+            "Find several stable feature-rich ROIs automatically, combine "
+            "their drift estimates, and apply the correction to the complete "
+            "stack."
+        )
+        self.btn_auto_align.setStyleSheet(
+            "QPushButton {"
+            "background-color: #2e7d32; color: white; font-weight: 700; "
+            "padding: 5px;"
+            "}"
+            "QPushButton:hover { background-color: #1b5e20; }"
+            "QPushButton:pressed { background-color: #0d3d16; }"
+            "QPushButton:disabled {"
+            "background-color: #a5d6a7; color: #f5f5f5; font-weight: 700;"
             "}"
         )
         self.progress_align = QProgressBar()
@@ -4124,6 +4156,7 @@ class ProcessingPanel(QWidget):
         automatic_layout.addLayout(transform_option_row)
         automatic_layout.addWidget(self.chk_save_drift_metadata)
         automatic_layout.addWidget(self.btn_align)
+        automatic_layout.addWidget(self.btn_auto_align)
         automatic_layout.addWidget(self.btn_apply_saved_drift)
         automatic_layout.addWidget(self.progress_align)
 
@@ -4218,6 +4251,9 @@ class ProcessingPanel(QWidget):
             self.alignment_roi_toggled
         )
         self.btn_align.clicked.connect(self.alignment_requested)
+        self.btn_auto_align.clicked.connect(
+            self.automatic_alignment_requested
+        )
         self.btn_apply_saved_drift.clicked.connect(
             self.apply_saved_drift_requested
         )
@@ -4802,12 +4838,15 @@ class ProcessingPanel(QWidget):
             self.spin_reference,
             self.spin_upsample,
             self.spin_workers,
+            self.spin_auto_roi_count,
             self.chk_alignment_roi,
             self.chk_cumulative_alignment,
             self.chk_allow_rotation,
             self.chk_allow_scale,
             self.chk_allow_skew,
+            self.chk_save_drift_metadata,
             self.btn_align,
+            self.btn_auto_align,
             self.btn_manual_drift,
             self.btn_set_manual_anchor,
             self.btn_drift_image,
@@ -4903,6 +4942,7 @@ class ProcessingPanel(QWidget):
             self.btn_line_profile,
             self.btn_line_slice,
             self.btn_align,
+            self.btn_auto_align,
             self.btn_average_stack,
             self.btn_flip_stack,
             self.btn_rotate_axes,
@@ -4934,12 +4974,15 @@ class ProcessingPanel(QWidget):
                 self.spin_reference,
                 self.spin_upsample,
                 self.spin_workers,
+                self.spin_auto_roi_count,
                 self.chk_alignment_roi,
                 self.chk_cumulative_alignment,
                 self.chk_allow_rotation,
                 self.chk_allow_scale,
                 self.chk_allow_skew,
+                self.chk_save_drift_metadata,
                 self.btn_align,
+                self.btn_auto_align,
                 self.btn_manual_drift,
                 self.btn_set_manual_anchor,
                 self.btn_drift_image,
@@ -4982,6 +5025,7 @@ class ProcessingPanel(QWidget):
     def set_alignment_running(self, running: bool) -> None:
         enabled = not running and self.spin_reference.isEnabled()
         self.btn_align.setEnabled(enabled)
+        self.btn_auto_align.setEnabled(enabled)
         self.btn_apply_saved_drift.setEnabled(
             enabled and self._saved_drift_available
         )
@@ -5001,6 +5045,20 @@ class ProcessingPanel(QWidget):
                 global_reference_visible=False,
             )
         for widget in (
+            self.radio_registration,
+            self.radio_feature_registration,
+            self.radio_correlation,
+            self.radio_phase,
+            self.spin_reference,
+            self.spin_upsample,
+            self.spin_workers,
+            self.spin_auto_roi_count,
+            self.chk_alignment_roi,
+            self.chk_cumulative_alignment,
+            self.chk_allow_rotation,
+            self.chk_allow_scale,
+            self.chk_allow_skew,
+            self.chk_save_drift_metadata,
             self.btn_bin_image,
             self.btn_resample_image,
             self.btn_normalize_by_image,
@@ -5659,13 +5717,6 @@ class StackDisplayWindow(QMainWindow):
         self.viewer.plot.vb.sigRangeChanged.connect(
             self._schedule_visible_contrast_update
         )
-        self.shortcut_tight_fit = QShortcut(QKeySequence("A"), self)
-        self.shortcut_tight_fit.setContext(
-            Qt.ShortcutContext.WindowShortcut
-        )
-        self.shortcut_tight_fit.activated.connect(
-            self.viewer.fit_image_tight
-        )
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, max(0, stack.n_images - 1))
         self.slider.setTracking(True)
@@ -5688,7 +5739,7 @@ class StackDisplayWindow(QMainWindow):
         note = QLabel(
             "Auto contrast and Hist µ±3σ use the rectangular ROI when "
             "visible, otherwise the visible image area. Lock contrast "
-            "freezes the histogram levels. Press A to fit tightly."
+            "freezes the histogram levels."
         )
         note.setWordWrap(True)
         note.setSizePolicy(
@@ -6721,10 +6772,6 @@ class StackDisplayWindow(QMainWindow):
         self._schedule_tight_area_resize(companion_axis)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_A:
-            self.viewer.fit_image_tight()
-            event.accept()
-            return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:

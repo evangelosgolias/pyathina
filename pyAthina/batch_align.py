@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -10,9 +11,14 @@ from pyAthina.io import load_stack_auto, save_stack_tiff
 from pyAthina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     ALIGNMENT_METHOD_ECC,
+    ALIGNMENT_METHOD_FEATURE,
     ALIGNMENT_METHOD_PHASE,
+    ALIGNMENT_REFERENCE_CUMULATIVE,
+    ALIGNMENT_REFERENCE_GLOBAL,
+    align_stack_multi_roi_translation,
     align_stack_to_reference,
     available_worker_count,
+    suggest_alignment_rois,
 )
 
 
@@ -33,9 +39,16 @@ def _build_parser() -> argparse.ArgumentParser:
             ALIGNMENT_METHOD_PHASE,
             ALIGNMENT_METHOD_CORRELATION,
             ALIGNMENT_METHOD_ECC,
+            ALIGNMENT_METHOD_FEATURE,
         ),
         default=ALIGNMENT_METHOD_ECC,
         help="Alignment method",
+    )
+    parser.add_argument(
+        "--reference-mode",
+        choices=(ALIGNMENT_REFERENCE_GLOBAL, ALIGNMENT_REFERENCE_CUMULATIVE),
+        default=ALIGNMENT_REFERENCE_GLOBAL,
+        help="Use one global reference or cumulative frame-to-frame alignment",
     )
     parser.add_argument("--upsample-factor", type=int, default=10, help="Sub-pixel upsample factor for phase correlation")
     parser.add_argument(
@@ -51,6 +64,29 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar=("X", "Y", "W", "H"),
         help="Optional alignment ROI in pixel coordinates",
     )
+    parser.add_argument(
+        "--auto-roi",
+        action="store_true",
+        help="Automatically choose feature-rich ROIs for drift estimation",
+    )
+    parser.add_argument(
+        "--auto-roi-size",
+        type=int,
+        default=None,
+        help="Optional square automatic ROI size in pixels",
+    )
+    parser.add_argument(
+        "--auto-roi-count",
+        type=int,
+        default=5,
+        help="Number of automatic ROIs to combine for drift estimation",
+    )
+    parser.add_argument(
+        "--auto-roi-samples",
+        type=int,
+        default=7,
+        help="Number of stack layers sampled while validating automatic ROIs",
+    )
     parser.add_argument("--allow-rotation", action="store_true", help="Allow rotation in ECC mode")
     parser.add_argument("--allow-scale", action="store_true", help="Allow scale in ECC mode")
     parser.add_argument("--allow-skew", action="store_true", help="Allow skew in ECC mode")
@@ -59,6 +95,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dtype", default="float32", help="Load dtype for the stack, e.g. float32 or uint16")
     parser.add_argument("--save-shifts", default=None, help="Optional .npy path for saving per-frame shifts")
     parser.add_argument("--save-transforms", default=None, help="Optional .npy path for saving per-frame 3x3 transforms")
+    parser.add_argument(
+        "--save-auto-roi",
+        default=None,
+        help="Optional JSON path for saving automatic ROI diagnostics",
+    )
     return parser
 
 
@@ -81,24 +122,68 @@ def main(argv: list[str] | None = None) -> int:
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)
 
     total = int(stack.n_images)
+    if args.auto_roi and args.roi is not None:
+        parser.error("--auto-roi cannot be combined with --roi")
+
+    roi = tuple(args.roi) if args.roi is not None else None
+    rois = None
+    auto_roi_details = None
+    if args.auto_roi:
+        rois, auto_roi_details = suggest_alignment_rois(
+            stack.data,
+            reference_index=int(args.reference_index),
+            roi_size=args.auto_roi_size,
+            roi_count=int(args.auto_roi_count),
+            sample_count=int(args.auto_roi_samples),
+        )
+        roi = rois[0]
+        print(
+            f"Automatic ROIs selected: {len(rois)} "
+            f"(best x={roi[0]} y={roi[1]} w={roi[2]} h={roi[3]} "
+            f"score={auto_roi_details['score']:.6g})",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _progress(done: int, n_total: int) -> None:
         print(f"[{done}/{n_total}] aligned", file=sys.stderr, flush=True)
 
-    aligned, shifts, transforms, transform_models = align_stack_to_reference(
-        stack.data,
-        reference_index=int(args.reference_index),
-        roi=tuple(args.roi) if args.roi is not None else None,
-        method=args.method,
-        upsample_factor=int(args.upsample_factor),
-        allow_rotation=bool(args.allow_rotation),
-        allow_scale=bool(args.allow_scale),
-        allow_skew=bool(args.allow_skew),
-        mode=str(args.mode),
-        cval=float(args.cval),
-        num_workers=max(1, int(args.workers)),
-        progress_callback=_progress,
-    )
+    if rois is not None and len(rois) > 1:
+        multi_roi_method = (
+            args.method
+            if args.method in {ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION}
+            else ALIGNMENT_METHOD_CORRELATION
+        )
+        aligned, shifts, transforms, transform_models = (
+            align_stack_multi_roi_translation(
+                stack.data,
+                rois,
+                reference_index=int(args.reference_index),
+                method=multi_roi_method,
+                upsample_factor=int(args.upsample_factor),
+                mode=str(args.mode),
+                cval=float(args.cval),
+                num_workers=max(1, int(args.workers)),
+                reference_mode=str(args.reference_mode),
+                progress_callback=_progress,
+            )
+        )
+    else:
+        aligned, shifts, transforms, transform_models = align_stack_to_reference(
+            stack.data,
+            reference_index=int(args.reference_index),
+            roi=roi,
+            method=args.method,
+            upsample_factor=int(args.upsample_factor),
+            allow_rotation=bool(args.allow_rotation),
+            allow_scale=bool(args.allow_scale),
+            allow_skew=bool(args.allow_skew),
+            mode=str(args.mode),
+            cval=float(args.cval),
+            num_workers=max(1, int(args.workers)),
+            reference_mode=str(args.reference_mode),
+            progress_callback=_progress,
+        )
 
     output_path = Path(args.output_path)
     _save_output_stack(output_path, aligned)
@@ -107,6 +192,11 @@ def main(argv: list[str] | None = None) -> int:
         np.save(args.save_shifts, np.asarray(shifts, dtype=np.float64))
     if args.save_transforms:
         np.save(args.save_transforms, np.asarray(transforms, dtype=np.float32))
+    if args.save_auto_roi and auto_roi_details is not None:
+        Path(args.save_auto_roi).write_text(
+            json.dumps(auto_roi_details, indent=2),
+            encoding="utf-8",
+        )
 
     print(
         f"Saved aligned stack to {output_path} using {max(1, int(args.workers))} worker(s) for {total} frames.",

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
-from pyAthina.processing import ROI, align_stack_to_reference
+from pyAthina.processing import (
+    ROI,
+    align_stack_multi_roi_translation,
+    align_stack_to_reference,
+)
 from pyAthina.xmld import fit_xmld_map
 
 
@@ -23,6 +27,7 @@ class AlignmentWorker(QObject):
         roi: Optional[ROI],
         method: str,
         upsample_factor: int,
+        rois: Optional[Sequence[ROI]] = None,
         allow_rotation: bool = False,
         allow_scale: bool = False,
         allow_skew: bool = False,
@@ -36,6 +41,7 @@ class AlignmentWorker(QObject):
         self.stack = stack
         self.reference_index = reference_index
         self.roi = roi
+        self.rois = None if rois is None else list(rois)
         self.method = method
         self.upsample_factor = upsample_factor
         self.allow_rotation = allow_rotation
@@ -49,22 +55,41 @@ class AlignmentWorker(QObject):
 
     def run(self) -> None:
         try:
-            aligned, shifts, transforms, transform_models = align_stack_to_reference(
-                self.stack,
-                reference_index=self.reference_index,
-                roi=self.roi,
-                method=self.method,
-                upsample_factor=self.upsample_factor,
-                allow_rotation=self.allow_rotation,
-                allow_scale=self.allow_scale,
-                allow_skew=self.allow_skew,
-                interpolation_order=self.interpolation_order,
-                mode=self.mode,
-                cval=self.cval,
-                num_workers=self.num_workers,
-                reference_mode=self.reference_mode,
-                progress_callback=self._emit_progress,
-            )
+            if self.rois is not None and len(self.rois) > 1:
+                aligned, shifts, transforms, transform_models = (
+                    align_stack_multi_roi_translation(
+                        self.stack,
+                        self.rois,
+                        reference_index=self.reference_index,
+                        method=self.method,
+                        upsample_factor=self.upsample_factor,
+                        interpolation_order=self.interpolation_order,
+                        mode=self.mode,
+                        cval=self.cval,
+                        num_workers=self.num_workers,
+                        reference_mode=self.reference_mode,
+                        progress_callback=self._emit_progress,
+                    )
+                )
+            else:
+                aligned, shifts, transforms, transform_models = (
+                    align_stack_to_reference(
+                        self.stack,
+                        reference_index=self.reference_index,
+                        roi=self.roi,
+                        method=self.method,
+                        upsample_factor=self.upsample_factor,
+                        allow_rotation=self.allow_rotation,
+                        allow_scale=self.allow_scale,
+                        allow_skew=self.allow_skew,
+                        interpolation_order=self.interpolation_order,
+                        mode=self.mode,
+                        cval=self.cval,
+                        num_workers=self.num_workers,
+                        reference_mode=self.reference_mode,
+                        progress_callback=self._emit_progress,
+                    )
+                )
         except Exception as exc:
             self.failed.emit(str(exc))
             return

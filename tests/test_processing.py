@@ -11,11 +11,14 @@ from pyAthina.processing import (
     ALIGNMENT_METHOD_FEATURE,
     WARP_MODEL_TRANSLATION,
     ALIGNMENT_REFERENCE_CUMULATIVE,
+    align_stack_multi_roi_translation,
     align_stack_to_reference,
     apply_warp,
     available_worker_count,
     estimate_feature_transform,
     estimate_shift_correlation,
+    suggest_alignment_roi,
+    suggest_alignment_rois,
 )
 
 
@@ -141,6 +144,100 @@ class CorrelationAlignmentTests(unittest.TestCase):
         self.assertLess(
             np.mean(np.abs(reference - aligned[1])),
             np.mean(np.abs(reference - moving)) * 0.1,
+        )
+
+    def test_automatic_alignment_roi_finds_stable_feature_region(self) -> None:
+        reference = np.zeros((256, 256), dtype=np.float32)
+        for x, y, radius in (
+            (150, 110, 5),
+            (178, 116, 7),
+            (162, 146, 6),
+            (196, 156, 4),
+            (138, 166, 8),
+        ):
+            cv2.circle(reference, (x, y), radius, 1.0, -1)
+        cv2.line(reference, (132, 132), (206, 140), 0.75, 2)
+        applied_shift = np.array([4.0, -6.0])
+        moving = nd_shift(reference, applied_shift, order=1, mode="nearest")
+        stack = np.stack([reference, moving])
+
+        roi, details = suggest_alignment_roi(
+            stack,
+            reference_index=0,
+            roi_size=80,
+            sample_count=2,
+        )
+
+        self.assertEqual(details["method"], "auto_feature_roi_v1")
+        self.assertGreater(details["score"], 0.0)
+        self.assertLessEqual(roi[0], 178)
+        self.assertGreaterEqual(roi[0] + roi[2], 150)
+        self.assertLessEqual(roi[1], 146)
+        self.assertGreaterEqual(roi[1] + roi[3], 110)
+
+        aligned, shifts, _transforms, _models = align_stack_to_reference(
+            stack,
+            roi=roi,
+            method=ALIGNMENT_METHOD_CORRELATION,
+        )
+
+        np.testing.assert_allclose(shifts[1], -applied_shift, atol=0.5)
+        self.assertLess(
+            np.mean(np.abs(reference - aligned[1])),
+            np.mean(np.abs(reference - moving)) * 0.25,
+        )
+
+    def test_automatic_alignment_rois_return_multiple_regions(self) -> None:
+        reference = np.zeros((256, 256), dtype=np.float32)
+        for x, y in ((58, 66), (170, 72), (80, 184), (188, 178)):
+            cv2.circle(reference, (x, y), 7, 1.0, -1)
+            cv2.line(reference, (x - 18, y + 10), (x + 18, y + 14), 0.7, 2)
+        moving = nd_shift(reference, (3.0, -4.0), order=1, mode="nearest")
+
+        rois, details = suggest_alignment_rois(
+            np.stack([reference, moving]),
+            roi_size=64,
+            roi_count=3,
+            sample_count=2,
+        )
+
+        self.assertGreaterEqual(len(rois), 3)
+        self.assertEqual(details["strategy"], "multi_roi_translation")
+        self.assertEqual(details["roi_count"], len(rois))
+        self.assertEqual(len(details["rois_pixel"]), len(rois))
+
+    def test_multi_roi_alignment_rejects_inconsistent_roi(self) -> None:
+        reference = np.zeros((192, 192), dtype=np.float32)
+        for x, y in ((48, 54), (142, 56), (96, 136)):
+            cv2.circle(reference, (x, y), 7, 1.0, -1)
+            cv2.line(reference, (x - 18, y + 11), (x + 18, y + 14), 0.75, 2)
+        applied_shift = np.array([4.0, -6.0])
+        moving = nd_shift(reference, applied_shift, order=1, mode="nearest")
+        bad_roi = (62, 102, 72, 72)
+        moving[
+            bad_roi[1] : bad_roi[1] + bad_roi[3],
+            bad_roi[0] : bad_roi[0] + bad_roi[2],
+        ] = 0.0
+        cv2.circle(moving, (116, 154), 7, 1.0, -1)
+        cv2.line(moving, (98, 165), (134, 168), 0.75, 2)
+        rois = [(14, 20, 72, 72), (108, 22, 72, 72), bad_roi]
+
+        aligned, shifts, transforms, models = align_stack_multi_roi_translation(
+            np.stack([reference, moving]),
+            rois,
+            method=ALIGNMENT_METHOD_CORRELATION,
+        )
+
+        np.testing.assert_allclose(shifts[1], -applied_shift, atol=0.5)
+        np.testing.assert_allclose(
+            transforms[1, :2, 2],
+            [-applied_shift[1], -applied_shift[0]],
+            atol=0.5,
+        )
+        self.assertIn("multi_roi_correlation", models[1])
+        self.assertLess(
+            np.mean(np.abs(reference - aligned[1])),
+            np.mean(np.abs(reference - moving)) * 0.5,
         )
 
     def test_cumulative_alignment_composes_neighbor_transforms(self) -> None:

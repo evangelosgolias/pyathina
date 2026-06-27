@@ -4,16 +4,24 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
+    QDialogButtonBox,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QKeySequenceEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +34,7 @@ class UserCommand:
     callback: Callable[[], None]
     category: str = "General"
     enabled: Callable[[], bool] | None = None
+    default_shortcut: str = ""
 
     def is_enabled(self) -> bool:
         return self.enabled is None or bool(self.enabled())
@@ -147,6 +156,133 @@ class CommandPaletteDialog(QDialog):
             self._favorites.discard(command_id)
         self.favorite_toggled.emit(command_id, pinned)
         self._refill()
+
+
+class ShortcutEditorDialog(QDialog):
+    """Edit command keyboard shortcuts backed by persistent settings."""
+
+    def __init__(
+        self,
+        commands: list[UserCommand],
+        shortcuts: dict[str, str],
+        defaults: dict[str, str],
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Keyboard shortcuts")
+        self.resize(760, 520)
+        self._commands = sorted(
+            commands,
+            key=lambda command: (
+                command.category.casefold(),
+                command.label.casefold(),
+            ),
+        )
+        self._defaults = dict(defaults)
+        self._editors: dict[str, QKeySequenceEdit] = {}
+
+        layout = QVBoxLayout(self)
+        hint = QLabel(
+            "Click a shortcut cell, press the new key sequence, then Save."
+        )
+        hint.setStyleSheet("color: #666;")
+        self.table = QTableWidget(len(self._commands), 4)
+        self.table.setHorizontalHeaderLabels(
+            ["Command", "Category", "Shortcut", "Default"]
+        )
+        self.table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+
+        for row, command in enumerate(self._commands):
+            self.table.setItem(row, 0, QTableWidgetItem(command.label))
+            self.table.setItem(row, 1, QTableWidgetItem(command.category))
+            editor = QKeySequenceEdit()
+            editor.setKeySequence(
+                QKeySequence(str(shortcuts.get(command.command_id, "")))
+            )
+            self._editors[command.command_id] = editor
+            self.table.setCellWidget(row, 2, editor)
+            self.table.setItem(
+                row,
+                3,
+                QTableWidgetItem(str(defaults.get(command.command_id, ""))),
+            )
+            for column in (0, 1, 3):
+                self.table.item(row, column).setFlags(
+                    self.table.item(row, column).flags()
+                    & ~Qt.ItemFlag.ItemIsEditable
+                )
+
+        button_row = QHBoxLayout()
+        self.btn_clear = QPushButton("Clear selected")
+        self.btn_defaults = QPushButton("Restore defaults")
+        button_row.addWidget(self.btn_clear)
+        button_row.addWidget(self.btn_defaults)
+        button_row.addStretch()
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        button_row.addWidget(buttons)
+
+        layout.addWidget(hint)
+        layout.addWidget(self.table, stretch=1)
+        layout.addLayout(button_row)
+
+        self.btn_clear.clicked.connect(self._clear_selected)
+        self.btn_defaults.clicked.connect(self._restore_defaults)
+        buttons.accepted.connect(self._accept_if_valid)
+        buttons.rejected.connect(self.reject)
+
+    def shortcuts(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for command_id, editor in self._editors.items():
+            text = editor.keySequence().toString(
+                QKeySequence.SequenceFormat.PortableText
+            )
+            result[command_id] = str(text)
+        return result
+
+    def _clear_selected(self) -> None:
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        for row in rows:
+            command = self._commands[row]
+            self._editors[command.command_id].setKeySequence(QKeySequence())
+
+    def _restore_defaults(self) -> None:
+        for command in self._commands:
+            self._editors[command.command_id].setKeySequence(
+                QKeySequence(str(self._defaults.get(command.command_id, "")))
+            )
+
+    def _accept_if_valid(self) -> None:
+        seen: dict[str, str] = {}
+        for command in self._commands:
+            text = self._editors[command.command_id].keySequence().toString(
+                QKeySequence.SequenceFormat.PortableText
+            )
+            if not text:
+                continue
+            previous = seen.get(text)
+            if previous is not None:
+                QMessageBox.warning(
+                    self,
+                    "Shortcut conflict",
+                    f"{text} is assigned to both {previous} and "
+                    f"{command.label}.",
+                )
+                return
+            seen[text] = command.label
+        self.accept()
 
 
 class TaskCenterWindow(QMainWindow):

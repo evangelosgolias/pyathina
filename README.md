@@ -303,9 +303,14 @@ python -m pyAthina.batch_align input.h5 aligned_stack.tif \
   --dataset-path /root/entry/instrument/tvips/data \
   --workers 8 \
   --reference-index 0 \
-  --method image_registration
+  --method image_registration \
+  --auto-roi \
+  --auto-roi-count 5 \
+  --reference-mode frame_to_frame_cumulative
 ```
 
-The CLI supports `--method correlation`, `--method phase_correlation`, and
-`--method image_registration`. Its worker count also defaults to all available
-CPUs.
+The CLI supports `--method correlation`, `--method phase_correlation`,
+`--method image_registration`, and `--method feature_registration`. Add
+`--auto-roi` to let pyAthina choose and robustly combine several feature-rich
+ROIs automatically, or pass `--roi X Y W H` to keep using a specific pixel ROI.
+Its worker count also defaults to all available CPUs.
