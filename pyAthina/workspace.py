@@ -1082,11 +1082,13 @@ class DatasetScalingDialog(QDialog):
             )
 
         self.setWindowTitle(f"Set Dataset Scaling - {dataset_name}")
-        self.resize(620, 320)
-        self._rows: dict[str, dict[str, QLineEdit]] = {}
+        self.resize(920, 360)
+        self._rows: dict[str, dict[str, object]] = {}
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Set linear coordinate scaling for each axis. Image values are not changed."
+            "Set linear coordinate scaling for each axis. Choose which "
+            "one of start, step, or end is calculated from the other two. "
+            "Image values are not changed."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -1118,21 +1120,55 @@ class DatasetScalingDialog(QDialog):
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
+            interval_count = max(0, int(data_array.sizes[axis]) - 1)
+            start = float(coords[0])
+            end = float(coords[-1])
+            step = 0.0 if interval_count == 0 else (
+                end - start
+            ) / float(interval_count)
+            calculated = QComboBox()
+            calculated.addItem("Step", "step")
+            calculated.addItem("End", "end")
+            calculated.addItem("Start", "start")
             edits = {
-                "start": QLineEdit(f"{float(coords[0]):.12g}"),
-                "stop": QLineEdit(f"{float(coords[-1]):.12g}"),
+                "start": QLineEdit(self._format_scaling_value(start)),
+                "step": QLineEdit(self._format_scaling_value(step)),
+                "end": QLineEdit(self._format_scaling_value(end)),
+                "calculated": calculated,
+                "size": int(data_array.sizes[axis]),
                 "label": QLineEdit(str(attrs.get("long_name", axis))),
                 "units": QLineEdit(str(attrs.get("units", ""))),
             }
             for key, placeholder in (
                 ("start", "start"),
-                ("stop", "stop"),
+                ("step", "step"),
+                ("end", "end"),
                 ("label", "label"),
                 ("units", "units"),
             ):
                 edits[key].setPlaceholderText(placeholder)
-                row_layout.addWidget(edits[key])
+            for key, label in (
+                ("start", "Start"),
+                ("step", "Step"),
+                ("end", "End"),
+            ):
+                row_layout.addWidget(QLabel(label))
+                row_layout.addWidget(edits[key], stretch=1)
+            row_layout.addWidget(QLabel("Calculate"))
+            row_layout.addWidget(calculated)
+            row_layout.addWidget(QLabel("Label"))
+            row_layout.addWidget(edits["label"], stretch=1)
+            row_layout.addWidget(QLabel("Units"))
+            row_layout.addWidget(edits["units"])
             self._rows[axis] = edits
+            for key in ("start", "step", "end"):
+                edits[key].editingFinished.connect(
+                    lambda axis=axis: self._update_axis_calculated(axis)
+                )
+            calculated.currentIndexChanged.connect(
+                lambda _index, axis=axis: self._update_axis_calculated(axis)
+            )
+            self._update_axis_calculated(axis)
             form.addRow(title, row)
         layout.addLayout(form)
 
@@ -1144,6 +1180,75 @@ class DatasetScalingDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    @staticmethod
+    def _format_scaling_value(value: float) -> str:
+        return f"{float(value):.12g}"
+
+    @staticmethod
+    def _line_edit(row: dict[str, object], key: str) -> QLineEdit:
+        widget = row[key]
+        assert isinstance(widget, QLineEdit)
+        return widget
+
+    @staticmethod
+    def _combo(row: dict[str, object], key: str) -> QComboBox:
+        widget = row[key]
+        assert isinstance(widget, QComboBox)
+        return widget
+
+    def _axis_calculated_field(self, axis: str) -> str:
+        combo = self._combo(self._rows[axis], "calculated")
+        return str(combo.currentData() or "step")
+
+    def _axis_interval_count(self, axis: str) -> int:
+        return max(0, int(self._rows[axis]["size"]) - 1)
+
+    def _axis_numeric_value(self, axis: str, key: str) -> float:
+        text = self._line_edit(self._rows[axis], key).text().strip()
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"{axis.upper()} axis {key} must be numeric."
+            ) from exc
+        if not np.isfinite(value):
+            raise ValueError(
+                f"{axis.upper()} axis {key} must be finite."
+            )
+        return value
+
+    def _set_axis_text(self, axis: str, key: str, value: float) -> None:
+        edit = self._line_edit(self._rows[axis], key)
+        edit.blockSignals(True)
+        try:
+            edit.setText(self._format_scaling_value(value))
+        finally:
+            edit.blockSignals(False)
+
+    def _update_axis_calculated(self, axis: str) -> None:
+        row = self._rows[axis]
+        calculated = self._axis_calculated_field(axis)
+        for key in ("start", "step", "end"):
+            self._line_edit(row, key).setEnabled(key != calculated)
+        try:
+            values = {
+                key: self._axis_numeric_value(axis, key)
+                for key in ("start", "step", "end")
+                if key != calculated
+            }
+        except ValueError:
+            return
+        interval_count = self._axis_interval_count(axis)
+        if calculated == "end":
+            value = values["start"] + values["step"] * interval_count
+        elif calculated == "step":
+            value = 0.0 if interval_count == 0 else (
+                values["end"] - values["start"]
+            ) / float(interval_count)
+        else:
+            value = values["end"] - values["step"] * interval_count
+        self._set_axis_text(axis, calculated, value)
+
     def scaling(
         self,
     ) -> tuple[dict[str, tuple[float, float]], dict[str, str], dict[str, str]]:
@@ -1151,20 +1256,24 @@ class DatasetScalingDialog(QDialog):
         labels: dict[str, str] = {}
         units: dict[str, str] = {}
         for axis, edits in self._rows.items():
-            try:
-                start = float(edits["start"].text())
-                stop = float(edits["stop"].text())
-            except ValueError as exc:
+            self._update_axis_calculated(axis)
+            start = self._axis_numeric_value(axis, "start")
+            end = self._axis_numeric_value(axis, "end")
+            step = self._axis_numeric_value(axis, "step")
+            interval_count = self._axis_interval_count(axis)
+            expected_end = start + step * interval_count
+            if not np.isclose(
+                expected_end,
+                end,
+                rtol=1e-9,
+                atol=1e-12,
+            ):
                 raise ValueError(
-                    f"{axis.upper()} axis start/stop must be numeric."
-                ) from exc
-            if not np.isfinite(start) or not np.isfinite(stop):
-                raise ValueError(
-                    f"{axis.upper()} axis start/stop must be finite."
+                    f"{axis.upper()} axis start/step/end are inconsistent."
                 )
-            ranges[axis] = (start, stop)
-            labels[axis] = edits["label"].text().strip()
-            units[axis] = edits["units"].text().strip()
+            ranges[axis] = (start, end)
+            labels[axis] = self._line_edit(edits, "label").text().strip()
+            units[axis] = self._line_edit(edits, "units").text().strip()
         return ranges, labels, units
 
     def accept(self) -> None:

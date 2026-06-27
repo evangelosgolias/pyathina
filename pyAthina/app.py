@@ -11,7 +11,16 @@ import uuid
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QByteArray, QEvent, QPointF, QSettings, QTimer, Qt
+from PyQt6.QtCore import (
+    QByteArray,
+    QEvent,
+    QPointF,
+    QRect,
+    QSettings,
+    QSize,
+    QTimer,
+    Qt,
+)
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
@@ -1336,36 +1345,159 @@ class MainWindow(QMainWindow):
         window.raise_()
         return window
 
+    @staticmethod
+    def _clamp_rect_to_available(
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+        available: QRect,
+    ) -> QRect:
+        width = max(1, min(int(width), available.width()))
+        height = max(1, min(int(height), available.height()))
+        max_left = available.right() - width + 1
+        max_top = available.bottom() - height + 1
+        left = min(max(int(left), available.left()), max_left)
+        top = min(max(int(top), available.top()), max_top)
+        return QRect(left, top, width, height)
+
+    @classmethod
+    def _sidecar_rect_for_frame(
+        cls,
+        *,
+        display_frame: QRect,
+        available: QRect,
+        window_size: QSize,
+        minimum_size: QSize | None = None,
+        gap: int = 10,
+    ) -> QRect:
+        desired_width = max(1, min(int(window_size.width()), available.width()))
+        desired_height = max(
+            1,
+            min(int(window_size.height()), available.height()),
+        )
+        if minimum_size is None:
+            minimum_size = QSize(0, 0)
+        min_width = min(
+            desired_width,
+            max(320, min(int(minimum_size.width()), desired_width)),
+        )
+        min_height = min(
+            desired_height,
+            max(240, min(int(minimum_size.height()), desired_height)),
+        )
+
+        def vertical_top(height: int) -> int:
+            return min(
+                max(display_frame.top(), available.top()),
+                available.bottom() - int(height) + 1,
+            )
+
+        def horizontal_left(width: int) -> int:
+            return min(
+                max(display_frame.left(), available.left()),
+                available.right() - int(width) + 1,
+            )
+
+        right_left = display_frame.right() + gap
+        right_space = available.right() - right_left + 1
+        if right_space >= min_width and available.height() >= min_height:
+            width = min(desired_width, right_space)
+            height = min(desired_height, available.height())
+            return cls._clamp_rect_to_available(
+                right_left,
+                vertical_top(height),
+                width,
+                height,
+                available,
+            )
+
+        left_space = display_frame.left() - gap - available.left()
+        if left_space >= min_width and available.height() >= min_height:
+            width = min(desired_width, left_space)
+            height = min(desired_height, available.height())
+            return cls._clamp_rect_to_available(
+                display_frame.left() - gap - width,
+                vertical_top(height),
+                width,
+                height,
+                available,
+            )
+
+        below_top = display_frame.bottom() + gap
+        below_space = available.bottom() - below_top + 1
+        if available.width() >= min_width and below_space >= min_height:
+            width = min(desired_width, available.width())
+            height = min(desired_height, below_space)
+            return cls._clamp_rect_to_available(
+                horizontal_left(width),
+                below_top,
+                width,
+                height,
+                available,
+            )
+
+        above_space = display_frame.top() - gap - available.top()
+        if available.width() >= min_width and above_space >= min_height:
+            width = min(desired_width, available.width())
+            height = min(desired_height, above_space)
+            return cls._clamp_rect_to_available(
+                horizontal_left(width),
+                display_frame.top() - gap - height,
+                width,
+                height,
+                available,
+            )
+
+        return cls._clamp_rect_to_available(
+            display_frame.center().x() - desired_width // 2,
+            display_frame.center().y() - desired_height // 2,
+            desired_width,
+            desired_height,
+            available,
+        )
+
+    def _place_window_beside_display(self, window, display) -> None:
+        if display is None:
+            self._place_window_on_available_screen(window)
+            return
+        screen = (
+            display.screen()
+            or self.screen()
+            or QApplication.primaryScreen()
+        )
+        if screen is None:
+            return
+        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+        rect = self._sidecar_rect_for_frame(
+            display_frame=display.frameGeometry(),
+            available=available,
+            window_size=window.size(),
+            minimum_size=window.minimumSizeHint(),
+        )
+        window.resize(rect.size())
+        window.move(rect.topLeft())
+
     def _place_window_beside_active_display(self, window) -> None:
         context = self._active_context(show_message=False)
         if context is None:
             self._place_window_on_available_screen(window)
             return
         _item, display = context
-        screen = display.screen() or self.screen() or QApplication.primaryScreen()
-        if screen is None:
-            return
-        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
-        frame = display.frameGeometry()
-        width = min(window.width(), available.width())
-        height = min(window.height(), available.height())
-        window.resize(width, height)
-        gap = 10
-        right_left = frame.right() + gap
-        if right_left + width <= available.right():
-            left = right_left
-        else:
-            left = frame.left() - width - gap
-            if left < available.left():
-                left = min(
-                    max(frame.center().x() - width // 2, available.left()),
-                    max(available.left(), available.right() - width + 1),
-                )
-        top = min(
-            max(frame.top(), available.top()),
-            max(available.top(), available.bottom() - height + 1),
-        )
-        window.move(left, top)
+        self._place_window_beside_display(window, display)
+
+    def _show_graph_linked_window(
+        self,
+        window,
+        display,
+        *,
+        activate: bool = False,
+    ) -> None:
+        self._place_window_beside_display(window, display)
+        window.show()
+        window.raise_()
+        if activate:
+            window.activateWindow()
 
     def _show_processing_panel_sidecar(
         self,
@@ -1479,8 +1611,7 @@ class MainWindow(QMainWindow):
         if display.viewer.has_line_profile_roi():
             self.plot_line_profile(show_errors=False)
             return
-        profile_window.show()
-        profile_window.raise_()
+        self._show_graph_linked_window(profile_window, display)
         display.set_line_width(self.line_profile_width)
         if self.processing.chk_line_roi.isChecked():
             self.show_active_line_roi(True)
@@ -9269,8 +9400,7 @@ class MainWindow(QMainWindow):
         profile_window._selection_geometry = geometry
         self.update_z_profile_comparison()
         if bring_to_front:
-            profile_window.show()
-            profile_window.raise_()
+            self._show_graph_linked_window(profile_window, display)
 
     def _on_line_profile_width_changed(self, width: int) -> None:
         width = max(1, int(width))
@@ -9369,8 +9499,7 @@ class MainWindow(QMainWindow):
             analysis_metadata=metadata,
         )
         self.update_line_profile_comparison()
-        profile_window.show()
-        profile_window.raise_()
+        self._show_graph_linked_window(profile_window, display)
 
     def plot_line_slice(self, *, show_errors: bool = True) -> None:
         context = self._active_context(show_message=show_errors)
@@ -9450,9 +9579,11 @@ class MainWindow(QMainWindow):
         slice_window.set_current_value(
             item.stack.z_value(display.current_index)
         )
-        slice_window.show()
-        slice_window.raise_()
-        slice_window.activateWindow()
+        self._show_graph_linked_window(
+            slice_window,
+            display,
+            activate=True,
+        )
         self._last_measurement_surface = "plane"
 
     def _save_analysis_stack(

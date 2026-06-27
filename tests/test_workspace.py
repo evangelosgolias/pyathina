@@ -21,6 +21,7 @@ from PyQt6.QtCore import (
     QPointF,
     QRect,
     QSettings,
+    QSize,
     Qt,
 )
 from PyQt6.QtGui import QCloseEvent, QDropEvent, QPixmap
@@ -361,12 +362,50 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
 
-        self.window.run_command("line_profile")
+        with patch.object(
+            self.window,
+            "_show_graph_linked_window",
+            wraps=self.window._show_graph_linked_window,
+        ) as show_window:
+            self.window.run_command("line_profile")
 
         self.assertIsNotNone(self.window.line_profile_window)
         self.assertTrue(self.window.line_profile_window.isVisible())
+        show_window.assert_called_once()
+        self.assertIs(show_window.call_args.args[1], display)
         self.assertTrue(self.window.processing.chk_line_roi.isChecked())
         self.assertTrue(display.viewer._line_draw_mode)
+
+    def test_graph_linked_window_geometry_avoids_source_display(self) -> None:
+        available = QRect(0, 0, 1000, 700)
+        window_size = QSize(260, 240)
+
+        display = QRect(100, 80, 420, 300)
+        rect = self.window._sidecar_rect_for_frame(
+            display_frame=display,
+            available=available,
+            window_size=window_size,
+        )
+        self.assertGreaterEqual(rect.left(), display.right() + 10)
+        self.assertFalse(rect.intersects(display))
+
+        display = QRect(720, 80, 260, 300)
+        rect = self.window._sidecar_rect_for_frame(
+            display_frame=display,
+            available=available,
+            window_size=window_size,
+        )
+        self.assertLessEqual(rect.right(), display.left() - 10)
+        self.assertFalse(rect.intersects(display))
+
+        display = QRect(120, 40, 760, 300)
+        rect = self.window._sidecar_rect_for_frame(
+            display_frame=display,
+            available=available,
+            window_size=window_size,
+        )
+        self.assertGreaterEqual(rect.top(), display.bottom() + 10)
+        self.assertFalse(rect.intersects(display))
 
     def test_recent_experiment_menu_keeps_ten_existing_h5_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -5327,8 +5366,55 @@ class WorkspaceTests(unittest.TestCase):
         dialog = DatasetScalingDialog(
             ImageStack(np.zeros((2, 3, 4)), name="scaling dialog")
         )
-        self.assertEqual(set(dialog._rows), {"z", "y", "x"})
-        dialog.close()
+        try:
+            self.assertEqual(set(dialog._rows), {"z", "y", "x"})
+            self.assertEqual(dialog._axis_calculated_field("x"), "step")
+            self.assertFalse(dialog._rows["x"]["step"].isEnabled())
+        finally:
+            dialog.close()
+
+    def test_dataset_scaling_dialog_calculates_step_from_start_end(self) -> None:
+        dialog = DatasetScalingDialog(
+            ImageStack(np.zeros((2, 3, 4)), name="scaling step")
+        )
+        try:
+            dialog._rows["x"]["start"].setText("-2")
+            dialog._rows["x"]["end"].setText("2")
+            dialog._update_axis_calculated("x")
+
+            self.assertAlmostEqual(
+                float(dialog._rows["x"]["step"].text()),
+                4.0 / 3.0,
+            )
+            ranges, _labels, _units = dialog.scaling()
+            self.assertEqual(ranges["x"], (-2.0, 2.0))
+        finally:
+            dialog.close()
+
+    def test_dataset_scaling_dialog_can_calculate_end_or_start(self) -> None:
+        dialog = DatasetScalingDialog(
+            ImageStack(np.zeros((2, 3, 4)), name="scaling alternate")
+        )
+        try:
+            x_calc = dialog._rows["x"]["calculated"]
+            x_calc.setCurrentIndex(x_calc.findData("end"))
+            dialog._rows["x"]["start"].setText("10")
+            dialog._rows["x"]["step"].setText("0.5")
+            dialog._update_axis_calculated("x")
+
+            self.assertFalse(dialog._rows["x"]["end"].isEnabled())
+            self.assertAlmostEqual(float(dialog._rows["x"]["end"].text()), 11.5)
+
+            y_calc = dialog._rows["y"]["calculated"]
+            y_calc.setCurrentIndex(y_calc.findData("start"))
+            dialog._rows["y"]["step"].setText("2")
+            dialog._rows["y"]["end"].setText("14")
+            dialog._update_axis_calculated("y")
+
+            self.assertFalse(dialog._rows["y"]["start"].isEnabled())
+            self.assertAlmostEqual(float(dialog._rows["y"]["start"].text()), 10.0)
+        finally:
+            dialog.close()
 
     def test_dataset_scaling_button_updates_selected_image(self) -> None:
         item_id = self.window.add_stack_to_experiment(
