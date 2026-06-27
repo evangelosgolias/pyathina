@@ -207,6 +207,7 @@ from pyAthina.xmld import (
     parse_constraints,
     parse_initial_guesses,
 )
+from pyAthina.xps_periodic_table import XPSPeriodicTableWindow
 from pyAthina.zprofile import ZProfileWindow
 
 
@@ -257,6 +258,7 @@ class MainWindow(QMainWindow):
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
+        self.xps_reference_window: XPSPeriodicTableWindow | None = None
         self.saved_profile_overview_windows: dict[
             str,
             SavedProfilesOverviewWindow,
@@ -432,6 +434,11 @@ class MainWindow(QMainWindow):
         self.notebooks_menu.aboutToShow.connect(
             self._rebuild_notebooks_menu
         )
+        references_menu = self.menuBar().addMenu("References")
+        self.action_xps_reference = references_menu.addAction(
+            "XPS periodic table..."
+        )
+        self.action_xps_reference.triggered.connect(self.show_xps_reference)
         self.scripting_menu = self.menuBar().addMenu("Scripting")
         self.action_python_console = self.scripting_menu.addAction(
             "Python console"
@@ -1536,6 +1543,13 @@ class MainWindow(QMainWindow):
         self.task_center.show()
         self.task_center.raise_()
 
+    def show_xps_reference(self) -> None:
+        if self.xps_reference_window is None:
+            self.xps_reference_window = XPSPeriodicTableWindow(self)
+        self.xps_reference_window.show()
+        self.xps_reference_window.raise_()
+        self.xps_reference_window.activateWindow()
+
     def _active_display(self) -> StackDisplayWindow | None:
         context = self._active_context(show_message=False)
         if context is None:
@@ -1904,6 +1918,12 @@ class MainWindow(QMainWindow):
                 "Make domain polar plot",
                 self.make_domain_polar_plot,
                 "Magnetism/FE",
+            ),
+            UserCommand(
+                "xps_reference",
+                "XPS periodic table",
+                self.show_xps_reference,
+                "References",
             ),
             UserCommand(
                 "save_view",

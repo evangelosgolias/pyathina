@@ -16,6 +16,7 @@ system, and analysis geometry.
    how_to_xmcd_domains
    data_model
    provenance
+   xps_reference
    scripting
    file_formats
    ELMITEC_DAT_FORMAT
@@ -32,6 +33,9 @@ system, and analysis geometry.
    api/project_io
    api/scripting
    api/gui_tools
+   api/xps_database
+   api/xps_periodic_table
+   api/xps_reference
 
 Documentation status
 --------------------

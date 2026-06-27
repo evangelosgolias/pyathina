@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import unittest
+
+from pyAthina.xps_reference import (
+    CORE_LEVEL_NUMERICAL_TOLERANCE_EV,
+    CORE_LEVEL_OVERRIDES,
+    REFERENCE_SOURCES,
+    core_level_override,
+    resolve_core_level_energy,
+)
+
+
+class XPSReferenceTests(unittest.TestCase):
+    def test_core_level_overrides_use_online_values(self) -> None:
+        expected = {
+            ("C", "1s"): (284.2, 286.0),
+            ("O", "1s"): (543.1, 531.0),
+            ("O", "2s"): (41.6, 23.0),
+            ("Cd", "4d5/2"): (10.7, 0.7),
+        }
+
+        self.assertEqual(set(CORE_LEVEL_OVERRIDES), set(expected))
+        for key, (online, local) in expected.items():
+            override = CORE_LEVEL_OVERRIDES[key]
+            self.assertEqual(override.source_key, "lg4x_elementdata")
+            self.assertAlmostEqual(override.value_ev, online)
+            self.assertAlmostEqual(override.supersedes_ev, local)
+            self.assertAlmostEqual(resolve_core_level_energy(*key, local), online)
+
+    def test_non_discrepant_core_level_keeps_local_value(self) -> None:
+        self.assertIsNone(core_level_override("Si", "2p3/2"))
+        self.assertEqual(resolve_core_level_energy("Si", "2p3/2", 99.42), 99.42)
+
+    def test_reference_sources_are_traceable(self) -> None:
+        self.assertLessEqual(CORE_LEVEL_NUMERICAL_TOLERANCE_EV, 0.2)
+        for key in ("ath_xdb", "lg4x_elementdata", "yeh_lindau_1985"):
+            with self.subTest(key=key):
+                source = REFERENCE_SOURCES[key]
+                self.assertTrue(source.url.startswith("https://"))
+
+
+if __name__ == "__main__":
+    unittest.main()

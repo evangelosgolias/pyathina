@@ -1,4 +1,4 @@
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 
 __all__ = [
     "analysis",
@@ -19,5 +19,8 @@ __all__ = [
     "viewer",
     "workers",
     "workspace",
+    "xps_database",
+    "xps_periodic_table",
+    "xps_reference",
     "zprofile",
 ]

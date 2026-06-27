@@ -60,3 +60,6 @@ version = { attr = "pyAthina.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["pyAthina*"]
+
+[tool.setuptools.package-data]
+"pyAthina.xps_sources" = ["*.ibw"]

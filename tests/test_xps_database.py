@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import unittest
+
+from pyAthina.xps_database import (
+    load_xps_elements,
+    photoionization_cross_section,
+    photoionization_curves,
+    selected_xps_lines,
+    xps_element_map,
+)
+
+
+class XPSDatabaseTests(unittest.TestCase):
+    def test_loads_online_lg4x_elements(self) -> None:
+        elements = load_xps_elements()
+
+        self.assertEqual(elements[0].symbol, "H")
+        self.assertEqual(elements[-1].symbol, "U")
+        self.assertEqual(len(elements), 92)
+        self.assertEqual(xps_element_map()["C"].atomic_number, 6)
+
+    def test_core_level_overrides_are_applied_to_runtime_data(self) -> None:
+        oxygen = xps_element_map()["O"]
+        values = {
+            line.transition: line.binding_energy_ev
+            for line in oxygen.core_lines
+        }
+
+        self.assertEqual(values["1s"], 543.1)
+        self.assertEqual(values["2s"], 41.6)
+
+    def test_selected_lines_support_be_ke_display(self) -> None:
+        lines = selected_xps_lines(["C"], include_core=True, include_auger=True)
+        core = next(line for line in lines if line.kind == "core")
+        auger = next(line for line in lines if line.kind == "auger")
+
+        self.assertAlmostEqual(core.binding_energy_ev, 284.2)
+        self.assertAlmostEqual(
+            core.display_energy(
+                kinetic_mode=True,
+                photon_energy_ev=1486.6,
+                work_function_ev=4.5,
+            ),
+            1197.9,
+        )
+        self.assertAlmostEqual(auger.kinetic_energy_ev, 272.0)
+        self.assertAlmostEqual(
+            auger.display_energy(
+                kinetic_mode=False,
+                photon_energy_ev=1486.6,
+                work_function_ev=4.5,
+            ),
+            1210.1,
+        )
+
+    def test_photoionization_cross_sections_load_from_bundled_table(self) -> None:
+        curves = photoionization_curves()
+
+        self.assertIn(("C", "1s"), curves)
+        self.assertIn(("Au", "4f"), curves)
+        self.assertIsNotNone(photoionization_cross_section("C", "1s", 1486.6))
+        au_4f_7_2 = photoionization_cross_section("Au", "4f7/2", 1486.6)
+        au_4f_5_2 = photoionization_cross_section("Au", "4f5/2", 1486.6)
+        self.assertIsNotNone(au_4f_7_2)
+        self.assertIsNotNone(au_4f_5_2)
+        assert au_4f_7_2 is not None
+        assert au_4f_5_2 is not None
+        self.assertGreater(au_4f_7_2, au_4f_5_2)
+
+
+if __name__ == "__main__":
+    unittest.main()
