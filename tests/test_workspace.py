@@ -143,6 +143,7 @@ class WorkspaceTests(unittest.TestCase):
         for popup in (
             self.window.z_profile_window,
             self.window.line_profile_window,
+            self.window.xps_profile_window,
             self.window.line_slice_window,
         ):
             if popup is not None:
@@ -928,6 +929,34 @@ class WorkspaceTests(unittest.TestCase):
             "Analysis",
             [action.text() for action in self.window.notebooks_menu.actions()],
         )
+
+    def test_utility_menus_are_grouped_under_utilities(self) -> None:
+        top_level = [
+            action.text()
+            for action in self.window.menuBar().actions()
+            if action.text()
+        ]
+        self.assertIn("Utilities", top_level)
+        for title in ("Notebooks", "References", "Scripting", "Commands"):
+            self.assertNotIn(title, top_level)
+
+        utilities_menu = next(
+            action.menu()
+            for action in self.window.menuBar().actions()
+            if action.text() == "Utilities"
+        )
+        utility_titles = [
+            action.text()
+            for action in utilities_menu.actions()
+            if action.menu() is not None
+        ]
+        self.assertEqual(
+            utility_titles,
+            ["Notebooks", "References", "Scripting", "Commands"],
+        )
+        self.assertIs(self.window.notebooks_menu.parent(), utilities_menu)
+        self.assertIs(self.window.scripting_menu.parent(), utilities_menu)
+        self.assertIs(self.window.commands_menu.parent(), utilities_menu)
 
     def test_commands_track_favorites_and_recent_usage(self) -> None:
         self.window.set_command_favorite("tasks", True)
@@ -6424,6 +6453,335 @@ class WorkspaceTests(unittest.TestCase):
         color = display.viewer.line_profile_band.brush().color()
         self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
         self.assertLess(color.alpha(), 255)
+
+    def test_line_profile_marks_start_end_and_reverses_direction(self) -> None:
+        data = np.broadcast_to(
+            np.arange(14, dtype=np.float64),
+            (1, 12, 14),
+        ).copy()
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="line-direction")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.app.processEvents()
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.assertTrue(display.viewer.line_start_label.isVisible())
+        self.assertTrue(display.viewer.line_end_label.isVisible())
+        np.testing.assert_allclose(
+            (
+                display.viewer.line_start_label.pos().x(),
+                display.viewer.line_start_label.pos().y(),
+            ),
+            (2.0, 3.0),
+        )
+        np.testing.assert_allclose(
+            (
+                display.viewer.line_end_label.pos().x(),
+                display.viewer.line_end_label.pos().y(),
+            ),
+            (10.0, 3.0),
+        )
+
+        self.window.plot_line_profile()
+        profile_window = self.window.line_profile_window
+        np.testing.assert_allclose(
+            profile_window._y,
+            np.arange(2.0, 11.0),
+        )
+
+        profile_window.btn_reverse_line.click()
+        self.app.processEvents()
+
+        start, end = display.viewer.get_line_profile_points()
+        np.testing.assert_allclose(start, (10.0, 3.0))
+        np.testing.assert_allclose(end, (2.0, 3.0))
+        np.testing.assert_allclose(
+            profile_window._y,
+            np.arange(10.0, 1.0, -1.0),
+        )
+        np.testing.assert_allclose(
+            (
+                display.viewer.line_start_label.pos().x(),
+                display.viewer.line_start_label.pos().y(),
+            ),
+            (10.0, 3.0),
+        )
+        np.testing.assert_allclose(
+            (
+                display.viewer.line_end_label.pos().x(),
+                display.viewer.line_end_label.pos().y(),
+            ),
+            (2.0, 3.0),
+        )
+
+        profile_window.btn_save_profile.click()
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.name == "line-direction_lprof"
+        ]
+        self.assertEqual(len(saved), 1)
+        metadata = get_analysis_metadata(saved[0])
+        annotation_items = display.viewer._analysis_annotations[
+            metadata["annotation"]["id"]
+        ]
+        annotation_texts = [
+            item.textItem.toPlainText()
+            for item in annotation_items
+            if hasattr(item, "textItem")
+        ]
+        self.assertIn("Start", annotation_texts)
+        self.assertIn("End", annotation_texts)
+
+    def test_xps_profile_sets_scale_extracts_energy_axis_and_saves(self) -> None:
+        data = np.stack(
+            [
+                np.broadcast_to(
+                    layer * 100.0 + np.arange(14, dtype=np.float64),
+                    (12, 14),
+                )
+                for layer in range(3)
+            ],
+            axis=0,
+        )
+        stack = ImageStack(data, name="xps-source")
+        stack.data_array.attrs["Start Voltage"] = {
+            "value": 100.0,
+            "units": "V",
+        }
+        stack.data_array.attrs["Photon Energy"] = {
+            "value": 150.0,
+            "units": "eV",
+        }
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.launch_xps_profile()
+        profile_window = self.window.xps_profile_window
+        self.assertIsNotNone(profile_window)
+        self.assertTrue(display.viewer.xps_scale_markers_visible())
+        self.assertFalse(hasattr(profile_window, "btn_edit_xps_scale"))
+        self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
+        self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertAlmostEqual(profile_window.spin_stv.value(), 100.0)
+        self.assertAlmostEqual(profile_window.spin_hv.value(), 150.0)
+        self.assertEqual(profile_window.spin_hv.minimum(), 0.0)
+        self.assertEqual(profile_window.spin_wf.minimum(), 0.0)
+        self.assertEqual(profile_window.spin_hv.cleanText(), "150")
+        self.assertEqual(profile_window.spin_layer.maximum(), 2)
+
+        display.viewer.show_xps_scale_markers((2.0, 3.0), (10.0, 3.0))
+        connector = display.viewer._xps_marker_items[0]
+        np.testing.assert_allclose(connector.xData, [2.0, 10.0])
+        np.testing.assert_allclose(connector.yData, [3.0, 3.0])
+        display.viewer._xps_marker_targets[0].setPos(1.0, 2.0)
+        np.testing.assert_allclose(connector.xData, [1.0, 10.0])
+        np.testing.assert_allclose(connector.yData, [2.0, 3.0])
+        display.viewer._xps_marker_targets[0].setPos(2.0, 3.0)
+        profile_window.spin_epp.setValue(0.5)
+        profile_window.spin_wf.setValue(4.0)
+        self.assertEqual(profile_window.spin_wf.cleanText(), "4")
+        self.assertEqual(profile_window.spin_epp.cleanText(), "0.5")
+        self.window.set_xps_scale_from_markers()
+
+        expected_ke = np.linspace(98.0, 102.0, 9)
+        np.testing.assert_allclose(profile_window._x, expected_ke)
+        np.testing.assert_allclose(profile_window._y, np.arange(2.0, 11.0))
+        self.assertFalse(display.viewer.xps_scale_markers_visible())
+        self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
+        self.assertIn("#2e7d32", profile_window.btn_set_xps_scale.styleSheet())
+        profile_window.btn_set_xps_scale.click()
+        self.assertTrue(display.viewer.xps_scale_markers_visible())
+        self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
+        self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
+        profile_window.btn_set_xps_scale.click()
+        self.assertFalse(display.viewer.xps_scale_markers_visible())
+        self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
+        self.assertIn("#2e7d32", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertEqual(len(display.viewer._xps_guide_items), 6)
+        guide = display.viewer._xps_guide_items[0]
+        tick_length = np.hypot(
+            guide.xData[1] - guide.xData[0],
+            guide.yData[1] - guide.yData[0],
+        )
+        self.assertAlmostEqual(tick_length, 32.0)
+        self.assertAlmostEqual(guide.opts["pen"].widthF(), 4.0)
+        metadata = profile_window._analysis_metadata
+        self.assertEqual(metadata["analysis_type"], "xps_profile")
+        self.assertIn("xps_scale", metadata["geometry"])
+        self.assertEqual(metadata["parameters"]["xps_scale"]["mode"], "KE")
+
+        with patch.object(self.window, "_show_graph_linked_window") as linked:
+            display.viewer._set_line_roi_points(
+                QPointF(3.0, 3.0),
+                QPointF(11.0, 3.0),
+            )
+            display.viewer._line_profile_defined = True
+            display.viewer.line_roi.show()
+            self.window._on_display_line_changed(item_id)
+            linked.assert_not_called()
+        expected_ke = np.linspace(98.5, 102.5, profile_window._x.size)
+        np.testing.assert_allclose(profile_window._x, expected_ke)
+        np.testing.assert_allclose(
+            profile_window._y,
+            np.linspace(3.0, 11.0, profile_window._y.size),
+        )
+
+        profile_window.btn_trace_dispersion.setChecked(True)
+        self.assertTrue(display.viewer.xps_trace_marker.isVisible())
+        trace_position = display.viewer.xps_trace_marker_position()
+        self.assertIsNotNone(trace_position)
+        np.testing.assert_allclose(trace_position, (7.0, 3.0))
+        self.assertAlmostEqual(profile_window._trace_line.value(), 100.5)
+
+        profile_window._trace_line.setPos(float(expected_ke[-1]))
+        self.app.processEvents()
+        np.testing.assert_allclose(
+            display.viewer.xps_trace_marker_position(),
+            (11.0, 3.0),
+        )
+
+        display.viewer.xps_trace_marker.setPos(5.0, 3.0)
+        self.app.processEvents()
+        np.testing.assert_allclose(
+            display.viewer.xps_trace_marker_position(),
+            (5.0, 3.0),
+        )
+        self.assertAlmostEqual(profile_window.trace_fraction(), 0.25)
+        self.assertAlmostEqual(profile_window._trace_line.value(), 99.5)
+
+        profile_window.spin_layer.setValue(2)
+        self.app.processEvents()
+        self.assertEqual(display.current_index, 2)
+        np.testing.assert_allclose(
+            profile_window._y,
+            200.0 + np.linspace(3.0, 11.0, profile_window._y.size),
+        )
+        expected_ke = np.linspace(98.5, 102.5, profile_window._x.size)
+
+        profile_window.cmb_energy_mode.setCurrentIndex(
+            profile_window.cmb_energy_mode.findData("BE")
+        )
+        np.testing.assert_allclose(
+            profile_window._x,
+            150.0 - expected_ke - 4.0,
+        )
+        self.assertAlmostEqual(profile_window._trace_line.value(), 46.5)
+        profile_window.spin_hv.setValue(160.0)
+        np.testing.assert_allclose(
+            profile_window._x,
+            160.0 - expected_ke - 4.0,
+        )
+        profile_window.spin_wf.setValue(5.0)
+        np.testing.assert_allclose(
+            profile_window._x,
+            160.0 - expected_ke - 5.0,
+        )
+        profile_window.spin_stv.setValue(101.0)
+        shifted_ke = expected_ke + 1.0
+        np.testing.assert_allclose(
+            profile_window._x,
+            160.0 - shifted_ke - 5.0,
+        )
+        self.assertAlmostEqual(profile_window._trace_line.value(), 54.5)
+        np.testing.assert_allclose(
+            display.viewer.xps_trace_marker_position(),
+            (5.0, 3.0),
+        )
+        self.assertEqual(
+            profile_window._analysis_metadata["parameters"]["xps_scale"][
+                "mode"
+            ],
+            "BE",
+        )
+
+        profile_window.btn_save_profile.click()
+        saved = [
+            item
+            for item in self.window.experiment.items()
+            if item.name == "xps-source_xps"
+        ]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].profile.attrs["analysis_type"], "xps_profile")
+        saved_metadata = get_analysis_metadata(saved[0])
+        self.assertEqual(saved_metadata["analysis_type"], "xps_profile")
+        annotation_items = display.viewer._analysis_annotations[
+            saved_metadata["annotation"]["id"]
+        ]
+        annotation_texts = [
+            item.textItem.toPlainText()
+            for item in annotation_items
+            if hasattr(item, "textItem")
+        ]
+        self.assertIn("Low KE", annotation_texts)
+        self.assertIn("STV", annotation_texts)
+        self.assertIn("High KE", annotation_texts)
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        overview_items = overview.image_viewer._analysis_annotations[
+            saved_metadata["annotation"]["id"]
+        ]
+        overview_texts = [
+            item.textItem.toPlainText()
+            for item in overview_items
+            if hasattr(item, "textItem")
+        ]
+        self.assertIn("Low KE", overview_texts)
+        self.assertIn("STV", overview_texts)
+        self.assertIn("High KE", overview_texts)
+
+        display.close()
+        self.app.processEvents()
+
+        self.assertFalse(profile_window.isVisible())
+        self.assertNotIn(item_id, self.window.stack_display_windows)
+        self.assertFalse(
+            self.window._analysis_annotation_visibility[
+                saved[0].item_id
+            ]
+        )
+
+        self.window.display_experiment_item(item_id)
+        reopened = self.window.stack_display_windows[item_id]
+        hidden_items = reopened.viewer._analysis_annotations[
+            saved_metadata["annotation"]["id"]
+        ]
+        self.assertTrue(hidden_items)
+        self.assertTrue(
+            all(not overlay.isVisible() for overlay in hidden_items)
+        )
+
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        overview_items = overview.image_viewer._analysis_annotations[
+            saved_metadata["annotation"]["id"]
+        ]
+        overview_texts = [
+            item.textItem.toPlainText()
+            for item in overview_items
+            if hasattr(item, "textItem")
+        ]
+        self.assertIn("Low KE", overview_texts)
+        self.assertIn("STV", overview_texts)
+        self.assertIn("High KE", overview_texts)
 
     def test_closing_line_profile_clears_source_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

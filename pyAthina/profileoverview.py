@@ -109,6 +109,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
     def _build_curve_tabs(self) -> None:
         groups = (
             ("line_profile", "Line profiles"),
+            ("xps_profile", "XPS profiles"),
             ("z_profile", "Z profiles"),
         )
         for analysis_type, title in groups:

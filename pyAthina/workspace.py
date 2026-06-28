@@ -3877,6 +3877,7 @@ class ProcessingPanel(QWidget):
     alignment_roi_toggled = pyqtSignal(bool)
     z_profile_requested = pyqtSignal()
     line_profile_requested = pyqtSignal()
+    xps_profile_requested = pyqtSignal()
     line_slice_requested = pyqtSignal()
     alignment_requested = pyqtSignal()
     automatic_alignment_requested = pyqtSignal()
@@ -4085,6 +4086,7 @@ class ProcessingPanel(QWidget):
         self.btn_z_profile = QPushButton("Plot z-profile")
 
         self.btn_line_profile = QPushButton("Plot line profile")
+        self.btn_xps_profile = QPushButton("Plot XPS profile")
         self.btn_line_slice = QPushButton("Plot plane profile")
         note = QLabel(
             "Profiler operations apply to the image window most recently "
@@ -4103,6 +4105,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.chk_line_roi)
         layout.addWidget(self.btn_line_profile)
         layout.addWidget(self.btn_line_slice)
+        layout.addWidget(self.btn_xps_profile)
         layout.addStretch()
         layout.addWidget(note)
 
@@ -4110,6 +4113,7 @@ class ProcessingPanel(QWidget):
         self.chk_line_roi.toggled.connect(self.line_roi_toggled)
         self.btn_z_profile.clicked.connect(self.z_profile_requested)
         self.btn_line_profile.clicked.connect(self.line_profile_requested)
+        self.btn_xps_profile.clicked.connect(self.xps_profile_requested)
         self.btn_line_slice.clicked.connect(self.line_slice_requested)
         return tab
 

@@ -181,7 +181,7 @@ def line_profile_data_array(
             ),
         },
         attrs={
-            "analysis_type": "line_profile",
+            "analysis_type": str(metadata.get("analysis_type", "line_profile")),
             ANALYSIS_METADATA_KEY: deepcopy(metadata),
         },
         name="signal",

@@ -21,6 +21,7 @@ __all__ = [
     "workspace",
     "xps_database",
     "xps_periodic_table",
+    "xpsprofile",
     "xps_reference",
     "zprofile",
 ]

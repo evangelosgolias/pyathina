@@ -116,6 +116,13 @@ from pyAthina.io import (
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.lineslice import LineSliceWindow
 from pyAthina.models import ImageStack
+from pyAthina.xpsprofile import (
+    XPSProfileWindow,
+    photon_energy_from_metadata,
+    start_voltage_from_metadata,
+    xps_axis_label,
+    xps_energy_axis,
+)
 from pyAthina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     ALIGNMENT_METHOD_ECC,
@@ -270,11 +277,13 @@ class MainWindow(QMainWindow):
 
         self.z_profile_window: ZProfileWindow | None = None
         self.line_profile_window: LineProfileWindow | None = None
+        self.xps_profile_window: XPSProfileWindow | None = None
         self.line_slice_window: LineSliceWindow | None = None
         self._last_measurement_surface = "image"
         self.line_profile_width = 1
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None
+        self._saved_xps_profile_parameters: dict | None = None
 
         self._alignment_thread = None
         self._alignment_worker = None
@@ -426,7 +435,8 @@ class MainWindow(QMainWindow):
         )
         self.action_save_layout.triggered.connect(self.save_workspace_layout)
         self.layout_menu.aboutToShow.connect(self._rebuild_layout_menu)
-        self.notebooks_menu = self.menuBar().addMenu("Notebooks")
+        self.utilities_menu = self.menuBar().addMenu("Utilities")
+        self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
             "New notebook..."
         )
@@ -434,12 +444,12 @@ class MainWindow(QMainWindow):
         self.notebooks_menu.aboutToShow.connect(
             self._rebuild_notebooks_menu
         )
-        references_menu = self.menuBar().addMenu("References")
+        references_menu = self.utilities_menu.addMenu("References")
         self.action_xps_reference = references_menu.addAction(
             "XPS periodic table..."
         )
         self.action_xps_reference.triggered.connect(self.show_xps_reference)
-        self.scripting_menu = self.menuBar().addMenu("Scripting")
+        self.scripting_menu = self.utilities_menu.addMenu("Scripting")
         self.action_python_console = self.scripting_menu.addAction(
             "Python console"
         )
@@ -471,7 +481,7 @@ class MainWindow(QMainWindow):
         self.action_undo_move.setShortcut(QKeySequence.StandardKey.Undo)
         self.action_undo_move.setEnabled(False)
         self.action_undo_move.triggered.connect(self.undo_last_move)
-        self.commands_menu = self.menuBar().addMenu("Commands")
+        self.commands_menu = self.utilities_menu.addMenu("Commands")
         self.action_command_palette = self.commands_menu.addAction(
             "Command palette..."
         )
@@ -577,6 +587,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.z_profile_requested.connect(self.plot_z_profile)
         self.processing.line_profile_requested.connect(self.plot_line_profile)
+        self.processing.xps_profile_requested.connect(
+            self.launch_xps_profile
+        )
         self.processing.draw_mode_requested.connect(
             self.start_active_drawing
         )
@@ -1500,6 +1513,10 @@ class MainWindow(QMainWindow):
         *,
         activate: bool = False,
     ) -> None:
+        window._source_display_item_id = str(display.item_id)
+        window._source_display_id = str(
+            getattr(display, "display_id", display.item_id)
+        )
         self._place_window_beside_display(window, display)
         window.show()
         window.raise_()
@@ -1634,6 +1651,68 @@ class MainWindow(QMainWindow):
         display.raise_()
         display.activateWindow()
         self.notify("Draw a line ROI in the active image window.")
+
+    def _default_xps_start_voltage(
+        self,
+        item: ExperimentItem,
+        frame_index: int,
+    ) -> float | None:
+        if item.stack is None:
+            return None
+        value = start_voltage_from_metadata(dict(item.stack.data_array.attrs))
+        if value is not None:
+            return value
+        z_coord = item.stack.data_array.coords.get("z")
+        if z_coord is None:
+            return None
+        label = str(z_coord.attrs.get("long_name", "")).casefold()
+        if label in {"start voltage", "stv", "stv(v)"}:
+            return item.stack.z_value(frame_index)
+        return None
+
+    def launch_xps_profile(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        window = self._ensure_xps_profile_window()
+        window.set_layer_count(item.stack.n_images)
+        window.set_current_layer(
+            display.current_index,
+            raw_value=item.stack.z_value(display.current_index),
+        )
+        if window.xps_scale() is None:
+            window.set_defaults(
+                start_voltage=self._default_xps_start_voltage(
+                    item,
+                    display.current_index,
+                ),
+                photon_energy=photon_energy_from_metadata(
+                    dict(item.stack.data_array.attrs)
+                ),
+            )
+        self._show_graph_linked_window(window, display)
+        display.set_line_width(self.line_profile_width)
+        scale = window.xps_scale()
+        if scale is None:
+            if not display.viewer.xps_scale_markers_visible():
+                display.viewer.show_xps_scale_markers()
+            window.set_scale_markers_visible(True)
+        else:
+            display.viewer.show_xps_scale_guides(
+                scale.low_ke_xy,
+                scale.high_ke_xy,
+                width_px=self.line_profile_width,
+            )
+        if display.viewer.has_line_profile_roi():
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
+        elif self.processing.chk_line_roi.isChecked():
+            self.show_active_line_roi(True)
+        else:
+            self.processing.chk_line_roi.setChecked(True)
+        display.raise_()
+        display.activateWindow()
+        self.notify("Place Low KE and High KE, then press Set XPS scale.")
 
     def copy_active_image_shortcut(self) -> None:
         context = self._active_context()
@@ -1877,6 +1956,13 @@ class MainWindow(QMainWindow):
                 "Profilers",
                 has_active,
                 "L",
+            ),
+            UserCommand(
+                "xps_profile",
+                "Plot XPS profile",
+                self.launch_xps_profile,
+                "Profilers",
+                has_active,
             ),
             UserCommand(
                 "line_slice",
@@ -3518,6 +3604,7 @@ class MainWindow(QMainWindow):
         for attribute in (
             "z_profile_window",
             "line_profile_window",
+            "xps_profile_window",
             "line_slice_window",
         ):
             window = getattr(self, attribute)
@@ -7378,7 +7465,7 @@ class MainWindow(QMainWindow):
             "_",
             str(result_name),
         ).strip("_") or "operation"
-        if str(analysis_type) == "line_profile":
+        if str(analysis_type) in {"line_profile", "xps_profile"}:
             profile = line_profile_data_array(
                 x,
                 values,
@@ -7722,6 +7809,11 @@ class MainWindow(QMainWindow):
             item.name,
             self,
         )
+        window.viewer.set_xps_trace_changed_callback(
+            lambda x, y, target=window: (
+                self._on_xps_trace_marker_moved(target, x, y)
+            )
+        )
         display_id = (
             item.item_id
             if item.item_id not in self.stack_display_windows
@@ -7968,7 +8060,7 @@ class MainWindow(QMainWindow):
                     label=str(annotation.get("label", analysis_item.name)),
                     visible=self._analysis_annotation_visibility.get(
                         analysis_item.item_id,
-                        True,
+                        False,
                     ),
                 )
 
@@ -8227,6 +8319,14 @@ class MainWindow(QMainWindow):
                 if replacement is not None:
                     self._set_active_window(item_id, replacement)
             return
+        self._hide_saved_analysis_geometry_for_source(item_id)
+        if (
+            self.xps_profile_window is not None
+            and self.xps_profile_window.isVisible()
+            and self._profile_window_source_id(self.xps_profile_window)
+            == item_id
+        ):
+            self.xps_profile_window.close()
         self._unlink_view(item_id)
         item = self.experiment.get(item_id)
         auto_delete_pending = (
@@ -8887,12 +8987,21 @@ class MainWindow(QMainWindow):
         )
 
     def _display_for_profile_window(self, window) -> StackDisplayWindow | None:
+        display_id = str(getattr(window, "_source_display_id", "") or "")
+        if display_id:
+            for candidate_id, candidate in self._all_stack_display_entries():
+                if str(candidate_id) == display_id:
+                    return candidate
         metadata = getattr(window, "_analysis_metadata", None)
         source_id = ""
         if isinstance(metadata, dict):
             source = metadata.get("source", {})
             if isinstance(source, dict):
                 source_id = str(source.get("item_id", ""))
+        if not source_id:
+            source_id = str(
+                getattr(window, "_source_display_item_id", "") or ""
+            )
         if (
             source_id
             and self._active_stack_display_window is not None
@@ -8911,6 +9020,38 @@ class MainWindow(QMainWindow):
                     return candidate
         return None
 
+    @staticmethod
+    def _profile_window_source_id(window) -> str:
+        if window is None:
+            return ""
+        metadata = getattr(window, "_analysis_metadata", None)
+        if isinstance(metadata, dict):
+            source = metadata.get("source", {})
+            if isinstance(source, dict):
+                source_id = str(source.get("item_id", "") or "")
+                if source_id:
+                    return source_id
+        return str(getattr(window, "_source_display_item_id", "") or "")
+
+    def _hide_saved_analysis_geometry_for_source(
+        self,
+        source_item_id: str,
+    ) -> None:
+        for analysis_item in self._saved_analyses_for_source(
+            str(source_item_id)
+        ):
+            self._analysis_annotation_visibility[analysis_item.item_id] = False
+            profile_window = self.saved_profile_windows.get(
+                analysis_item.item_id
+            )
+            if (
+                profile_window is not None
+                and profile_window.chk_show_source.isChecked()
+            ):
+                profile_window.chk_show_source.blockSignals(True)
+                profile_window.chk_show_source.setChecked(False)
+                profile_window.chk_show_source.blockSignals(False)
+
     def _clear_line_profile_overlay(self, window=None) -> None:
         profile_window = window or self.line_profile_window
         if profile_window is None:
@@ -8923,6 +9064,20 @@ class MainWindow(QMainWindow):
             self.processing.chk_line_roi.blockSignals(True)
             self.processing.chk_line_roi.setChecked(False)
             self.processing.chk_line_roi.blockSignals(False)
+
+    def _clear_xps_profile_overlay(self, window=None) -> None:
+        profile_window = window or self.xps_profile_window
+        display = (
+            self._display_for_profile_window(profile_window)
+            if profile_window is not None
+            else None
+        )
+        if display is None and self._active_stack_display_window is not None:
+            display = self._active_stack_display_window
+        if display is not None:
+            display.viewer.clear_xps_scale_overlay()
+            display.viewer.hide_xps_trace_marker()
+        self._clear_line_profile_overlay(profile_window)
 
     def _clear_z_profile_overlay(self) -> None:
         profile_window = self.z_profile_window
@@ -8951,6 +9106,127 @@ class MainWindow(QMainWindow):
             return
         frame_index = max(0, min(int(index), display.stack.n_images - 1))
         display.set_frame(frame_index)
+
+    def _set_xps_profile_source_frame(self, index: int) -> None:
+        profile_window = self.xps_profile_window
+        if profile_window is None:
+            return
+        display = self._display_for_profile_window(profile_window)
+        if display is None:
+            display = self._active_stack_display_window
+        if display is None or not isinstance(display, StackDisplayWindow):
+            return
+        frame_index = max(0, min(int(index), display.stack.n_images - 1))
+        display.set_frame(frame_index)
+
+    @staticmethod
+    def _line_point_at_fraction(
+        start_xy: tuple[float, float],
+        end_xy: tuple[float, float],
+        fraction: float,
+    ) -> tuple[float, float]:
+        f = min(max(float(fraction), 0.0), 1.0)
+        x0, y0 = (float(value) for value in start_xy)
+        x1, y1 = (float(value) for value in end_xy)
+        return x0 + f * (x1 - x0), y0 + f * (y1 - y0)
+
+    @staticmethod
+    def _line_fraction_for_point(
+        point_xy: tuple[float, float],
+        start_xy: tuple[float, float],
+        end_xy: tuple[float, float],
+    ) -> float:
+        px, py = (float(value) for value in point_xy)
+        x0, y0 = (float(value) for value in start_xy)
+        x1, y1 = (float(value) for value in end_xy)
+        dx = x1 - x0
+        dy = y1 - y0
+        denominator = dx * dx + dy * dy
+        if denominator <= 1e-24:
+            return 0.0
+        fraction = ((px - x0) * dx + (py - y0) * dy) / denominator
+        return min(max(float(fraction), 0.0), 1.0)
+
+    def _xps_trace_display(self) -> StackDisplayWindow | None:
+        window = self.xps_profile_window
+        if window is None:
+            return None
+        display = self._display_for_profile_window(window)
+        if display is None:
+            display = self._active_stack_display_window
+        return display if isinstance(display, StackDisplayWindow) else None
+
+    def _refresh_xps_trace_marker(
+        self,
+        display: StackDisplayWindow | None = None,
+    ) -> None:
+        window = self.xps_profile_window
+        if window is None:
+            return
+        display = display or self._xps_trace_display()
+        if display is None:
+            return
+        if not window.trace_enabled() or not display.viewer.has_line_profile_roi():
+            display.viewer.hide_xps_trace_marker()
+            return
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+        except ValueError:
+            display.viewer.hide_xps_trace_marker()
+            return
+        fraction = window.trace_fraction()
+        if fraction is None:
+            fraction = 0.5
+            window.set_trace_fraction(fraction)
+        x, y = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        display.viewer.show_xps_trace_marker(x, y)
+
+    def _on_xps_trace_toggled(self, enabled: bool) -> None:
+        display = self._xps_trace_display()
+        if display is None:
+            return
+        if enabled:
+            self._refresh_xps_trace_marker(display)
+        else:
+            display.viewer.hide_xps_trace_marker()
+
+    def _on_xps_trace_fraction_changed(self, fraction: float) -> None:
+        window = self.xps_profile_window
+        display = self._xps_trace_display()
+        if window is None or display is None or not window.trace_enabled():
+            return
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+        except ValueError:
+            display.viewer.hide_xps_trace_marker()
+            return
+        x, y = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        display.viewer.show_xps_trace_marker(x, y)
+
+    def _on_xps_trace_marker_moved(
+        self,
+        display: StackDisplayWindow,
+        x: float,
+        y: float,
+    ) -> None:
+        window = self.xps_profile_window
+        source_display = self._xps_trace_display()
+        if (
+            window is None
+            or source_display is None
+            or display is not source_display
+            or not window.trace_enabled()
+        ):
+            return
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+        except ValueError:
+            display.viewer.hide_xps_trace_marker()
+            return
+        fraction = self._line_fraction_for_point((x, y), start_xy, end_xy)
+        projected = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        window.set_trace_fraction(fraction)
+        display.viewer.show_xps_trace_marker(*projected)
 
     def start_active_drawing(self, mode: str) -> None:
         context = self._active_context(show_message=mode != "clear")
@@ -9033,6 +9309,11 @@ class MainWindow(QMainWindow):
             self.line_profile_window.restore_parameters_requested.connect(
                 self.restore_line_profile_parameters
             )
+            self.line_profile_window.reverse_requested.connect(
+                lambda: self.reverse_line_profile_direction(
+                    self.line_profile_window
+                )
+            )
             self.line_profile_window.operation_result_requested.connect(
                 lambda x, y, name, details: self._save_profile_operation(
                     self.line_profile_window,
@@ -9059,6 +9340,71 @@ class MainWindow(QMainWindow):
                 force=True,
             )
         return self.line_profile_window
+
+    def _ensure_xps_profile_window(self) -> XPSProfileWindow:
+        if self.xps_profile_window is None:
+            self.xps_profile_window = XPSProfileWindow(self)
+            self.xps_profile_window.profile_width_changed.connect(
+                self._on_line_profile_width_changed
+            )
+            self.xps_profile_window.save_requested.connect(
+                self.save_xps_profile
+            )
+            self.xps_profile_window.comparison_requested.connect(
+                self.update_xps_profile_comparison
+            )
+            self.xps_profile_window.save_parameters_requested.connect(
+                self.save_xps_profile_parameters
+            )
+            self.xps_profile_window.restore_parameters_requested.connect(
+                self.restore_xps_profile_parameters
+            )
+            self.xps_profile_window.reverse_requested.connect(
+                lambda: self.reverse_line_profile_direction(
+                    self.xps_profile_window
+                )
+            )
+            self.xps_profile_window.scale_requested.connect(
+                self.set_xps_scale_from_markers
+            )
+            self.xps_profile_window.energy_settings_changed.connect(
+                self._on_xps_energy_settings_changed
+            )
+            self.xps_profile_window.layer_change_requested.connect(
+                self._set_xps_profile_source_frame
+            )
+            self.xps_profile_window.trace_toggled.connect(
+                self._on_xps_trace_toggled
+            )
+            self.xps_profile_window.trace_fraction_changed.connect(
+                self._on_xps_trace_fraction_changed
+            )
+            self.xps_profile_window.operation_result_requested.connect(
+                lambda x, y, name, details: self._save_profile_operation(
+                    self.xps_profile_window,
+                    "line",
+                    x,
+                    y,
+                    name,
+                    details,
+                )
+            )
+            self.xps_profile_window.profiles_dropped.connect(
+                lambda item_ids: self._add_dropped_profiles(
+                    self.xps_profile_window,
+                    item_ids,
+                )
+            )
+            self.xps_profile_window.hidden.connect(
+                lambda: self._clear_xps_profile_overlay(
+                    self.xps_profile_window
+                )
+            )
+            self._place_window_on_available_screen(
+                self.xps_profile_window,
+                force=True,
+            )
+        return self.xps_profile_window
 
     def _add_dropped_profiles(self, window, item_ids) -> None:
         added = []
@@ -9104,6 +9450,11 @@ class MainWindow(QMainWindow):
             )
             self.line_slice_window.distance_measurement_changed.connect(
                 self._update_plane_measurement_report
+            )
+            self.line_slice_window.reverse_requested.connect(
+                lambda: self.reverse_line_profile_direction(
+                    self.line_slice_window
+                )
             )
             self.line_slice_window.hidden.connect(
                 lambda: self._clear_line_profile_overlay(
@@ -9211,6 +9562,61 @@ class MainWindow(QMainWindow):
             label=f"{comparison.name} signal",
         )
 
+    def update_xps_profile_comparison(self) -> None:
+        window = self.xps_profile_window
+        if window is None:
+            return
+        if not window.comparison_enabled():
+            window.clear_comparison_profile()
+            return
+        comparison = self._comparison_stack_from_path(window.comparison_path())
+        scale = window.xps_scale()
+        if comparison is None or window._line_points is None or scale is None:
+            window.clear_comparison_profile()
+            return
+        frame_index = 0
+        context = self._active_context(show_message=False)
+        if context is not None:
+            _item, display = context
+            frame_index = int(display.current_index)
+        frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
+        try:
+            start_xy, end_xy = window._line_points
+            start_px, end_px = comparison.stack.physical_line_to_pixel(
+                start_xy,
+                end_xy,
+            )
+            low_px, high_px = comparison.stack.physical_line_to_pixel(
+                scale.low_ke_xy,
+                scale.high_ke_xy,
+            )
+            _, profile = line_profile_from_image(
+                comparison.stack.data[frame_index],
+                start_px,
+                end_px,
+                width_px=int(window._profile_width),
+            )
+            energy = xps_energy_axis(
+                start_px,
+                end_px,
+                profile.size,
+                low_px,
+                high_px,
+                start_voltage=scale.start_voltage,
+                energy_per_pixel=scale.energy_per_pixel,
+                photon_energy=scale.photon_energy,
+                work_function=scale.work_function,
+                mode=scale.normalized_mode(),
+            )
+        except Exception:
+            window.clear_comparison_profile()
+            return
+        window.set_comparison_profile(
+            energy,
+            profile,
+            label=f"{comparison.name} signal",
+        )
+
     def save_z_profile_parameters(self) -> None:
         context = self._active_context(show_message=False)
         window = self.z_profile_window
@@ -9299,6 +9705,87 @@ class MainWindow(QMainWindow):
         display.viewer._update_line_profile_band()
         self.plot_line_profile(show_errors=False)
         self.statusBar().showMessage("Restored line-profile parameters.")
+
+    def save_xps_profile_parameters(self) -> None:
+        context = self._active_context(show_message=False)
+        window = self.xps_profile_window
+        scale = window.xps_scale() if window is not None else None
+        if context is None or window is None or window._line_points is None:
+            return
+        item, display = context
+        start_xy, end_xy = window._line_points
+        self._saved_xps_profile_parameters = {
+            "source_id": item.item_id,
+            "line_points": (
+                tuple(float(value) for value in start_xy),
+                tuple(float(value) for value in end_xy),
+            ),
+            "profile_width": int(window._profile_width),
+            "frame_index": int(display.current_index),
+            "settings": window.xps_settings(),
+            "scale": None
+            if scale is None
+            else {
+                "low_ke_xy": tuple(float(value) for value in scale.low_ke_xy),
+                "high_ke_xy": tuple(float(value) for value in scale.high_ke_xy),
+            },
+        }
+        self.statusBar().showMessage("Saved XPS-profile parameters.")
+
+    def restore_xps_profile_parameters(self) -> None:
+        params = self._saved_xps_profile_parameters
+        if not params:
+            return
+        source_id = str(params.get("source_id", ""))
+        source = self.experiment.get(source_id)
+        if source is None or not source.is_image:
+            return
+        if source_id not in self.stack_display_windows:
+            self.display_experiment_item(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is None:
+            return
+        self._set_active_window(source_id)
+        self.line_profile_width = int(params.get("profile_width", 1))
+        display.set_line_width(self.line_profile_width)
+        if "frame_index" in params:
+            display.slider.setValue(int(params["frame_index"]))
+        start_xy, end_xy = params["line_points"]
+        display.viewer._set_line_roi_points(
+            QPointF(float(start_xy[0]), float(start_xy[1])),
+            QPointF(float(end_xy[0]), float(end_xy[1])),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        window = self._ensure_xps_profile_window()
+        settings = params.get("settings", {})
+        if isinstance(settings, dict):
+            window.spin_stv.setValue(float(settings.get("start_voltage", 0.0)))
+            window.spin_epp.setValue(
+                float(settings.get("energy_per_pixel", window.spin_epp.value()))
+            )
+            window.spin_hv.setValue(float(settings.get("photon_energy", 0.0)))
+            window.spin_wf.setValue(
+                float(settings.get("work_function", window.spin_wf.value()))
+            )
+            index = window.cmb_energy_mode.findData(
+                str(settings.get("mode", "KE"))
+            )
+            if index >= 0:
+                window.cmb_energy_mode.setCurrentIndex(index)
+        scale = params.get("scale")
+        if isinstance(scale, dict):
+            low_ke_xy = scale.get("low_ke_xy", (0.0, 0.0))
+            high_ke_xy = scale.get("high_ke_xy", (0.0, 0.0))
+            window.set_xps_scale(low_ke_xy, high_ke_xy)
+            display.viewer.show_xps_scale_guides(
+                low_ke_xy,
+                high_ke_xy,
+                width_px=self.line_profile_width,
+            )
+        self.plot_xps_profile(show_errors=False, bring_to_front=False)
+        self.statusBar().showMessage("Restored XPS-profile parameters.")
 
     @staticmethod
     def _distance_axis_attrs(item: ExperimentItem) -> dict:
@@ -9437,11 +9924,47 @@ class MainWindow(QMainWindow):
         ):
             self.plot_line_profile(show_errors=False)
         if (
+            self.xps_profile_window is not None
+            and self.xps_profile_window.isVisible()
+            and display.viewer.has_line_profile_roi()
+        ):
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
+        if (
             self.line_slice_window is not None
             and self.line_slice_window.isVisible()
             and display.viewer.has_line_profile_roi()
         ):
             self.plot_line_slice(show_errors=False)
+
+    def reverse_line_profile_direction(self, window=None) -> None:
+        display = (
+            self._display_for_profile_window(window)
+            if window is not None
+            else None
+        )
+        if display is None:
+            context = self._active_context(show_message=False)
+            display = context[1] if context is not None else None
+        if display is None or not display.viewer.has_line_profile_roi():
+            return
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+        except ValueError:
+            return
+        display.viewer._set_line_roi_points(
+            QPointF(float(end_xy[0]), float(end_xy[1])),
+            QPointF(float(start_xy[0]), float(start_xy[1])),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self._set_active_window(display.item_id, display)
+        if window is self.xps_profile_window:
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
+        elif window is self.line_slice_window:
+            self.plot_line_slice(show_errors=False)
+        else:
+            self.plot_line_profile(show_errors=False)
 
     def plot_line_profile(self, *, show_errors: bool = True) -> None:
         context = self._active_context(show_message=show_errors)
@@ -9520,6 +10043,217 @@ class MainWindow(QMainWindow):
         )
         self.update_line_profile_comparison()
         self._show_graph_linked_window(profile_window, display)
+
+    def set_xps_scale_from_markers(self) -> None:
+        context = self._active_context(show_message=True)
+        if context is None:
+            return
+        item, display = context
+        window = self._ensure_xps_profile_window()
+        if not display.viewer.xps_scale_markers_visible():
+            scale = window.xps_scale()
+            if scale is None:
+                display.viewer.show_xps_scale_markers()
+            else:
+                display.viewer.show_xps_scale_markers(
+                    scale.low_ke_xy,
+                    scale.high_ke_xy,
+                )
+            window.set_scale_markers_visible(True)
+            display.raise_()
+            display.activateWindow()
+            self.statusBar().showMessage(
+                "Move Low KE and High KE, then press Set XPS scale."
+            )
+            return
+        try:
+            low_ke_xy, high_ke_xy = display.viewer.get_xps_scale_points()
+            low_px, high_px = item.stack.physical_line_to_pixel(
+                low_ke_xy,
+                high_ke_xy,
+            )
+            if np.hypot(
+                high_px[0] - low_px[0],
+                high_px[1] - low_px[1],
+            ) <= 1e-12:
+                raise ValueError("Low KE and High KE markers must be separated.")
+            scale = window.set_xps_scale(low_ke_xy, high_ke_xy)
+        except Exception as exc:
+            window.set_scale_markers_visible(True)
+            QMessageBox.warning(self, "XPS scale error", str(exc))
+            return
+        display.viewer.show_xps_scale_guides(
+            scale.low_ke_xy,
+            scale.high_ke_xy,
+            width_px=self.line_profile_width,
+        )
+        self.statusBar().showMessage("XPS energy scale set.")
+        if display.viewer.has_line_profile_roi():
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
+        else:
+            display.set_line_width(self.line_profile_width)
+            display.start_line_roi(self.line_profile_width)
+            self.processing.chk_line_roi.blockSignals(True)
+            self.processing.chk_line_roi.setChecked(True)
+            self.processing.chk_line_roi.blockSignals(False)
+
+    def _on_xps_energy_settings_changed(self) -> None:
+        window = self.xps_profile_window
+        if window is None:
+            return
+        scale = window.xps_scale()
+        if scale is None:
+            return
+        low_ke_xy = scale.low_ke_xy
+        high_ke_xy = scale.high_ke_xy
+        context = self._active_context(show_message=False)
+        if (
+            context is not None
+            and window._scale_markers_visible
+            and context[1].viewer.xps_scale_markers_visible()
+        ):
+            try:
+                low_ke_xy, high_ke_xy = context[1].viewer.get_xps_scale_points()
+            except ValueError:
+                pass
+        window.update_xps_scale_settings(low_ke_xy, high_ke_xy)
+        self.plot_xps_profile(show_errors=False, bring_to_front=False)
+
+    def plot_xps_profile(
+        self,
+        *,
+        show_errors: bool = True,
+        bring_to_front: bool = True,
+    ) -> None:
+        context = self._active_context(show_message=show_errors)
+        if context is None:
+            return
+        item, display = context
+        window = self._ensure_xps_profile_window()
+        window.set_layer_count(item.stack.n_images)
+        window.set_current_layer(
+            display.current_index,
+            raw_value=item.stack.z_value(display.current_index),
+        )
+        scale = window.xps_scale()
+        if scale is None:
+            if show_errors:
+                self.launch_xps_profile()
+            return
+        if not display.viewer.has_line_profile_roi():
+            if show_errors:
+                QMessageBox.information(
+                    self,
+                    "Line ROI required",
+                    "Draw a line ROI in the active image window first.",
+                )
+            return
+        width = int(self.line_profile_width)
+        display.set_line_width(width)
+        if not display.viewer.xps_scale_markers_visible():
+            display.viewer.show_xps_scale_guides(
+                scale.low_ke_xy,
+                scale.high_ke_xy,
+                width_px=width,
+            )
+        try:
+            start_xy, end_xy = display.viewer.get_line_profile_points()
+            start_px, end_px = item.stack.physical_line_to_pixel(
+                start_xy,
+                end_xy,
+            )
+            low_px, high_px = item.stack.physical_line_to_pixel(
+                scale.low_ke_xy,
+                scale.high_ke_xy,
+            )
+            _, profile = line_profile_from_image(
+                item.stack.data[display.current_index],
+                start_px,
+                end_px,
+                width_px=width,
+            )
+            energy = xps_energy_axis(
+                start_px,
+                end_px,
+                profile.size,
+                low_px,
+                high_px,
+                start_voltage=scale.start_voltage,
+                energy_per_pixel=scale.energy_per_pixel,
+                photon_energy=scale.photon_energy,
+                work_function=scale.work_function,
+                mode=scale.normalized_mode(),
+            )
+        except Exception as exc:
+            if show_errors:
+                QMessageBox.critical(self, "XPS profile error", str(exc))
+            return
+        mode = scale.normalized_mode()
+        axis_label = xps_axis_label(mode)
+        geometry = line_roi_metadata(
+            item,
+            start_xy,
+            end_xy,
+            start_px,
+            end_px,
+            width,
+        )
+        geometry["xps_scale"] = {
+            "low_ke_physical": tuple(
+                float(value) for value in scale.low_ke_xy
+            ),
+            "high_ke_physical": tuple(
+                float(value) for value in scale.high_ke_xy
+            ),
+            "low_ke_pixel": tuple(float(value) for value in low_px),
+            "high_ke_pixel": tuple(float(value) for value in high_px),
+            "start_voltage": float(scale.start_voltage),
+            "energy_per_pixel": float(scale.energy_per_pixel),
+            "photon_energy": float(scale.photon_energy),
+            "work_function": float(scale.work_function),
+            "mode": mode,
+        }
+        metadata = analysis_metadata(
+            "xps_profile",
+            item,
+            geometry,
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "frame_index": int(display.current_index),
+                "frame_value": item.stack.z_value(display.current_index),
+                "interpolation_order": 1,
+                "averaging": "mean across perpendicular line width",
+                "xps_scale": dict(geometry["xps_scale"]),
+            },
+            result={
+                "x_label": axis_label,
+                "y_label": "Signal",
+                "distance_axis_attrs": {
+                    "long_name": axis_label.replace(" (eV)", "").casefold(),
+                    "units": "eV",
+                },
+                "frame_axis_attrs": dict(
+                    item.stack.data_array.coords["z"].attrs
+                ),
+            },
+        )
+        window.set_profile(
+            energy,
+            profile,
+            frame_value=item.stack.z_value(display.current_index),
+            stack_name=item.name,
+            line_points=(start_xy, end_xy),
+            profile_width=width,
+            x_label=axis_label,
+            source_name=item.original_stack.name,
+            analysis_metadata=metadata,
+        )
+        self._refresh_xps_trace_marker(display)
+        self.update_xps_profile_comparison()
+        if bring_to_front:
+            self._show_graph_linked_window(window, display)
+        elif not window.isVisible():
+            window.show()
 
     def plot_line_slice(self, *, show_errors: bool = True) -> None:
         context = self._active_context(show_message=show_errors)
@@ -9702,6 +10436,30 @@ class MainWindow(QMainWindow):
         metadata = self._annotate_saved_analysis(item)
         self._refresh_profile_overview_for_metadata(metadata)
 
+    def save_xps_profile(self) -> None:
+        window = self.xps_profile_window
+        if (
+            window is None
+            or window._x.size == 0
+            or window._y.size == 0
+            or not isinstance(window._analysis_metadata, dict)
+        ):
+            return
+        metadata = window._analysis_metadata
+        profile = line_profile_data_array(
+            window._x,
+            window._y,
+            metadata=metadata,
+            distance_attrs=metadata["result"]["distance_axis_attrs"],
+        )
+        item = self._save_line_analysis(
+            profile,
+            name=f"{window._source_name}_xps",
+            kind="line profile",
+        )
+        metadata = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(metadata)
+
     def save_z_profile(self) -> None:
         window = self.z_profile_window
         if (
@@ -9871,6 +10629,15 @@ class MainWindow(QMainWindow):
             and self.line_profile_window.isVisible()
         ):
             self.plot_line_profile(show_errors=False)
+        if (
+            self.xps_profile_window is not None
+            and self.xps_profile_window.isVisible()
+        ):
+            if self.xps_profile_window.xps_scale() is None:
+                self.xps_profile_window.set_defaults(
+                    start_voltage=self._default_xps_start_voltage(item, index)
+                )
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
 
     def _on_display_roi_changed(self, item_id: str) -> None:
         if item_id == self.active_window_id:
@@ -9916,6 +10683,11 @@ class MainWindow(QMainWindow):
             and self.line_profile_window.isVisible()
         ):
             self.plot_line_profile(show_errors=False)
+        if (
+            self.xps_profile_window is not None
+            and self.xps_profile_window.isVisible()
+        ):
+            self.plot_xps_profile(show_errors=False, bring_to_front=False)
         if (
             self.line_slice_window is not None
             and self.line_slice_window.isVisible()

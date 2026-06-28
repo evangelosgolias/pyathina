@@ -128,6 +128,7 @@ class LineProfileWindow(QMainWindow):
     comparison_requested = pyqtSignal()
     save_parameters_requested = pyqtSignal()
     restore_parameters_requested = pyqtSignal()
+    reverse_requested = pyqtSignal()
     operation_result_requested = pyqtSignal(object, object, str, object)
     profiles_dropped = pyqtSignal(object)
 
@@ -185,6 +186,10 @@ class LineProfileWindow(QMainWindow):
         self.spin_profile_width.setToolTip(
             "Number of pixels averaged perpendicular to the profile line"
         )
+        self.btn_reverse_line = QPushButton("Reverse")
+        self.btn_reverse_line.setToolTip(
+            "Swap Start and End for the current line profile"
+        )
         self.btn_parameter_menu = QToolButton()
         self.btn_parameter_menu.setText("Presets")
         self.btn_parameter_menu.setPopupMode(
@@ -205,6 +210,7 @@ class LineProfileWindow(QMainWindow):
         controls.addSpacing(6)
         controls.addWidget(QLabel("Profile width"))
         controls.addWidget(self.spin_profile_width)
+        controls.addWidget(self.btn_reverse_line)
         controls.addSpacing(10)
         self.chk_compare_profile = QCheckBox("Compare dataset")
         self.edit_compare_path = QLineEdit()
@@ -328,6 +334,7 @@ class LineProfileWindow(QMainWindow):
             self.btn_save_profile,
             self.btn_parameter_menu,
             self.spin_profile_width,
+            self.btn_reverse_line,
             self.operations_bar,
             self.btn_measure,
             self.chk_compare_profile,
@@ -352,6 +359,7 @@ class LineProfileWindow(QMainWindow):
         self.spin_profile_width.valueChanged.connect(
             self.profile_width_changed
         )
+        self.btn_reverse_line.clicked.connect(self.reverse_requested)
         self.chk_compare_profile.toggled.connect(
             self._comparison_toggled
         )

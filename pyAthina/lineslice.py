@@ -39,6 +39,7 @@ class LineSliceWindow(QMainWindow):
     distance_measurement_changed = pyqtSignal(object, object)
     profile_width_changed = pyqtSignal(int)
     save_requested = pyqtSignal()
+    reverse_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -73,12 +74,17 @@ class LineSliceWindow(QMainWindow):
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
         self.spin_profile_width.setSuffix(" px")
+        self.btn_reverse_line = QPushButton("Reverse")
+        self.btn_reverse_line.setToolTip(
+            "Swap Start and End for the current plane profile"
+        )
         controls.addWidget(self.btn_save_profile)
         controls.addWidget(self.btn_hist)
         controls.addSpacing(6)
         controls.addWidget(self.chk_autolevels)
         controls.addWidget(QLabel("Width"))
         controls.addWidget(self.spin_profile_width)
+        controls.addWidget(self.btn_reverse_line)
         controls.addStretch()
 
         self.info_label = QLabel("No z-slice computed")
@@ -131,6 +137,7 @@ class LineSliceWindow(QMainWindow):
         self.spin_profile_width.valueChanged.connect(
             self.profile_width_changed
         )
+        self.btn_reverse_line.clicked.connect(self.reverse_requested)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)

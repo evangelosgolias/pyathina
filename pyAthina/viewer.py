@@ -283,6 +283,22 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.linked_view_marker.setZValue(40)
         self.plot.addItem(self.linked_view_marker)
         self.linked_view_marker.hide()
+        self.xps_trace_marker = pg.TargetItem(
+            pos=(0.0, 0.0),
+            size=12,
+            symbol="o",
+            pen=pg.mkPen("#d32f2f", width=2.5),
+            hoverPen=pg.mkPen("#ffffff", width=3),
+            movable=True,
+        )
+        self.xps_trace_marker.setZValue(64)
+        self.plot.addItem(self.xps_trace_marker)
+        self.xps_trace_marker.hide()
+        self._xps_trace_syncing = False
+        self._xps_trace_changed_callback = None
+        self.xps_trace_marker.sigPositionChanged.connect(
+            self._xps_trace_marker_changed
+        )
         reference_pen = pg.mkPen(
             "#d32f2f",
             width=1.5,
@@ -324,6 +340,28 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_roi.sigRegionChanged.connect(self._on_line_roi_changed)
         if hasattr(self.line_roi, "sigRegionChangeFinished"):
             self.line_roi.sigRegionChangeFinished.connect(self._on_line_roi_change_finished)
+        self.line_start_label = pg.TextItem(
+            "Start",
+            color="#2e7d32",
+            anchor=(1.05, 1.15),
+            fill=pg.mkBrush(255, 255, 255, 210),
+            border=pg.mkPen("#2e7d32", width=1),
+        )
+        self.line_end_label = pg.TextItem(
+            "End",
+            color="#d32f2f",
+            anchor=(-0.05, 1.15),
+            fill=pg.mkBrush(255, 255, 255, 210),
+            border=pg.mkPen("#d32f2f", width=1),
+        )
+        for label in (self.line_start_label, self.line_end_label):
+            label.setZValue(26)
+            label.hide()
+            self.plot.addItem(label)
+
+        self._xps_marker_items: list[pg.GraphicsObject] = []
+        self._xps_marker_targets: list[pg.TargetItem] = []
+        self._xps_guide_items: list[pg.GraphicsObject] = []
 
         selection_pen = pg.mkPen("#00acc1", width=2)
         selection_hover_pen = pg.mkPen("#ffffff", width=3)
@@ -874,6 +912,22 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 brush=pg.mkBrush(color),
                 pen=pg.mkPen("#ffffff", width=1),
             )
+            start_text = pg.TextItem(
+                "Start",
+                color="#2e7d32",
+                anchor=(1.05, 1.15),
+                fill=pg.mkBrush(255, 255, 255, 210),
+                border=pg.mkPen("#2e7d32", width=1),
+            )
+            start_text.setPos(float(start[0]), float(start[1]))
+            end_text = pg.TextItem(
+                "End",
+                color="#d32f2f",
+                anchor=(-0.05, 1.15),
+                fill=pg.mkBrush(255, 255, 255, 210),
+                border=pg.mkPen("#d32f2f", width=1),
+            )
+            end_text.setPos(float(end[0]), float(end[1]))
             width_px = max(1, int(geometry.get("width_px", 1)))
             start_px = np.array(
                 [
@@ -944,7 +998,53 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 band.setPen(QPen(Qt.PenStyle.NoPen))
                 items.append(band)
             label_position = start
-            items.extend((line, endpoints))
+            items.extend((line, endpoints, start_text, end_text))
+            xps_scale = geometry.get("xps_scale")
+            if isinstance(xps_scale, dict):
+                try:
+                    low_ke = tuple(
+                        float(value)
+                        for value in xps_scale["low_ke_physical"]
+                    )
+                    high_ke = tuple(
+                        float(value)
+                        for value in xps_scale["high_ke_physical"]
+                    )
+                except (KeyError, TypeError, ValueError):
+                    low_ke = high_ke = None
+                if low_ke is not None and high_ke is not None:
+                    midpoint = (
+                        0.5 * (low_ke[0] + high_ke[0]),
+                        0.5 * (low_ke[1] + high_ke[1]),
+                    )
+                    for marker_label, marker_color, marker_point in (
+                        ("Low KE", "#1976d2", low_ke),
+                        ("STV", "#2e7d32", midpoint),
+                        ("High KE", "#d32f2f", high_ke),
+                    ):
+                        xs, ys = self._xps_reference_segment(
+                            marker_point,
+                            low_ke,
+                            high_ke,
+                            width_px=width_px,
+                        )
+                        marker_line = pg.PlotDataItem(
+                            xs,
+                            ys,
+                            pen=pg.mkPen(marker_color, width=4.0),
+                        )
+                        marker_text = pg.TextItem(
+                            marker_label,
+                            color=marker_color,
+                            anchor=(0.0, 1.0),
+                            fill=pg.mkBrush(255, 255, 255, 210),
+                            border=pg.mkPen(marker_color, width=1),
+                        )
+                        marker_text.setPos(
+                            float(marker_point[0]),
+                            float(marker_point[1]),
+                        )
+                        items.extend((marker_line, marker_text))
         else:
             return
         text = pg.TextItem(
@@ -1036,7 +1136,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.setLabel("bottom", "x")
         self.plot.setLabel("left", "y")
         self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
         self.linked_view_marker.hide()
+        self.hide_xps_trace_marker()
         self.hide_scale_bar()
 
     def set_linked_view_marker(self, x: float, y: float) -> None:
@@ -1052,6 +1154,33 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def hide_linked_view_marker(self) -> None:
         self.linked_view_marker.hide()
+
+    def set_xps_trace_changed_callback(self, callback) -> None:
+        self._xps_trace_changed_callback = callback
+
+    def show_xps_trace_marker(self, x: float, y: float) -> None:
+        self._xps_trace_syncing = True
+        try:
+            self.xps_trace_marker.setPos(float(x), float(y))
+            self.xps_trace_marker.show()
+        finally:
+            self._xps_trace_syncing = False
+
+    def hide_xps_trace_marker(self) -> None:
+        self.xps_trace_marker.hide()
+
+    def xps_trace_marker_position(self) -> tuple[float, float] | None:
+        if not self.xps_trace_marker.isVisible():
+            return None
+        point = self.xps_trace_marker.pos()
+        return float(point.x()), float(point.y())
+
+    def _xps_trace_marker_changed(self) -> None:
+        if self._xps_trace_syncing:
+            return
+        point = self.xps_trace_marker.pos()
+        if self._xps_trace_changed_callback is not None:
+            self._xps_trace_changed_callback(float(point.x()), float(point.y()))
 
     def _image_rect(self) -> QRectF:
         if self.x_coords.size == 0 or self.y_coords.size == 0:
@@ -1402,6 +1531,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._line_profile_defined = False
         self.line_roi.hide()
         self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
 
     def has_line_profile_roi(self) -> bool:
         return bool(self.line_roi.isVisible())
@@ -1420,6 +1550,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._line_drag_active = False
         self.line_roi.hide()
         self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
 
     def clear_line_profile_roi(self) -> None:
         self._line_draw_mode = False
@@ -1429,6 +1560,260 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._selection_type = None
         self.line_roi.hide()
         self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
+
+    def _remove_plot_items(self, items: list[pg.GraphicsObject]) -> None:
+        for item in list(items):
+            self.plot.removeItem(item)
+        items.clear()
+
+    def _default_xps_scale_points(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        if self.x_coords.size and self.y_coords.size:
+            x_min, x_max = float(np.min(self.x_coords)), float(np.max(self.x_coords))
+            y_min, y_max = float(np.min(self.y_coords)), float(np.max(self.y_coords))
+        else:
+            x_range, y_range = self.plot.vb.viewRange()
+            x_min, x_max = float(x_range[0]), float(x_range[1])
+            y_min, y_max = float(y_range[0]), float(y_range[1])
+        return (
+            (x_min + 0.35 * (x_max - x_min), y_min + 0.5 * (y_max - y_min)),
+            (x_min + 0.65 * (x_max - x_min), y_min + 0.5 * (y_max - y_min)),
+        )
+
+    def show_xps_scale_markers(
+        self,
+        low_ke_xy: tuple[float, float] | None = None,
+        high_ke_xy: tuple[float, float] | None = None,
+    ) -> None:
+        self.clear_xps_scale_overlay()
+        if low_ke_xy is None or high_ke_xy is None:
+            low_ke_xy, high_ke_xy = self._default_xps_scale_points()
+        connector = pg.PlotDataItem(
+            [],
+            [],
+            pen=pg.mkPen("#d32f2f", width=1.8, style=Qt.PenStyle.DashLine),
+        )
+        connector.setZValue(63)
+        self.plot.addItem(connector)
+        self._xps_marker_items.append(connector)
+        specs = (
+            ("Low KE", "#1976d2", low_ke_xy),
+            ("High KE", "#d32f2f", high_ke_xy),
+        )
+
+        def update_connector() -> None:
+            if len(self._xps_marker_targets) != 2:
+                return
+            first, second = self._xps_marker_targets
+            p0 = first.pos()
+            p1 = second.pos()
+            connector.setData(
+                [float(p0.x()), float(p1.x())],
+                [float(p0.y()), float(p1.y())],
+            )
+
+        for label_text, color, point in specs:
+            x, y = (float(value) for value in point)
+            target = pg.TargetItem(
+                pos=(x, y),
+                size=15,
+                symbol="crosshair",
+                pen=pg.mkPen(color, width=2.8),
+                hoverPen=pg.mkPen("#ffffff", width=3),
+                movable=True,
+            )
+            target.setZValue(65)
+            label = pg.TextItem(
+                label_text,
+                color=color,
+                anchor=(0.0, 1.0),
+            )
+            label.setZValue(66)
+            label.setPos(x, y)
+            self.plot.addItem(target)
+            self.plot.addItem(label)
+            target.sigPositionChanged.connect(
+                lambda target_item=target, text_item=label: (
+                    text_item.setPos(
+                        target_item.pos().x(),
+                        target_item.pos().y(),
+                    ),
+                    update_connector(),
+                )
+            )
+            self._xps_marker_targets.append(target)
+            self._xps_marker_items.extend([target, label])
+        update_connector()
+
+    def xps_scale_markers_visible(self) -> bool:
+        return bool(
+            self._xps_marker_targets
+            and all(target.isVisible() for target in self._xps_marker_targets)
+        )
+
+    def get_xps_scale_points(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        if len(self._xps_marker_targets) != 2:
+            raise ValueError("Low KE and High KE markers are not visible.")
+        points = []
+        for target in self._xps_marker_targets:
+            point = target.pos()
+            points.append((float(point.x()), float(point.y())))
+        return points[0], points[1]
+
+    def clear_xps_scale_markers(self) -> None:
+        self._remove_plot_items(self._xps_marker_items)
+        self._xps_marker_targets.clear()
+
+    def clear_xps_scale_guides(self) -> None:
+        self._remove_plot_items(self._xps_guide_items)
+
+    def clear_xps_scale_overlay(self) -> None:
+        self.clear_xps_scale_markers()
+        self.clear_xps_scale_guides()
+
+    def _xps_reference_segment(
+        self,
+        point_xy: tuple[float, float],
+        low_ke_xy: tuple[float, float],
+        high_ke_xy: tuple[float, float],
+        *,
+        width_px: int | None = None,
+    ) -> tuple[list[float], list[float]]:
+        if self.x_coords.size == 0 or self.y_coords.size == 0:
+            x, y = (float(value) for value in point_xy)
+            low = np.asarray(low_ke_xy, dtype=np.float64)
+            high = np.asarray(high_ke_xy, dtype=np.float64)
+            direction = high - low
+            length = float(np.hypot(direction[0], direction[1]))
+            if length <= 1e-12:
+                direction = np.array([1.0, 0.0], dtype=np.float64)
+                length = 1.0
+            perpendicular = np.array([-direction[1], direction[0]]) / length
+            base_length = max(
+                float(width_px or self.line_profile_width_px) * 1.25,
+                float(width_px or self.line_profile_width_px) + 6.0,
+                8.0,
+            )
+            half = 0.5 * (base_length * 4.0)
+            start = np.array([x, y]) - perpendicular * half
+            end = np.array([x, y]) + perpendicular * half
+            return (
+                [float(start[0]), float(end[0])],
+                [float(start[1]), float(end[1])],
+            )
+
+        point = np.asarray(
+            [
+                self._coord_to_pixel_float(
+                    self.x_coords,
+                    float(point_xy[0]),
+                    extrapolate=True,
+                ),
+                self._coord_to_pixel_float(
+                    self.y_coords,
+                    float(point_xy[1]),
+                    extrapolate=True,
+                ),
+            ],
+            dtype=np.float64,
+        )
+        low = np.asarray(
+            [
+                self._coord_to_pixel_float(
+                    self.x_coords,
+                    float(low_ke_xy[0]),
+                    extrapolate=True,
+                ),
+                self._coord_to_pixel_float(
+                    self.y_coords,
+                    float(low_ke_xy[1]),
+                    extrapolate=True,
+                ),
+            ],
+            dtype=np.float64,
+        )
+        high = np.asarray(
+            [
+                self._coord_to_pixel_float(
+                    self.x_coords,
+                    float(high_ke_xy[0]),
+                    extrapolate=True,
+                ),
+                self._coord_to_pixel_float(
+                    self.y_coords,
+                    float(high_ke_xy[1]),
+                    extrapolate=True,
+                ),
+            ],
+            dtype=np.float64,
+        )
+        direction = high - low
+        length = float(np.hypot(direction[0], direction[1]))
+        if length <= 1e-12:
+            direction = np.array([1.0, 0.0], dtype=np.float64)
+            length = 1.0
+        perpendicular = np.array(
+            [-direction[1], direction[0]],
+            dtype=np.float64,
+        ) / length
+        requested_width = max(1, int(width_px or self.line_profile_width_px))
+        base_tick_length_px = max(
+            float(requested_width) * 1.25,
+            float(requested_width + 6),
+            8.0,
+        )
+        tick_length_px = base_tick_length_px * 4.0
+        half = 0.5 * tick_length_px
+        start_px = point - perpendicular * half
+        end_px = point + perpendicular * half
+        start = (
+            self._pixel_to_coord_float(self.x_coords, start_px[0]),
+            self._pixel_to_coord_float(self.y_coords, start_px[1]),
+        )
+        end = (
+            self._pixel_to_coord_float(self.x_coords, end_px[0]),
+            self._pixel_to_coord_float(self.y_coords, end_px[1]),
+        )
+        return [float(start[0]), float(end[0])], [float(start[1]), float(end[1])]
+
+    def show_xps_scale_guides(
+        self,
+        low_ke_xy: tuple[float, float],
+        high_ke_xy: tuple[float, float],
+        *,
+        width_px: int | None = None,
+    ) -> None:
+        self.clear_xps_scale_overlay()
+        low_ke_xy = tuple(float(value) for value in low_ke_xy)
+        high_ke_xy = tuple(float(value) for value in high_ke_xy)
+        midpoint = (
+            0.5 * (low_ke_xy[0] + high_ke_xy[0]),
+            0.5 * (low_ke_xy[1] + high_ke_xy[1]),
+        )
+        specs = (
+            ("Low KE", "#1976d2", low_ke_xy),
+            ("STV", "#2e7d32", midpoint),
+            ("High KE", "#d32f2f", high_ke_xy),
+        )
+        for label_text, color, point in specs:
+            xs, ys = self._xps_reference_segment(
+                point,
+                low_ke_xy,
+                high_ke_xy,
+                width_px=width_px,
+            )
+            line = pg.PlotDataItem(xs, ys, pen=pg.mkPen(color, width=4.0))
+            line.setZValue(58)
+            label = pg.TextItem(label_text, color=color, anchor=(0.0, 1.0))
+            label.setPos(float(point[0]), float(point[1]))
+            label.setZValue(59)
+            self.plot.addItem(line)
+            self.plot.addItem(label)
+            self._xps_guide_items.extend([line, label])
 
     def get_line_profile_points(self) -> tuple[tuple[float, float], tuple[float, float]]:
         if not self.line_roi.isVisible():
@@ -1441,6 +1826,24 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             view_pos = self.plot.vb.mapSceneToView(scene_pos)
             points.append((float(view_pos.x()), float(view_pos.y())))
         return points[0], points[1]
+
+    def _hide_line_endpoint_labels(self) -> None:
+        self.line_start_label.hide()
+        self.line_end_label.hide()
+
+    def _update_line_endpoint_labels(self) -> None:
+        if not self.line_roi.isVisible():
+            self._hide_line_endpoint_labels()
+            return
+        try:
+            start, end = self.get_line_profile_points()
+        except Exception:
+            self._hide_line_endpoint_labels()
+            return
+        self.line_start_label.setPos(float(start[0]), float(start[1]))
+        self.line_end_label.setPos(float(end[0]), float(end[1]))
+        self.line_start_label.show()
+        self.line_end_label.show()
 
     def set_line_profile_width(self, width_px: int) -> None:
         self.line_profile_width_px = max(1, int(width_px))
@@ -1494,13 +1897,19 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return float(np.interp(pixel_value, pixel_edges, coord_edges))
 
     def _update_line_profile_band(self) -> None:
-        if not self.line_roi.isVisible() or self.x_coords.size == 0 or self.y_coords.size == 0:
+        if not self.line_roi.isVisible():
+            self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
+            return
+        self._update_line_endpoint_labels()
+        if self.x_coords.size == 0 or self.y_coords.size == 0:
             self.line_profile_band.hide()
             return
         try:
             (x1, y1), (x2, y2) = self.get_line_profile_points()
         except Exception:
             self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
             return
 
         # Keep the integration width defined strictly in pixels, matching the
