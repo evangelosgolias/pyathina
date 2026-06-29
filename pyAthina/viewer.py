@@ -333,6 +333,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_band.setPen(QPen(Qt.PenStyle.NoPen))
         self.line_profile_band.setZValue(15)
         self.line_profile_band.hide()
+        self._line_endpoint_labels_visible = True
 
         self.line_roi = pg.LineSegmentROI([[0.6, 0.6], [1.8, 1.4]], pen=pg.mkPen("y", width=2), hoverPen=pg.mkPen("c", width=2))
         self.plot.addItem(self.line_roi)
@@ -900,6 +901,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             end = tuple(
                 float(value) for value in geometry["end_physical"]
             )
+            xps_scale = geometry.get("xps_scale")
+            has_xps_scale = isinstance(xps_scale, dict)
             line = pg.PlotCurveItem(
                 [start[0], end[0]],
                 [start[1], end[1]],
@@ -912,22 +915,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 brush=pg.mkBrush(color),
                 pen=pg.mkPen("#ffffff", width=1),
             )
-            start_text = pg.TextItem(
-                "Start",
-                color="#2e7d32",
-                anchor=(1.05, 1.15),
-                fill=pg.mkBrush(255, 255, 255, 210),
-                border=pg.mkPen("#2e7d32", width=1),
-            )
-            start_text.setPos(float(start[0]), float(start[1]))
-            end_text = pg.TextItem(
-                "End",
-                color="#d32f2f",
-                anchor=(-0.05, 1.15),
-                fill=pg.mkBrush(255, 255, 255, 210),
-                border=pg.mkPen("#d32f2f", width=1),
-            )
-            end_text.setPos(float(end[0]), float(end[1]))
             width_px = max(1, int(geometry.get("width_px", 1)))
             start_px = np.array(
                 [
@@ -998,9 +985,26 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 band.setPen(QPen(Qt.PenStyle.NoPen))
                 items.append(band)
             label_position = start
-            items.extend((line, endpoints, start_text, end_text))
-            xps_scale = geometry.get("xps_scale")
-            if isinstance(xps_scale, dict):
+            items.extend((line, endpoints))
+            if not has_xps_scale:
+                start_text = pg.TextItem(
+                    "Start",
+                    color="#2e7d32",
+                    anchor=(1.05, 1.15),
+                    fill=pg.mkBrush(255, 255, 255, 210),
+                    border=pg.mkPen("#2e7d32", width=1),
+                )
+                start_text.setPos(float(start[0]), float(start[1]))
+                end_text = pg.TextItem(
+                    "End",
+                    color="#d32f2f",
+                    anchor=(-0.05, 1.15),
+                    fill=pg.mkBrush(255, 255, 255, 210),
+                    border=pg.mkPen("#d32f2f", width=1),
+                )
+                end_text.setPos(float(end[0]), float(end[1]))
+                items.extend((start_text, end_text))
+            if has_xps_scale:
                 try:
                     low_ke = tuple(
                         float(value)
@@ -1831,8 +1835,18 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_start_label.hide()
         self.line_end_label.hide()
 
+    def set_line_endpoint_labels_visible(self, visible: bool) -> None:
+        self._line_endpoint_labels_visible = bool(visible)
+        if self._line_endpoint_labels_visible:
+            self._update_line_endpoint_labels()
+        else:
+            self._hide_line_endpoint_labels()
+
     def _update_line_endpoint_labels(self) -> None:
-        if not self.line_roi.isVisible():
+        if (
+            not self._line_endpoint_labels_visible
+            or not self.line_roi.isVisible()
+        ):
             self._hide_line_endpoint_labels()
             return
         try:

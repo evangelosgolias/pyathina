@@ -148,6 +148,8 @@ class WorkspaceTests(unittest.TestCase):
         ):
             if popup is not None:
                 popup.close()
+        for popup in list(self.window.xps_profile_windows.values()):
+            popup.close()
         for _item_id, display in list(
             self.window._all_stack_display_entries()
         ):
@@ -1421,6 +1423,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Full HDF5 import...",
                 "Save Experiment",
                 "Save Experiment As...",
+                "Revert Changes...",
             ],
         )
         self.assertEqual(
@@ -5116,13 +5119,111 @@ class WorkspaceTests(unittest.TestCase):
             path = Path(directory) / "project.h5"
             self.assertTrue(self.window.save_experiment_file(path))
             self.window.experiment.remove(item_id)
-            self.assertTrue(self.window.open_experiment_file(path))
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ) as confirm:
+                self.assertTrue(self.window.open_experiment_file(path))
+            confirm.assert_called_once_with("reloading this experiment")
 
         restored = self.window.experiment.get(item_id)
         self.assertIsNotNone(restored)
         self.assertEqual(restored.parent_id, folder.folder_id)
         np.testing.assert_array_equal(restored.stack.data, 1.0)
         self.assertEqual(self.window.project_path.name, "project.h5")
+
+    def test_open_experiment_cancel_keeps_unsaved_work(self) -> None:
+        current_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="keep-me")
+        )
+        target = Experiment()
+        target_item = target.add_stack(
+            ImageStack(np.zeros((1, 3, 4)), name="target")
+        )
+        target_id = target_item.item_id
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "target.h5"
+            save_experiment_hdf5(target, path)
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=False,
+            ) as confirm:
+                self.assertFalse(self.window.open_experiment_file(path))
+
+        confirm.assert_called_once_with("opening another experiment")
+        self.assertIsNotNone(self.window.experiment.get(current_id))
+        self.assertIsNone(self.window.experiment.get(target_id))
+        self.assertIsNone(self.window.project_path)
+
+    def test_open_recent_cancel_keeps_recent_entry_and_unsaved_work(
+        self,
+    ) -> None:
+        current_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="recent-keep")
+        )
+        target = Experiment()
+        target.add_stack(ImageStack(np.zeros((1, 3, 4)), name="recent-target"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recent.h5"
+            save_experiment_hdf5(target, path)
+            self.window._remember_recent_experiment(path)
+            recent_path = str(path.resolve())
+            with (
+                patch.object(
+                    self.window,
+                    "_confirm_replace_experiment_with_unsaved_changes",
+                    return_value=False,
+                ) as confirm,
+                patch.object(
+                    self.window,
+                    "open_experiment_file",
+                    wraps=self.window.open_experiment_file,
+                ) as open_file,
+            ):
+                self.window._open_recent_experiment(str(path))
+
+            confirm.assert_called_once_with("opening another experiment")
+            open_file.assert_not_called()
+            self.assertIn(recent_path, self.window._recent_experiment_paths)
+
+        self.assertIsNotNone(self.window.experiment.get(current_id))
+        self.assertIsNone(self.window.project_path)
+
+    def test_open_recent_same_experiment_cancel_keeps_unsaved_work(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="saved")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "same.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            unsaved_id = self.window.add_stack_to_experiment(
+                ImageStack(2.0 * np.ones((1, 3, 4)), name="unsaved")
+            )
+            with (
+                patch.object(
+                    self.window,
+                    "_confirm_replace_experiment_with_unsaved_changes",
+                    return_value=False,
+                ) as confirm,
+                patch.object(
+                    self.window,
+                    "open_experiment_file",
+                    wraps=self.window.open_experiment_file,
+                ) as open_file,
+            ):
+                self.window._open_recent_experiment(str(path))
+
+        confirm.assert_called_once_with("reloading this experiment")
+        open_file.assert_not_called()
+        self.assertIsNotNone(self.window.experiment.get(item_id))
+        self.assertIsNotNone(self.window.experiment.get(unsaved_id))
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
 
     def test_unsaved_experiment_changes_cancel_main_window_close(
         self,
@@ -5157,7 +5258,103 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(self.window.save_experiment_file(path))
             self.assertFalse(self.window._experiment_has_unsaved_changes())
             self.window.experiment.create_folder("After save")
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+
+    def test_displaying_dataset_counts_as_unsaved_workspace_change(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 4, 5)), name="display-dirty")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "display-dirty.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+            self.window.display_experiment_item(item_id)
+            self.app.processEvents()
             self.assertTrue(self.window._experiment_has_unsaved_changes())
+            with (
+                patch.object(
+                    self.window,
+                    "_confirm_replace_experiment_with_unsaved_changes",
+                    return_value=False,
+                ) as confirm,
+                patch.object(
+                    self.window,
+                    "open_experiment_file",
+                    wraps=self.window.open_experiment_file,
+                ) as open_file,
+            ):
+                self.window._open_recent_experiment(str(path))
+
+        confirm.assert_called_once_with("reloading this experiment")
+        open_file.assert_not_called()
+        self.assertIn(item_id, self.window.stack_display_windows)
+
+    def test_save_experiment_persists_current_display_workspace(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 4, 5)), name="display-save")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "display-save.h5"
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            display.set_frame(2)
+            display.chk_lock_aspect.setChecked(True)
+            display.btn_hist.setChecked(True)
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+            display.close()
+            self.app.processEvents()
+            self.assertNotIn(item_id, self.window.stack_display_windows)
+            self.assertTrue(
+                self.window.open_experiment_file(
+                    path,
+                    confirm_unsaved=False,
+                )
+            )
+
+        restored = self.window.stack_display_windows[item_id]
+        self.assertEqual(restored.current_index, 2)
+        self.assertTrue(restored.chk_lock_aspect.isChecked())
+        self.assertTrue(restored.btn_hist.isChecked())
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+    def test_revert_experiment_changes_reloads_saved_state(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="saved")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "revert.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(
+                self.window.action_revert_experiment.isEnabled()
+            )
+            unsaved_id = self.window.add_stack_to_experiment(
+                ImageStack(2.0 * np.ones((1, 3, 4)), name="unsaved")
+            )
+            with patch(
+                "pyAthina.app.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Cancel,
+            ) as question:
+                self.assertFalse(self.window.revert_experiment_changes())
+            question.assert_called_once()
+            self.assertIsNotNone(self.window.experiment.get(unsaved_id))
+
+            with patch(
+                "pyAthina.app.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Ok,
+            ) as question:
+                self.assertTrue(self.window.revert_experiment_changes())
+
+        question.assert_called_once()
+        self.assertIsNotNone(self.window.experiment.get(item_id))
+        self.assertIsNone(self.window.experiment.get(unsaved_id))
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
 
     def test_create_new_experiment_resets_project_and_display_state(
         self,
@@ -5181,8 +5378,14 @@ class WorkspaceTests(unittest.TestCase):
         self.window._manual_drift_states[item_id] = {"anchor": (1.0, 2.0)}
 
         file_menu = self.window.menuBar().actions()[0].menu()
-        file_menu.actions()[0].trigger()
+        with patch.object(
+            self.window,
+            "_confirm_replace_experiment_with_unsaved_changes",
+            return_value=True,
+        ) as confirm:
+            file_menu.actions()[0].trigger()
         self.app.processEvents()
+        confirm.assert_called_once_with("creating a new experiment")
 
         self.assertEqual(self.window.experiment.items(), [])
         self.assertEqual(
@@ -5207,6 +5410,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.statusBar().currentMessage(),
             "Created a new experiment.",
         )
+        self.assertFalse(self.window.action_revert_experiment.isEnabled())
 
     def test_rename_dataset_preserves_source_metadata(self) -> None:
         loaded_data = [
@@ -6579,6 +6783,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNotNone(profile_window)
         self.assertTrue(display.viewer.xps_scale_markers_visible())
         self.assertFalse(hasattr(profile_window, "btn_edit_xps_scale"))
+        self.assertFalse(profile_window.btn_reverse_line.isVisible())
+        self.assertFalse(display.viewer.line_start_label.isVisible())
+        self.assertFalse(display.viewer.line_end_label.isVisible())
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
         self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
         self.assertAlmostEqual(profile_window.spin_stv.value(), 100.0)
@@ -6596,6 +6803,8 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(connector.xData, [1.0, 10.0])
         np.testing.assert_allclose(connector.yData, [2.0, 3.0])
         display.viewer._xps_marker_targets[0].setPos(2.0, 3.0)
+        self.assertFalse(display.viewer.line_start_label.isVisible())
+        self.assertFalse(display.viewer.line_end_label.isVisible())
         profile_window.spin_epp.setValue(0.5)
         profile_window.spin_wf.setValue(4.0)
         self.assertEqual(profile_window.spin_wf.cleanText(), "4")
@@ -6644,6 +6853,23 @@ class WorkspaceTests(unittest.TestCase):
             profile_window._y,
             np.linspace(3.0, 11.0, profile_window._y.size),
         )
+        display.viewer._set_line_roi_points(
+            QPointF(11.0, 3.0),
+            QPointF(3.0, 3.0),
+        )
+        display.viewer._line_profile_defined = True
+        display.viewer.line_roi.show()
+        self.window._on_display_line_changed(item_id)
+        np.testing.assert_allclose(profile_window._x, expected_ke)
+        np.testing.assert_allclose(
+            profile_window._y,
+            np.linspace(3.0, 11.0, profile_window._y.size),
+        )
+        oriented_start, oriented_end = profile_window._line_points
+        np.testing.assert_allclose(oriented_start, (3.0, 3.0))
+        np.testing.assert_allclose(oriented_end, (11.0, 3.0))
+        self.assertFalse(display.viewer.line_start_label.isVisible())
+        self.assertFalse(display.viewer.line_end_label.isVisible())
 
         profile_window.btn_trace_dispersion.setChecked(True)
         self.assertTrue(display.viewer.xps_trace_marker.isVisible())
@@ -6701,6 +6927,7 @@ class WorkspaceTests(unittest.TestCase):
             profile_window._x,
             160.0 - shifted_ke - 5.0,
         )
+        be_axis = 160.0 - shifted_ke - 5.0
         self.assertAlmostEqual(profile_window._trace_line.value(), 54.5)
         np.testing.assert_allclose(
             display.viewer.xps_trace_marker_position(),
@@ -6711,6 +6938,36 @@ class WorkspaceTests(unittest.TestCase):
                 "mode"
             ],
             "BE",
+        )
+        np.testing.assert_allclose(profile_window._x, be_axis)
+        np.testing.assert_allclose(
+            profile_window._y,
+            200.0 + np.linspace(3.0, 11.0, profile_window._y.size),
+        )
+
+        profile_window.spin_hv.setValue(99.0)
+        shallow_negative_be = 99.0 - shifted_ke - 5.0
+        np.testing.assert_allclose(profile_window._x, shallow_negative_be)
+        self.assertEqual(profile_window.cmb_energy_mode.currentData(), "BE")
+        self.assertEqual(
+            profile_window._analysis_metadata["parameters"]["xps_scale"][
+                "mode"
+            ],
+            "BE",
+        )
+
+        profile_window.spin_hv.setValue(1.0)
+        np.testing.assert_allclose(profile_window._x, shifted_ke)
+        self.assertEqual(profile_window.cmb_energy_mode.currentData(), "KE")
+        self.assertEqual(
+            profile_window._analysis_metadata["parameters"]["xps_scale"][
+                "mode"
+            ],
+            "KE",
+        )
+        self.assertEqual(
+            profile_window._analysis_metadata["result"]["x_label"],
+            "Kinetic Energy (eV)",
         )
 
         profile_window.btn_save_profile.click()
@@ -6723,17 +6980,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(saved[0].profile.attrs["analysis_type"], "xps_profile")
         saved_metadata = get_analysis_metadata(saved[0])
         self.assertEqual(saved_metadata["analysis_type"], "xps_profile")
-        annotation_items = display.viewer._analysis_annotations[
-            saved_metadata["annotation"]["id"]
-        ]
-        annotation_texts = [
-            item.textItem.toPlainText()
-            for item in annotation_items
-            if hasattr(item, "textItem")
-        ]
-        self.assertIn("Low KE", annotation_texts)
-        self.assertIn("STV", annotation_texts)
-        self.assertIn("High KE", annotation_texts)
+        self.assertNotIn(
+            saved_metadata["annotation"]["id"],
+            display.viewer._analysis_annotations,
+        )
+        self.assertFalse(
+            self.window._analysis_annotation_visibility[
+                saved[0].item_id
+            ]
+        )
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
         overview_items = overview.image_viewer._analysis_annotations[
@@ -6747,6 +7002,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Low KE", overview_texts)
         self.assertIn("STV", overview_texts)
         self.assertIn("High KE", overview_texts)
+        self.assertNotIn("Start", overview_texts)
+        self.assertNotIn("End", overview_texts)
 
         display.close()
         self.app.processEvents()
@@ -6782,6 +7039,212 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Low KE", overview_texts)
         self.assertIn("STV", overview_texts)
         self.assertIn("High KE", overview_texts)
+
+    def test_xps_profiles_are_independent_per_source_dataset(self) -> None:
+        data_a = np.broadcast_to(
+            np.arange(12, dtype=np.float64),
+            (1, 8, 12),
+        )
+        data_b = np.broadcast_to(
+            1000.0 + 2.0 * np.arange(12, dtype=np.float64),
+            (1, 8, 12),
+        )
+        stack_a = ImageStack(data_a, name="xps-a")
+        stack_b = ImageStack(data_b, name="xps-b")
+        stack_a.data_array.attrs["Start Voltage"] = {
+            "value": 10.0,
+            "units": "V",
+        }
+        stack_b.data_array.attrs["Start Voltage"] = {
+            "value": 20.0,
+            "units": "V",
+        }
+        item_a = self.window.add_stack_to_experiment(stack_a)
+        item_b = self.window.add_stack_to_experiment(stack_b)
+        self.window.display_experiment_item(item_a)
+        self.window.display_experiment_item(item_b)
+        display_a = self.window.stack_display_windows[item_a]
+        display_b = self.window.stack_display_windows[item_b]
+
+        self.window._set_active_window(item_a, display_a)
+        display_a.viewer._set_line_roi_points(
+            QPointF(2.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display_a.viewer._line_profile_defined = True
+        display_a.viewer.line_roi.show()
+        display_a.viewer._update_line_profile_band()
+        self.window.launch_xps_profile()
+        window_a = self.window.xps_profile_window
+        self.assertIsNotNone(window_a)
+        display_a.viewer.show_xps_scale_markers((2.0, 2.0), (6.0, 2.0))
+        window_a.spin_epp.setValue(0.5)
+        self.window.set_xps_scale_from_markers(window_a)
+        np.testing.assert_allclose(
+            window_a._x,
+            np.linspace(9.0, 11.0, window_a._x.size),
+        )
+        np.testing.assert_allclose(
+            window_a._y,
+            np.linspace(2.0, 6.0, window_a._y.size),
+        )
+
+        self.window._set_active_window(item_b, display_b)
+        display_b.viewer._set_line_roi_points(
+            QPointF(5.0, 2.0),
+            QPointF(1.0, 2.0),
+        )
+        display_b.viewer._line_profile_defined = True
+        display_b.viewer.line_roi.show()
+        display_b.viewer._update_line_profile_band()
+        self.window.launch_xps_profile()
+        window_b = self.window.xps_profile_window
+        self.assertIsNot(window_b, window_a)
+        self.assertIs(self.window.xps_profile_windows[item_a], window_a)
+        self.assertIs(self.window.xps_profile_windows[item_b], window_b)
+        display_b.viewer.show_xps_scale_markers((1.0, 2.0), (5.0, 2.0))
+        window_b.spin_epp.setValue(1.0)
+        self.window.set_xps_scale_from_markers(window_b)
+        np.testing.assert_allclose(
+            window_b._x,
+            np.linspace(18.0, 22.0, window_b._x.size),
+        )
+        np.testing.assert_allclose(
+            window_b._y,
+            1000.0 + 2.0 * np.linspace(1.0, 5.0, window_b._y.size),
+        )
+        np.testing.assert_allclose(
+            window_a._x,
+            np.linspace(9.0, 11.0, window_a._x.size),
+        )
+        np.testing.assert_allclose(
+            window_a._y,
+            np.linspace(2.0, 6.0, window_a._y.size),
+        )
+
+        display_a.viewer._set_line_roi_points(
+            QPointF(3.0, 2.0),
+            QPointF(7.0, 2.0),
+        )
+        display_a.viewer._line_profile_defined = True
+        display_a.viewer.line_roi.show()
+        self.window._on_display_line_changed(item_a)
+        np.testing.assert_allclose(
+            window_a._x,
+            np.linspace(9.5, 11.5, window_a._x.size),
+        )
+        np.testing.assert_allclose(
+            window_a._y,
+            np.linspace(3.0, 7.0, window_a._y.size),
+        )
+        np.testing.assert_allclose(
+            window_b._x,
+            np.linspace(18.0, 22.0, window_b._x.size),
+        )
+        np.testing.assert_allclose(
+            window_b._y,
+            1000.0 + 2.0 * np.linspace(1.0, 5.0, window_b._y.size),
+        )
+
+    def test_restore_xps_parameters_applies_geometry_to_active_dataset(
+        self,
+    ) -> None:
+        data_a = np.stack(
+            [
+                np.broadcast_to(
+                    layer * 100.0 + np.arange(12, dtype=np.float64),
+                    (8, 12),
+                )
+                for layer in range(3)
+            ],
+            axis=0,
+        )
+        data_b = np.stack(
+            [
+                np.broadcast_to(
+                    layer * 1000.0 + 10.0 * np.arange(12, dtype=np.float64),
+                    (8, 12),
+                )
+                for layer in range(3)
+            ],
+            axis=0,
+        )
+        stack_a = ImageStack(data_a, name="xps-restore-a")
+        stack_b = ImageStack(data_b, name="xps-restore-b")
+        stack_a.data_array.attrs["Start Voltage"] = {
+            "value": 10.0,
+            "units": "V",
+        }
+        stack_a.data_array.attrs["Photon Energy"] = {
+            "value": 100.0,
+            "units": "eV",
+        }
+        stack_b.data_array.attrs["Start Voltage"] = {
+            "value": 30.0,
+            "units": "V",
+        }
+        stack_b.data_array.attrs["Photon Energy"] = {
+            "value": 200.0,
+            "units": "eV",
+        }
+        item_a = self.window.add_stack_to_experiment(stack_a)
+        item_b = self.window.add_stack_to_experiment(stack_b)
+        self.window.display_experiment_item(item_a)
+        self.window.display_experiment_item(item_b)
+        display_a = self.window.stack_display_windows[item_a]
+        display_b = self.window.stack_display_windows[item_b]
+
+        self.window._set_active_window(item_a, display_a)
+        display_a.slider.setValue(1)
+        display_a.viewer._set_line_roi_points(
+            QPointF(2.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display_a.viewer._line_profile_defined = True
+        display_a.viewer.line_roi.show()
+        display_a.viewer._update_line_profile_band()
+        self.window.launch_xps_profile()
+        window_a = self.window.xps_profile_window
+        display_a.viewer.show_xps_scale_markers((2.0, 2.0), (6.0, 2.0))
+        window_a.spin_epp.setValue(0.25)
+        window_a.spin_wf.setValue(5.5)
+        self.window.set_xps_scale_from_markers(window_a)
+        self.window.save_xps_profile_parameters(window_a)
+
+        self.window._set_active_window(item_b, display_b)
+        display_b.slider.setValue(2)
+        self.window.restore_xps_profile_parameters()
+        self.assertEqual(self.window.active_window_id, item_b)
+        self.assertEqual(display_b.current_index, 2)
+        window_b = self.window.xps_profile_window
+        self.assertIs(self.window.xps_profile_windows[item_b], window_b)
+        self.assertIsNot(window_b, window_a)
+        self.assertAlmostEqual(window_b.spin_stv.value(), 30.0)
+        self.assertAlmostEqual(window_b.spin_hv.value(), 200.0)
+        self.assertAlmostEqual(window_b.spin_epp.value(), 0.25)
+        self.assertAlmostEqual(window_b.spin_wf.value(), 5.5)
+        self.assertEqual(window_b.cmb_energy_mode.currentData(), "KE")
+        np.testing.assert_allclose(
+            display_b.viewer.get_line_profile_points()[0],
+            (2.0, 2.0),
+        )
+        np.testing.assert_allclose(
+            display_b.viewer.get_line_profile_points()[1],
+            (6.0, 2.0),
+        )
+        self.assertEqual(display_b.viewer.line_profile_width_px, 1)
+        scale = window_b.xps_scale()
+        self.assertIsNotNone(scale)
+        np.testing.assert_allclose(scale.low_ke_xy, (2.0, 2.0))
+        np.testing.assert_allclose(scale.high_ke_xy, (6.0, 2.0))
+        np.testing.assert_allclose(
+            window_b._x,
+            np.linspace(29.5, 30.5, window_b._x.size),
+        )
+        np.testing.assert_allclose(
+            window_b._y,
+            2000.0 + 10.0 * np.linspace(2.0, 6.0, window_b._y.size),
+        )
 
     def test_closing_line_profile_clears_source_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

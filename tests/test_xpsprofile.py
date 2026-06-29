@@ -26,6 +26,28 @@ class XPSProfileMathTests(unittest.TestCase):
         )
         np.testing.assert_allclose(kinetic, np.linspace(97.5, 102.5, 11))
 
+        shifted = xps_kinetic_energy_axis(
+            (4.0, 2.0),
+            (14.0, 2.0),
+            11,
+            (0.0, 0.0),
+            (10.0, 0.0),
+            start_voltage=100.0,
+            energy_per_pixel=0.5,
+        )
+        np.testing.assert_allclose(shifted, np.linspace(99.5, 104.5, 11))
+
+        reversed_kinetic = xps_kinetic_energy_axis(
+            (10.0, 2.0),
+            (0.0, 2.0),
+            11,
+            (0.0, 0.0),
+            (10.0, 0.0),
+            start_voltage=100.0,
+            energy_per_pixel=0.5,
+        )
+        np.testing.assert_allclose(reversed_kinetic, kinetic[::-1])
+
         binding = xps_energy_axis(
             (0.0, 2.0),
             (10.0, 2.0),
@@ -61,6 +83,48 @@ class XPSProfileMathTests(unittest.TestCase):
                 photon_energy=150.0,
                 work_function=-1.0,
             )
+
+    def test_peak_energy_is_invariant_when_sampling_order_reverses(self) -> None:
+        signal = np.array([1.0, 2.0, 4.0, 25.0, 5.0, 3.0, 1.0])
+        kinetic = xps_kinetic_energy_axis(
+            (2.0, 3.0),
+            (8.0, 3.0),
+            signal.size,
+            (0.0, 3.0),
+            (10.0, 3.0),
+            start_voltage=100.0,
+            energy_per_pixel=0.5,
+        )
+        reverse_kinetic = xps_kinetic_energy_axis(
+            (8.0, 3.0),
+            (2.0, 3.0),
+            signal.size,
+            (0.0, 3.0),
+            (10.0, 3.0),
+            start_voltage=100.0,
+            energy_per_pixel=0.5,
+        )
+        peak_ke = float(kinetic[int(np.nanargmax(signal))])
+        reverse_peak_ke = float(
+            reverse_kinetic[int(np.nanargmax(signal[::-1]))]
+        )
+        self.assertAlmostEqual(reverse_peak_ke, peak_ke)
+
+        binding = xps_binding_energy_axis(
+            kinetic,
+            photon_energy=150.0,
+            work_function=4.0,
+        )
+        reverse_binding = xps_binding_energy_axis(
+            reverse_kinetic,
+            photon_energy=150.0,
+            work_function=4.0,
+        )
+        peak_be = float(binding[int(np.nanargmax(signal))])
+        reverse_peak_be = float(
+            reverse_binding[int(np.nanargmax(signal[::-1]))]
+        )
+        self.assertAlmostEqual(reverse_peak_be, peak_be)
 
     def test_metadata_number_finds_nested_values(self) -> None:
         attrs = {
