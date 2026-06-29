@@ -66,6 +66,18 @@ PROFILE_CURVE_COLORS = (
     "#3949ab",
     "#00897b",
 )
+PROFILE_CURVE_COLOR_NAMES = {
+    "#1976d2": "Blue",
+    "#43a047": "Green",
+    "#8e24aa": "Purple",
+    "#fb8c00": "Orange",
+    "#00acc1": "Cyan",
+    "#d81b60": "Magenta",
+    "#6d4c41": "Brown",
+    "#7cb342": "Olive",
+    "#3949ab": "Indigo",
+    "#00897b": "Teal",
+}
 PROFILE_LEGEND_TOGGLE_STYLE = (
     "QPushButton { background-color: #c62828; color: white; "
     "border-radius: 4px; padding: 3px 8px; font-weight: 600; }"
@@ -78,6 +90,10 @@ def profile_curve_color(index: int, offset: int = 0) -> str:
     return PROFILE_CURVE_COLORS[
         (int(index) + int(offset)) % len(PROFILE_CURVE_COLORS)
     ]
+
+
+def profile_curve_color_name(color: str) -> str:
+    return PROFILE_CURVE_COLOR_NAMES.get(str(color).lower(), str(color))
 
 
 class ProfileDropPlotWidget(pg.PlotWidget):

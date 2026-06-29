@@ -9,6 +9,7 @@ from pyAthina.profile_operations import (
     PROFILE_CURVE_COLORS,
     PROFILE_LEGEND_TOGGLE_STYLE,
     profile_curve_color,
+    profile_curve_color_name,
 )
 
 
@@ -245,7 +246,10 @@ class ProfileGraphMixin:
 
             color_menu = submenu.addMenu("Color")
             for color in PROFILE_CURVE_COLORS:
-                action = QAction(color, color_menu)
+                action = QAction(
+                    profile_curve_color_name(color),
+                    color_menu,
+                )
                 action.setCheckable(True)
                 action.setChecked(str(entry.get("color", "")) == color)
                 action.triggered.connect(

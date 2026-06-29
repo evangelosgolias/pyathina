@@ -369,6 +369,21 @@ class ProfileOperationTests(unittest.TestCase):
             window._dropped_profiles[0]["curve"].opts["pen"].color().name(),
             "#d81b60",
         )
+        window._rebuild_profile_curve_menu()
+        curve_menus = [
+            action.menu()
+            for action in window.curve_menu.actions()
+            if action.menu() is not None
+        ]
+        color_menu = next(
+            action.menu()
+            for action in curve_menus[0].actions()
+            if action.menu() is not None and action.text() == "Color"
+        )
+        color_labels = [action.text() for action in color_menu.actions()]
+        self.assertIn("Blue", color_labels)
+        self.assertIn("Magenta", color_labels)
+        self.assertFalse(any(label.startswith("#") for label in color_labels))
         _, _, extra_profiles = window._operation_profile_data()
         self.assertEqual([profile[0] for profile in extra_profiles], ["saved A", "saved B"])
         self.assertEqual(window.operations_bar.extra_profiles.count(), 2)
