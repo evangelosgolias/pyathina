@@ -603,6 +603,12 @@ class MainWindow(QMainWindow):
         self.workspace.make_transient_stack_requested.connect(
             self.make_transient_stack_from_selected
         )
+        self.workspace.profile_graph_targets_provider = (
+            self._profile_append_graph_targets
+        )
+        self.workspace.append_profiles_to_graph_requested.connect(
+            self.append_profiles_to_graph
+        )
         self.workspace.root_changed.connect(
             lambda path: self.settings.setValue("loader/root_path", path)
         )
@@ -8324,6 +8330,12 @@ class MainWindow(QMainWindow):
             window.show_all_requested.connect(
                 self.show_saved_profiles_overview
             )
+            window.profiles_dropped.connect(
+                lambda item_ids, w=window: self._add_dropped_profiles(
+                    w,
+                    item_ids,
+                )
+            )
             self.saved_profile_windows[item.item_id] = window
         window.show()
         window.raise_()
@@ -9954,10 +9966,55 @@ class MainWindow(QMainWindow):
         self._place_window_on_available_screen(window, force=True)
         return window
 
+    def _profile_append_graph_targets(self) -> list[tuple[str, object]]:
+        targets: list[tuple[str, object]] = []
+
+        def add_target(window, label: str) -> None:
+            if window is None or not callable(
+                getattr(window, "add_dropped_profile", None)
+            ):
+                return
+            try:
+                visible = bool(window.isVisible())
+            except RuntimeError:
+                return
+            if not visible:
+                return
+            targets.append((label, window))
+
+        add_target(self.line_profile_window, "Line profile")
+        add_target(self.z_profile_window, "Z profile")
+        for window in self._iter_xps_profile_windows():
+            source_name = getattr(window, "_source_name", "") or "XPS profile"
+            add_target(window, f"XPS profile - {source_name}")
+        for window in self.saved_profile_windows.values():
+            name = getattr(window, "_profile_name", "") or window.windowTitle()
+            add_target(window, f"Saved profile - {name}")
+        return targets
+
+    def append_profiles_to_graph(self, item_ids, graph_window) -> None:
+        if graph_window is None or not callable(
+            getattr(graph_window, "add_dropped_profile", None)
+        ):
+            QMessageBox.information(
+                self,
+                "No profile graph",
+                "Open a line, XPS, Z, or saved profile graph first.",
+            )
+            return
+        self._add_dropped_profiles(graph_window, item_ids)
+        graph_window.show()
+        graph_window.raise_()
+        graph_window.activateWindow()
+        self._set_1d_operations_target(graph_window)
+
     def _add_dropped_profiles(self, window, item_ids) -> None:
         added = []
         rejected = []
+        target_item_id = str(getattr(window, "item_id", "") or "")
         for item_id in dict.fromkeys(str(value) for value in item_ids):
+            if target_item_id and item_id == target_item_id:
+                continue
             item = self.experiment.get(item_id)
             if item is None or item.profile is None or item.profile.ndim != 1:
                 rejected.append(item_id)

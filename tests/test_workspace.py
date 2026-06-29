@@ -5830,6 +5830,105 @@ class WorkspaceTests(unittest.TestCase):
             "position (um)",
         )
 
+    def test_profile_can_be_appended_to_open_saved_profile_graph(self) -> None:
+        def make_profile(name: str, values) -> str:
+            x = np.arange(len(values), dtype=np.float64)
+            profile = xr.DataArray(
+                np.asarray(values, dtype=np.float64),
+                dims=("distance",),
+                coords={
+                    "distance": xr.DataArray(
+                        x,
+                        dims=("distance",),
+                        attrs={"long_name": "distance", "units": "px"},
+                    )
+                },
+                attrs={
+                    "pyathina_analysis": {
+                        "analysis_type": "line_profile",
+                        "source": {"name": "source"},
+                        "result": {
+                            "x_label": "distance (px)",
+                            "y_label": "Signal",
+                        },
+                    }
+                },
+            )
+            item = self.window.experiment.add_profile(
+                profile,
+                name=name,
+                kind="line profile",
+            )
+            return item.item_id
+
+        first_id = make_profile("graph A", [1.0, 2.0, 3.0])
+        drop_id = make_profile("drop B", [3.0, 2.0, 1.0])
+        menu_id = make_profile("menu C", [2.0, 2.5, 3.0])
+        self.window._refresh_browser(select_id=first_id)
+        self.window.display_experiment_item(first_id)
+        viewer = self.window.saved_profile_windows[first_id]
+
+        viewer.profiles_dropped.emit([drop_id])
+        self.assertEqual(len(viewer._dropped_profiles), 1)
+        self.assertEqual(viewer._dropped_profiles[0]["name"], "drop B")
+        self.assertFalse(viewer.legend.isVisible())
+        self.assertTrue(viewer.btn_legend.isEnabled())
+        self.assertTrue(viewer.btn_cycle_colors.isEnabled())
+        self.assertEqual(
+            viewer._dropped_profiles[0]["curve"].opts["pen"].color().name(),
+            "#1976d2",
+        )
+        viewer.btn_legend.setChecked(True)
+        self.assertTrue(viewer.legend.isVisible())
+        _x, _y, extra_profiles = viewer._operation_profile_data()
+        self.assertEqual([profile[0] for profile in extra_profiles], ["drop B"])
+
+        self.window._refresh_browser(select_id=menu_id)
+        tree = self.window.workspace.data_tree
+        tree_item = self.window.workspace._browser_items[menu_id]
+        tree.setCurrentItem(tree_item)
+        self.window.show()
+        self.app.processEvents()
+
+        captured_targets: list[str] = []
+
+        def capture_actions(menu, *_args, **_kwargs) -> None:
+            append_action = next(
+                action
+                for action in menu.actions()
+                if action.text() == "Append to graph"
+            )
+            submenu = append_action.menu()
+            self.assertIsNotNone(submenu)
+            enabled_actions = [
+                action for action in submenu.actions() if action.isEnabled()
+            ]
+            captured_targets.extend(action.text() for action in enabled_actions)
+            self.assertEqual(len(enabled_actions), 1)
+            enabled_actions[0].trigger()
+
+        with patch.object(QMenu, "exec", new=capture_actions):
+            self.window.workspace._show_data_context_menu(
+                tree.visualItemRect(tree_item).center()
+            )
+
+        self.assertIn("Saved profile - graph A", captured_targets)
+        self.assertEqual(
+            [entry["name"] for entry in viewer._dropped_profiles],
+            ["drop B", "menu C"],
+        )
+        colors = [
+            entry["curve"].opts["pen"].color().name()
+            for entry in viewer._dropped_profiles
+        ]
+        self.assertEqual(colors, ["#1976d2", "#43a047"])
+        viewer.btn_cycle_colors.click()
+        cycled_colors = [
+            entry["curve"].opts["pen"].color().name()
+            for entry in viewer._dropped_profiles
+        ]
+        self.assertEqual(cycled_colors, ["#43a047", "#8e24aa"])
+
     def test_image_processing_normalise_by_image_saves_derived_stack(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(

@@ -24,8 +24,12 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.profile_operations import ProfileOperationsBar
-from pyAthina.profile_operations import ProfileDropPlotWidget
+from pyAthina.profile_operations import (
+    PROFILE_LEGEND_TOGGLE_STYLE,
+    ProfileDropPlotWidget,
+    ProfileOperationsBar,
+    profile_curve_color,
+)
 from pyAthina.profile_measurement import measurement_button_style
 from pyAthina.lineprofile import LineProfileWindow
 
@@ -205,6 +209,7 @@ class ZProfileWindow(QMainWindow):
         self._scale_annotation_raw = None
         self._scale_annotation_items = []
         self._dropped_profiles: list[dict] = []
+        self._profile_color_offset = 0
         self._comparison_raw_x = np.array([], dtype=np.float64)
         self._z_display_scale: dict | None = None
         self._z_scale_calculated = "end"
@@ -258,6 +263,16 @@ class ZProfileWindow(QMainWindow):
         self.btn_measure = QPushButton("Measure")
         self.btn_measure.setCheckable(True)
         self.btn_measure.setStyleSheet(measurement_button_style())
+        self.btn_legend = QPushButton("Legend")
+        self.btn_legend.setCheckable(True)
+        self.btn_legend.setFixedWidth(72)
+        self.btn_legend.setToolTip("Show or hide labels for plotted profiles")
+        self.btn_legend.setStyleSheet(PROFILE_LEGEND_TOGGLE_STYLE)
+        self.btn_legend.setEnabled(False)
+        self.btn_cycle_colors = QPushButton("Colors")
+        self.btn_cycle_colors.setFixedWidth(68)
+        self.btn_cycle_colors.setToolTip("Cycle appended profile colors")
+        self.btn_cycle_colors.setEnabled(False)
         self.edit_compare_path = QLineEdit()
         self.edit_compare_path.setPlaceholderText("root/folder/dataset")
         self.edit_compare_path.setEnabled(False)
@@ -399,6 +414,8 @@ class ZProfileWindow(QMainWindow):
 
         controls.addWidget(self.btn_set_z_scale)
         controls.addWidget(self.btn_measure)
+        controls.addWidget(self.btn_legend)
+        controls.addWidget(self.btn_cycle_colors)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)
         controls.addStretch()
@@ -408,6 +425,8 @@ class ZProfileWindow(QMainWindow):
             self.spin_linewidth,
             self.btn_set_z_scale,
             self.btn_measure,
+            self.btn_legend,
+            self.btn_cycle_colors,
             self.chk_compare_profile,
             self.edit_compare_path,
         ):
@@ -438,6 +457,8 @@ class ZProfileWindow(QMainWindow):
             self._reciprocal_mode_toggled
         )
         self.btn_clear_measurements.clicked.connect(self.clear_measurements)
+        self.btn_legend.toggled.connect(self._refresh_profile_legend)
+        self.btn_cycle_colors.clicked.connect(self._cycle_dropped_profile_colors)
         self.plot_widget.scene().sigMouseClicked.connect(
             self._plot_mouse_clicked
         )
@@ -459,6 +480,7 @@ class ZProfileWindow(QMainWindow):
         self.btn_measure.setChecked(False)
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
+        self.btn_legend.setChecked(False)
         self._raw_x = np.array([], dtype=np.float64)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
@@ -535,6 +557,9 @@ class ZProfileWindow(QMainWindow):
     )
     _update_average_statistics = LineProfileWindow._update_average_statistics
     clear_measurements = LineProfileWindow.clear_measurements
+    _has_profile_legend_entries = LineProfileWindow._has_profile_legend_entries
+    _update_legend_controls = LineProfileWindow._update_legend_controls
+    _cycle_dropped_profile_colors = LineProfileWindow._cycle_dropped_profile_colors
 
     def _source_z_scale_values(self) -> dict:
         if self._raw_x.size == 0:
@@ -827,12 +852,19 @@ class ZProfileWindow(QMainWindow):
         x_values = np.asarray(x, dtype=np.float64)
         y_values = np.asarray(y, dtype=np.float64)
         if existing is not None:
+            existing["name"] = str(name)
             existing["x"] = x_values
             existing["y"] = y_values
             existing["curve"].setData(x_values, y_values)
+            self._refresh_profile_legend()
+            self.operations_bar.set_extra_profile_labels(
+                [entry["name"] for entry in self._dropped_profiles]
+            )
             return
-        colors = ("#e53935", "#43a047", "#8e24aa", "#fb8c00", "#00acc1")
-        color = colors[len(self._dropped_profiles) % len(colors)]
+        color = profile_curve_color(
+            len(self._dropped_profiles),
+            self._profile_color_offset,
+        )
         curve = self.plot_widget.plot(
             x_values,
             y_values,
@@ -846,6 +878,7 @@ class ZProfileWindow(QMainWindow):
                 "x": x_values,
                 "y": y_values,
                 "curve": curve,
+                "color": color,
             }
         )
         self._refresh_profile_legend()
@@ -872,11 +905,9 @@ class ZProfileWindow(QMainWindow):
 
     def _refresh_profile_legend(self) -> None:
         self.legend.clear()
-        show_legend = bool(self._dropped_profiles) or (
-            self.comparison_enabled() and self._comparison_y.size > 0
-        )
-        self.legend.setVisible(show_legend)
-        if not show_legend:
+        has_entries = self._has_profile_legend_entries()
+        if not has_entries:
+            self._update_legend_controls(False)
             return
         self.legend.addItem(self.curve, "w1 · main line")
         next_index = 2
@@ -892,6 +923,7 @@ class ZProfileWindow(QMainWindow):
                 f"w{next_index} · {entry['name']}",
             )
             next_index += 1
+        self._update_legend_controls(True)
 
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
         raw_x = np.asarray(z_values, dtype=np.float64)

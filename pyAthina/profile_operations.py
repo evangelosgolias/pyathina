@@ -54,6 +54,30 @@ _BINARY_OPERATORS = (
 )
 _UNARY_OPERATORS = (ast.UAdd, ast.USub)
 PROFILE_MIME_TYPE = "application/x-pyathina-dataset-id"
+PROFILE_CURVE_COLORS = (
+    "#1976d2",
+    "#43a047",
+    "#8e24aa",
+    "#fb8c00",
+    "#00acc1",
+    "#d81b60",
+    "#6d4c41",
+    "#7cb342",
+    "#3949ab",
+    "#00897b",
+)
+PROFILE_LEGEND_TOGGLE_STYLE = (
+    "QPushButton { background-color: #c62828; color: white; "
+    "border-radius: 4px; padding: 3px 8px; font-weight: 600; }"
+    "QPushButton:checked { background-color: #2e7d32; color: white; }"
+    "QPushButton:disabled { background-color: #bdbdbd; color: #f5f5f5; }"
+)
+
+
+def profile_curve_color(index: int, offset: int = 0) -> str:
+    return PROFILE_CURVE_COLORS[
+        (int(index) + int(offset)) % len(PROFILE_CURVE_COLORS)
+    ]
 
 
 class ProfileDropPlotWidget(pg.PlotWidget):
@@ -61,6 +85,7 @@ class ProfileDropPlotWidget(pg.PlotWidget):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self._profile_drag_active = False
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
 
@@ -78,25 +103,37 @@ class ProfileDropPlotWidget(pg.PlotWidget):
 
     def dragEnterEvent(self, event) -> None:
         if self._profile_ids(event.mimeData()):
+            self._profile_drag_active = True
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
+        self._profile_drag_active = False
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event) -> None:
         if self._profile_ids(event.mimeData()):
+            self._profile_drag_active = True
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
         super().dragMoveEvent(event)
 
+    def dragLeaveEvent(self, event) -> None:
+        if self._profile_drag_active:
+            self._profile_drag_active = False
+            event.accept()
+            return
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event) -> None:
         profile_ids = self._profile_ids(event.mimeData())
         if profile_ids:
+            self._profile_drag_active = False
             self.profile_ids_dropped.emit(profile_ids)
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
             return
+        self._profile_drag_active = False
         super().dropEvent(event)
 
 

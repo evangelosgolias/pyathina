@@ -2688,6 +2688,7 @@ class WorkspaceDock(QWidget):
     make_copy_requested = pyqtSignal(str)
     make_stack_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
+    append_profiles_to_graph_requested = pyqtSignal(list, object)
     root_changed = pyqtSignal(str)
     selection_changed = pyqtSignal(list)
 
@@ -2713,6 +2714,7 @@ class WorkspaceDock(QWidget):
         self._loader_current_path: str | None = None
         self._loader_back_stack: list[str] = []
         self._loader_forward_stack: list[str] = []
+        self.profile_graph_targets_provider = None
 
         tabs = QTabWidget()
         tabs.addTab(self._build_loader_tab(), "Loader")
@@ -3457,6 +3459,27 @@ class WorkspaceDock(QWidget):
         self._selected_dataset_order = retained + additions
         return list(self._selected_dataset_order)
 
+    def _selected_profile_item_ids(self) -> list[str]:
+        if self._experiment is None:
+            return []
+        profile_ids = []
+        for item_id in self.selected_item_ids():
+            item = self._experiment.get(item_id)
+            if item is not None and item.profile is not None:
+                profile_ids.append(item.item_id)
+        return profile_ids
+
+    def _profile_graph_targets(self) -> list[tuple[str, object]]:
+        provider = self.profile_graph_targets_provider
+        if not callable(provider):
+            return []
+        targets = []
+        for label, target in provider():
+            if target is None:
+                continue
+            targets.append((str(label), target))
+        return targets
+
     def selected_folder_id(self) -> str | None:
         selected = self.selected_node()
         if selected is None or selected[0] != "folder":
@@ -3726,6 +3749,32 @@ class WorkspaceDock(QWidget):
             transient_stack_action = QAction("Make transient stack", menu)
             average_action = QAction("Average stack", menu)
             remove_action = QAction("Remove from experiment", menu)
+            profile_ids = self._selected_profile_item_ids()
+            append_menu = QMenu("Append to graph", menu)
+            graph_targets = self._profile_graph_targets()
+            if profile_ids and graph_targets:
+                for label, target in graph_targets:
+                    append_action = QAction(str(label), append_menu)
+                    append_action.triggered.connect(
+                        lambda _checked=False,
+                        ids=list(profile_ids),
+                        graph=target: self.append_profiles_to_graph_requested.emit(
+                            ids,
+                            graph,
+                        )
+                    )
+                    append_menu.addAction(append_action)
+            else:
+                placeholder = QAction(
+                    (
+                        "No open 1D graphs"
+                        if profile_ids
+                        else "Only saved 1D profiles can be appended"
+                    ),
+                    append_menu,
+                )
+                placeholder.setEnabled(False)
+                append_menu.addAction(placeholder)
             display_action.triggered.connect(self._emit_display_selected)
             copy_path_action.triggered.connect(
                 lambda: QApplication.clipboard().setText(
@@ -3818,6 +3867,7 @@ class WorkspaceDock(QWidget):
                 )
             )
             overview_action.setEnabled(has_linked_profiles)
+            append_menu.menuAction().setEnabled(bool(profile_ids))
             if self._experiment is None or selected_item is None:
                 restore_action.setEnabled(False)
             elif is_backup:
@@ -3829,6 +3879,7 @@ class WorkspaceDock(QWidget):
                     self._experiment.backup_for(node_id) is not None
                 )
             menu.addAction(display_action)
+            menu.addMenu(append_menu)
             menu.addAction(copy_path_action)
             menu.addAction(rename_action)
             menu.addAction(metadata_action)

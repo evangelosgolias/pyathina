@@ -24,8 +24,10 @@ from PyQt6.QtWidgets import (
 )
 from pyAthina.viewer import LinkedCrosshairLine
 from pyAthina.profile_operations import (
+    PROFILE_LEGEND_TOGGLE_STYLE,
     ProfileDropPlotWidget,
     ProfileOperationsBar,
+    profile_curve_color,
 )
 from pyAthina.profile_measurement import (
     CURSOR_COLORS,
@@ -163,6 +165,7 @@ class LineProfileWindow(QMainWindow):
         self._average_positions_raw: list[float] = []
         self._average_items: list[pg.GraphicsObject] = []
         self._dropped_profiles: list[dict] = []
+        self._profile_color_offset = 0
         self._scale_annotation_raw: tuple[
             tuple[float, float], tuple[float, float]
         ] | None = None
@@ -221,6 +224,16 @@ class LineProfileWindow(QMainWindow):
         measurement_controls = QHBoxLayout()
         self.btn_measure = QPushButton("Measure")
         self.btn_measure.setCheckable(True)
+        self.btn_legend = QPushButton("Legend")
+        self.btn_legend.setCheckable(True)
+        self.btn_legend.setFixedWidth(72)
+        self.btn_legend.setToolTip("Show or hide labels for plotted profiles")
+        self.btn_legend.setStyleSheet(PROFILE_LEGEND_TOGGLE_STYLE)
+        self.btn_legend.setEnabled(False)
+        self.btn_cycle_colors = QPushButton("Colors")
+        self.btn_cycle_colors.setFixedWidth(68)
+        self.btn_cycle_colors.setToolTip("Cycle appended profile colors")
+        self.btn_cycle_colors.setEnabled(False)
         self.btn_measure_avg = QPushButton("Spacing")
         self.btn_measure_avg.setToolTip(
             "Measure consecutive line spacings and report statistics"
@@ -327,6 +340,8 @@ class LineProfileWindow(QMainWindow):
         self.operations_bar.hide()
 
         controls.addWidget(self.btn_measure)
+        controls.addWidget(self.btn_legend)
+        controls.addWidget(self.btn_cycle_colors)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)
         controls.addStretch()
@@ -336,6 +351,8 @@ class LineProfileWindow(QMainWindow):
             self.spin_profile_width,
             self.btn_reverse_line,
             self.btn_measure,
+            self.btn_legend,
+            self.btn_cycle_colors,
             self.chk_compare_profile,
             self.edit_compare_path,
         ):
@@ -376,6 +393,8 @@ class LineProfileWindow(QMainWindow):
             self._reciprocal_mode_toggled
         )
         self.btn_clear_measurements.clicked.connect(self.clear_measurements)
+        self.btn_legend.toggled.connect(self._refresh_profile_legend)
+        self.btn_cycle_colors.clicked.connect(self._cycle_dropped_profile_colors)
         self.plot_widget.scene().sigMouseClicked.connect(
             self._plot_mouse_clicked
         )
@@ -387,6 +406,7 @@ class LineProfileWindow(QMainWindow):
     def clear_profile(self) -> None:
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
+        self.btn_legend.setChecked(False)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -431,12 +451,19 @@ class LineProfileWindow(QMainWindow):
         x_values = np.asarray(x, dtype=np.float64)
         y_values = np.asarray(y, dtype=np.float64)
         if existing is not None:
+            existing["name"] = str(name)
             existing["x"] = x_values
             existing["y"] = y_values
             existing["curve"].setData(x_values, y_values)
+            self._refresh_profile_legend()
+            self.operations_bar.set_extra_profile_labels(
+                [entry["name"] for entry in self._dropped_profiles]
+            )
             return
-        colors = ("#e53935", "#43a047", "#8e24aa", "#fb8c00", "#00acc1")
-        color = colors[len(self._dropped_profiles) % len(colors)]
+        color = profile_curve_color(
+            len(self._dropped_profiles),
+            self._profile_color_offset,
+        )
         curve = self.plot_widget.plot(
             x_values,
             y_values,
@@ -450,6 +477,7 @@ class LineProfileWindow(QMainWindow):
                 "x": x_values,
                 "y": y_values,
                 "curve": curve,
+                "color": color,
             }
         )
         self._refresh_profile_legend()
@@ -476,11 +504,9 @@ class LineProfileWindow(QMainWindow):
 
     def _refresh_profile_legend(self) -> None:
         self.legend.clear()
-        show_legend = bool(self._dropped_profiles) or (
-            self.comparison_enabled() and self._comparison_y.size > 0
-        )
-        self.legend.setVisible(show_legend)
-        if not show_legend:
+        has_entries = self._has_profile_legend_entries()
+        if not has_entries:
+            self._update_legend_controls(False)
             return
         self.legend.addItem(self.curve, "w1 · main line")
         next_index = 2
@@ -496,6 +522,30 @@ class LineProfileWindow(QMainWindow):
                 f"w{next_index} · {entry['name']}",
             )
             next_index += 1
+        self._update_legend_controls(True)
+
+    def _has_profile_legend_entries(self) -> bool:
+        return bool(self._dropped_profiles) or (
+            self.comparison_enabled() and self._comparison_y.size > 0
+        )
+
+    def _update_legend_controls(self, has_entries: bool | None = None) -> None:
+        if has_entries is None:
+            has_entries = self._has_profile_legend_entries()
+        has_entries = bool(has_entries)
+        self.btn_legend.setEnabled(has_entries)
+        self.btn_cycle_colors.setEnabled(bool(self._dropped_profiles))
+        self.legend.setVisible(has_entries and self.btn_legend.isChecked())
+
+    def _cycle_dropped_profile_colors(self) -> None:
+        if not self._dropped_profiles:
+            return
+        self._profile_color_offset += 1
+        for index, entry in enumerate(self._dropped_profiles):
+            color = profile_curve_color(index, self._profile_color_offset)
+            entry["color"] = color
+            entry["curve"].setPen(pg.mkPen(color, width=2))
+        self._refresh_profile_legend()
 
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
         self._x = np.asarray(distance_axis, dtype=np.float64)
