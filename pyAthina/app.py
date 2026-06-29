@@ -98,6 +98,8 @@ from pyAthina.image_operations import (
 from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
+from pyAthina.baseline import BaselineSubtractionWindow
+from pyAthina.xps_background import XPSBackgroundSubtractionWindow
 from pyAthina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
     ParticleAnalysisWindow,
@@ -189,6 +191,8 @@ from pyAthina.workspace import (
     SCALE_BAR_METADATA_KEY,
     MetadataDialog,
     NotebookWindow,
+    OneDOperationsPanel,
+    OneDOperationsWindow,
     ProcessingPanel,
     ProcessingWindow,
     ResamplingDialog,
@@ -266,6 +270,8 @@ class MainWindow(QMainWindow):
         self.metadata_windows: dict[str, MetadataDialog] = {}
         self.fft_filter_windows: list[FFTFilterWindow] = []
         self.pca_background_windows: list[PCABackgroundWindow] = []
+        self.profile_baseline_windows: list[BaselineSubtractionWindow] = []
+        self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
@@ -355,6 +361,13 @@ class MainWindow(QMainWindow):
         self._restore_alignment_settings()
         self._connect_alignment_settings_persistence()
         self.processing_window = ProcessingWindow(self.processing, self)
+        self.one_d_operations = OneDOperationsPanel()
+        self.one_d_operations_window = OneDOperationsWindow(
+            self.one_d_operations,
+            self,
+        )
+        self._one_d_operations_target = None
+        self._one_d_operations_profile_type = "line"
         self.experimental = ExperimentalPanel()
         self.experimental_window = ExperimentalWindow(
             self.experimental,
@@ -420,6 +433,8 @@ class MainWindow(QMainWindow):
         window_menu = self.menuBar().addMenu("Window")
         show_processing = window_menu.addAction("Operations Panel")
         show_processing.triggered.connect(self._show_processing_window)
+        show_1d_operations = window_menu.addAction("1D Operations Panel")
+        show_1d_operations.triggered.connect(self._show_1d_operations_window)
         self.individual_panels_menu = window_menu.addMenu(
             "Individual operations panels"
         )
@@ -677,6 +692,15 @@ class MainWindow(QMainWindow):
         self.experimental.particle_analysis_requested.connect(
             self.open_particle_analysis
         )
+        self.one_d_operations.operation_result_requested.connect(
+            self._save_1d_profile_operation
+        )
+        self.one_d_operations.baseline_requested.connect(
+            self.open_profile_baseline_subtraction
+        )
+        self.one_d_operations.background_requested.connect(
+            self.open_xps_background_subtraction
+        )
         self.processing.filter_image_requested.connect(
             self.filter_active_image
         )
@@ -849,6 +873,7 @@ class MainWindow(QMainWindow):
         """Return currently existing windows with stable assignment keys."""
         entries = [
             ("operations", self.processing_window),
+            ("one_d_operations", self.one_d_operations_window),
             ("experimental", self.experimental_window),
             ("tasks", self.task_center),
         ]
@@ -928,6 +953,7 @@ class MainWindow(QMainWindow):
             if self._handle_command_shortcut(watched, event):
                 return True
         elif event.type() == QEvent.Type.WindowActivate:
+            self._maybe_set_1d_operations_target(watched)
             if watched not in {self, self.spaces_panel}:
                 key = self._space_key_for_window(watched)
                 if key is not None:
@@ -1005,7 +1031,7 @@ class MainWindow(QMainWindow):
     def _register_space_window(self, window) -> None:
         """Assign a newly shown window only while Spaces is open."""
         key = self._space_key_for_window(window)
-        if key is None or key == "operations":
+        if key is None or key in {"operations", "one_d_operations"}:
             return
         object_id = id(window)
         if object_id in self._spaces_known_windows:
@@ -1029,7 +1055,7 @@ class MainWindow(QMainWindow):
         active_name = state["spaces"][state["active_index"]]["name"]
         changed = False
         for key, window in self._space_window_entries():
-            if key == "operations":
+            if key in {"operations", "one_d_operations"}:
                 continue
             object_id = id(window)
             if object_id in self._spaces_known_windows:
@@ -1134,14 +1160,14 @@ class MainWindow(QMainWindow):
         """Assign the saved layout's windows to its matching Space."""
         assignments = self._workplace_spaces_state()["assignments"]
         for key in sorted(keys):
-            if key and key != "operations":
+            if key and key not in {"operations", "one_d_operations"}:
                 assignments[key] = space_name
 
     def _current_layout_space_keys(self) -> set[str]:
         """Return visible window keys that should travel with a layout."""
         keys = set()
         for key, window in self._space_window_entries():
-            if key == "operations":
+            if key in {"operations", "one_d_operations"}:
                 continue
             try:
                 if window.isVisible():
@@ -1292,8 +1318,8 @@ class MainWindow(QMainWindow):
         if key is None:
             self.notify("Activate a pyAthina window before assigning it.")
             return
-        if key == "operations":
-            self.notify("The Operations Panel is visible in every Space.")
+        if key in {"operations", "one_d_operations"}:
+            self.notify(f"{window.windowTitle()} is visible in every Space.")
             return
         assignments = self._workplace_spaces_state()["assignments"]
         if assignment is None:
@@ -1319,7 +1345,7 @@ class MainWindow(QMainWindow):
         mode = state["mode"]
         active_name = state["spaces"][state["active_index"]]["name"]
         for key, window in self._space_window_entries():
-            if key == "operations":
+            if key in {"operations", "one_d_operations"}:
                 window.show()
                 continue
             assignment = state["assignments"].get(key)
@@ -1346,6 +1372,71 @@ class MainWindow(QMainWindow):
     def _show_experimental_window(self) -> None:
         self.experimental_window.show()
         self.experimental_window.raise_()
+
+    def _show_1d_operations_window(self) -> None:
+        self.one_d_operations_window.show()
+        self.one_d_operations_window.raise_()
+
+    def _profile_target_type(self, target) -> str:
+        if isinstance(target, SavedProfilesOverviewWindow):
+            analysis_type = target.current_operation_analysis_type()
+            return "z" if analysis_type == "z_profile" else "line"
+        return "z" if isinstance(target, ZProfileWindow) else "line"
+
+    def _profile_target_label(self, target) -> str:
+        if isinstance(target, SavedProfilesOverviewWindow):
+            analysis_type = target.current_operation_analysis_type()
+            title = (
+                target.tabs.tabText(target.tabs.currentIndex())
+                if target.tabs.currentIndex() >= 0
+                else "Saved profiles"
+            )
+            return f"{target.windowTitle()} | {title or analysis_type}"
+        name = (
+            getattr(target, "_source_name", "")
+            or getattr(target, "_profile_name", "")
+            or target.windowTitle()
+        )
+        return f"{target.windowTitle()} | {name}"
+
+    def _maybe_set_1d_operations_target(self, target) -> None:
+        if isinstance(
+            target,
+            (
+                LineProfileWindow,
+                ZProfileWindow,
+                XPSProfileWindow,
+                SavedProfileWindow,
+                SavedProfilesOverviewWindow,
+            ),
+        ):
+            self._set_1d_operations_target(target)
+
+    def _set_1d_operations_target(self, target) -> None:
+        if target is None:
+            self._one_d_operations_target = None
+            self._one_d_operations_profile_type = "line"
+            self.one_d_operations.set_profile_target(None)
+            return
+        self._one_d_operations_target = target
+        self._one_d_operations_profile_type = self._profile_target_type(target)
+        self.one_d_operations.set_profile_target(
+            target,
+            label=self._profile_target_label(target),
+            profile_type=self._one_d_operations_profile_type,
+        )
+
+    def _clear_1d_operations_target_if(self, target) -> None:
+        if target is not None and self._one_d_operations_target is target:
+            self._set_1d_operations_target(None)
+
+    def _refresh_1d_operations_target(self, target=None) -> None:
+        target = target or self._one_d_operations_target
+        if target is None:
+            self._set_1d_operations_target(None)
+            return
+        if target is self._one_d_operations_target:
+            self._set_1d_operations_target(target)
 
     def _individual_processing_window(
         self,
@@ -2406,6 +2497,12 @@ class MainWindow(QMainWindow):
                 self.processing_window.saveGeometry().toHex()
             ).decode("ascii"),
             "processing_visible": self.processing_window.isVisible(),
+            "one_d_operations_geometry": self._geometry_text(
+                self.one_d_operations_window
+            ),
+            "one_d_operations_visible": (
+                self.one_d_operations_window.isVisible()
+            ),
             "experimental_geometry": self._geometry_text(
                 self.experimental_window
             ),
@@ -2496,6 +2593,12 @@ class MainWindow(QMainWindow):
             "profile_overviews": overview_windows,
             "live_profiles": self._live_profile_layout_state(),
             "processing_visible": self.processing_window.isVisible(),
+            "one_d_operations_visible": (
+                self.one_d_operations_window.isVisible()
+            ),
+            "one_d_operations_geometry": self._geometry_text(
+                self.one_d_operations_window
+            ),
             "experimental_visible": self.experimental_window.isVisible(),
             "individual_processing_panels": {
                 panel_id: {
@@ -2552,6 +2655,14 @@ class MainWindow(QMainWindow):
             self._show_processing_window()
         else:
             self.processing_window.hide()
+        if layout.get("one_d_operations_visible", False):
+            self._show_1d_operations_window()
+            self._restore_geometry_text(
+                self.one_d_operations_window,
+                layout.get("one_d_operations_geometry"),
+            )
+        else:
+            self.one_d_operations_window.hide()
         if layout.get("experimental_visible", False):
             self._show_experimental_window()
         else:
@@ -2756,6 +2867,14 @@ class MainWindow(QMainWindow):
             )
         else:
             self.processing_window.hide()
+        if layout.get("one_d_operations_visible", False):
+            self._show_1d_operations_window()
+            self._restore_geometry_text(
+                self.one_d_operations_window,
+                layout.get("one_d_operations_geometry"),
+            )
+        else:
+            self.one_d_operations_window.hide()
         if layout.get("experimental_visible", False):
             self._show_experimental_window()
             self._restore_geometry_text(
@@ -3804,6 +3923,12 @@ class MainWindow(QMainWindow):
         for window in list(self.pca_background_windows):
             window.close()
         self.pca_background_windows.clear()
+        for window in list(self.profile_baseline_windows):
+            window.close()
+        self.profile_baseline_windows.clear()
+        for window in list(self.xps_background_windows):
+            window.close()
+        self.xps_background_windows.clear()
         for window in list(self.particle_analysis_windows):
             window.close()
         self.particle_analysis_windows.clear()
@@ -3858,6 +3983,7 @@ class MainWindow(QMainWindow):
             if window is not None:
                 window.close()
                 setattr(self, attribute, None)
+        self._set_1d_operations_target(None)
 
     def load_stack_files_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -8187,6 +8313,11 @@ class MainWindow(QMainWindow):
                 parent=self,
             )
             window.closed.connect(self._on_saved_profile_closed)
+            window.closed.connect(
+                lambda _item_id, target=window: (
+                    self._clear_1d_operations_target_if(target)
+                )
+            )
             window.source_geometry_toggled.connect(
                 self.set_analysis_geometry_visible
             )
@@ -8197,6 +8328,7 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+        self._set_1d_operations_target(window)
 
     def _saved_analyses_for_source(
         self,
@@ -8267,13 +8399,19 @@ class MainWindow(QMainWindow):
                 None,
             )
         )
-        window.operation_result_requested.connect(
-            self._save_overview_profile_operation
+        window.closed.connect(
+            lambda _closed_id, target=window: (
+                self._clear_1d_operations_target_if(target)
+            )
+        )
+        window.operation_target_changed.connect(
+            lambda target=window: self._refresh_1d_operations_target(target)
         )
         self.saved_profile_overview_windows[source_id] = window
         window.show()
         window.raise_()
         window.activateWindow()
+        self._set_1d_operations_target(window)
 
     def _analysis_annotation(
         self,
@@ -9238,12 +9376,18 @@ class MainWindow(QMainWindow):
             "Press and drag in the active image window to draw a line ROI."
         )
 
-    def _display_for_profile_window(self, window) -> StackDisplayWindow | None:
+    def _display_for_profile_window(
+        self,
+        window,
+    ) -> StackDisplayWindow | InteractiveXMCDWindow | None:
         display_id = str(getattr(window, "_source_display_id", "") or "")
         if display_id:
             for candidate_id, candidate in self._all_stack_display_entries():
                 if str(candidate_id) == display_id:
                     return candidate
+            interactive = self._interactive_xmcd_windows.get(display_id)
+            if interactive is not None:
+                return interactive
         metadata = getattr(window, "_analysis_metadata", None)
         source_id = ""
         if isinstance(metadata, dict):
@@ -9270,6 +9414,9 @@ class MainWindow(QMainWindow):
             ) in self.additional_stack_display_windows.items():
                 if candidate.item_id == source_id:
                     return candidate
+            _item, interactive = self._target_for_id(source_id)
+            if isinstance(interactive, InteractiveXMCDWindow):
+                return interactive
         return None
 
     @staticmethod
@@ -9637,6 +9784,11 @@ class MainWindow(QMainWindow):
             self.z_profile_window.hidden.connect(
                 self._clear_z_profile_overlay
             )
+            self.z_profile_window.hidden.connect(
+                lambda: self._clear_1d_operations_target_if(
+                    self.z_profile_window
+                )
+            )
             self.z_profile_window.layer_change_requested.connect(
                 self._set_z_profile_source_frame
             )
@@ -9650,7 +9802,10 @@ class MainWindow(QMainWindow):
         if self.line_profile_window is None:
             self.line_profile_window = LineProfileWindow(self)
             self.line_profile_window.profile_width_changed.connect(
-                self._on_line_profile_width_changed
+                lambda width: self._on_line_profile_width_changed(
+                    width,
+                    profile_window=self.line_profile_window,
+                )
             )
             self.line_profile_window.save_requested.connect(
                 self.save_line_profile
@@ -9687,6 +9842,11 @@ class MainWindow(QMainWindow):
             )
             self.line_profile_window.hidden.connect(
                 lambda: self._clear_line_profile_overlay(
+                    self.line_profile_window
+                )
+            )
+            self.line_profile_window.hidden.connect(
+                lambda: self._clear_1d_operations_target_if(
                     self.line_profile_window
                 )
             )
@@ -9788,6 +9948,9 @@ class MainWindow(QMainWindow):
         window.hidden.connect(
             lambda w=window: self._clear_xps_profile_overlay(w)
         )
+        window.hidden.connect(
+            lambda w=window: self._clear_1d_operations_target_if(w)
+        )
         self._place_window_on_available_screen(window, force=True)
         return window
 
@@ -9809,6 +9972,7 @@ class MainWindow(QMainWindow):
             added.append(item.name)
         if added:
             window.autoscale()
+            self._refresh_1d_operations_target(window)
             self.statusBar().showMessage(
                 "Added profile line" + ("s: " if len(added) > 1 else ": ")
                 + ", ".join(added)
@@ -9825,7 +9989,10 @@ class MainWindow(QMainWindow):
         if self.line_slice_window is None:
             self.line_slice_window = LineSliceWindow(self)
             self.line_slice_window.profile_width_changed.connect(
-                self._on_line_profile_width_changed
+                lambda width: self._on_line_profile_width_changed(
+                    width,
+                    profile_window=self.line_slice_window,
+                )
             )
             self.line_slice_window.save_requested.connect(
                 self.save_plane_profile
@@ -10362,6 +10529,7 @@ class MainWindow(QMainWindow):
         )
         profile_window._selection_geometry = geometry
         self.update_z_profile_comparison()
+        self._set_1d_operations_target(profile_window)
         if bring_to_front:
             self._show_graph_linked_window(profile_window, display)
 
@@ -10373,17 +10541,26 @@ class MainWindow(QMainWindow):
     ) -> None:
         width = max(1, int(width))
         self.line_profile_width = width
-        context = self._active_context(show_message=False)
-        if context is None:
-            return
-        _, display = context
+        display = (
+            self._display_for_profile_window(profile_window)
+            if profile_window is not None
+            else None
+        )
+        if display is None:
+            context = self._active_context(show_message=False)
+            if context is None:
+                return
+            _, display = context
         display.set_line_width(width)
         if (
             self.line_profile_window is not None
             and self.line_profile_window.isVisible()
             and display.viewer.has_line_profile_roi()
         ):
-            self.plot_line_profile(show_errors=False)
+            self.plot_line_profile(
+                show_errors=False,
+                source_display=display,
+            )
         if (
             isinstance(profile_window, XPSProfileWindow)
             and profile_window.isVisible()
@@ -10439,11 +10616,25 @@ class MainWindow(QMainWindow):
         else:
             self.plot_line_profile(show_errors=False)
 
-    def plot_line_profile(self, *, show_errors: bool = True) -> None:
-        context = self._active_context(show_message=show_errors)
-        if context is None:
-            return
-        item, display = context
+    def plot_line_profile(
+        self,
+        *,
+        show_errors: bool = True,
+        source_display: StackDisplayWindow | InteractiveXMCDWindow | None = None,
+    ) -> None:
+        if source_display is None:
+            context = self._active_context(show_message=show_errors)
+            if context is None:
+                return
+            item, display = context
+        else:
+            display = source_display
+            item = (
+                self.experiment.get(display.item_id)
+                or self._interactive_xmcd_items.get(display.item_id)
+            )
+            if item is None:
+                return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
                 QMessageBox.information(
@@ -10488,7 +10679,9 @@ class MainWindow(QMainWindow):
                 end_px,
                 width,
             ),
-            data_browser_path=self.experiment.item_path(item.item_id),
+            data_browser_path=(
+                self.experiment.item_path(item.item_id) or item.name
+            ),
             parameters={
                 "frame_index": int(display.current_index),
                 "frame_value": item.stack.z_value(display.current_index),
@@ -10516,6 +10709,7 @@ class MainWindow(QMainWindow):
             analysis_metadata=metadata,
         )
         self.update_line_profile_comparison()
+        self._set_1d_operations_target(profile_window)
         self._show_graph_linked_window(profile_window, display)
 
     def set_xps_scale_from_markers(
@@ -10777,6 +10971,7 @@ class MainWindow(QMainWindow):
         )
         self._refresh_xps_trace_marker(display, window)
         self.update_xps_profile_comparison(window)
+        self._set_1d_operations_target(window)
         if bring_to_front:
             self._show_graph_linked_window(window, display)
         elif not window.isVisible():
@@ -10966,7 +11161,15 @@ class MainWindow(QMainWindow):
             name=f"{window._source_name}_lprof",
             kind="line profile",
         )
-        metadata = self._annotate_saved_analysis(item)
+        source_id = str(
+            metadata.get("source", {}).get("item_id", "")
+            if isinstance(metadata.get("source"), dict)
+            else ""
+        )
+        metadata = self._annotate_saved_analysis(
+            item,
+            show_on_source=self.experiment.get(source_id) is not None,
+        )
         self._refresh_profile_overview_for_metadata(metadata)
 
     def save_xps_profile(
@@ -11094,6 +11297,275 @@ class MainWindow(QMainWindow):
         self._refresh_profile_overview_for_metadata(annotated)
         self.display_experiment_item(item.item_id)
 
+    def _save_1d_profile_operation(
+        self,
+        target,
+        profile_type: str,
+        x_values,
+        result_values,
+        result_name: str,
+        details: dict,
+    ) -> None:
+        if isinstance(target, SavedProfileWindow):
+            self._save_saved_profile_operation(
+                target,
+                x_values,
+                result_values,
+                result_name,
+                details,
+            )
+            return
+        if isinstance(target, SavedProfilesOverviewWindow):
+            payload = target.operation_result_payload(
+                x_values,
+                result_values,
+                result_name,
+                details,
+            )
+            if payload is not None:
+                self._save_overview_profile_operation(*payload)
+            return
+        self._save_profile_operation(
+            target,
+            profile_type,
+            x_values,
+            result_values,
+            result_name,
+            details,
+        )
+
+    def _save_saved_profile_operation(
+        self,
+        window: SavedProfileWindow,
+        x_values,
+        result_values,
+        result_name: str,
+        details: dict,
+    ) -> None:
+        item = self.experiment.get(window.item_id)
+        if item is None or item.profile is None:
+            return
+        x = np.asarray(x_values, dtype=np.float64)
+        values = np.asarray(result_values, dtype=np.float64)
+        if x.ndim != 1 or values.shape != x.shape or x.size == 0:
+            QMessageBox.warning(
+                self,
+                "Cannot save line operation",
+                "The calculated profile has an invalid shape.",
+            )
+            return
+        metadata = get_analysis_metadata(item)
+        if not isinstance(metadata, dict):
+            return
+        metadata = deepcopy(metadata)
+        parameters = dict(metadata.get("parameters", {}))
+        operation_details = deepcopy(dict(details))
+        operation_details["input_profiles"] = [
+            {
+                "variable": "w1",
+                "item_id": item.item_id,
+                "name": item.name,
+            }
+        ]
+        parameters["profile_operation"] = operation_details
+        metadata["parameters"] = parameters
+        result_metadata = dict(metadata.get("result", {}))
+        result_metadata["derived_profile_name"] = str(result_name)
+        result_metadata["operation_source"] = "saved_profile_window"
+        metadata["result"] = result_metadata
+
+        axis_name = item.profile.dims[0]
+        axis_attrs = dict(item.profile.coords[axis_name].attrs)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        safe_name = safe_name or "operation"
+        analysis_type = str(metadata.get("analysis_type", item.kind))
+        if analysis_type == "z_profile" or item.kind.casefold().startswith("z"):
+            profile = z_profile_data_array(
+                x,
+                values,
+                metadata=metadata,
+                z_attrs=axis_attrs,
+            )
+            kind = "z profile"
+            suffix = "zprof"
+        else:
+            profile = line_profile_data_array(
+                x,
+                values,
+                metadata=metadata,
+                distance_attrs=axis_attrs,
+            )
+            kind = "line profile"
+            suffix = "lprof"
+        saved = self._save_line_analysis(
+            profile,
+            name=f"{item.name}_{safe_name}_{suffix}",
+            kind=kind,
+        )
+        annotated = self._annotate_saved_analysis(saved)
+        self._refresh_profile_overview_for_metadata(annotated)
+        self.display_experiment_item(saved.item_id)
+
+    def _profile_target_axis_labels(self, target) -> tuple[str, str]:
+        if isinstance(target, SavedProfilesOverviewWindow):
+            analysis_type = target.current_operation_analysis_type()
+            ordered = (
+                target._ordered_operation_items(analysis_type)
+                if analysis_type is not None
+                else []
+            )
+            if ordered:
+                metadata = get_analysis_metadata(ordered[0])
+                result = (
+                    metadata.get("result", {})
+                    if isinstance(metadata, dict)
+                    else {}
+                )
+                axis_name = ordered[0].profile.dims[0]
+                return (
+                    str(result.get("x_label", axis_name)),
+                    str(result.get("y_label", "Signal")),
+                )
+            return ("x", "Signal")
+        if isinstance(target, SavedProfileWindow):
+            item = self.experiment.get(target.item_id)
+            metadata = get_analysis_metadata(item) if item is not None else None
+            result = metadata.get("result", {}) if isinstance(metadata, dict) else {}
+            if item is not None and item.profile is not None:
+                axis_name = item.profile.dims[0]
+            else:
+                axis_name = "x"
+            return (
+                str(result.get("x_label", axis_name)),
+                str(result.get("y_label", "Signal")),
+            )
+        return (
+            str(getattr(target, "_x_label", "x")),
+            str(getattr(target, "_y_label", "Signal")),
+        )
+
+    def open_profile_baseline_subtraction(
+        self,
+        target=None,
+        profile_type: str = "line",
+    ) -> None:
+        target = target or self._one_d_operations_target
+        if target is None or not callable(
+            getattr(target, "_operation_profile_data", None)
+        ):
+            QMessageBox.information(
+                self,
+                "No 1D profile",
+                "Activate a line, XPS, Z, or saved profile before opening "
+                "Baseline Controls.",
+            )
+            return
+        x_values, y_values, _extra = target._operation_profile_data()
+        x = np.asarray(x_values, dtype=np.float64)
+        y = np.asarray(y_values, dtype=np.float64)
+        if x.ndim != 1 or y.shape != x.shape or x.size == 0:
+            QMessageBox.information(
+                self,
+                "No 1D profile",
+                "The active profile has no valid data to process.",
+            )
+            return
+        x_label, y_label = self._profile_target_axis_labels(target)
+        window = BaselineSubtractionWindow(
+            x,
+            y,
+            source_name=self._profile_target_label(target),
+            x_label=x_label,
+            y_label=y_label,
+            parent=self,
+        )
+        window.result_ready.connect(
+            lambda x_out, y_out, name, details, target=target, profile_type=profile_type: (
+                self._save_1d_profile_operation(
+                    target,
+                    profile_type,
+                    x_out,
+                    y_out,
+                    name,
+                    details,
+                )
+            )
+        )
+        window.closed.connect(self._remove_profile_baseline_window)
+        self.profile_baseline_windows.append(window)
+        self._place_window_on_available_screen(window, force=True)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_profile_baseline_window(
+        self,
+        window: BaselineSubtractionWindow,
+    ) -> None:
+        if window in self.profile_baseline_windows:
+            self.profile_baseline_windows.remove(window)
+
+    def open_xps_background_subtraction(
+        self,
+        target=None,
+        profile_type: str = "line",
+    ) -> None:
+        target = target or self._one_d_operations_target
+        if target is None or not callable(
+            getattr(target, "_operation_profile_data", None)
+        ):
+            QMessageBox.information(
+                self,
+                "No 1D profile",
+                "Activate a line, XPS, Z, or saved profile before opening "
+                "XPS Background Controls.",
+            )
+            return
+        x_values, y_values, _extra = target._operation_profile_data()
+        x = np.asarray(x_values, dtype=np.float64)
+        y = np.asarray(y_values, dtype=np.float64)
+        if x.ndim != 1 or y.shape != x.shape or x.size == 0:
+            QMessageBox.information(
+                self,
+                "No 1D profile",
+                "The active profile has no valid data to process.",
+            )
+            return
+        x_label, y_label = self._profile_target_axis_labels(target)
+        window = XPSBackgroundSubtractionWindow(
+            x,
+            y,
+            source_name=self._profile_target_label(target),
+            x_label=x_label,
+            y_label=y_label,
+            parent=self,
+        )
+        window.result_ready.connect(
+            lambda x_out, y_out, name, details, target=target, profile_type=profile_type: (
+                self._save_1d_profile_operation(
+                    target,
+                    profile_type,
+                    x_out,
+                    y_out,
+                    name,
+                    details,
+                )
+            )
+        )
+        window.closed.connect(self._remove_xps_background_window)
+        self.xps_background_windows.append(window)
+        self._place_window_on_available_screen(window, force=True)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_xps_background_window(
+        self,
+        window: XPSBackgroundSubtractionWindow,
+    ) -> None:
+        if window in self.xps_background_windows:
+            self.xps_background_windows.remove(window)
+
     def save_plane_profile(self) -> None:
         window = self.line_slice_window
         if (
@@ -11218,7 +11690,7 @@ class MainWindow(QMainWindow):
             )
 
     def _on_display_line_changed(self, item_id: str) -> None:
-        display = self.stack_display_windows.get(str(item_id))
+        _item, display = self._target_for_id(str(item_id))
         if display is None:
             return
         if (
@@ -11226,9 +11698,16 @@ class MainWindow(QMainWindow):
             and self.line_profile_window is not None
             and self.line_profile_window.isVisible()
         ):
-            self.plot_line_profile(show_errors=False)
+            self.plot_line_profile(
+                show_errors=False,
+                source_display=display,
+            )
         xps_window = self._xps_profile_window_for_source(str(item_id))
-        if xps_window is not None and xps_window.isVisible():
+        if (
+            xps_window is not None
+            and xps_window.isVisible()
+            and isinstance(display, StackDisplayWindow)
+        ):
             self.plot_xps_profile(
                 window=xps_window,
                 show_errors=False,
@@ -12434,6 +12913,7 @@ class MainWindow(QMainWindow):
         self.experiment_browser_windows.clear()
         for window in self.individual_processing_windows.values():
             window.shutdown()
+        self.one_d_operations_window.shutdown()
         self.experimental_window.shutdown()
         self.processing_window.shutdown()
         self.jupyter_kernel.stop()

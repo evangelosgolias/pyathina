@@ -10,11 +10,21 @@ import numpy as np
 from PyQt6.QtCore import QMimeData
 from PyQt6.QtWidgets import QApplication
 
+from pyAthina.baseline import (
+    AUTO_BASELINE_TYPES,
+    XAS_L23_BASELINE_TYPE,
+    BaselineSubtractionWindow,
+    automatic_fit_baseline,
+    interpolate_baseline,
+    xas_l23_background,
+)
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_operations import (
     PROFILE_MIME_TYPE,
     ProfileDropPlotWidget,
+    SmoothingDialog,
     evaluate_profile_expression,
+    smooth_profile,
 )
 
 
@@ -43,6 +53,178 @@ class ProfileOperationTests(unittest.TestCase):
             w3=np.array([0.5, 1.0]),
         )
         np.testing.assert_allclose(result, [4.0, 5.0])
+
+    def test_box_smoothing_ignores_non_finite_values(self) -> None:
+        result, details = smooth_profile(
+            np.arange(5, dtype=float),
+            np.array([0.0, 3.0, np.nan, 9.0, 12.0]),
+            algorithm="box",
+            window=3,
+        )
+        np.testing.assert_allclose(
+            result,
+            [1.5, 1.5, 6.0, 10.5, 10.5],
+        )
+        self.assertEqual(details["operation"], "smoothing")
+        self.assertEqual(details["algorithm"], "box")
+        self.assertEqual(details["window"], 3)
+
+    def test_robust_loess_damps_outlier(self) -> None:
+        x = np.linspace(0.0, 1.0, 21)
+        y = 1.0 + x
+        y[10] = 20.0
+        result, details = smooth_profile(
+            x,
+            y,
+            algorithm="loess",
+            span_percent=40.0,
+            robust_iterations=3,
+        )
+        self.assertLess(result[10], 4.0)
+        self.assertEqual(details["algorithm"], "loess")
+        self.assertEqual(details["robust_iterations"], 3)
+
+    def test_smoothing_dialog_enables_only_applicable_parameters(self) -> None:
+        dialog = SmoothingDialog()
+        self.addCleanup(dialog.close)
+
+        dialog.algorithm_combo.setCurrentIndex(
+            dialog.algorithm_combo.findData("loess")
+        )
+        self.assertTrue(dialog.spin_span.isEnabled())
+        self.assertTrue(dialog.spin_robust.isEnabled())
+        self.assertFalse(dialog.spin_window.isEnabled())
+        self.assertFalse(dialog.coefficients_edit.isEnabled())
+
+        dialog.algorithm_combo.setCurrentIndex(
+            dialog.algorithm_combo.findData("savitzky_golay")
+        )
+        self.assertTrue(dialog.spin_window.isEnabled())
+        self.assertTrue(dialog.spin_polynomial.isEnabled())
+        self.assertFalse(dialog.spin_sigma.isEnabled())
+
+        dialog.algorithm_combo.setCurrentIndex(
+            dialog.algorithm_combo.findData("custom")
+        )
+        self.assertTrue(dialog.coefficients_edit.isEnabled())
+        self.assertFalse(dialog.spin_window.isEnabled())
+
+    def test_interpolated_baseline_through_nodes(self) -> None:
+        x = np.linspace(0.0, 4.0, 5)
+        baseline = interpolate_baseline(
+            x,
+            [(0.0, 1.0), (4.0, 3.0)],
+            method="linear",
+        )
+        np.testing.assert_allclose(baseline, 1.0 + 0.5 * x)
+
+    def test_baseline_window_emits_subtracted_profile(self) -> None:
+        x = np.linspace(0.0, 4.0, 5)
+        y = 1.0 + 0.5 * x + np.array([0.0, 0.0, 2.0, 0.0, 0.0])
+        window = BaselineSubtractionWindow(x, y, source_name="baseline-test")
+        self.addCleanup(window.close)
+        window.cmb_method.setCurrentIndex(
+            window.cmb_method.findData("linear")
+        )
+        window._nodes = np.array([[0.0, 1.0], [4.0, 3.0]])
+        window._refresh_baseline(rebuild_nodes=True)
+        results = []
+        window.result_ready.connect(
+            lambda x_out, y_out, name, details: results.append(
+                (x_out, y_out, name, details)
+            )
+        )
+        window._emit_subtracted()
+
+        self.assertEqual(len(results), 1)
+        _, corrected, name, details = results[0]
+        self.assertEqual(name, "baseline_subtracted")
+        self.assertEqual(details["operation"], "baseline_subtraction")
+        np.testing.assert_allclose(corrected, [0.0, 0.0, 2.0, 0.0, 0.0])
+
+    def test_auto_baseline_hull_returns_finite_curve(self) -> None:
+        self.assertIn("arc hull", AUTO_BASELINE_TYPES)
+        self.assertIn("hull spline", AUTO_BASELINE_TYPES)
+        x = np.linspace(0.0, 1.0, 80)
+        y = 2.0 + 0.4 * x + 2.0 * np.exp(-((x - 0.45) / 0.08) ** 2)
+        baseline, details = automatic_fit_baseline(
+            x,
+            y,
+            kind="arc hull",
+            iterations=3,
+        )
+
+        self.assertEqual(baseline.shape, y.shape)
+        self.assertTrue(np.all(np.isfinite(baseline)))
+        self.assertEqual(details["fit_kind"], "arc hull")
+
+    def test_xas_l23_auto_baseline_returns_finite_curve(self) -> None:
+        self.assertIn(XAS_L23_BASELINE_TYPE, AUTO_BASELINE_TYPES)
+        x = np.linspace(700.0, 730.0, 240)
+        expected = xas_l23_background(
+            x,
+            0.2,
+            0.002,
+            5.0,
+            708.0,
+            13.0,
+            0.55,
+            ratio=2.0,
+        )
+        baseline, details = automatic_fit_baseline(
+            x,
+            expected,
+            kind=XAS_L23_BASELINE_TYPE,
+            iterations=1,
+        )
+
+        self.assertEqual(baseline.shape, expected.shape)
+        self.assertTrue(np.all(np.isfinite(baseline)))
+        self.assertEqual(details["fit_kind"], XAS_L23_BASELINE_TYPE)
+        self.assertLess(float(np.nanmedian(np.abs(baseline - expected))), 0.1)
+
+    def test_manual_xas_fit_button_fits_from_nodes(self) -> None:
+        x = np.linspace(700.0, 730.0, 240)
+        y = xas_l23_background(
+            x,
+            0.2,
+            0.002,
+            5.0,
+            708.0,
+            13.0,
+            0.55,
+            ratio=2.0,
+        )
+        window = BaselineSubtractionWindow(x, y, source_name="xas-test")
+        self.addCleanup(window.close)
+        manual_index = [
+            index
+            for index in range(window.mode_tabs.count())
+            if window.mode_tabs.tabText(index) == "Manual"
+        ][0]
+        window.mode_tabs.setCurrentIndex(manual_index)
+        window.cmb_manual_type.setCurrentText(XAS_L23_BASELINE_TYPE)
+        window.spin_manual_xas_split.setValue(13.0)
+        window.spin_manual_xas_width.setValue(0.55)
+        window.spin_manual_xas_ratio.setValue(2.0)
+        window._nodes = np.array(
+            [
+                [700.0, y[0]],
+                [708.0, float(np.interp(708.0, x, y))],
+                [730.0, y[-1]],
+            ],
+            dtype=float,
+        )
+
+        self.assertFalse(window.spin_manual_degree.isEnabled())
+        self.assertFalse(window.spin_manual_cycles.isEnabled())
+        self.assertTrue(window.spin_manual_xas_split.isEnabled())
+
+        window._fit_manual_baseline()
+
+        self.assertTrue(window._fit_details["fitted"])
+        self.assertEqual(window._fit_details["fit_kind"], XAS_L23_BASELINE_TYPE)
+        self.assertLess(float(np.nanmedian(np.abs(window._baseline - y))), 0.1)
 
     def test_browser_profile_mime_payload_is_accepted(self) -> None:
         mime = QMimeData()
@@ -111,6 +293,39 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(name, "zero_average")
         self.assertEqual(details["operation"], "offset")
         self.assertAlmostEqual(np.nanmean(centered), 0.0)
+
+    def test_operations_bar_emits_smoothed_profile_with_provenance(self) -> None:
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.arange(5, dtype=float),
+            np.array([0.0, 10.0, 0.0, 10.0, 0.0]),
+            0.0,
+            "source",
+            ((0.0, 0.0), (4.0, 0.0)),
+            1,
+        )
+        results = []
+        window.operation_result_requested.connect(
+            lambda x, y, name, details: results.append(
+                (x, y, name, details)
+            )
+        )
+
+        window.operations_bar._apply_smoothing(
+            {
+                "algorithm": "median",
+                "window": 3,
+            }
+        )
+
+        self.assertEqual(len(results), 1)
+        _, smoothed, name, details = results[0]
+        self.assertEqual(name, "smooth_median")
+        self.assertEqual(details["operation"], "smoothing")
+        self.assertEqual(details["algorithm"], "median")
+        self.assertEqual(details["window"], 3)
+        np.testing.assert_allclose(smoothed, [5.0, 0.0, 10.0, 0.0, 5.0])
 
     def test_dropped_profiles_are_plotted_and_removable(self) -> None:
         window = LineProfileWindow()

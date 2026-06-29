@@ -395,9 +395,9 @@ class ZProfileWindow(QMainWindow):
             self.remove_dropped_profile
         )
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
+        self.operations_bar.hide()
 
         controls.addWidget(self.btn_set_z_scale)
-        controls.addWidget(self.operations_bar)
         controls.addWidget(self.btn_measure)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)
@@ -407,7 +407,6 @@ class ZProfileWindow(QMainWindow):
             self.btn_parameter_menu,
             self.spin_linewidth,
             self.btn_set_z_scale,
-            self.operations_bar,
             self.btn_measure,
             self.chk_compare_profile,
             self.edit_compare_path,

@@ -107,6 +107,9 @@ class SavedProfileWindow(QMainWindow):
             self.plot_widget.setLabel("bottom", str(x_label))
         self.plot_widget.autoRange()
 
+    def _operation_profile_data(self):
+        return self._x, self._y, []
+
     def _update_window_title(self) -> None:
         self.setWindowTitle(f"Saved profile - {self._profile_name}")
 

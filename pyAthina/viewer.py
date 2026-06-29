@@ -1145,6 +1145,40 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.hide_xps_trace_marker()
         self.hide_scale_bar()
 
+    def cleanup_for_close(self) -> None:
+        """Detach interactive graphics items before Qt destroys the scene."""
+        self._layer_wheel_callback = None
+        self._xps_trace_changed_callback = None
+        self._measurement_changed_callback = None
+        self._measurement_annotations_changed_callback = None
+        try:
+            self.proxy.disconnect()
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        try:
+            self.plot.scene().sigMouseClicked.disconnect(self._mouse_clicked)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            self.plot.vb.sigRangeChanged.disconnect(self._update_scale_bar)
+        except (RuntimeError, TypeError):
+            pass
+        for item in list(getattr(self.plot, "items", [])):
+            try:
+                item.blockSignals(True)
+            except (AttributeError, RuntimeError):
+                pass
+            try:
+                self.plot.removeItem(item)
+            except (RuntimeError, ValueError):
+                pass
+        self._xps_marker_items.clear()
+        self._xps_marker_targets.clear()
+        self._xps_guide_items.clear()
+        self._analysis_annotations.clear()
+        self._measurement_annotations.clear()
+        self.current_image = None
+
     def set_linked_view_marker(self, x: float, y: float) -> None:
         self.linked_view_marker.setData(
             [float(x)],

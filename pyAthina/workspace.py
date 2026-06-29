@@ -57,6 +57,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -93,6 +94,10 @@ from pyAthina.experiment import (
 )
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.models import ImageStack
+from pyAthina.profile_operations import (
+    SMOOTHING_ALGORITHMS,
+    ProfileOperationsBar,
+)
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
@@ -5471,6 +5476,432 @@ class ProcessingWindow(_MonitorAwarePanelWindow):
         self._allow_close = False
         self.setWindowTitle("pyAthina Operations Panel")
         self.setCentralWidget(panel)
+
+    def closeEvent(self, event) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+            return
+        self.hide()
+        event.ignore()
+
+    def shutdown(self) -> None:
+        self._allow_close = True
+        self.close()
+
+
+class OneDOperationsPanel(QWidget):
+    """Standalone panel for operations on one-dimensional datasets."""
+
+    operation_result_requested = pyqtSignal(
+        object,
+        str,
+        object,
+        object,
+        str,
+        object,
+    )
+    baseline_requested = pyqtSignal(object, str)
+    background_requested = pyqtSignal(object, str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._target = None
+        self._profile_type = "line"
+        self._target_label_text = "Target: no active 1D profile"
+        self._smoothing_labels: dict[QWidget, QLabel] = {}
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
+
+        title = QLabel("1D operations")
+        title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        self.lbl_target = QLabel(self._target_label_text)
+        self.lbl_target.setWordWrap(True)
+        self.lbl_target.setStyleSheet("font-weight: 600;")
+        layout.addWidget(title)
+        layout.addWidget(self.lbl_target)
+
+        operations_group = QGroupBox("Operations")
+        operations_layout = QVBoxLayout(operations_group)
+        operations_layout.setContentsMargins(8, 8, 8, 8)
+        operations_layout.setSpacing(4)
+        self.operations_bar = ProfileOperationsBar(
+            None,
+            None,
+            self,
+            expanded=True,
+        )
+        self.operations_bar.setEnabled(False)
+        self.operations_bar.set_removal_controls_visible(False)
+        self.operations_bar.set_smoothing_controls_visible(False)
+        operations_layout.addWidget(self.operations_bar)
+        self._style_group_box(operations_group)
+        layout.addWidget(operations_group)
+
+        smoothing_group = QGroupBox("Smoothing")
+        smoothing_layout = QVBoxLayout(smoothing_group)
+        smoothing_layout.setContentsMargins(8, 8, 8, 8)
+        smoothing_layout.setSpacing(6)
+        smoothing_top = QHBoxLayout()
+        smoothing_top.setContentsMargins(0, 0, 0, 0)
+        smoothing_top.setSpacing(6)
+        smoothing_top.addWidget(QLabel("Algorithm"))
+        self.cmb_smoothing_algorithm = QComboBox()
+        self.cmb_smoothing_algorithm.setMinimumContentsLength(14)
+        self.cmb_smoothing_algorithm.setMaximumWidth(220)
+        for key, label in SMOOTHING_ALGORITHMS:
+            self.cmb_smoothing_algorithm.addItem(label, key)
+        smoothing_top.addWidget(self.cmb_smoothing_algorithm)
+        self.btn_apply_smoothing = QPushButton("Smooth")
+        self._style_round_button(self.btn_apply_smoothing, primary=True)
+        self.btn_apply_smoothing.setEnabled(False)
+        smoothing_top.addWidget(self.btn_apply_smoothing)
+        smoothing_top.addStretch()
+        smoothing_layout.addLayout(smoothing_top)
+
+        smoothing_grid = QGridLayout()
+        smoothing_grid.setContentsMargins(0, 0, 0, 0)
+        smoothing_grid.setHorizontalSpacing(6)
+        smoothing_grid.setVerticalSpacing(4)
+        self.spin_smoothing_window = QSpinBox()
+        self.spin_smoothing_window.setRange(3, 999)
+        self.spin_smoothing_window.setSingleStep(2)
+        self.spin_smoothing_window.setValue(5)
+        self.spin_smoothing_window.setFixedWidth(72)
+        self.spin_smoothing_passes = QSpinBox()
+        self.spin_smoothing_passes.setRange(1, 50)
+        self.spin_smoothing_passes.setValue(1)
+        self.spin_smoothing_passes.setFixedWidth(64)
+        self.spin_smoothing_sigma = QDoubleSpinBox()
+        self.spin_smoothing_sigma.setRange(0.01, 999.0)
+        self.spin_smoothing_sigma.setDecimals(4)
+        self.spin_smoothing_sigma.setSingleStep(0.25)
+        self.spin_smoothing_sigma.setValue(1.0)
+        self.spin_smoothing_sigma.setFixedWidth(86)
+        self.spin_smoothing_percentile = QDoubleSpinBox()
+        self.spin_smoothing_percentile.setRange(0.0, 100.0)
+        self.spin_smoothing_percentile.setDecimals(2)
+        self.spin_smoothing_percentile.setSingleStep(5.0)
+        self.spin_smoothing_percentile.setValue(50.0)
+        self.spin_smoothing_percentile.setFixedWidth(82)
+        self.spin_smoothing_polynomial = QSpinBox()
+        self.spin_smoothing_polynomial.setRange(0, 12)
+        self.spin_smoothing_polynomial.setValue(2)
+        self.spin_smoothing_polynomial.setFixedWidth(64)
+        self.spin_smoothing_span = QDoubleSpinBox()
+        self.spin_smoothing_span.setRange(1.0, 100.0)
+        self.spin_smoothing_span.setDecimals(2)
+        self.spin_smoothing_span.setSingleStep(2.5)
+        self.spin_smoothing_span.setSuffix(" %")
+        self.spin_smoothing_span.setValue(15.0)
+        self.spin_smoothing_span.setFixedWidth(86)
+        self.spin_smoothing_robust = QSpinBox()
+        self.spin_smoothing_robust.setRange(0, 10)
+        self.spin_smoothing_robust.setValue(2)
+        self.spin_smoothing_robust.setFixedWidth(64)
+        self.edit_smoothing_coefficients = QLineEdit("1, 2, 1")
+        self.edit_smoothing_coefficients.setMinimumWidth(120)
+        self.edit_smoothing_coefficients.setMaximumWidth(180)
+        controls = (
+            ("Window", self.spin_smoothing_window),
+            ("Passes", self.spin_smoothing_passes),
+            ("Sigma", self.spin_smoothing_sigma),
+            ("Percentile", self.spin_smoothing_percentile),
+            ("Polynomial", self.spin_smoothing_polynomial),
+            ("Span", self.spin_smoothing_span),
+            ("Robust", self.spin_smoothing_robust),
+            ("Coeffs", self.edit_smoothing_coefficients),
+        )
+        for index, (label, widget) in enumerate(controls):
+            row = index // 4
+            column = 2 * (index % 4)
+            self._add_smoothing_control(
+                smoothing_grid,
+                row,
+                column,
+                label,
+                widget,
+            )
+        smoothing_layout.addLayout(smoothing_grid)
+        self._style_group_box(smoothing_group)
+        layout.addWidget(smoothing_group)
+
+        baseline_group = QGroupBox("Background / baseline")
+        baseline_layout = QVBoxLayout(baseline_group)
+        baseline_layout.setContentsMargins(8, 8, 8, 8)
+        baseline_layout.setSpacing(4)
+        self.btn_baseline = QPushButton("Interactive baseline subtraction...")
+        self._style_round_button(self.btn_baseline)
+        self.btn_baseline.setEnabled(False)
+        self.btn_baseline.setToolTip(
+            "Open Baseline Controls for the active 1D profile."
+        )
+        self.btn_background = QPushButton("Interactive background subtraction...")
+        self._style_round_button(self.btn_background)
+        self.btn_background.setEnabled(False)
+        self.btn_background.setToolTip(
+            "Open XPS Background Controls for linear, Shirley, or Tougaard "
+            "background subtraction."
+        )
+        baseline_row = QHBoxLayout()
+        baseline_row.setContentsMargins(0, 0, 0, 0)
+        baseline_row.addWidget(self.btn_baseline)
+        baseline_row.addWidget(self.btn_background)
+        baseline_row.addStretch()
+        baseline_layout.addLayout(baseline_row)
+        self._style_group_box(baseline_group)
+        layout.addWidget(baseline_group)
+
+        note = QLabel(
+            "Activate a line, XPS, Z, or saved profile window to make it the "
+            "operation target."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        layout.addStretch()
+        layout.addWidget(note)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+
+        self.operations_bar.result_ready.connect(self._emit_operation_result)
+        self.operations_bar.remove_profile_requested.connect(
+            self._remove_extra_profile
+        )
+        self.cmb_smoothing_algorithm.currentIndexChanged.connect(
+            self._update_smoothing_parameter_state
+        )
+        self.btn_apply_smoothing.clicked.connect(
+            self._apply_smoothing_from_panel
+        )
+        self.btn_baseline.clicked.connect(
+            lambda: self.baseline_requested.emit(
+                self._target,
+                self._profile_type,
+            )
+        )
+        self.btn_background.clicked.connect(
+            lambda: self.background_requested.emit(
+                self._target,
+                self._profile_type,
+            )
+        )
+        self._update_smoothing_parameter_state()
+
+    @staticmethod
+    def _style_group_box(group: QGroupBox) -> None:
+        group.setStyleSheet(
+            "QGroupBox {"
+            " border: 1px solid #d1d5db;"
+            " border-radius: 8px;"
+            " margin-top: 7px;"
+            " padding-top: 7px;"
+            " font-weight: 600;"
+            "}"
+            "QGroupBox::title {"
+            " subcontrol-origin: margin;"
+            " left: 10px;"
+            " padding: 0 4px;"
+            "}"
+        )
+
+    @staticmethod
+    def _style_round_button(button: QPushButton, *, primary: bool = False) -> None:
+        background = "#1f7a35" if primary else "#fbfbfc"
+        foreground = "#ffffff" if primary else "#20242a"
+        border = "#1f7a35" if primary else "#b8bec7"
+        hover = "#276f37" if primary else "#f2f6ff"
+        button.setMinimumHeight(24)
+        button.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Fixed,
+        )
+        button.setStyleSheet(
+            "QPushButton {"
+            f" color: {foreground};"
+            f" background: {background};"
+            f" border: 1px solid {border};"
+            " border-radius: 11px;"
+            " padding: 2px 12px;"
+            " font-weight: 600;"
+            "}"
+            f"QPushButton:hover {{ background: {hover}; }}"
+            "QPushButton:disabled {"
+            " color: #9da3aa;"
+            " background: #f0f1f3;"
+            " border-color: #d0d3d8;"
+            "}"
+        )
+
+    def _add_smoothing_control(
+        self,
+        layout: QGridLayout,
+        row: int,
+        column: int,
+        label_text: str,
+        widget: QWidget,
+    ) -> None:
+        label = QLabel(label_text)
+        label.setStyleSheet("font-size: 11px; color: #4f5661;")
+        layout.addWidget(label, row, column)
+        layout.addWidget(widget, row, column + 1)
+        self._smoothing_labels[widget] = label
+
+    def _set_smoothing_control_enabled(
+        self,
+        widget: QWidget,
+        enabled: bool,
+    ) -> None:
+        widget.setEnabled(bool(enabled))
+        label = self._smoothing_labels.get(widget)
+        if label is not None:
+            label.setEnabled(bool(enabled))
+
+    def _update_smoothing_parameter_state(self) -> None:
+        algorithm = str(self.cmb_smoothing_algorithm.currentData() or "binomial")
+        uses_window = algorithm in {
+            "box",
+            "median",
+            "savitzky_golay",
+            "percentile",
+            "minimum",
+            "maximum",
+            "hampel",
+        }
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_window,
+            uses_window,
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_passes,
+            algorithm == "binomial",
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_sigma,
+            algorithm in {"gaussian", "hampel"},
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_percentile,
+            algorithm == "percentile",
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_polynomial,
+            algorithm == "savitzky_golay",
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_span,
+            algorithm == "loess",
+        )
+        self._set_smoothing_control_enabled(
+            self.spin_smoothing_robust,
+            algorithm == "loess",
+        )
+        self._set_smoothing_control_enabled(
+            self.edit_smoothing_coefficients,
+            algorithm == "custom",
+        )
+
+    def _smoothing_parameters(self) -> dict:
+        return {
+            "algorithm": str(
+                self.cmb_smoothing_algorithm.currentData() or "binomial"
+            ),
+            "window": int(self.spin_smoothing_window.value()),
+            "passes": int(self.spin_smoothing_passes.value()),
+            "sigma": float(self.spin_smoothing_sigma.value()),
+            "percentile": float(self.spin_smoothing_percentile.value()),
+            "polynomial_order": int(self.spin_smoothing_polynomial.value()),
+            "span_percent": float(self.spin_smoothing_span.value()),
+            "robust_iterations": int(self.spin_smoothing_robust.value()),
+            "coefficients": self.edit_smoothing_coefficients.text(),
+        }
+
+    def _apply_smoothing_from_panel(self) -> None:
+        self.operations_bar.apply_smoothing(self._smoothing_parameters())
+
+    def set_profile_target(
+        self,
+        target,
+        *,
+        label: str | None = None,
+        profile_type: str = "line",
+    ) -> None:
+        self._target = target
+        self._profile_type = str(profile_type or "line")
+        if target is None:
+            self._target_label_text = "Target: no active 1D profile"
+            self.lbl_target.setText(self._target_label_text)
+            self.operations_bar.set_target(None, None)
+            self.operations_bar.set_removal_controls_visible(False)
+            self.btn_baseline.setEnabled(False)
+            self.btn_background.setEnabled(False)
+            self.btn_apply_smoothing.setEnabled(False)
+            return
+        data_provider = getattr(target, "_operation_profile_data", None)
+        plot_widget = getattr(target, "plot_widget", None)
+        if not callable(data_provider) or plot_widget is None:
+            self._target_label_text = "Target: no active 1D profile"
+            self.lbl_target.setText(self._target_label_text)
+            self.operations_bar.set_target(None, None)
+            self.operations_bar.set_removal_controls_visible(False)
+            self.btn_baseline.setEnabled(False)
+            self.btn_background.setEnabled(False)
+            self.btn_apply_smoothing.setEnabled(False)
+            return
+        self._target_label_text = f"Target: {label or target.windowTitle()}"
+        self.lbl_target.setText(self._target_label_text)
+        self.operations_bar.set_target(plot_widget, data_provider)
+        self.operations_bar.set_removal_controls_visible(
+            callable(getattr(target, "remove_dropped_profile", None))
+        )
+        self.btn_baseline.setEnabled(True)
+        self.btn_background.setEnabled(True)
+        self.btn_apply_smoothing.setEnabled(True)
+
+    def refresh_target(self) -> None:
+        self.set_profile_target(
+            self._target,
+            label=self._target_label_text.removeprefix("Target: "),
+            profile_type=self._profile_type,
+        )
+
+    def _emit_operation_result(self, x, y, name: str, details: dict) -> None:
+        if self._target is None:
+            return
+        self.operation_result_requested.emit(
+            self._target,
+            self._profile_type,
+            x,
+            y,
+            name,
+            details,
+        )
+
+    def _remove_extra_profile(self, index: int) -> None:
+        target = self._target
+        remover = getattr(target, "remove_dropped_profile", None)
+        if callable(remover):
+            remover(int(index))
+            self.refresh_target()
+
+
+class OneDOperationsWindow(_MonitorAwarePanelWindow):
+    """Persistent standalone window for one-dimensional operations."""
+
+    def __init__(self, panel: OneDOperationsPanel, parent=None) -> None:
+        super().__init__(parent)
+        self._allow_close = False
+        self.setWindowTitle("pyAthina 1D Operations Panel")
+        self.setCentralWidget(panel)
+        self._preferred_panel_size = QSize(720, 420)
+        self.resize(self._preferred_panel_size)
 
     def closeEvent(self, event) -> None:
         if self._allow_close:

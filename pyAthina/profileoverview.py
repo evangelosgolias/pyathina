@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
 from pyAthina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata
 from pyAthina.experiment import ExperimentItem
 from pyAthina.models import ImageStack
-from pyAthina.profile_operations import ProfileOperationsBar
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
     PEEMImageView,
@@ -43,9 +42,7 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
 
 class SavedProfilesOverviewWindow(QMainWindow):
     closed = pyqtSignal(str)
-    operation_result_requested = pyqtSignal(
-        str, str, object, object, str, object
-    )
+    operation_target_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -98,12 +95,15 @@ class SavedProfilesOverviewWindow(QMainWindow):
         self.curve_items: dict[str, dict[str, pg.PlotDataItem]] = {}
         self.curve_sources: dict[str, list[ExperimentItem]] = {}
         self.operation_selectors: dict[str, QComboBox] = {}
-        self.operation_bars: dict[str, ProfileOperationsBar] = {}
         self.curve_legends: dict[str, pg.LegendItem] = {}
+        self.curve_pages: dict[str, QWidget] = {}
         self.plane_items: list[ExperimentItem] = []
         self._build_curve_tabs()
         self._build_plane_tab()
         self.spin_layer.valueChanged.connect(self.set_source_layer)
+        self.tabs.currentChanged.connect(
+            lambda _index: self.operation_target_changed.emit()
+        )
         self.set_source_layer(0)
 
     def _build_curve_tabs(self) -> None:
@@ -160,43 +160,42 @@ class SavedProfilesOverviewWindow(QMainWindow):
                     "bottom",
                     str(result.get("x_label", axis)),
                 )
-                plot.setLabel(
-                    "left",
-                    str(result.get("y_label", "Signal")),
-                )
+            plot.setLabel(
+                "left",
+                str(result.get("y_label", "Signal")),
+            )
             plot.autoRange()
-            operations = ProfileOperationsBar(
-                plot,
-                lambda key=analysis_type: self._operation_profile_data(key),
-                self,
-            )
-            operations.set_removal_controls_visible(False)
-            operations.result_ready.connect(
-                lambda x, y, name, details, key=analysis_type: (
-                    self._emit_operation_result(
-                        key,
-                        x,
-                        y,
-                        name,
-                        details,
-                    )
-                )
-            )
             selector.currentIndexChanged.connect(
                 lambda _index, key=analysis_type: self._refresh_curve_legend(
                     key
                 )
             )
-            panel_layout.addWidget(operations)
+            selector.currentIndexChanged.connect(
+                lambda _index: self.operation_target_changed.emit()
+            )
             panel_layout.addWidget(plot, stretch=1)
             self.curve_plots[analysis_type] = plot
             self.curve_items[analysis_type] = curves
             self.curve_sources[analysis_type] = items
             self.operation_selectors[analysis_type] = selector
-            self.operation_bars[analysis_type] = operations
             self.curve_legends[analysis_type] = legend
+            self.curve_pages[analysis_type] = panel
             self._refresh_curve_legend(analysis_type)
             self.tabs.addTab(panel, title)
+
+    @property
+    def plot_widget(self):
+        analysis_type = self.current_operation_analysis_type()
+        if analysis_type is None:
+            return None
+        return self.curve_plots.get(analysis_type)
+
+    def current_operation_analysis_type(self) -> str | None:
+        current = self.tabs.currentWidget()
+        for analysis_type, panel in self.curve_pages.items():
+            if current is panel:
+                return analysis_type
+        return None
 
     def _ordered_operation_items(
         self,
@@ -215,7 +214,11 @@ class SavedProfilesOverviewWindow(QMainWindow):
             item for item in items if item.item_id != selected.item_id
         ]
 
-    def _operation_profile_data(self, analysis_type: str):
+    def _operation_profile_data(self, analysis_type: str | None = None):
+        if analysis_type is None:
+            analysis_type = self.current_operation_analysis_type()
+        if analysis_type is None:
+            return np.array([]), np.array([]), []
         ordered = self._ordered_operation_items(analysis_type)
         if not ordered:
             return np.array([]), np.array([]), []
@@ -249,17 +252,19 @@ class SavedProfilesOverviewWindow(QMainWindow):
         ):
             legend.addItem(curves[item.item_id], f"w{index} · {item.name}")
 
-    def _emit_operation_result(
+    def operation_result_payload(
         self,
-        analysis_type: str,
         x,
         y,
         name: str,
         details: dict,
-    ) -> None:
+    ) -> tuple[str, str, object, object, str, dict] | None:
+        analysis_type = self.current_operation_analysis_type()
+        if analysis_type is None:
+            return None
         ordered = self._ordered_operation_items(analysis_type)
         if not ordered:
-            return
+            return None
         operation_details = dict(details)
         operation_details["input_profiles"] = [
             {
@@ -269,7 +274,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
             }
             for index, item in enumerate(ordered, start=1)
         ]
-        self.operation_result_requested.emit(
+        return (
             analysis_type,
             ordered[0].item_id,
             x,

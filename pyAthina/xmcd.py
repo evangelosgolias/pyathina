@@ -739,7 +739,18 @@ class InteractiveWarpWindow(QMainWindow):
             reset_view=self.viewer.current_image is None,
         )
 
+    def _remove_targets_for_close(self) -> None:
+        for target in list(self.targets):
+            try:
+                target.blockSignals(True)
+                self.viewer.plot.removeItem(target)
+            except RuntimeError:
+                pass
+        self.targets.clear()
+
     def closeEvent(self, event) -> None:
+        self._remove_targets_for_close()
+        self.viewer.cleanup_for_close()
         self.closed.emit()
         super().closeEvent(event)
 
@@ -1615,6 +1626,8 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._close_warp_window()
+        self.viewer.cleanup_for_close()
+        self.sum_viewer.cleanup_for_close()
         self.closed.emit()
         super().closeEvent(event)
 

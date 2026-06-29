@@ -1,0 +1,612 @@
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import QTimer, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+XPS_BACKGROUND_METHODS: tuple[tuple[str, str], ...] = (
+    ("linear", "Linear"),
+    ("shirley", "Shirley"),
+    ("tougaard", "Tougaard"),
+)
+
+
+def _finite_region(
+    x_values,
+    y_values,
+    bounds: tuple[float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    x = np.asarray(x_values, dtype=np.float64)
+    y = np.asarray(y_values, dtype=np.float64)
+    if x.ndim != 1 or y.shape != x.shape:
+        raise ValueError("Background subtraction expects matching 1D arrays.")
+    finite = np.isfinite(x) & np.isfinite(y)
+    if bounds is not None:
+        low, high = sorted(float(value) for value in bounds)
+        finite &= (x >= low) & (x <= high)
+    indices = np.flatnonzero(finite)
+    if indices.size < 2:
+        raise ValueError("Select at least two finite points.")
+    order = np.argsort(x[indices])
+    ordered_indices = indices[order]
+    return x[ordered_indices], y[ordered_indices], ordered_indices
+
+
+def _edge_average(values: np.ndarray, edge_points: int, *, start: bool) -> float:
+    count = max(1, min(int(edge_points), values.size))
+    edge = values[:count] if start else values[-count:]
+    finite = edge[np.isfinite(edge)]
+    if finite.size == 0:
+        return float(values[0] if start else values[-1])
+    return float(np.mean(finite))
+
+
+def _cumulative_integral_to_end(
+    coordinate: np.ndarray,
+    values: np.ndarray,
+) -> np.ndarray:
+    result = np.zeros(values.shape, dtype=np.float64)
+    for index in range(values.size - 2, -1, -1):
+        dx = abs(float(coordinate[index + 1] - coordinate[index]))
+        result[index] = (
+            result[index + 1]
+            + 0.5 * (float(values[index]) + float(values[index + 1])) * dx
+        )
+    return result
+
+
+def _interpolate_background(
+    x_values,
+    region_x: np.ndarray,
+    region_background: np.ndarray,
+) -> np.ndarray:
+    x = np.asarray(x_values, dtype=np.float64)
+    result = np.full(x.shape, np.nan, dtype=np.float64)
+    finite = np.isfinite(x)
+    if np.any(finite):
+        result[finite] = np.interp(
+            x[finite],
+            region_x,
+            region_background,
+            left=float(region_background[0]),
+            right=float(region_background[-1]),
+        )
+    return result
+
+
+def linear_xps_background(
+    x_values,
+    y_values,
+    *,
+    bounds: tuple[float, float] | None = None,
+    edge_points: int = 1,
+) -> tuple[np.ndarray, dict]:
+    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    left = _edge_average(region_y, edge_points, start=True)
+    right = _edge_average(region_y, edge_points, start=False)
+    background = np.interp(region_x, [region_x[0], region_x[-1]], [left, right])
+    details = {
+        "method": "linear",
+        "edge_points": max(1, int(edge_points)),
+        "bounds": [float(region_x[0]), float(region_x[-1])],
+        "left_intensity": left,
+        "right_intensity": right,
+    }
+    return _interpolate_background(x_values, region_x, background), details
+
+
+def shirley_xps_background(
+    x_values,
+    y_values,
+    *,
+    bounds: tuple[float, float] | None = None,
+    edge_points: int = 1,
+    tolerance: float = 1e-5,
+    max_iterations: int = 50,
+) -> tuple[np.ndarray, dict]:
+    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    left = _edge_average(region_y, edge_points, start=True)
+    right = _edge_average(region_y, edge_points, start=False)
+    x_work = region_x.copy()
+    y_work = region_y.copy()
+    reversed_for_fit = left < right
+    if reversed_for_fit:
+        x_work = x_work[::-1]
+        y_work = y_work[::-1]
+        left, right = right, left
+
+    background_shape = np.zeros(y_work.shape, dtype=np.float64)
+    iterations = 0
+    converged = False
+    for iterations in range(1, max(1, int(max_iterations)) + 1):
+        residual = y_work - background_shape - right
+        integral = _cumulative_integral_to_end(x_work, residual)
+        denominator = float(integral[0])
+        if abs(denominator) <= np.finfo(float).eps:
+            background_shape = np.zeros_like(background_shape)
+            converged = True
+            break
+        scale = (left - right) / denominator
+        next_shape = scale * integral
+        error = float(np.mean((next_shape - background_shape) ** 2))
+        background_shape = next_shape
+        if error < float(tolerance):
+            converged = True
+            break
+
+    background = right + background_shape
+    if reversed_for_fit:
+        background = background[::-1]
+    details = {
+        "method": "shirley",
+        "edge_points": max(1, int(edge_points)),
+        "bounds": [float(region_x[0]), float(region_x[-1])],
+        "tolerance": float(tolerance),
+        "max_iterations": max(1, int(max_iterations)),
+        "iterations": int(iterations),
+        "converged": bool(converged),
+    }
+    return _interpolate_background(x_values, region_x, background), details
+
+
+def tougaard_xps_background(
+    x_values,
+    y_values,
+    *,
+    bounds: tuple[float, float] | None = None,
+    edge_points: int = 1,
+    scale: float = 2866.0,
+    c: float = 1643.0,
+    c_d: float = 1.0,
+    d: float = 1.0,
+    integrate_to_high_x: bool = True,
+    auto_scale: bool = True,
+) -> tuple[np.ndarray, dict]:
+    region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
+    left = _edge_average(region_y, edge_points, start=True)
+    right = _edge_average(region_y, edge_points, start=False)
+    endpoint = right if integrate_to_high_x else left
+    signal = region_y - endpoint
+    spacing = np.gradient(region_x)
+    shape = np.zeros(region_y.shape, dtype=np.float64)
+    for index, x_value in enumerate(region_x):
+        if integrate_to_high_x:
+            slc = slice(index, region_x.size)
+            transfer = region_x[slc] - x_value
+        else:
+            slc = slice(0, index + 1)
+            transfer = x_value - region_x[slc]
+        transfer = np.asarray(transfer, dtype=np.float64)
+        denominator = (float(c) + float(c_d) * transfer ** 2) ** 2
+        denominator += float(d) * transfer ** 2
+        valid = denominator > np.finfo(float).eps
+        if not np.any(valid):
+            continue
+        kernel = np.zeros_like(transfer)
+        kernel[valid] = transfer[valid] / denominator[valid]
+        shape[index] = float(
+            np.sum(kernel * signal[slc] * np.abs(spacing[slc]))
+        )
+
+    effective_scale = float(scale)
+    if auto_scale:
+        anchor_index = 0 if integrate_to_high_x else region_y.size - 1
+        denominator = float(shape[anchor_index])
+        numerator = float(region_y[anchor_index] - endpoint)
+        if abs(denominator) > np.finfo(float).eps:
+            effective_scale = numerator / denominator
+    background = endpoint + effective_scale * shape
+    details = {
+        "method": "tougaard",
+        "edge_points": max(1, int(edge_points)),
+        "bounds": [float(region_x[0]), float(region_x[-1])],
+        "scale": effective_scale,
+        "input_scale": float(scale),
+        "c": float(c),
+        "c_d": float(c_d),
+        "d": float(d),
+        "auto_scale": bool(auto_scale),
+        "integrate_to_high_x": bool(integrate_to_high_x),
+    }
+    return _interpolate_background(x_values, region_x, background), details
+
+
+def xps_background(
+    x_values,
+    y_values,
+    *,
+    method: str,
+    bounds: tuple[float, float] | None = None,
+    edge_points: int = 1,
+    tolerance: float = 1e-5,
+    max_iterations: int = 50,
+    scale: float = 2866.0,
+    c: float = 1643.0,
+    c_d: float = 1.0,
+    d: float = 1.0,
+    integrate_to_high_x: bool = True,
+    auto_scale: bool = True,
+) -> tuple[np.ndarray, dict]:
+    method_key = str(method)
+    if method_key == "linear":
+        return linear_xps_background(
+            x_values,
+            y_values,
+            bounds=bounds,
+            edge_points=edge_points,
+        )
+    if method_key == "shirley":
+        return shirley_xps_background(
+            x_values,
+            y_values,
+            bounds=bounds,
+            edge_points=edge_points,
+            tolerance=tolerance,
+            max_iterations=max_iterations,
+        )
+    if method_key == "tougaard":
+        return tougaard_xps_background(
+            x_values,
+            y_values,
+            bounds=bounds,
+            edge_points=edge_points,
+            scale=scale,
+            c=c,
+            c_d=c_d,
+            d=d,
+            integrate_to_high_x=integrate_to_high_x,
+            auto_scale=auto_scale,
+        )
+    raise ValueError(f"Unsupported XPS background method: {method}")
+
+
+class XPSBackgroundSubtractionWindow(QMainWindow):
+    result_ready = pyqtSignal(object, object, str, object)
+    closed = pyqtSignal(object)
+
+    def __init__(
+        self,
+        x_values,
+        y_values,
+        *,
+        source_name: str,
+        x_label: str = "Energy",
+        y_label: str = "Signal",
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("XPS background subtraction")
+        self.resize(1180, 720)
+        self._x = np.asarray(x_values, dtype=np.float64).copy()
+        self._y = np.asarray(y_values, dtype=np.float64).copy()
+        self._source_name = str(source_name)
+        self._x_label = str(x_label)
+        self._y_label = str(y_label)
+        self._background = np.full(self._y.shape, np.nan, dtype=np.float64)
+        self._corrected = np.full(self._y.shape, np.nan, dtype=np.float64)
+        self._details: dict = {}
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(35)
+        self._refresh_timer.timeout.connect(self._refresh_background)
+
+        central = QWidget(self)
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(8)
+        outer.addWidget(self._build_controls())
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.plot_widget = pg.PlotWidget()
+        self.plot_widget.setBackground("w")
+        self.plot_widget.setLabel("bottom", self._x_label)
+        self.plot_widget.setLabel("left", self._y_label)
+        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        self.raw_curve = self.plot_widget.plot(
+            self._x,
+            self._y,
+            pen=pg.mkPen("#222222", width=1.2),
+            connect="finite",
+            name="Data",
+        )
+        self.background_curve = self.plot_widget.plot(
+            [],
+            [],
+            pen=pg.mkPen("#d32f2f", width=2.2),
+            connect="finite",
+            name="Background",
+        )
+        self.plot_widget.addLegend(offset=(8, 8))
+
+        self.corrected_plot = pg.PlotWidget()
+        self.corrected_plot.setBackground("w")
+        self.corrected_plot.setLabel("bottom", self._x_label)
+        self.corrected_plot.setLabel("left", "Data - background")
+        self.corrected_plot.showGrid(x=True, y=True, alpha=0.25)
+        self.corrected_curve = self.corrected_plot.plot(
+            [],
+            [],
+            pen=pg.mkPen("#1976d2", width=1.8),
+            connect="finite",
+        )
+        splitter.addWidget(self.plot_widget)
+        splitter.addWidget(self.corrected_plot)
+        splitter.setSizes([460, 210])
+        outer.addWidget(splitter, stretch=1)
+        self.setCentralWidget(central)
+
+        self.range_region = pg.LinearRegionItem(
+            values=self._initial_region(),
+            orientation="vertical",
+            brush=pg.mkBrush(211, 47, 47, 35),
+            pen=pg.mkPen("#d32f2f", width=1.6),
+            movable=True,
+        )
+        self.range_region.setZValue(20)
+        self.range_region.sigRegionChanged.connect(self._schedule_refresh)
+        self.plot_widget.addItem(self.range_region)
+        self.plot_widget.autoRange()
+        self.corrected_plot.autoRange()
+        self._refresh_background()
+
+    def _build_controls(self) -> QWidget:
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        title = QLabel("XPS Background")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        layout.addWidget(title)
+        source = QLabel(self._source_name)
+        source.setWordWrap(True)
+        source.setStyleSheet("color: #555;")
+        layout.addWidget(source)
+
+        method_group = QGroupBox("Method")
+        method_layout = QFormLayout(method_group)
+        self.cmb_method = QComboBox()
+        for key, label in XPS_BACKGROUND_METHODS:
+            self.cmb_method.addItem(label, key)
+        self.cmb_energy_axis = QComboBox()
+        self.cmb_energy_axis.addItem("Auto from axis label", "auto")
+        self.cmb_energy_axis.addItem("Kinetic energy", "kinetic")
+        self.cmb_energy_axis.addItem("Binding energy", "binding")
+        self.spin_edge_points = QSpinBox()
+        self.spin_edge_points.setRange(1, 200)
+        self.spin_edge_points.setValue(3)
+        method_layout.addRow("Background", self.cmb_method)
+        method_layout.addRow("Energy axis", self.cmb_energy_axis)
+        method_layout.addRow("Edge average", self.spin_edge_points)
+        layout.addWidget(method_group)
+
+        shirley_group = QGroupBox("Shirley")
+        shirley_layout = QFormLayout(shirley_group)
+        self.spin_shirley_tolerance = QDoubleSpinBox()
+        self.spin_shirley_tolerance.setRange(1e-12, 1.0)
+        self.spin_shirley_tolerance.setDecimals(10)
+        self.spin_shirley_tolerance.setValue(1e-5)
+        self.spin_shirley_tolerance.setSingleStep(1e-5)
+        self.spin_shirley_iterations = QSpinBox()
+        self.spin_shirley_iterations.setRange(1, 1000)
+        self.spin_shirley_iterations.setValue(50)
+        shirley_layout.addRow("Tolerance", self.spin_shirley_tolerance)
+        shirley_layout.addRow("Max iterations", self.spin_shirley_iterations)
+        layout.addWidget(shirley_group)
+
+        tougaard_group = QGroupBox("Tougaard")
+        tougaard_layout = QFormLayout(tougaard_group)
+        self.chk_tougaard_auto_scale = QCheckBox("Scale to endpoint")
+        self.chk_tougaard_auto_scale.setChecked(True)
+        self.spin_tougaard_scale = QDoubleSpinBox()
+        self.spin_tougaard_scale.setRange(-1.0e9, 1.0e9)
+        self.spin_tougaard_scale.setDecimals(6)
+        self.spin_tougaard_scale.setValue(2866.0)
+        self.spin_tougaard_c = QDoubleSpinBox()
+        self.spin_tougaard_c.setRange(1e-12, 1.0e9)
+        self.spin_tougaard_c.setDecimals(6)
+        self.spin_tougaard_c.setValue(1643.0)
+        self.spin_tougaard_cd = QDoubleSpinBox()
+        self.spin_tougaard_cd.setRange(0.0, 1.0e9)
+        self.spin_tougaard_cd.setDecimals(6)
+        self.spin_tougaard_cd.setValue(1.0)
+        self.spin_tougaard_d = QDoubleSpinBox()
+        self.spin_tougaard_d.setRange(0.0, 1.0e9)
+        self.spin_tougaard_d.setDecimals(6)
+        self.spin_tougaard_d.setValue(1.0)
+        tougaard_layout.addRow(self.chk_tougaard_auto_scale)
+        tougaard_layout.addRow("B", self.spin_tougaard_scale)
+        tougaard_layout.addRow("C", self.spin_tougaard_c)
+        tougaard_layout.addRow("C'", self.spin_tougaard_cd)
+        tougaard_layout.addRow("D", self.spin_tougaard_d)
+        layout.addWidget(tougaard_group)
+        self.shirley_group = shirley_group
+        self.tougaard_group = tougaard_group
+
+        output_group = QGroupBox("Output")
+        output_layout = QVBoxLayout(output_group)
+        self.btn_save_corrected = QPushButton("Subtract Background")
+        self.btn_save_background = QPushButton("Save Background")
+        self.btn_save_corrected.setStyleSheet(
+            "QPushButton { background: #2e7d32; color: white; "
+            "font-weight: 700; padding: 5px; }"
+        )
+        output_layout.addWidget(self.btn_save_corrected)
+        output_layout.addWidget(self.btn_save_background)
+        layout.addWidget(output_group)
+
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("color: #555;")
+        layout.addWidget(self.status_label)
+        layout.addStretch()
+
+        for spin in (
+            self.spin_edge_points,
+            self.spin_shirley_tolerance,
+            self.spin_shirley_iterations,
+            self.spin_tougaard_scale,
+            self.spin_tougaard_c,
+            self.spin_tougaard_cd,
+            self.spin_tougaard_d,
+        ):
+            spin.setKeyboardTracking(False)
+        self.cmb_method.currentIndexChanged.connect(self._method_changed)
+        self.cmb_energy_axis.currentIndexChanged.connect(self._schedule_refresh)
+        self.spin_edge_points.valueChanged.connect(self._schedule_refresh)
+        self.spin_shirley_tolerance.valueChanged.connect(self._schedule_refresh)
+        self.spin_shirley_iterations.valueChanged.connect(self._schedule_refresh)
+        self.chk_tougaard_auto_scale.toggled.connect(self._method_changed)
+        for spin in (
+            self.spin_tougaard_scale,
+            self.spin_tougaard_c,
+            self.spin_tougaard_cd,
+            self.spin_tougaard_d,
+        ):
+            spin.valueChanged.connect(self._schedule_refresh)
+        self.btn_save_corrected.clicked.connect(self._emit_subtracted)
+        self.btn_save_background.clicked.connect(self._emit_background)
+        self._method_changed()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setMinimumWidth(340)
+        scroll.setMaximumWidth(430)
+        content.setMinimumWidth(320)
+        scroll.setWidget(content)
+        return scroll
+
+    def _initial_region(self) -> tuple[float, float]:
+        finite_x = self._x[np.isfinite(self._x)]
+        if finite_x.size == 0:
+            return (0.0, 1.0)
+        low = float(np.nanmin(finite_x))
+        high = float(np.nanmax(finite_x))
+        if low == high:
+            return (low - 0.5, high + 0.5)
+        return (low, high)
+
+    def _method_changed(self, *_args) -> None:
+        method = self._method()
+        self.shirley_group.setEnabled(method == "shirley")
+        self.tougaard_group.setEnabled(method == "tougaard")
+        self.spin_tougaard_scale.setEnabled(
+            method == "tougaard"
+            and not bool(self.chk_tougaard_auto_scale.isChecked())
+        )
+        self._schedule_refresh()
+
+    def _method(self) -> str:
+        return str(self.cmb_method.currentData() or "linear")
+
+    def _integrate_to_high_x(self) -> bool:
+        mode = str(self.cmb_energy_axis.currentData() or "auto")
+        if mode == "binding":
+            return False
+        if mode == "kinetic":
+            return True
+        return "binding" not in self._x_label.casefold()
+
+    def _bounds(self) -> tuple[float, float]:
+        return tuple(sorted(float(value) for value in self.range_region.getRegion()))
+
+    def _schedule_refresh(self, *_args) -> None:
+        self._refresh_timer.start()
+
+    def _refresh_background(self) -> None:
+        try:
+            background, details = xps_background(
+                self._x,
+                self._y,
+                method=self._method(),
+                bounds=self._bounds(),
+                edge_points=int(self.spin_edge_points.value()),
+                tolerance=float(self.spin_shirley_tolerance.value()),
+                max_iterations=int(self.spin_shirley_iterations.value()),
+                scale=float(self.spin_tougaard_scale.value()),
+                c=float(self.spin_tougaard_c.value()),
+                c_d=float(self.spin_tougaard_cd.value()),
+                d=float(self.spin_tougaard_d.value()),
+                integrate_to_high_x=self._integrate_to_high_x(),
+                auto_scale=bool(self.chk_tougaard_auto_scale.isChecked()),
+            )
+        except ValueError as exc:
+            self.status_label.setText(str(exc))
+            return
+        self._background = background
+        self._corrected = self._y - background
+        self._details = details
+        self.background_curve.setData(self._x, self._background)
+        self.corrected_curve.setData(self._x, self._corrected)
+        self.status_label.setText(self._status_text(details))
+
+    def _status_text(self, details: dict) -> str:
+        method = str(details.get("method", "background")).title()
+        if details.get("method") == "shirley":
+            status = "converged" if details.get("converged") else "not converged"
+            return f"{method}: {status} after {details.get('iterations')} iterations."
+        if details.get("method") == "tougaard":
+            direction = "higher x / KE" if details.get("integrate_to_high_x") else "lower x / KE"
+            return f"{method}: B={details.get('scale'):.6g}, integrating to {direction}."
+        return f"{method}: straight line through selected edge intensities."
+
+    def _operation_details(self, *, output: str) -> dict:
+        return {
+            "operation": "xps_background_subtraction",
+            "output": output,
+            "background": dict(self._details),
+            "source": "interactive_xps_background",
+        }
+
+    def _emit_subtracted(self) -> None:
+        self.result_ready.emit(
+            self._x.copy(),
+            self._corrected.copy(),
+            "background_subtracted",
+            self._operation_details(output="subtracted"),
+        )
+
+    def _emit_background(self) -> None:
+        self.result_ready.emit(
+            self._x.copy(),
+            self._background.copy(),
+            "background",
+            self._operation_details(output="background"),
+        )
+
+    def _remove_interactive_items_for_close(self) -> None:
+        self._refresh_timer.stop()
+        try:
+            self.range_region.blockSignals(True)
+            if self.range_region in self.plot_widget.items():
+                self.plot_widget.removeItem(self.range_region)
+        except RuntimeError:
+            pass
+        try:
+            self.plot_widget.clear()
+            self.corrected_plot.clear()
+        except RuntimeError:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self._remove_interactive_items_for_close()
+        self.closed.emit(self)
+        super().closeEvent(event)

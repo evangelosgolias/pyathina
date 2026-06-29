@@ -2826,9 +2826,27 @@ class WorkspaceTests(unittest.TestCase):
         interactive.viewer._line_profile_defined = True
         interactive.viewer.line_roi.show()
         interactive.viewer._update_line_profile_band()
-        self.window.plot_line_profile()
+        profile_window = self.window._ensure_line_profile_window()
+        profile_window.show()
+        self.window._on_display_line_changed(interactive.item_id)
         self.assertIsNotNone(self.window.line_profile_window)
         self.assertGreater(self.window.line_profile_window._y.size, 0)
+        first_profile = self.window.line_profile_window._y.copy()
+        interactive.viewer._set_line_roi_points(
+            QPointF(1.0, 5.0),
+            QPointF(7.0, 5.0),
+        )
+        interactive.viewer._line_profile_defined = True
+        interactive.viewer.line_roi.show()
+        interactive.viewer._update_line_profile_band()
+        self.window._on_display_line_changed(interactive.item_id)
+        self.assertFalse(
+            np.array_equal(
+                self.window.line_profile_window._y,
+                first_profile,
+                equal_nan=True,
+            )
+        )
         np.testing.assert_array_equal(
             self.window.experiment.get(first_id).stack.data,
             first_data,
@@ -5324,6 +5342,76 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(restored.btn_hist.isChecked())
         self.assertFalse(self.window._experiment_has_unsaved_changes())
 
+    def test_save_experiment_persists_1d_operations_panel_layout(
+        self,
+    ) -> None:
+        self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="ops-layout")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ops-layout.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+            self.window._show_1d_operations_window()
+            self.app.processEvents()
+            self.assertTrue(self.window.one_d_operations_window.isVisible())
+            self.assertTrue(self.window._experiment_has_unsaved_changes())
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+            self.window.one_d_operations_window.hide()
+            self.app.processEvents()
+            self.assertTrue(
+                self.window.open_experiment_file(
+                    path,
+                    confirm_unsaved=False,
+                )
+            )
+
+        self.assertTrue(self.window.one_d_operations_window.isVisible())
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+    def test_1d_operations_panel_has_inline_smoothing_controls(self) -> None:
+        panel = self.window.one_d_operations
+        self.assertTrue(panel.operations_bar.btn_smoothing.isHidden())
+        self.assertFalse(panel.btn_apply_smoothing.isEnabled())
+        self.assertFalse(panel.btn_background.isEnabled())
+
+        panel.cmb_smoothing_algorithm.setCurrentIndex(
+            panel.cmb_smoothing_algorithm.findData("loess")
+        )
+        self.assertTrue(panel.spin_smoothing_span.isEnabled())
+        self.assertTrue(panel.spin_smoothing_robust.isEnabled())
+        self.assertFalse(panel.spin_smoothing_window.isEnabled())
+        self.assertFalse(panel.edit_smoothing_coefficients.isEnabled())
+
+        panel.cmb_smoothing_algorithm.setCurrentIndex(
+            panel.cmb_smoothing_algorithm.findData("savitzky_golay")
+        )
+        self.assertTrue(panel.spin_smoothing_window.isEnabled())
+        self.assertTrue(panel.spin_smoothing_polynomial.isEnabled())
+        self.assertFalse(panel.spin_smoothing_sigma.isEnabled())
+
+        panel.cmb_smoothing_algorithm.setCurrentIndex(
+            panel.cmb_smoothing_algorithm.findData("custom")
+        )
+        self.assertTrue(panel.edit_smoothing_coefficients.isEnabled())
+        self.assertFalse(panel.spin_smoothing_window.isEnabled())
+
+        class DummyProfile:
+            def __init__(self) -> None:
+                self.plot_widget = QGroupBox()
+
+            def _operation_profile_data(self):
+                return np.arange(5), np.arange(5), []
+
+        dummy = DummyProfile()
+        self.addCleanup(dummy.plot_widget.close)
+        panel.set_profile_target(dummy, label="dummy")
+        self.assertTrue(panel.btn_apply_smoothing.isEnabled())
+        self.assertTrue(panel.btn_background.isEnabled())
+
     def test_revert_experiment_changes_reloads_saved_state(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 3, 4)), name="saved")
@@ -7632,9 +7720,18 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
         np.testing.assert_allclose(viewer._y, static_profile)
 
-        operations = overview.operation_bars["line_profile"]
+        self.window._set_1d_operations_target(viewer)
+        saved_operations = self.window.one_d_operations.operations_bar
+        self.assertTrue(saved_operations.isEnabled())
+        self.assertTrue(saved_operations.btn_remove_profile.isHidden())
+        viewer.close()
+        self.app.processEvents()
+        self.assertIsNone(self.window._one_d_operations_target)
+        self.assertFalse(
+            self.window.one_d_operations.operations_bar.isEnabled()
+        )
+
         selector = overview.operation_selectors["line_profile"]
-        self.assertEqual(operations.btn_operations.text(), "Operations")
         self.assertEqual(selector.count(), 2)
         selector.setCurrentIndex(1)
         operation_x, operation_y, operation_extras = (
@@ -7643,7 +7740,14 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(operation_y, saved[1].profile.values)
         self.assertEqual(operation_extras[0][0], saved[0].name)
 
-        operations.result_ready.emit(
+        self.window._set_1d_operations_target(overview)
+        operations = self.window.one_d_operations.operations_bar
+        self.assertEqual(operations.btn_operations.text(), "Operations")
+        self.assertTrue(operations.isEnabled())
+        self.assertTrue(operations.btn_remove_profile.isHidden())
+        self.window._save_1d_profile_operation(
+            overview,
+            "line",
             operation_x,
             2.0 * operation_y,
             "double",
@@ -7707,14 +7811,31 @@ class WorkspaceTests(unittest.TestCase):
             metadata["parameters"]["profile_operation"]["statistic"],
             "max",
         )
+        saved_viewer = self.window.saved_profile_windows.get(
+            saved[0].item_id
+        )
+        if saved_viewer is not None:
+            saved_viewer.close()
+            self.app.processEvents()
+        self.window._set_1d_operations_target(profile_window)
         self.window._add_dropped_profiles(
             profile_window,
             [saved[0].item_id],
         )
         self.assertEqual(len(profile_window._dropped_profiles), 1)
+        self.assertIs(self.window._one_d_operations_target, profile_window)
+        self.assertFalse(
+            self.window.one_d_operations.operations_bar.btn_remove_profile.isHidden()
+        )
         self.assertEqual(
             profile_window._dropped_profiles[0]["name"],
             saved[0].name,
+        )
+        profile_window.close()
+        self.app.processEvents()
+        self.assertIsNone(self.window._one_d_operations_target)
+        self.assertFalse(
+            self.window.one_d_operations.operations_bar.isEnabled()
         )
 
     def test_save_z_and_plane_profiles_preserves_geometry_in_hdf5(self) -> None:
