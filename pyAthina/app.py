@@ -124,8 +124,13 @@ from pyAthina.xpsprofile import (
     photon_energy_from_metadata,
     start_voltage_from_metadata,
     xps_axis_label,
-    xps_binding_energy_axis,
-    xps_kinetic_energy_axis,
+)
+from pyAthina.profile_sampling import (
+    sample_line_profile_from_points,
+    sample_line_profile_from_surface,
+    sample_xps_profile_from_points,
+    sample_xps_profile_from_surface,
+    xps_display_axis,
 )
 from pyAthina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
@@ -137,7 +142,6 @@ from pyAthina.processing import (
     apply_shift,
     apply_warp,
     available_worker_count,
-    line_profile_from_image,
     line_slice_from_stack,
     normalize_alignment_roi,
     roi_integrated_signal,
@@ -248,6 +252,7 @@ class MainWindow(QMainWindow):
         self.experiment = Experiment()
         self._suppress_close_save_prompt = False
         self._saved_experiment_fingerprint = ""
+        self._experiment_dirty = False
         self.project_path: Path | None = None
         self._script_change_bridge = SessionChangeBridge(self)
         self._script_change_bridge.changed.connect(
@@ -267,6 +272,7 @@ class MainWindow(QMainWindow):
         ] = {}
         self._active_stack_display_window: StackDisplayWindow | None = None
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
+        self.additional_saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.metadata_windows: dict[str, MetadataDialog] = {}
         self.fft_filter_windows: list[FFTFilterWindow] = []
         self.pca_background_windows: list[PCABackgroundWindow] = []
@@ -533,7 +539,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "Load data, display it, then use the last image window touched."
         )
-        self._saved_experiment_fingerprint = self._experiment_fingerprint()
+        self._mark_experiment_clean()
         QTimer.singleShot(0, self._show_processing_window)
 
     def _connect_workspace(self) -> None:
@@ -899,8 +905,8 @@ class MainWindow(QMainWindow):
             in self.additional_stack_display_windows.items()
         )
         entries.extend(
-            (f"profile:{item_id}", window)
-            for item_id, window in self.saved_profile_windows.items()
+            (f"profile:{profile_id}", window)
+            for profile_id, window in self._all_saved_profile_entries()
         )
         entries.extend(
             (f"metadata:{item_id}", window)
@@ -923,6 +929,37 @@ class MainWindow(QMainWindow):
             if window is not None:
                 entries.append((key, window))
         return entries
+
+    def _all_saved_profile_entries(
+        self,
+    ) -> list[tuple[str, SavedProfileWindow]]:
+        """Return primary and extra saved-profile graph windows."""
+        entries = list(self.saved_profile_windows.items())
+        entries.extend(self.additional_saved_profile_windows.items())
+        return entries
+
+    def _saved_profile_viewers_for_item(
+        self,
+        item_id: str,
+    ) -> list[SavedProfileWindow]:
+        item_id = str(item_id)
+        viewers: list[SavedProfileWindow] = []
+        primary = self.saved_profile_windows.get(item_id)
+        if primary is not None:
+            viewers.append(primary)
+        viewers.extend(
+            window
+            for window in self.additional_saved_profile_windows.values()
+            if str(getattr(window, "item_id", "")) == item_id
+        )
+        return viewers
+
+    def _saved_profile_viewer_for_item(
+        self,
+        item_id: str,
+    ) -> SavedProfileWindow | None:
+        viewers = self._saved_profile_viewers_for_item(item_id)
+        return viewers[0] if viewers else None
 
     def _space_key_for_window(self, target) -> str | None:
         for key, window in self._space_window_entries():
@@ -2470,11 +2507,12 @@ class MainWindow(QMainWindow):
                 "view_range": window.viewer.plot.vb.viewRange(),
             }
         profile_windows = {
-            item_id: {
+            profile_id: {
+                "item_id": str(window.item_id),
                 "geometry": self._geometry_text(window),
                 "view_range": window.plot_widget.plotItem.vb.viewRange(),
             }
-            for item_id, window in self.saved_profile_windows.items()
+            for profile_id, window in self._all_saved_profile_entries()
             if window.isVisible()
         }
         overview_windows = {
@@ -2573,13 +2611,14 @@ class MainWindow(QMainWindow):
                 "tight_display": bool(window.chk_tight_area.isChecked()),
             }
         profile_windows = {
-            item_id: {
+            profile_id: {
+                "item_id": str(window.item_id),
                 "geometry": self._geometry_text(window),
                 "view_range": self._view_range_state(
                     window.plot_widget.plotItem.vb.viewRange()
                 ),
             }
-            for item_id, window in self.saved_profile_windows.items()
+            for profile_id, window in self._all_saved_profile_entries()
             if window.isVisible()
         }
         overview_windows = {
@@ -2930,12 +2969,15 @@ class MainWindow(QMainWindow):
     def _restore_saved_profile_layouts(self, layout: dict) -> None:
         states = layout.get("profile_windows", {})
         if isinstance(states, dict):
-            for item_id, state in states.items():
+            for profile_id, state in states.items():
+                if isinstance(state, dict):
+                    item_id = str(state.get("item_id", profile_id))
+                else:
+                    item_id = str(profile_id)
                 item = self.experiment.get(item_id)
                 if item is None or item.profile is None:
                     continue
-                self.display_saved_profile(item)
-                window = self.saved_profile_windows.get(item_id)
+                window = self.display_saved_profile(item)
                 if window is None or not isinstance(state, dict):
                     continue
                 self._restore_geometry_text(window, state.get("geometry"))
@@ -3074,7 +3116,7 @@ class MainWindow(QMainWindow):
         self._refresh_browser(
             select_id=self.experiment.current_folder_id
         )
-        self._saved_experiment_fingerprint = self._experiment_fingerprint()
+        self._mark_experiment_clean()
         self._update_project_title()
         self.workspace.tabs.setCurrentIndex(0)
         self.statusBar().showMessage("Created a new experiment.")
@@ -3253,6 +3295,7 @@ class MainWindow(QMainWindow):
         )
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         self._saved_experiment_fingerprint = ""
+        self._mark_experiment_dirty("imported_h5xp")
         self._update_project_title()
         self.workspace.tabs.setCurrentIndex(1)
         self.statusBar().showMessage(
@@ -3485,6 +3528,8 @@ class MainWindow(QMainWindow):
                     source_id = str(metadata.get("source_item_id", ""))
                     if source_id in item_map:
                         metadata["source_item_id"] = item_map[source_id]
+        if added_ids or folder_map:
+            self._mark_experiment_dirty("imported_experiment_nodes")
         return added_ids
 
     @staticmethod
@@ -3589,7 +3634,7 @@ class MainWindow(QMainWindow):
         self.processing.set_active_target(None, None)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         self._restore_current_workspace_layout()
-        self._saved_experiment_fingerprint = self._experiment_fingerprint()
+        self._mark_experiment_clean()
         self._update_project_title()
         self.workspace.tabs.setCurrentIndex(1)
         self.statusBar().showMessage(
@@ -3696,7 +3741,7 @@ class MainWindow(QMainWindow):
             f"Saved experiment to {self.project_path.name}"
         )
         self._remember_recent_experiment(self.project_path)
-        self._saved_experiment_fingerprint = self._experiment_fingerprint()
+        self._mark_experiment_clean()
         return True
 
     def _selected_experiment_item(self) -> ExperimentItem | None:
@@ -3955,9 +4000,10 @@ class MainWindow(QMainWindow):
         self._interactive_xmcd_items.clear()
         self._interactive_xmcd_windows.clear()
         self._analysis_annotation_visibility.clear()
-        for window in list(self.saved_profile_windows.values()):
+        for _profile_id, window in list(self._all_saved_profile_entries()):
             window.close()
         self.saved_profile_windows.clear()
+        self.additional_saved_profile_windows.clear()
         for window in list(self.saved_profile_overview_windows.values()):
             window.close()
         self.saved_profile_overview_windows.clear()
@@ -4253,6 +4299,7 @@ class MainWindow(QMainWindow):
 
     def add_stack_to_experiment(self, stack: ImageStack) -> str:
         item = self.experiment.add_stack(stack)
+        self._mark_experiment_dirty("add_stack")
         self._refresh_browser(select_id=item.item_id)
         return item.item_id
 
@@ -4283,6 +4330,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Folder name already used", str(exc))
             return
+        self._mark_experiment_dirty("create_folder")
         self._refresh_browser(select_id=folder.folder_id)
         self.statusBar().showMessage(
             f"Created data folder {self.experiment.folder_path(folder.folder_id)}"
@@ -4306,6 +4354,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot rename dataset", str(exc))
             return
+        self._mark_experiment_dirty("rename_item")
         if (
             item.item_id in self._transient_auto_delete_pending
             and self._is_transient_generated_name(previous_name)
@@ -4346,8 +4395,9 @@ class MainWindow(QMainWindow):
             if self._active_stack_display_window in displays
             else self.stack_display_windows.get(item.item_id)
         )
-        profile_viewer = self.saved_profile_windows.get(item.item_id)
-        if profile_viewer is not None:
+        for profile_viewer in self._saved_profile_viewers_for_item(
+            item.item_id
+        ):
             profile_viewer.set_profile_name(item.name)
         if self.active_window_id == item.item_id:
             self.processing.set_active_target(
@@ -4382,6 +4432,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot rename folder", str(exc))
             return
+        self._mark_experiment_dirty("rename_folder")
         self._refresh_browser(select_id=folder.folder_id)
         self.statusBar().showMessage(
             f"Renamed data folder to "
@@ -4638,6 +4689,7 @@ class MainWindow(QMainWindow):
         window = self.notebook_windows.get(notebook.notebook_id)
         if window is not None:
             window.update_notebook(notebook)
+        self._mark_experiment_dirty("save_notebook")
         self.statusBar().showMessage(f"Saved notebook {notebook.title}")
 
     def _commit_open_notebooks(self) -> None:
@@ -4653,6 +4705,7 @@ class MainWindow(QMainWindow):
                     title=title,
                     text=text,
                 )
+                self._mark_experiment_dirty("commit_open_notebook")
 
     @staticmethod
     def _fingerprint_array(digest, value) -> None:
@@ -4754,10 +4807,21 @@ class MainWindow(QMainWindow):
 
     def _experiment_has_unsaved_changes(self) -> bool:
         """Return whether current persistable state differs from last save."""
+        if self._experiment_dirty:
+            return True
         return (
             self._experiment_fingerprint()
             != self._saved_experiment_fingerprint
         )
+
+    def _mark_experiment_dirty(self, reason: str | None = None) -> None:
+        """Mark persistable state dirty without immediately rehashing arrays."""
+        self._experiment_dirty = True
+
+    def _mark_experiment_clean(self) -> None:
+        """Record the current persistable state as saved."""
+        self._saved_experiment_fingerprint = self._experiment_fingerprint()
+        self._experiment_dirty = False
 
     def _rebuild_notebooks_menu(self) -> None:
         self.notebooks_menu.clear()
@@ -4855,8 +4919,7 @@ class MainWindow(QMainWindow):
                 attrs[ANALYSIS_METADATA_KEY] = metadata
             profile.attrs = attrs
             item.profile = profile
-            viewer = self.saved_profile_windows.get(item.item_id)
-            if viewer is not None:
+            for viewer in self._saved_profile_viewers_for_item(item.item_id):
                 viewer.set_profile(
                     profile.coords[axis].values,
                     profile.values,
@@ -4958,6 +5021,7 @@ class MainWindow(QMainWindow):
             self._sync_processing_target()
         self.processing.progress_align.setValue(0)
         self.processing.progress_align.setFormat("Restored")
+        self._mark_experiment_dirty("restore_backup")
         self.statusBar().showMessage(
             f"Restored {source.name} from {backup.name} and deleted the backup."
         )
@@ -4968,6 +5032,7 @@ class MainWindow(QMainWindow):
         except (KeyError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot make copy", str(exc))
             return
+        self._mark_experiment_dirty("make_copy")
         self._refresh_browser(select_id=copied.item_id)
         self.statusBar().showMessage(f"Created independent copy {copied.name}.")
 
@@ -8284,63 +8349,75 @@ class MainWindow(QMainWindow):
         window.activateWindow()
         self._set_active_window(item_id, window)
 
-    def display_saved_profile(self, item: ExperimentItem) -> None:
+    def display_saved_profile(
+        self,
+        item: ExperimentItem,
+    ) -> SavedProfileWindow | None:
         profile = item.profile
         metadata = get_analysis_metadata(item)
         if profile is None or metadata is None:
-            return
-        window = self.saved_profile_windows.get(item.item_id)
-        if window is None:
-            axis_name = profile.dims[0]
-            result = metadata.get("result", {})
-            source = metadata.get("source", {})
-            profile_type = str(
-                metadata.get("analysis_type", item.kind)
-            ).replace("_", " ")
-            window = SavedProfileWindow(
+            return None
+        axis_name = profile.dims[0]
+        result = metadata.get("result", {})
+        source = metadata.get("source", {})
+        profile_type = str(
+            metadata.get("analysis_type", item.kind)
+        ).replace("_", " ")
+        window = SavedProfileWindow(
+            item.item_id,
+            item.name,
+            profile.coords[axis_name].values,
+            profile.values,
+            x_label=str(result.get("x_label", axis_name)),
+            y_label=str(result.get("y_label", "Signal")),
+            profile_type=profile_type,
+            source_name=str(source.get("name", item.name)),
+            annotation_color=str(
+                metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
+                    "color",
+                    "#000000",
+                )
+            ),
+            annotation_visible=self._analysis_annotation_visibility.get(
                 item.item_id,
-                item.name,
-                profile.coords[axis_name].values,
-                profile.values,
-                x_label=str(result.get("x_label", axis_name)),
-                y_label=str(result.get("y_label", "Signal")),
-                profile_type=profile_type,
-                source_name=str(source.get("name", item.name)),
-                annotation_color=str(
-                    metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
-                        "color",
-                        "#000000",
-                    )
-                ),
-                annotation_visible=self._analysis_annotation_visibility.get(
-                    item.item_id,
-                    False,
-                ),
-                parent=self,
-            )
-            window.closed.connect(self._on_saved_profile_closed)
-            window.closed.connect(
-                lambda _item_id, target=window: (
-                    self._clear_1d_operations_target_if(target)
-                )
-            )
-            window.source_geometry_toggled.connect(
-                self.set_analysis_geometry_visible
-            )
-            window.show_all_requested.connect(
-                self.show_saved_profiles_overview
-            )
-            window.profiles_dropped.connect(
-                lambda item_ids, w=window: self._add_dropped_profiles(
-                    w,
-                    item_ids,
-                )
-            )
+                False,
+            ),
+            parent=self,
+        )
+        if item.item_id not in self.saved_profile_windows:
+            profile_display_id = item.item_id
             self.saved_profile_windows[item.item_id] = window
+        else:
+            profile_display_id = f"{item.item_id}:{uuid.uuid4().hex}"
+            self.additional_saved_profile_windows[profile_display_id] = window
+        window.profile_display_id = profile_display_id
+        window.closed.connect(
+            lambda _item_id, target=window: (
+                self._on_saved_profile_instance_closed(target)
+            )
+        )
+        window.closed.connect(
+            lambda _item_id, target=window: (
+                self._clear_1d_operations_target_if(target)
+            )
+        )
+        window.source_geometry_toggled.connect(
+            self.set_analysis_geometry_visible
+        )
+        window.show_all_requested.connect(
+            self.show_saved_profiles_overview
+        )
+        window.profiles_dropped.connect(
+            lambda item_ids, w=window: self._add_dropped_profiles(
+                w,
+                item_ids,
+            )
+        )
         window.show()
         window.raise_()
         window.activateWindow()
         self._set_1d_operations_target(window)
+        return window
 
     def _saved_analyses_for_source(
         self,
@@ -8518,16 +8595,13 @@ class MainWindow(QMainWindow):
                 label=str(annotation.get("label", analysis_item.name)),
                 visible=bool(visible),
             )
-        profile_window = self.saved_profile_windows.get(
+        for profile_window in self._saved_profile_viewers_for_item(
             analysis_item.item_id
-        )
-        if (
-            profile_window is not None
-            and profile_window.chk_show_source.isChecked() != bool(visible)
         ):
-            profile_window.chk_show_source.blockSignals(True)
-            profile_window.chk_show_source.setChecked(bool(visible))
-            profile_window.chk_show_source.blockSignals(False)
+            if profile_window.chk_show_source.isChecked() != bool(visible):
+                profile_window.chk_show_source.blockSignals(True)
+                profile_window.chk_show_source.setChecked(bool(visible))
+                profile_window.chk_show_source.blockSignals(False)
         if visible:
             display.raise_()
             self.statusBar().showMessage(
@@ -8592,8 +8666,9 @@ class MainWindow(QMainWindow):
             for window in self._stack_displays_for_item(item.item_id)
         ]
         profile_viewers = [
-            self.saved_profile_windows.pop(item.item_id, None)
+            viewer
             for item in items
+            for viewer in self._saved_profile_viewers_for_item(item.item_id)
         ]
         for item in items:
             if self._analysis_annotation(item) is not None:
@@ -8617,6 +8692,7 @@ class MainWindow(QMainWindow):
         for source_id in affected_profile_sources:
             self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser()
+        self._mark_experiment_dirty("remove_items")
         self.statusBar().showMessage(
             f"Removed {len(items)} dataset(s) from the experiment."
         )
@@ -8661,10 +8737,9 @@ class MainWindow(QMainWindow):
             self._transient_auto_delete_pending.discard(item.item_id)
             for window in self._stack_displays_for_item(item.item_id):
                 window.close()
-            profile_viewer = self.saved_profile_windows.pop(
-                item.item_id, None
-            )
-            if profile_viewer is not None:
+            for profile_viewer in self._saved_profile_viewers_for_item(
+                item.item_id
+            ):
                 profile_viewer.close()
         removed_ids = {item.item_id for item in removed_items}
         if self.active_window_id in removed_ids:
@@ -8675,6 +8750,7 @@ class MainWindow(QMainWindow):
         for source_id in affected_profile_sources:
             self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
+        self._mark_experiment_dirty("remove_folder")
         self.statusBar().showMessage(
             f"Removed {len(removed_folders)} folder(s) and {len(removed_items)} dataset(s)."
         )
@@ -8763,8 +8839,33 @@ class MainWindow(QMainWindow):
     def _is_transient_generated_name(name: str) -> bool:
         return re.fullmatch(r"ath_tr_stack(?:_\d+)?", str(name)) is not None
 
-    def _on_saved_profile_closed(self, item_id: str) -> None:
-        self.saved_profile_windows.pop(item_id, None)
+    def _on_saved_profile_instance_closed(
+        self,
+        window: SavedProfileWindow,
+    ) -> None:
+        item_id = str(getattr(window, "item_id", ""))
+        display_id = str(getattr(window, "profile_display_id", item_id))
+        is_primary = self.saved_profile_windows.get(item_id) is window
+        if is_primary:
+            self.saved_profile_windows.pop(item_id, None)
+        else:
+            self.additional_saved_profile_windows.pop(display_id, None)
+        if is_primary:
+            replacement_id = next(
+                (
+                    candidate_id
+                    for candidate_id, candidate
+                    in self.additional_saved_profile_windows.items()
+                    if str(getattr(candidate, "item_id", "")) == item_id
+                ),
+                None,
+            )
+            if replacement_id is not None:
+                replacement = self.additional_saved_profile_windows.pop(
+                    replacement_id
+                )
+                replacement.profile_display_id = item_id
+                self.saved_profile_windows[item_id] = replacement
 
     def _sync_processing_target(self) -> None:
         item, window = self._target_for_id(self.active_window_id)
@@ -8940,6 +9041,7 @@ class MainWindow(QMainWindow):
         self,
         item: ExperimentItem | None,
     ) -> None:
+        self._mark_experiment_dirty("script_dataset_changed")
         self._refresh_browser(
             select_id=item.item_id if item is not None else None
         )
@@ -9452,16 +9554,13 @@ class MainWindow(QMainWindow):
             str(source_item_id)
         ):
             self._analysis_annotation_visibility[analysis_item.item_id] = False
-            profile_window = self.saved_profile_windows.get(
+            for profile_window in self._saved_profile_viewers_for_item(
                 analysis_item.item_id
-            )
-            if (
-                profile_window is not None
-                and profile_window.chk_show_source.isChecked()
             ):
-                profile_window.chk_show_source.blockSignals(True)
-                profile_window.chk_show_source.setChecked(False)
-                profile_window.chk_show_source.blockSignals(False)
+                if profile_window.chk_show_source.isChecked():
+                    profile_window.chk_show_source.blockSignals(True)
+                    profile_window.chk_show_source.setChecked(False)
+                    profile_window.chk_show_source.blockSignals(False)
 
     def _clear_line_profile_overlay(self, window=None) -> None:
         profile_window = window or self.line_profile_window
@@ -9615,18 +9714,12 @@ class MainWindow(QMainWindow):
         scale,
         kinetic: np.ndarray,
     ) -> tuple[np.ndarray, str, object]:
-        mode = scale.normalized_mode()
-        if mode != "BE":
-            return kinetic, "KE", scale
-        binding = xps_binding_energy_axis(
+        energy, mode, rejected = xps_display_axis(
             kinetic,
-            photon_energy=scale.photon_energy,
-            work_function=scale.work_function,
+            scale,
+            min_binding_energy=XPS_MIN_BINDING_ENERGY_EV,
         )
-        if np.any(
-            np.asarray(binding, dtype=np.float64)
-            < XPS_MIN_BINDING_ENERGY_EV
-        ):
+        if rejected:
             self._set_xps_energy_mode(window, "KE")
             updated = window.update_xps_scale_settings(
                 scale.low_ke_xy,
@@ -9635,8 +9728,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "Binding energy would go below -10 eV; using KE scale."
             )
-            return kinetic, "KE", updated or window.xps_scale() or scale
-        return binding, "BE", scale
+            return energy, "KE", updated or window.xps_scale() or scale
+        return energy, mode, scale
 
     def _xps_trace_display(
         self,
@@ -9987,7 +10080,7 @@ class MainWindow(QMainWindow):
         for window in self._iter_xps_profile_windows():
             source_name = getattr(window, "_source_name", "") or "XPS profile"
             add_target(window, f"XPS profile - {source_name}")
-        for window in self.saved_profile_windows.values():
+        for _profile_id, window in self._all_saved_profile_entries():
             name = getattr(window, "_profile_name", "") or window.windowTitle()
             add_target(window, f"Saved profile - {name}")
         return targets
@@ -10147,27 +10240,19 @@ class MainWindow(QMainWindow):
         frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
         try:
             start_xy, end_xy = window._line_points
-            start_px, end_px = comparison.stack.physical_line_to_pixel(
+            sample = sample_line_profile_from_points(
+                comparison.stack,
+                frame_index,
                 start_xy,
                 end_xy,
-            )
-            _, profile = line_profile_from_image(
-                comparison.stack.data[frame_index],
-                start_px,
-                end_px,
                 width_px=int(window._profile_width),
-            )
-            distance = comparison.stack.line_distance_axis(
-                start_xy,
-                end_xy,
-                profile.size,
             )
         except Exception:
             window.clear_comparison_profile()
             return
         window.set_comparison_profile(
-            distance,
-            profile,
+            sample.distance,
+            sample.profile,
             label=f"{comparison.name} signal",
         )
 
@@ -10195,43 +10280,25 @@ class MainWindow(QMainWindow):
         frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
         try:
             start_xy, end_xy = window._line_points
-            start_px, end_px = comparison.stack.physical_line_to_pixel(
+            sample = sample_xps_profile_from_points(
+                comparison.stack,
+                frame_index,
                 start_xy,
                 end_xy,
-            )
-            low_px, high_px = comparison.stack.physical_line_to_pixel(
-                scale.low_ke_xy,
-                scale.high_ke_xy,
-            )
-            _, profile = line_profile_from_image(
-                comparison.stack.data[frame_index],
-                start_px,
-                end_px,
                 width_px=int(window._profile_width),
+                scale=scale,
             )
-            kinetic = xps_kinetic_energy_axis(
-                start_px,
-                end_px,
-                profile.size,
-                low_px,
-                high_px,
-                start_voltage=scale.start_voltage,
-                energy_per_pixel=scale.energy_per_pixel,
-            )
-            if kinetic.size > 1 and kinetic[0] > kinetic[-1]:
-                kinetic = kinetic[::-1].copy()
-                profile = profile[::-1].copy()
             energy, _mode, scale = self._xps_display_axis(
                 window,
                 scale,
-                kinetic,
+                sample.kinetic_energy,
             )
         except Exception:
             window.clear_comparison_profile()
             return
         window.set_comparison_profile(
             energy,
-            profile,
+            sample.profile,
             label=f"{comparison.name} signal",
         )
 
@@ -10690,7 +10757,7 @@ class MainWindow(QMainWindow):
                 self.experiment.get(display.item_id)
                 or self._interactive_xmcd_items.get(display.item_id)
             )
-            if item is None:
+            if item is None or item.stack is None:
                 return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
@@ -10704,21 +10771,10 @@ class MainWindow(QMainWindow):
         display.set_line_width(width)
         display.viewer.set_line_endpoint_labels_visible(True)
         try:
-            start_xy, end_xy = display.viewer.get_line_profile_points()
-            start_px, end_px = item.stack.physical_line_to_pixel(
-                start_xy,
-                end_xy,
-            )
-            _, profile = line_profile_from_image(
-                item.stack.data[display.current_index],
-                start_px,
-                end_px,
+            sample = sample_line_profile_from_surface(
+                item.stack,
+                display,
                 width_px=width,
-            )
-            distance = item.stack.line_distance_axis(
-                start_xy,
-                end_xy,
-                profile.size,
             )
         except Exception as exc:
             if show_errors:
@@ -10730,10 +10786,10 @@ class MainWindow(QMainWindow):
             item,
             line_roi_metadata(
                 item,
-                start_xy,
-                end_xy,
-                start_px,
-                end_px,
+                sample.start_xy,
+                sample.end_xy,
+                sample.start_px,
+                sample.end_px,
                 width,
             ),
             data_browser_path=(
@@ -10755,11 +10811,11 @@ class MainWindow(QMainWindow):
             },
         )
         profile_window.set_profile(
-            distance,
-            profile,
+            sample.distance,
+            sample.profile,
             frame_value=item.stack.z_value(display.current_index),
             stack_name=item.name,
-            line_points=(start_xy, end_xy),
+            line_points=(sample.start_xy, sample.end_xy),
             profile_width=width,
             x_label=item.stack.distance_label(),
             source_name=item.original_stack.name,
@@ -10929,39 +10985,16 @@ class MainWindow(QMainWindow):
                 width_px=width,
             )
         try:
-            start_xy, end_xy = display.viewer.get_line_profile_points()
-            start_px, end_px = item.stack.physical_line_to_pixel(
-                start_xy,
-                end_xy,
-            )
-            low_px, high_px = item.stack.physical_line_to_pixel(
-                scale.low_ke_xy,
-                scale.high_ke_xy,
-            )
-            _, profile = line_profile_from_image(
-                item.stack.data[display.current_index],
-                start_px,
-                end_px,
+            sample = sample_xps_profile_from_surface(
+                item.stack,
+                display,
                 width_px=width,
+                scale=scale,
             )
-            kinetic = xps_kinetic_energy_axis(
-                start_px,
-                end_px,
-                profile.size,
-                low_px,
-                high_px,
-                start_voltage=scale.start_voltage,
-                energy_per_pixel=scale.energy_per_pixel,
-            )
-            if kinetic.size > 1 and kinetic[0] > kinetic[-1]:
-                kinetic = kinetic[::-1].copy()
-                profile = profile[::-1].copy()
-                start_xy, end_xy = end_xy, start_xy
-                start_px, end_px = end_px, start_px
             energy, mode, scale = self._xps_display_axis(
                 window,
                 scale,
-                kinetic,
+                sample.kinetic_energy,
             )
         except Exception as exc:
             if show_errors:
@@ -10970,11 +11003,11 @@ class MainWindow(QMainWindow):
         axis_label = xps_axis_label(mode)
         geometry = line_roi_metadata(
             item,
-            start_xy,
-            end_xy,
-            start_px,
-            end_px,
-            width,
+            sample.start_xy,
+            sample.end_xy,
+            sample.start_px,
+            sample.end_px,
+            sample.width_px,
         )
         geometry["xps_scale"] = {
             "low_ke_physical": tuple(
@@ -10983,8 +11016,8 @@ class MainWindow(QMainWindow):
             "high_ke_physical": tuple(
                 float(value) for value in scale.high_ke_xy
             ),
-            "low_ke_pixel": tuple(float(value) for value in low_px),
-            "high_ke_pixel": tuple(float(value) for value in high_px),
+            "low_ke_pixel": tuple(float(value) for value in sample.low_px),
+            "high_ke_pixel": tuple(float(value) for value in sample.high_px),
             "start_voltage": float(scale.start_voltage),
             "energy_per_pixel": float(scale.energy_per_pixel),
             "photon_energy": float(scale.photon_energy),
@@ -11017,11 +11050,11 @@ class MainWindow(QMainWindow):
         )
         window.set_profile(
             energy,
-            profile,
+            sample.profile,
             frame_value=item.stack.z_value(display.current_index),
             stack_name=item.name,
-            line_points=(start_xy, end_xy),
-            profile_width=width,
+            line_points=(sample.start_xy, sample.end_xy),
+            profile_width=sample.width_px,
             x_label=axis_label,
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
@@ -11133,6 +11166,7 @@ class MainWindow(QMainWindow):
         )
         self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=item.item_id)
+        self._mark_experiment_dirty(f"save_{kind}")
         self.statusBar().showMessage(
             f"Saved {kind} as {item.name} in "
             f"{self.experiment.folder_path(item.parent_id)}"
@@ -11154,6 +11188,7 @@ class MainWindow(QMainWindow):
         )
         self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=item.item_id)
+        self._mark_experiment_dirty(f"save_{kind}")
         self.statusBar().showMessage(
             f"Saved {kind} as {item.name} in "
             f"{self.experiment.folder_path(item.parent_id)}"

@@ -3,9 +3,11 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import xarray as xr
 
 from pyAthina.experiment import (
     BACKUP_METADATA_KEY,
+    COPY_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     Experiment,
@@ -240,6 +242,46 @@ class ExperimentTests(unittest.TestCase):
         np.testing.assert_array_equal(first.stack.data, 2.0)
         first.stack.data[:] = 4.0
         np.testing.assert_array_equal(second.stack.data, 2.0)
+
+    def test_make_copy_supports_profiles(self) -> None:
+        experiment = Experiment()
+        source_profile = xr.DataArray(
+            np.array([1.0, 2.0, 3.0], dtype=np.float64),
+            dims=("distance",),
+            coords={
+                "distance": xr.DataArray(
+                    [0.0, 1.0, 2.0],
+                    dims=("distance",),
+                    attrs={"units": "eV"},
+                )
+            },
+            attrs={
+                "pyathina_analysis": {
+                    "analysis_type": "xps_profile",
+                    "result": {"x_label": "Kinetic Energy (eV)"},
+                }
+            },
+        )
+        source = experiment.add_profile(
+            source_profile,
+            name="xps",
+            kind="xps profile",
+        )
+
+        copied = experiment.make_copy(source.item_id)
+
+        self.assertEqual(copied.name, "xps_0")
+        self.assertEqual(copied.kind, "copy")
+        self.assertIsNone(copied.stack)
+        self.assertIsNotNone(copied.profile)
+        np.testing.assert_array_equal(copied.profile.values, [1.0, 2.0, 3.0])
+        self.assertEqual(
+            copied.profile.attrs[COPY_METADATA_KEY]["source_item_id"],
+            source.item_id,
+        )
+        assert source.profile is not None
+        source.profile.values[:] = 9.0
+        np.testing.assert_array_equal(copied.profile.values, [1.0, 2.0, 3.0])
 
     def test_stack_items_preserves_order_and_flattens_provenance(self) -> None:
         experiment = Experiment()

@@ -348,6 +348,7 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertFalse(window.legend.isVisible())
         self.assertTrue(window.btn_legend.isEnabled())
         self.assertTrue(window.btn_cycle_colors.isEnabled())
+        self.assertTrue(window.btn_curve_menu.isEnabled())
         colors = [
             entry["curve"].opts["pen"].color().name()
             for entry in window._dropped_profiles
@@ -361,6 +362,13 @@ class ProfileOperationTests(unittest.TestCase):
             for entry in window._dropped_profiles
         ]
         self.assertEqual(cycled_colors, ["#43a047", "#8e24aa"])
+        window._set_dropped_profile_visible(0, False)
+        self.assertFalse(window._dropped_profiles[0]["curve"].isVisible())
+        window._set_dropped_profile_color(0, "#d81b60")
+        self.assertEqual(
+            window._dropped_profiles[0]["curve"].opts["pen"].color().name(),
+            "#d81b60",
+        )
         _, _, extra_profiles = window._operation_profile_data()
         self.assertEqual([profile[0] for profile in extra_profiles], ["saved A", "saved B"])
         self.assertEqual(window.operations_bar.extra_profiles.count(), 2)
@@ -374,6 +382,7 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertFalse(window.legend.isVisible())
         self.assertFalse(window.btn_legend.isEnabled())
         self.assertFalse(window.btn_cycle_colors.isEnabled())
+        self.assertFalse(window.btn_curve_menu.isEnabled())
 
 
 if __name__ == "__main__":

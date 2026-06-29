@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 
 import numpy as np
@@ -29,6 +30,7 @@ from scipy.special import wofz
 
 
 XAS_L23_BASELINE_TYPE = "XAS L2,3"
+LOGGER = logging.getLogger(__name__)
 
 MANUAL_BASELINE_TYPES = (
     "constant",
@@ -347,7 +349,11 @@ def _initial_fit_guess(kind: str, x, y) -> tuple[np.ndarray, tuple[np.ndarray, n
                 gradient = np.gradient(ys, xs)
                 edge_index = int(np.nanargmax(np.abs(gradient)))
                 center = float(np.clip(xs[edge_index], 0.05, 0.9))
-            except Exception:
+            except Exception as exc:
+                LOGGER.debug(
+                    "Could not estimate XAS edge from gradient; using default.",
+                    exc_info=True,
+                )
                 center = 0.35
         splitting = min(0.3, max(0.05, 0.75 - center))
         width = min(0.08, max(0.01, splitting / 8.0))
@@ -444,7 +450,12 @@ def _fit_model_baseline(
             bounds=bounds if bounds is not None else (-np.inf, np.inf),
             maxfev=20000,
         )
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug(
+            "Model baseline fit failed for %s; using initial guess.",
+            kind,
+            exc_info=True,
+        )
         coeffs = p0
     baseline = fit_func(t_all, *coeffs)
     if not np.all(np.isfinite(baseline)):

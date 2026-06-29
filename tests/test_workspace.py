@@ -154,7 +154,9 @@ class WorkspaceTests(unittest.TestCase):
             self.window._all_stack_display_entries()
         ):
             display.close()
-        for viewer in list(self.window.saved_profile_windows.values()):
+        for _profile_id, viewer in list(
+            self.window._all_saved_profile_entries()
+        ):
             viewer.close()
         self.window.close()
         self.app.processEvents()
@@ -5622,6 +5624,72 @@ class WorkspaceTests(unittest.TestCase):
         source.stack.data[:] = 3.0
         np.testing.assert_array_equal(copies[0].stack.data, 1.0)
 
+    def test_context_menu_make_copy_supports_saved_profiles(self) -> None:
+        profile = xr.DataArray(
+            np.array([2.0, 5.0, 3.0], dtype=np.float64),
+            dims=("distance",),
+            coords={
+                "distance": xr.DataArray(
+                    [0.0, 1.0, 2.0],
+                    dims=("distance",),
+                    attrs={"long_name": "distance", "units": "px"},
+                )
+            },
+            attrs={
+                "pyathina_analysis": {
+                    "analysis_type": "xps_profile",
+                    "source": {"name": "source"},
+                    "result": {"x_label": "Kinetic Energy (eV)"},
+                }
+            },
+        )
+        source = self.window.experiment.add_profile(
+            profile,
+            name="xps profile",
+            kind="xps profile",
+        )
+        self.window._refresh_browser(select_id=source.item_id)
+        tree = self.window.workspace.data_tree
+        tree_item = self.window.workspace._browser_items[source.item_id]
+        tree.setCurrentItem(tree_item)
+        self.window.show()
+        self.app.processEvents()
+
+        captured_enabled: list[bool] = []
+
+        def capture_actions(menu, *_args, **_kwargs) -> None:
+            copy_action = next(
+                action
+                for action in menu.actions()
+                if action.text() == "Make a copy"
+            )
+            captured_enabled.append(copy_action.isEnabled())
+            copy_action.trigger()
+
+        with patch.object(QMenu, "exec", new=capture_actions):
+            self.window.workspace._show_data_context_menu(
+                tree.visualItemRect(tree_item).center()
+            )
+
+        self.assertEqual(captured_enabled, [True])
+        copies = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "copy" and item.profile is not None
+        ]
+        self.assertEqual(len(copies), 1)
+        copied = copies[0]
+        self.assertEqual(copied.name, "xps profile_0")
+        assert copied.profile is not None
+        np.testing.assert_array_equal(copied.profile.values, [2.0, 5.0, 3.0])
+        self.assertEqual(
+            copied.profile.attrs[COPY_METADATA_KEY]["source_item_id"],
+            source.item_id,
+        )
+        assert source.profile is not None
+        source.profile.values[:] = 9.0
+        np.testing.assert_array_equal(copied.profile.values, [2.0, 5.0, 3.0])
+
     def test_rename_folder_updates_browser_path(self) -> None:
         folder = self.window.experiment.create_folder("Before")
         self.window._refresh_browser(select_id=folder.folder_id)
@@ -5928,6 +5996,62 @@ class WorkspaceTests(unittest.TestCase):
             for entry in viewer._dropped_profiles
         ]
         self.assertEqual(cycled_colors, ["#43a047", "#8e24aa"])
+
+    def test_saved_profile_can_open_multiple_graph_windows(self) -> None:
+        x = np.arange(4, dtype=np.float64)
+        profile = xr.DataArray(
+            np.array([1.0, 3.0, 2.0, 4.0], dtype=np.float64),
+            dims=("distance",),
+            coords={
+                "distance": xr.DataArray(
+                    x,
+                    dims=("distance",),
+                    attrs={"long_name": "distance", "units": "px"},
+                )
+            },
+            attrs={
+                "pyathina_analysis": {
+                    "analysis_type": "line_profile",
+                    "source": {"name": "source"},
+                    "result": {
+                        "x_label": "distance (px)",
+                        "y_label": "Signal",
+                    },
+                }
+            },
+        )
+        item = self.window.experiment.add_profile(
+            profile,
+            name="repeatable line",
+            kind="line profile",
+        )
+
+        self.window.display_experiment_item(item.item_id)
+        first = self.window.saved_profile_windows[item.item_id]
+        self.window.display_experiment_item(item.item_id)
+        viewers = self.window._saved_profile_viewers_for_item(item.item_id)
+
+        self.assertEqual(len(viewers), 2)
+        self.assertIs(viewers[0], first)
+        self.assertIsNot(viewers[0], viewers[1])
+        self.assertEqual(len(self.window.additional_saved_profile_windows), 1)
+        target_windows = [
+            window
+            for label, window in self.window._profile_append_graph_targets()
+            if label == "Saved profile - repeatable line"
+        ]
+        self.assertEqual(len(target_windows), 2)
+
+        second = viewers[1]
+        first.close()
+        self.app.processEvents()
+
+        self.assertIs(self.window.saved_profile_windows[item.item_id], second)
+        self.assertEqual(
+            self.window._saved_profile_viewers_for_item(item.item_id),
+            [second],
+        )
+        self.assertEqual(self.window.additional_saved_profile_windows, {})
 
     def test_image_processing_normalise_by_image_saves_derived_stack(self) -> None:
         source_id = self.window.add_stack_to_experiment(

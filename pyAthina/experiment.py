@@ -646,20 +646,32 @@ class Experiment:
 
     def make_copy(self, item_id: str) -> ExperimentItem:
         source = self._items[str(item_id)]
-        if not source.is_image or source.kind == "backup":
-            raise ValueError("Only non-backup image datasets can be copied.")
-        assert source.stack is not None
-        copied_stack = source.stack.copy(deep=True)
-        copied_stack.data_array.attrs[COPY_METADATA_KEY] = {
+        if source.kind == "backup":
+            raise ValueError("Backup datasets cannot be copied.")
+        copy_metadata = {
             "source_item_id": source.item_id,
             "source_name": source.name,
         }
-        return self.add_stack(
-            copied_stack,
-            name=source.name,
-            kind="copy",
-            parent_id=source.parent_id,
-        )
+        if source.stack is not None:
+            copied_stack = source.stack.copy(deep=True)
+            copied_stack.data_array.attrs[COPY_METADATA_KEY] = copy_metadata
+            return self.add_stack(
+                copied_stack,
+                name=source.name,
+                kind="copy",
+                parent_id=source.parent_id,
+            )
+        if source.profile is not None:
+            copied_profile = source.profile.copy(deep=True)
+            copied_profile.attrs = deepcopy(source.profile.attrs)
+            copied_profile.attrs[COPY_METADATA_KEY] = copy_metadata
+            return self.add_profile(
+                copied_profile,
+                name=source.name,
+                kind="copy",
+                parent_id=source.parent_id,
+            )
+        raise ValueError("Only dataset items can be copied.")
 
     def remove(self, item_id: str) -> ExperimentItem | None:
         return self._items.pop(str(item_id), None)

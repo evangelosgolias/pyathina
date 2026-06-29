@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Callable, Optional, Sequence, Tuple
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,6 +27,7 @@ WARP_MODEL_FEATURE_AFFINE = "feature_affine"
 ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
 ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
 AUTO_ALIGNMENT_ROI_METHOD = "auto_feature_roi_v1"
+LOGGER = logging.getLogger(__name__)
 
 
 def available_worker_count() -> int:
@@ -77,7 +79,11 @@ def _align_single_image(
                 cval=cval,
             )
             return aligned, np.asarray(shift_yx, dtype=np.float64), transform, WARP_MODEL_TRANSLATION
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "Phase-correlation alignment failed; using identity fallback.",
+                exc_info=True,
+            )
             return (
                 np.asarray(moving).copy(),
                 np.zeros(2, dtype=np.float64),
@@ -108,7 +114,11 @@ def _align_single_image(
                 transform,
                 WARP_MODEL_TRANSLATION,
             )
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "Correlation alignment failed; using identity fallback.",
+                exc_info=True,
+            )
             return (
                 np.asarray(moving).copy(),
                 np.zeros(2, dtype=np.float64),
@@ -134,7 +144,11 @@ def _align_single_image(
                 cval=cval,
             )
             return aligned, shift, full_warp.astype(np.float32), model_name
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "ECC alignment failed; trying phase-correlation fallback.",
+                exc_info=True,
+            )
             try:
                 shift_yx, _, _ = estimate_shift_phase_correlation(
                     reference,
@@ -153,7 +167,11 @@ def _align_single_image(
                     cval=cval,
                 )
                 return aligned, np.asarray(shift_yx, dtype=np.float64), transform, f"{WARP_MODEL_TRANSLATION} [fallback]"
-            except Exception:
+            except Exception as fallback_exc:
+                LOGGER.debug(
+                    "ECC phase-correlation fallback failed; using identity.",
+                    exc_info=True,
+                )
                 return (
                     np.asarray(moving).copy(),
                     np.zeros(2, dtype=np.float64),
@@ -182,7 +200,11 @@ def _align_single_image(
                 cval=cval,
             )
             return aligned, shift, full_warp.astype(np.float32), model_name
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "Feature alignment failed; trying phase-correlation fallback.",
+                exc_info=True,
+            )
             try:
                 shift_yx, _, _ = estimate_shift_phase_correlation(
                     reference,
@@ -206,7 +228,11 @@ def _align_single_image(
                     transform,
                     f"{WARP_MODEL_TRANSLATION} [feature fallback]",
                 )
-            except Exception:
+            except Exception as fallback_exc:
+                LOGGER.debug(
+                    "Feature phase-correlation fallback failed; using identity.",
+                    exc_info=True,
+                )
                 return (
                     np.asarray(moving).copy(),
                     np.zeros(2, dtype=np.float64),

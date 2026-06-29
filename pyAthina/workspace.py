@@ -3744,7 +3744,7 @@ class WorkspaceDock(QWidget):
                 ),
                 menu,
             )
-            copy_action = QAction("Make copy", menu)
+            copy_action = QAction("Make a copy", menu)
             stack_action = QAction("Make stack", menu)
             transient_stack_action = QAction("Make transient stack", menu)
             average_action = QAction("Average stack", menu)
@@ -3820,7 +3820,9 @@ class WorkspaceDock(QWidget):
             backup_action.setEnabled(
                 is_image and not is_backup and not has_backup
             )
-            copy_action.setEnabled(is_image and not is_backup)
+            copy_action.setEnabled(
+                selected_item is not None and not is_backup
+            )
             stack_action.setEnabled(self.btn_make_stack.isEnabled())
             transient_stack_action.setEnabled(
                 self.btn_make_stack.isEnabled()
