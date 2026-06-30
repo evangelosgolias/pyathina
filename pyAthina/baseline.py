@@ -1221,7 +1221,10 @@ class BaselineSubtractionWindow(QMainWindow):
                 edge_index = int(np.nanargmax(np.abs(gradient)))
                 edge_x = float(xs[edge_index])
             except Exception:
-                pass
+                LOGGER.debug(
+                    "Could not estimate XAS manual edge from gradient.",
+                    exc_info=True,
+                )
             low = float(xs[0])
             high = float(xs[-1])
             edge_x = float(np.clip(edge_x, low, high))
@@ -1575,10 +1578,18 @@ class BaselineSubtractionWindow(QMainWindow):
             self._manual_fit_result = (np.asarray(baseline, dtype=np.float64), details)
         except Exception as exc:
             details["error"] = str(exc)
+            LOGGER.debug(
+                "Manual baseline fit failed; trying interpolation fallback.",
+                exc_info=True,
+            )
             try:
                 baseline, fallback_details = self._manual_baseline()
                 details["fallback"] = dict(fallback_details)
             except Exception:
+                LOGGER.debug(
+                    "Manual baseline interpolation fallback failed.",
+                    exc_info=True,
+                )
                 baseline = np.full(self._y.shape, np.nan, dtype=np.float64)
             self._manual_fit_result = (np.asarray(baseline, dtype=np.float64), details)
         self._refresh_baseline(rebuild_nodes=True)
@@ -1616,6 +1627,7 @@ class BaselineSubtractionWindow(QMainWindow):
                     degree=int(self.spin_degree.value()),
                 )
         except Exception as exc:
+            LOGGER.debug("Baseline refresh failed.", exc_info=True)
             self._baseline = np.full(self._y.shape, np.nan, dtype=np.float64)
             details = {"error": str(exc)}
         self.baseline_curve.setData(self._x, self._baseline)

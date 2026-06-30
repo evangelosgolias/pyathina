@@ -93,6 +93,10 @@ from pyAthina.experiment import (
     USER_NOTE_METADATA_KEY,
 )
 from pyAthina.analysis import get_analysis_metadata
+from pyAthina.data_browser_menu import (
+    DataBrowserMenuAction,
+    populate_menu,
+)
 from pyAthina.models import ImageStack
 from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
@@ -3680,9 +3684,15 @@ class WorkspaceDock(QWidget):
         item = self.data_tree.itemAt(position)
         menu = QMenu(self)
         if item is None:
-            new_action = QAction("New data folder", menu)
-            new_action.triggered.connect(self._emit_create_folder)
-            menu.addAction(new_action)
+            populate_menu(
+                menu,
+                [
+                    DataBrowserMenuAction(
+                        "New data folder",
+                        self._emit_create_folder,
+                    ),
+                ],
+            )
             menu.exec(self.data_tree.viewport().mapToGlobal(position))
             return
         if item.isSelected():
@@ -3698,57 +3708,47 @@ class WorkspaceDock(QWidget):
             return
         node_type, node_id = selected
         if node_type == "folder":
-            new_action = QAction("New data folder", menu)
-            set_current_action = QAction("Set as current folder", menu)
-            rename_action = QAction("Rename folder", menu)
-            remove_action = QAction("Remove folder", menu)
-            new_action.triggered.connect(self._emit_create_folder)
-            set_current_action.triggered.connect(self._emit_set_current_folder)
-            rename_action.triggered.connect(self._emit_rename_selected)
-            remove_action.triggered.connect(self._emit_remove_selected)
-            menu.addAction(new_action)
-            menu.addAction(set_current_action)
             if (
                 self._experiment is None
                 or node_id != self._experiment.root_folder_id
             ):
-                menu.addSeparator()
-                menu.addAction(rename_action)
-                menu.addAction(remove_action)
+                folder_entries = [
+                    DataBrowserMenuAction(
+                        "New data folder",
+                        self._emit_create_folder,
+                    ),
+                    DataBrowserMenuAction(
+                        "Set as current folder",
+                        self._emit_set_current_folder,
+                    ),
+                    DataBrowserMenuAction(
+                        "Rename folder",
+                        self._emit_rename_selected,
+                        separator_before=True,
+                    ),
+                    DataBrowserMenuAction(
+                        "Remove folder",
+                        self._emit_remove_selected,
+                    ),
+                ]
+            else:
+                folder_entries = [
+                    DataBrowserMenuAction(
+                        "New data folder",
+                        self._emit_create_folder,
+                    ),
+                    DataBrowserMenuAction(
+                        "Set as current folder",
+                        self._emit_set_current_folder,
+                    ),
+                ]
+            populate_menu(menu, folder_entries)
         else:
             selected_item = (
                 self._experiment.get(node_id)
                 if self._experiment is not None
                 else None
             )
-            display_action = QAction("Display", menu)
-            copy_path_action = QAction("Copy full path", menu)
-            rename_action = QAction("Rename dataset", menu)
-            metadata_action = QAction("Show metadata", menu)
-            geometry_action = QAction(
-                "Show acquisition geometry",
-                menu,
-            )
-            overview_action = QAction(
-                "Show all saved profiles",
-                menu,
-            )
-            scaling_action = QAction("Set dataset scaling", menu)
-            backup_action = QAction("Back up dataset", menu)
-            restore_action = QAction(
-                (
-                    "Restore this backup"
-                    if selected_item is not None
-                    and selected_item.kind == "backup"
-                    else "Restore from backup"
-                ),
-                menu,
-            )
-            copy_action = QAction("Make a copy", menu)
-            stack_action = QAction("Make stack", menu)
-            transient_stack_action = QAction("Make transient stack", menu)
-            average_action = QAction("Average stack", menu)
-            remove_action = QAction("Remove from experiment", menu)
             profile_ids = self._selected_profile_item_ids()
             append_menu = QMenu("Append to graph", menu)
             graph_targets = self._profile_graph_targets()
@@ -3775,36 +3775,6 @@ class WorkspaceDock(QWidget):
                 )
                 placeholder.setEnabled(False)
                 append_menu.addAction(placeholder)
-            display_action.triggered.connect(self._emit_display_selected)
-            copy_path_action.triggered.connect(
-                lambda: QApplication.clipboard().setText(
-                    self._experiment.item_path(node_id)
-                    if self._experiment is not None
-                    else ""
-                )
-            )
-            rename_action.triggered.connect(self._emit_rename_selected)
-            metadata_action.triggered.connect(self._emit_metadata_selected)
-            geometry_action.triggered.connect(
-                lambda: self.show_analysis_geometry_requested.emit(node_id)
-            )
-            overview_action.triggered.connect(
-                lambda: self.show_profile_overview_requested.emit(node_id)
-            )
-            scaling_action.triggered.connect(self._emit_scaling_selected)
-            backup_action.triggered.connect(self._emit_backup_selected)
-            restore_action.triggered.connect(
-                self._emit_restore_backup_selected
-            )
-            copy_action.triggered.connect(self._emit_make_copy_selected)
-            stack_action.triggered.connect(self._emit_make_stack_selected)
-            transient_stack_action.triggered.connect(
-                self._emit_make_transient_stack_selected
-            )
-            average_action.triggered.connect(
-                lambda: self.average_item_requested.emit(node_id)
-            )
-            remove_action.triggered.connect(self._emit_remove_selected)
             is_image = (
                 selected_item is not None and selected_item.is_image
             )
@@ -3817,31 +3787,12 @@ class WorkspaceDock(QWidget):
                 and selected_item is not None
                 and self._experiment.backup_for(node_id) is not None
             )
-            backup_action.setEnabled(
-                is_image and not is_backup and not has_backup
-            )
-            copy_action.setEnabled(
-                selected_item is not None and not is_backup
-            )
-            stack_action.setEnabled(self.btn_make_stack.isEnabled())
-            transient_stack_action.setEnabled(
-                self.btn_make_stack.isEnabled()
-            )
-            average_action.setEnabled(
-                is_image
-                and not is_backup
-                and selected_item.stack.n_images > 1
-            )
-            rename_action.setEnabled(not is_backup)
-            scaling_action.setEnabled(
-                selected_item is not None and not is_backup
-            )
             analysis_metadata = (
                 get_analysis_metadata(selected_item)
                 if selected_item is not None
                 else None
             )
-            geometry_action.setEnabled(
+            has_analysis_geometry = (
                 isinstance(analysis_metadata, dict)
                 and isinstance(analysis_metadata.get("geometry"), dict)
                 and isinstance(analysis_metadata.get("annotation"), dict)
@@ -3868,35 +3819,111 @@ class WorkspaceDock(QWidget):
                     for candidate in self._experiment.items()
                 )
             )
-            overview_action.setEnabled(has_linked_profiles)
-            append_menu.menuAction().setEnabled(bool(profile_ids))
             if self._experiment is None or selected_item is None:
-                restore_action.setEnabled(False)
+                restore_enabled = False
             elif is_backup:
-                restore_action.setEnabled(
+                restore_enabled = (
                     self._experiment.source_for_backup(node_id) is not None
                 )
             else:
-                restore_action.setEnabled(
+                restore_enabled = (
                     self._experiment.backup_for(node_id) is not None
                 )
-            menu.addAction(display_action)
-            menu.addMenu(append_menu)
-            menu.addAction(copy_path_action)
-            menu.addAction(rename_action)
-            menu.addAction(metadata_action)
-            menu.addAction(geometry_action)
-            menu.addAction(overview_action)
-            menu.addAction(scaling_action)
-            menu.addSeparator()
-            menu.addAction(backup_action)
-            menu.addAction(restore_action)
-            menu.addAction(copy_action)
-            menu.addAction(stack_action)
-            menu.addAction(transient_stack_action)
-            menu.addAction(average_action)
-            menu.addSeparator()
-            menu.addAction(remove_action)
+            restore_label = (
+                "Restore this backup"
+                if selected_item is not None and selected_item.kind == "backup"
+                else "Restore from backup"
+            )
+            populate_menu(
+                menu,
+                [
+                    DataBrowserMenuAction(
+                        "Display",
+                        self._emit_display_selected,
+                    ),
+                    DataBrowserMenuAction(
+                        "Append to graph",
+                        submenu=append_menu,
+                        enabled=bool(profile_ids),
+                    ),
+                    DataBrowserMenuAction(
+                        "Copy full path",
+                        lambda: QApplication.clipboard().setText(
+                            self._experiment.item_path(node_id)
+                            if self._experiment is not None
+                            else ""
+                        ),
+                    ),
+                    DataBrowserMenuAction(
+                        "Rename dataset",
+                        self._emit_rename_selected,
+                        enabled=not is_backup,
+                    ),
+                    DataBrowserMenuAction(
+                        "Show metadata",
+                        self._emit_metadata_selected,
+                    ),
+                    DataBrowserMenuAction(
+                        "Show acquisition geometry",
+                        lambda: self.show_analysis_geometry_requested.emit(
+                            node_id
+                        ),
+                        enabled=has_analysis_geometry,
+                    ),
+                    DataBrowserMenuAction(
+                        "Show all saved profiles",
+                        lambda: self.show_profile_overview_requested.emit(
+                            node_id
+                        ),
+                        enabled=has_linked_profiles,
+                    ),
+                    DataBrowserMenuAction(
+                        "Set dataset scaling",
+                        self._emit_scaling_selected,
+                        enabled=selected_item is not None and not is_backup,
+                    ),
+                    DataBrowserMenuAction(
+                        "Back up dataset",
+                        self._emit_backup_selected,
+                        enabled=is_image and not is_backup and not has_backup,
+                        separator_before=True,
+                    ),
+                    DataBrowserMenuAction(
+                        restore_label,
+                        self._emit_restore_backup_selected,
+                        enabled=restore_enabled,
+                    ),
+                    DataBrowserMenuAction(
+                        "Make a copy",
+                        self._emit_make_copy_selected,
+                        enabled=selected_item is not None and not is_backup,
+                    ),
+                    DataBrowserMenuAction(
+                        "Make stack",
+                        self._emit_make_stack_selected,
+                        enabled=self.btn_make_stack.isEnabled(),
+                    ),
+                    DataBrowserMenuAction(
+                        "Make transient stack",
+                        self._emit_make_transient_stack_selected,
+                        enabled=self.btn_make_stack.isEnabled(),
+                    ),
+                    DataBrowserMenuAction(
+                        "Average stack",
+                        lambda: self.average_item_requested.emit(node_id),
+                        enabled=(
+                            is_image
+                            and not is_backup
+                            and selected_item.stack.n_images > 1
+                        ),
+                    ),
+                    DataBrowserMenuAction(
+                        "Remove from experiment",
+                        self._emit_remove_selected,
+                        separator_before=True,
+                    ),
+                ],
+            )
         menu.exec(self.data_tree.viewport().mapToGlobal(position))
 
     def _current_folder_visible(self) -> bool:

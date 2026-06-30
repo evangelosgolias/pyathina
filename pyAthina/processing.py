@@ -288,7 +288,10 @@ def _align_stack_parallel(
     try:
         cv2.setNumThreads(1)
     except Exception:
-        pass
+        LOGGER.debug(
+            "Could not force OpenCV to use a single thread.",
+            exc_info=True,
+        )
 
     def align_into_output(
         index: int,
@@ -589,6 +592,13 @@ def suggest_alignment_rois(
                     roi=roi,
                 )
             except Exception:
+                LOGGER.debug(
+                    "Automatic ROI correlation check failed for ROI %s "
+                    "on frame %s.",
+                    roi,
+                    index,
+                    exc_info=True,
+                )
                 continue
             if np.isfinite(score):
                 correlation_scores.append(float(np.clip(score, 0.0, 1.0)))
@@ -1246,6 +1256,11 @@ def _estimate_shift_multi_roi(
                     roi=roi,
                 )
         except Exception:
+            LOGGER.debug(
+                "Multi-ROI shift measurement failed for ROI %s.",
+                roi,
+                exc_info=True,
+            )
             continue
         shift = np.asarray(shift_yx, dtype=np.float64)
         if shift.shape == (2,) and np.all(np.isfinite(shift)) and np.isfinite(score):
@@ -1273,6 +1288,10 @@ def _align_single_multi_roi_translation(
             upsample_factor=upsample_factor,
         )
     except Exception:
+        LOGGER.debug(
+            "Multi-ROI drift estimate failed; using identity fallback.",
+            exc_info=True,
+        )
         return (
             np.asarray(moving).copy(),
             np.zeros(2, dtype=np.float64),
@@ -1350,7 +1369,10 @@ def _align_stack_multi_roi_global(
     try:
         cv2.setNumThreads(1)
     except Exception:
-        pass
+        LOGGER.debug(
+            "Could not force OpenCV to use a single thread.",
+            exc_info=True,
+        )
 
     def align_index(index: int) -> tuple[int, np.ndarray, np.ndarray, str]:
         aligned_image, shift, transform, model = _align_single_multi_roi_translation(

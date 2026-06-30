@@ -12,7 +12,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 project = "pyAthina"
 author = "pyAthina contributors"
 copyright = "2026, pyAthina contributors"
-release = "0.8.3"
+release = "0.8.4"
 
 extensions = [
     "myst_parser",

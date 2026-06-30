@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
+from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QMenu, QPushButton, QToolButton
+from PyQt6.QtWidgets import QMenu, QToolButton
 
-from pyAthina.profile_operations import (
-    PROFILE_CURVE_COLORS,
-    PROFILE_LEGEND_TOGGLE_STYLE,
-    profile_curve_color,
-    profile_curve_color_name,
+from pyAthina.profile_operations import profile_curve_color
+from pyAthina.profile_style import (
+    ProfileCurveStyle,
+    ProfileStylePanel,
+    apply_profile_curve_style,
+    load_profile_curve_style,
 )
 
 
@@ -18,21 +20,11 @@ class ProfileGraphMixin:
 
     def _init_profile_graph_state(self) -> None:
         self._dropped_profiles: list[dict] = []
-        self._profile_color_offset = 0
+        self._profile_curve_styles: dict[str, ProfileCurveStyle] = {}
+        self._profile_style_panel: ProfileStylePanel | None = None
+        self._profile_legend_visible = False
 
     def _create_profile_graph_controls(self) -> None:
-        self.btn_legend = QPushButton("Legend")
-        self.btn_legend.setCheckable(True)
-        self.btn_legend.setFixedWidth(72)
-        self.btn_legend.setToolTip("Show or hide labels for plotted profiles")
-        self.btn_legend.setStyleSheet(PROFILE_LEGEND_TOGGLE_STYLE)
-        self.btn_legend.setEnabled(False)
-
-        self.btn_cycle_colors = QPushButton("Colors")
-        self.btn_cycle_colors.setFixedWidth(68)
-        self.btn_cycle_colors.setToolTip("Cycle appended profile colors")
-        self.btn_cycle_colors.setEnabled(False)
-
         self.btn_curve_menu = QToolButton()
         self.btn_curve_menu.setText("Curves")
         self.btn_curve_menu.setFixedWidth(68)
@@ -44,10 +36,205 @@ class ProfileGraphMixin:
         self.curve_menu = QMenu(self.btn_curve_menu)
         self.btn_curve_menu.setMenu(self.curve_menu)
 
+        self.btn_style = QToolButton()
+        self.btn_style.setText("Style")
+        self.btn_style.setFixedWidth(62)
+        self.btn_style.setToolTip("Edit curve color, stroke, markers, and fill")
+
     def _connect_profile_graph_controls(self) -> None:
-        self.btn_legend.toggled.connect(self._refresh_profile_legend)
-        self.btn_cycle_colors.clicked.connect(self._cycle_dropped_profile_colors)
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
+        self.btn_style.clicked.connect(self._show_profile_style_panel)
+
+    def _profile_graph_default_color_for_target(self, target_id: str) -> str:
+        if target_id == "main":
+            return str(getattr(self, "_annotation_color", "#000000") or "#000000")
+        if target_id == "comparison":
+            return "#1976d2"
+        if target_id.startswith("dropped:"):
+            try:
+                index = int(target_id.split(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                return "#000000"
+            if 0 <= index < len(self._dropped_profiles):
+                return str(self._dropped_profiles[index].get("color", "#000000"))
+        return "#000000"
+
+    def _profile_graph_default_style_for_target(
+        self,
+        target_id: str,
+    ) -> ProfileCurveStyle:
+        default_color = self._profile_graph_default_color_for_target(target_id)
+        style = load_profile_curve_style(default_color=default_color)
+        if target_id != "main":
+            style = style.with_color(default_color)
+        return style
+
+    def _profile_graph_style_for_target(
+        self,
+        target_id: str,
+    ) -> ProfileCurveStyle:
+        target_id = str(target_id)
+        if target_id.startswith("dropped:"):
+            try:
+                index = int(target_id.split(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                return self._profile_graph_default_style_for_target(target_id)
+            if not 0 <= index < len(self._dropped_profiles):
+                return self._profile_graph_default_style_for_target(target_id)
+            entry = self._dropped_profiles[index]
+            style = entry.get("style")
+            if not isinstance(style, ProfileCurveStyle):
+                style = self._profile_graph_default_style_for_target(target_id)
+                entry["style"] = style
+            return style
+        if target_id not in self._profile_curve_styles:
+            self._profile_curve_styles[target_id] = (
+                self._profile_graph_default_style_for_target(target_id)
+            )
+        return self._profile_curve_styles[target_id]
+
+    def _profile_graph_curve_for_target(self, target_id: str):
+        if target_id == "main":
+            return getattr(self, "curve", None)
+        if target_id == "comparison":
+            return getattr(self, "comparison_curve", None)
+        if target_id.startswith("dropped:"):
+            try:
+                index = int(target_id.split(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                return None
+            if 0 <= index < len(self._dropped_profiles):
+                return self._dropped_profiles[index].get("curve")
+        return None
+
+    def _profile_graph_apply_target_style(self, target_id: str) -> None:
+        curve = self._profile_graph_curve_for_target(str(target_id))
+        if curve is None:
+            return
+        apply_profile_curve_style(
+            curve,
+            self._profile_graph_style_for_target(str(target_id)),
+        )
+
+    def _profile_graph_set_target_style(
+        self,
+        target_id: str,
+        style: ProfileCurveStyle,
+    ) -> None:
+        target_id = str(target_id)
+        style = style.normalized(
+            default_color=self._profile_graph_default_color_for_target(target_id)
+        )
+        if target_id.startswith("dropped:"):
+            try:
+                index = int(target_id.split(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                return
+            if not 0 <= index < len(self._dropped_profiles):
+                return
+            self._dropped_profiles[index]["style"] = style
+            self._dropped_profiles[index]["color"] = style.color
+        else:
+            self._profile_curve_styles[target_id] = style
+            if target_id == "main" and hasattr(self, "_annotation_color"):
+                self._annotation_color = style.color
+        self._profile_graph_apply_target_style(target_id)
+        self._refresh_profile_legend()
+
+    def _profile_graph_set_target_color(
+        self,
+        target_id: str,
+        color: str,
+    ) -> None:
+        style = self._profile_graph_style_for_target(target_id).with_color(color)
+        self._profile_graph_set_target_style(target_id, style)
+
+    def profile_curve_style_state(self, target_id: str = "main") -> dict:
+        return self._profile_graph_style_for_target(target_id).to_dict()
+
+    def set_profile_curve_style_state(
+        self,
+        target_id: str,
+        state: dict | None,
+        *,
+        default_color: str | None = None,
+    ) -> None:
+        target_id = str(target_id)
+        style = ProfileCurveStyle.from_dict(
+            state,
+            default_color=(
+                default_color
+                if default_color is not None
+                else self._profile_graph_default_color_for_target(target_id)
+            ),
+        )
+        self._profile_graph_set_target_style(target_id, style)
+
+    def _profile_graph_style_targets(self) -> list[dict]:
+        targets = [
+            {
+                "id": "main",
+                "label": "Main profile",
+                "style": self._profile_graph_style_for_target("main").to_dict(),
+                "default_style": self._profile_graph_default_style_for_target(
+                    "main"
+                ).to_dict(),
+            }
+        ]
+        if getattr(self, "comparison_curve", None) is not None:
+            targets.append(
+                {
+                    "id": "comparison",
+                    "label": "Comparison",
+                    "style": self._profile_graph_style_for_target(
+                        "comparison"
+                    ).to_dict(),
+                    "default_style": self._profile_graph_default_style_for_target(
+                        "comparison"
+                    ).to_dict(),
+                }
+            )
+        for index, entry in enumerate(self._dropped_profiles):
+            target_id = f"dropped:{index}"
+            targets.append(
+                {
+                    "id": target_id,
+                    "label": f"w{index + 2} · {entry['name']}",
+                    "style": self._profile_graph_style_for_target(
+                        target_id
+                    ).to_dict(),
+                    "default_style": self._profile_graph_default_style_for_target(
+                        target_id
+                    ).to_dict(),
+                }
+            )
+        return targets
+
+    def _show_profile_style_panel(self) -> None:
+        if self._profile_style_panel is None:
+            self._profile_style_panel = ProfileStylePanel(self)
+            self._profile_style_panel.style_changed.connect(
+                self._profile_graph_set_target_style
+            )
+            self._profile_style_panel.legend_toggled.connect(
+                self._set_profile_legend_visible
+            )
+        current_id = "main"
+        if self._profile_style_panel.isVisible():
+            current_id = str(
+                self._profile_style_panel.cmb_target.currentData() or "main"
+            )
+        self._profile_style_panel.set_targets(
+            self._profile_graph_style_targets(),
+            current_id=current_id,
+        )
+        self._sync_profile_style_panel_legend()
+        position = self.btn_style.mapToGlobal(
+            QPoint(0, self.btn_style.height() + 2)
+        )
+        self._profile_style_panel.move(position)
+        self._profile_style_panel.show()
+        self._profile_style_panel.raise_()
 
     def _profile_graph_update_extra_labels(self) -> None:
         operations_bar = getattr(self, "operations_bar", None)
@@ -98,29 +285,22 @@ class ProfileGraphMixin:
         return x_values, y_values, extra_profiles
 
     def add_dropped_profile(self, item_id: str, name: str, x, y) -> None:
-        existing = next(
-            (
-                entry
-                for entry in self._dropped_profiles
-                if entry["item_id"] == str(item_id)
-            ),
-            None,
-        )
         x_values = np.asarray(x, dtype=np.float64)
         y_values = np.asarray(y, dtype=np.float64)
-        if existing is not None:
-            existing["name"] = str(name)
-            existing["x"] = x_values
-            existing["y"] = y_values
-            existing["curve"].setData(x_values, y_values)
-            self._refresh_profile_legend()
-            self._profile_graph_update_extra_labels()
-            return
-
-        color = profile_curve_color(
-            len(self._dropped_profiles),
-            self._profile_color_offset,
+        original_name = str(name)
+        duplicate_count = sum(
+            1
+            for entry in self._dropped_profiles
+            if str(entry.get("original_name", entry["name"])) == original_name
         )
+        display_name = (
+            original_name
+            if duplicate_count == 0
+            else f"{original_name} ({duplicate_count + 1})"
+        )
+
+        color = profile_curve_color(len(self._dropped_profiles))
+        style = load_profile_curve_style(default_color=color).with_color(color)
         curve = self.plot_widget.plot(
             x_values,
             y_values,
@@ -130,13 +310,18 @@ class ProfileGraphMixin:
         self._dropped_profiles.append(
             {
                 "item_id": str(item_id),
-                "name": str(name),
+                "name": display_name,
+                "original_name": original_name,
                 "x": x_values,
                 "y": y_values,
                 "curve": curve,
                 "color": color,
+                "style": style,
                 "visible": True,
             }
+        )
+        self._profile_graph_apply_target_style(
+            f"dropped:{len(self._dropped_profiles) - 1}"
         )
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
@@ -165,7 +350,10 @@ class ProfileGraphMixin:
         if not has_entries:
             self._update_legend_controls(False)
             return
-        self.legend.addItem(self.curve, f"w1 · {self._profile_graph_main_legend_label()}")
+        self.legend.addItem(
+            self.curve,
+            f"w1 · {self._profile_graph_main_legend_label()}",
+        )
         next_index = 2
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None and comparison.get("curve") is not None:
@@ -193,26 +381,37 @@ class ProfileGraphMixin:
             has_entries = self._has_profile_legend_entries()
         has_entries = bool(has_entries)
         has_dropped = bool(self._dropped_profiles)
-        self.btn_legend.setEnabled(has_entries)
-        self.btn_cycle_colors.setEnabled(has_dropped)
+        if not has_entries:
+            self._profile_legend_visible = False
         self.btn_curve_menu.setEnabled(has_dropped)
-        self.legend.setVisible(has_entries and self.btn_legend.isChecked())
+        self.legend.setVisible(has_entries and self._profile_legend_visible)
+        self._sync_profile_style_panel_legend()
 
-    def _cycle_dropped_profile_colors(self) -> None:
-        if not self._dropped_profiles:
-            return
-        self._profile_color_offset += 1
-        for index, entry in enumerate(self._dropped_profiles):
-            color = profile_curve_color(index, self._profile_color_offset)
-            self._set_dropped_profile_color(index, color)
+    def _set_profile_legend_visible(self, visible: bool) -> None:
+        self._profile_legend_visible = (
+            bool(visible) and self._has_profile_legend_entries()
+        )
         self._refresh_profile_legend()
+
+    def _sync_profile_style_panel_legend(self) -> None:
+        panel = self._profile_style_panel
+        if panel is None:
+            return
+        has_entries = self._has_profile_legend_entries()
+        panel.set_legend_state(
+            enabled=has_entries,
+            checked=has_entries and self._profile_legend_visible,
+        )
 
     def _set_dropped_profile_color(self, index: int, color: str) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return
         entry = self._dropped_profiles[int(index)]
-        entry["color"] = str(color)
-        entry["curve"].setPen(pg.mkPen(str(color), width=2))
+        entry["style"] = self._profile_graph_style_for_target(
+            f"dropped:{int(index)}"
+        ).with_color(str(color))
+        entry["color"] = entry["style"].color
+        self._profile_graph_apply_target_style(f"dropped:{int(index)}")
         self._refresh_profile_legend()
 
     def _set_dropped_profile_visible(self, index: int, visible: bool) -> None:
@@ -225,12 +424,8 @@ class ProfileGraphMixin:
 
     def _rebuild_profile_curve_menu(self) -> None:
         self.curve_menu.clear()
-        cycle_action = self.curve_menu.addAction("Cycle colors")
-        cycle_action.triggered.connect(self._cycle_dropped_profile_colors)
         if not self._dropped_profiles:
-            cycle_action.setEnabled(False)
             return
-        self.curve_menu.addSeparator()
         for index, entry in enumerate(self._dropped_profiles):
             submenu = self.curve_menu.addMenu(f"w{index + 2} · {entry['name']}")
             visible_action = QAction("Visible", submenu)
@@ -243,21 +438,6 @@ class ProfileGraphMixin:
                 )
             )
             submenu.addAction(visible_action)
-
-            color_menu = submenu.addMenu("Color")
-            for color in PROFILE_CURVE_COLORS:
-                action = QAction(
-                    profile_curve_color_name(color),
-                    color_menu,
-                )
-                action.setCheckable(True)
-                action.setChecked(str(entry.get("color", "")) == color)
-                action.triggered.connect(
-                    lambda _checked=False, i=index, value=color: (
-                        self._set_dropped_profile_color(i, value)
-                    )
-                )
-                color_menu.addAction(action)
 
             submenu.addSeparator()
             remove_action = submenu.addAction("Remove")

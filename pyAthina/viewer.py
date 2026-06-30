@@ -1084,6 +1084,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         ):
             self.plot.removeItem(item)
 
+    def analysis_annotation_items(self, annotation_id: str) -> tuple:
+        return tuple(self._analysis_annotations.get(str(annotation_id), ()))
+
+    def analysis_annotation_count(self) -> int:
+        return len(self._analysis_annotations)
+
     def set_image(
         self,
         image: np.ndarray,
@@ -1576,6 +1582,18 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def line_profile_is_defined(self) -> bool:
         return bool(self._line_profile_defined)
+
+    def set_line_profile_defined(self, defined: bool = True) -> None:
+        self._line_profile_defined = bool(defined)
+        if self._line_profile_defined:
+            self._selection_type = "line"
+            self.line_roi.show()
+            self._update_line_profile_band()
+        else:
+            if self._selection_type == "line":
+                self._selection_type = None
+            self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
 
     def show_line_profile_roi(self) -> None:
         if self._line_profile_defined:

@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
-    QSpinBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -227,11 +226,6 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_save_profile.setEnabled(False)
         self.btn_save_parameters = QPushButton("Save parameters")
         self.btn_restore_parameters = QPushButton("Restore parameters")
-        self.spin_linewidth = QSpinBox()
-        self.spin_linewidth.setRange(1, 10)
-        self.spin_linewidth.setValue(2)
-        self.spin_linewidth.setSuffix(" px")
-        self.spin_linewidth.setToolTip("Thickness of the plotted profile line")
         self.btn_parameter_menu = QToolButton()
         self.btn_parameter_menu.setText("Presets")
         self.btn_parameter_menu.setPopupMode(
@@ -255,9 +249,6 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         controls.addWidget(self.btn_save_profile)
         controls.addWidget(self.btn_parameter_menu)
         controls.addSpacing(6)
-        controls.addWidget(QLabel("Line width"))
-        controls.addWidget(self.spin_linewidth)
-        controls.addSpacing(10)
         self.chk_compare_profile = QCheckBox("Compare dataset")
         self.btn_measure = QPushButton("Measure")
         self.btn_measure.setCheckable(True)
@@ -334,9 +325,9 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.curve = self.plot_widget.plot(
             [],
             [],
-            pen=pg.mkPen("k", width=2),
             symbol=None,
         )
+        self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self.current_index_line = pg.InfiniteLine(
             angle=90,
@@ -377,11 +368,11 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_curve = pg.PlotDataItem(
             [],
             [],
-            pen=pg.mkPen("#1976d2", width=2),
             symbol=None,
             connect="finite",
         )
         self.comparison_view.addItem(self.comparison_curve)
+        self._profile_graph_apply_target_style("comparison")
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
         self.plot_widget.hideAxis("right")
@@ -404,8 +395,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
 
         controls.addWidget(self.btn_set_z_scale)
         controls.addWidget(self.btn_measure)
-        controls.addWidget(self.btn_legend)
-        controls.addWidget(self.btn_cycle_colors)
+        controls.addWidget(self.btn_style)
         controls.addWidget(self.btn_curve_menu)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)
@@ -413,11 +403,9 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         for widget in (
             self.btn_save_profile,
             self.btn_parameter_menu,
-            self.spin_linewidth,
             self.btn_set_z_scale,
             self.btn_measure,
-            self.btn_legend,
-            self.btn_cycle_colors,
+            self.btn_style,
             self.btn_curve_menu,
             self.chk_compare_profile,
             self.edit_compare_path,
@@ -439,7 +427,6 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_restore_parameters.clicked.connect(
             self.restore_parameters_requested
         )
-        self.spin_linewidth.valueChanged.connect(self._refresh_curve)
         self.btn_set_z_scale.clicked.connect(self._show_z_scale_dialog)
         self.btn_measure.toggled.connect(self._measure_toggled)
         self.btn_measure_avg.toggled.connect(self._measure_average_toggled)
@@ -471,7 +458,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_measure.setChecked(False)
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
-        self.btn_legend.setChecked(False)
+        self._set_profile_legend_visible(False)
         self._raw_x = np.array([], dtype=np.float64)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
@@ -876,17 +863,13 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_view.enableAutoRange(x=False, y=False)
 
     def _refresh_curve(self) -> None:
-        pen = pg.mkPen(
-            self._annotation_color,
-            width=int(self.spin_linewidth.value()),
-        )
         self.curve.setData(
             self._x,
             self._y,
-            pen=pen,
             symbol=None,
             connect="finite",
         )
+        self._profile_graph_apply_target_style("main")
         self._refresh_comparison_curve()
 
     def comparison_path(self) -> str:
@@ -923,10 +906,10 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_curve.setData(
             self._comparison_x,
             self._comparison_y,
-            pen=pg.mkPen("#1976d2", width=int(self.spin_linewidth.value())),
             symbol=None,
             connect="finite",
         )
+        self._profile_graph_apply_target_style("comparison")
         self._update_comparison_visibility()
         self._update_comparison_view()
 
@@ -963,5 +946,4 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self._refresh_profile_legend()
 
     def set_annotation_color(self, color: str) -> None:
-        self._annotation_color = str(color)
-        self._refresh_curve()
+        self._profile_graph_set_target_color("main", str(color))

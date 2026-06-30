@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -68,8 +67,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._create_profile_graph_controls()
         controls.addWidget(self.chk_show_source)
         controls.addWidget(self.btn_show_all)
-        controls.addWidget(self.btn_legend)
-        controls.addWidget(self.btn_cycle_colors)
+        controls.addWidget(self.btn_style)
         controls.addWidget(self.btn_curve_menu)
         controls.addStretch()
 
@@ -84,10 +82,10 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.curve = self.plot_widget.plot(
             self._x,
             self._y,
-            pen=pg.mkPen(self._annotation_color, width=2),
             symbol=None,
             connect="finite",
         )
+        self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self.plot_widget.autoRange()
 
@@ -117,6 +115,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._x = np.asarray(x, dtype=np.float64).copy()
         self._y = np.asarray(y, dtype=np.float64).copy()
         self.curve.setData(self._x, self._y)
+        self._profile_graph_apply_target_style("main")
         if x_label is not None:
             self.plot_widget.setLabel("bottom", str(x_label))
         self.plot_widget.autoRange()

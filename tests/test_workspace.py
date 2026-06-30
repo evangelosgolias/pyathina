@@ -74,6 +74,7 @@ from pyAthina.particle_analysis import (
 )
 from pyAthina.models import ImageStack
 from pyAthina.processing import apply_warp, line_slice_from_stack
+from pyAthina.profile_sampling import sample_line_profile_from_surface
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.workspace import (
@@ -411,6 +412,24 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertGreaterEqual(rect.top(), display.bottom() + 10)
         self.assertFalse(rect.intersects(display))
+
+    def test_displayed_image_window_starts_on_known_screen(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 12, 14)), name="placed-display")
+        )
+
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+
+        screen = display.screen() or QApplication.primaryScreen()
+        self.assertIsNotNone(screen)
+        available = screen.availableGeometry().adjusted(12, 12, -12, -12)
+        frame = display.frameGeometry()
+        self.assertGreaterEqual(frame.left(), available.left())
+        self.assertGreaterEqual(frame.top(), available.top())
+        self.assertLessEqual(frame.right(), available.right())
+        self.assertLessEqual(frame.bottom(), available.bottom())
 
     def test_recent_experiment_menu_keeps_ten_existing_h5_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1329,7 +1348,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         self.window.plot_line_profile()
         expected = self.window.line_profile_window._y.copy()
@@ -2825,7 +2844,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(1.0, 3.0),
             QPointF(7.0, 3.0),
         )
-        interactive.viewer._line_profile_defined = True
+        interactive.viewer.set_line_profile_defined(True)
         interactive.viewer.line_roi.show()
         interactive.viewer._update_line_profile_band()
         profile_window = self.window._ensure_line_profile_window()
@@ -2838,7 +2857,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(1.0, 5.0),
             QPointF(7.0, 5.0),
         )
-        interactive.viewer._line_profile_defined = True
+        interactive.viewer.set_line_profile_defined(True)
         interactive.viewer.line_roi.show()
         interactive.viewer._update_line_profile_band()
         self.window._on_display_line_changed(interactive.item_id)
@@ -4048,7 +4067,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(0.0, 3.0),
             QPointF(12.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         self.window._on_display_line_finished(item_id)
 
@@ -5940,13 +5959,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(viewer._dropped_profiles), 1)
         self.assertEqual(viewer._dropped_profiles[0]["name"], "drop B")
         self.assertFalse(viewer.legend.isVisible())
-        self.assertTrue(viewer.btn_legend.isEnabled())
-        self.assertTrue(viewer.btn_cycle_colors.isEnabled())
+        self.assertFalse(hasattr(viewer, "btn_legend"))
+        self.assertFalse(hasattr(viewer, "btn_cycle_colors"))
         self.assertEqual(
             viewer._dropped_profiles[0]["curve"].opts["pen"].color().name(),
             "#1976d2",
         )
-        viewer.btn_legend.setChecked(True)
+        viewer._show_profile_style_panel()
+        self.assertTrue(viewer._profile_style_panel.chk_legend.isEnabled())
+        viewer._profile_style_panel.chk_legend.setChecked(True)
         self.assertTrue(viewer.legend.isVisible())
         _x, _y, extra_profiles = viewer._operation_profile_data()
         self.assertEqual([profile[0] for profile in extra_profiles], ["drop B"])
@@ -5990,12 +6011,11 @@ class WorkspaceTests(unittest.TestCase):
             for entry in viewer._dropped_profiles
         ]
         self.assertEqual(colors, ["#1976d2", "#43a047"])
-        viewer.btn_cycle_colors.click()
-        cycled_colors = [
-            entry["curve"].opts["pen"].color().name()
-            for entry in viewer._dropped_profiles
-        ]
-        self.assertEqual(cycled_colors, ["#43a047", "#8e24aa"])
+        viewer.set_profile_curve_style_state("dropped:1", {"color": "#8e24aa"})
+        self.assertEqual(
+            viewer._dropped_profiles[1]["curve"].opts["pen"].color().name(),
+            "#8e24aa",
+        )
 
     def test_saved_profile_can_open_multiple_graph_windows(self) -> None:
         x = np.arange(4, dtype=np.float64)
@@ -6038,9 +6058,21 @@ class WorkspaceTests(unittest.TestCase):
         target_windows = [
             window
             for label, window in self.window._profile_append_graph_targets()
-            if label == "Saved profile - repeatable line"
+            if label.startswith("Saved profile - repeatable line")
         ]
         self.assertEqual(len(target_windows), 2)
+        target_labels = [
+            label
+            for label, window in self.window._profile_append_graph_targets()
+            if window in target_windows
+        ]
+        self.assertEqual(
+            target_labels,
+            [
+                "Saved profile - repeatable line (window 1)",
+                "Saved profile - repeatable line (window 2)",
+            ],
+        )
 
         second = viewers[1]
         first.close()
@@ -6052,6 +6084,57 @@ class WorkspaceTests(unittest.TestCase):
             [second],
         )
         self.assertEqual(self.window.additional_saved_profile_windows, {})
+
+    def test_saved_profile_layout_restore_preserves_duplicate_window_ids(self) -> None:
+        x = np.arange(4, dtype=np.float64)
+        profile = xr.DataArray(
+            np.array([1.0, 3.0, 2.0, 4.0], dtype=np.float64),
+            dims=("distance",),
+            coords={
+                "distance": xr.DataArray(
+                    x,
+                    dims=("distance",),
+                    attrs={"long_name": "distance", "units": "px"},
+                )
+            },
+            attrs={
+                "pyathina_analysis": {
+                    "analysis_type": "line_profile",
+                    "source": {"name": "source"},
+                    "result": {
+                        "x_label": "distance (px)",
+                        "y_label": "Signal",
+                    },
+                }
+            },
+        )
+        item = self.window.experiment.add_profile(
+            profile,
+            name="restored line",
+            kind="line profile",
+        )
+        duplicate_id = f"{item.item_id}:profile-window-2"
+        layout = {
+            "profile_windows": {
+                item.item_id: {
+                    "item_id": item.item_id,
+                    "profile_display_id": item.item_id,
+                    "view_range": [[0.0, 1.0], [0.0, 1.0]],
+                },
+                duplicate_id: {
+                    "item_id": item.item_id,
+                    "profile_display_id": duplicate_id,
+                    "view_range": [[0.0, 1.0], [0.0, 1.0]],
+                },
+            }
+        }
+
+        self.window._restore_saved_profile_layouts(layout)
+
+        self.assertIn(item.item_id, self.window.saved_profile_windows)
+        self.assertIn(duplicate_id, self.window.additional_saved_profile_windows)
+        duplicate = self.window.additional_saved_profile_windows[duplicate_id]
+        self.assertEqual(duplicate.profile_display_id, duplicate_id)
 
     def test_image_processing_normalise_by_image_saves_derived_stack(self) -> None:
         source_id = self.window.add_stack_to_experiment(
@@ -6950,7 +7033,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -6985,7 +7068,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -7012,9 +7095,25 @@ class WorkspaceTests(unittest.TestCase):
             profile_window._y,
             np.arange(2.0, 11.0),
         )
-
-        profile_window.btn_reverse_line.click()
+        profile_window.move(25, 103)
+        profile_window.resize(620, 430)
         self.app.processEvents()
+        original_geometry = QRect(profile_window.geometry())
+
+        with (
+            patch.object(
+                self.window,
+                "_show_graph_linked_window",
+                wraps=self.window._show_graph_linked_window,
+            ) as show_linked,
+            patch.object(display, "raise_") as display_raise,
+        ):
+            profile_window.btn_reverse_line.click()
+            self.app.processEvents()
+            display_raise.assert_not_called()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(profile_window.geometry(), original_geometry)
 
         start, end = display.viewer.get_line_profile_points()
         np.testing.assert_allclose(start, (10.0, 3.0))
@@ -7046,9 +7145,9 @@ class WorkspaceTests(unittest.TestCase):
         ]
         self.assertEqual(len(saved), 1)
         metadata = get_analysis_metadata(saved[0])
-        annotation_items = display.viewer._analysis_annotations[
+        annotation_items = display.viewer.analysis_annotation_items(
             metadata["annotation"]["id"]
-        ]
+        )
         annotation_texts = [
             item.textItem.toPlainText()
             for item in annotation_items
@@ -7085,7 +7184,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -7154,7 +7253,7 @@ class WorkspaceTests(unittest.TestCase):
                 QPointF(3.0, 3.0),
                 QPointF(11.0, 3.0),
             )
-            display.viewer._line_profile_defined = True
+            display.viewer.set_line_profile_defined(True)
             display.viewer.line_roi.show()
             self.window._on_display_line_changed(item_id)
             linked.assert_not_called()
@@ -7168,7 +7267,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(11.0, 3.0),
             QPointF(3.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         self.window._on_display_line_changed(item_id)
         np.testing.assert_allclose(profile_window._x, expected_ke)
@@ -7291,9 +7390,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(saved[0].profile.attrs["analysis_type"], "xps_profile")
         saved_metadata = get_analysis_metadata(saved[0])
         self.assertEqual(saved_metadata["analysis_type"], "xps_profile")
-        self.assertNotIn(
-            saved_metadata["annotation"]["id"],
-            display.viewer._analysis_annotations,
+        self.assertFalse(
+            display.viewer.analysis_annotation_items(
+                saved_metadata["annotation"]["id"]
+            )
         )
         self.assertFalse(
             self.window._analysis_annotation_visibility[
@@ -7302,9 +7402,9 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
-        overview_items = overview.image_viewer._analysis_annotations[
+        overview_items = overview.image_viewer.analysis_annotation_items(
             saved_metadata["annotation"]["id"]
-        ]
+        )
         overview_texts = [
             item.textItem.toPlainText()
             for item in overview_items
@@ -7329,9 +7429,9 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.display_experiment_item(item_id)
         reopened = self.window.stack_display_windows[item_id]
-        hidden_items = reopened.viewer._analysis_annotations[
+        hidden_items = reopened.viewer.analysis_annotation_items(
             saved_metadata["annotation"]["id"]
-        ]
+        )
         self.assertTrue(hidden_items)
         self.assertTrue(
             all(not overlay.isVisible() for overlay in hidden_items)
@@ -7339,9 +7439,9 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
-        overview_items = overview.image_viewer._analysis_annotations[
+        overview_items = overview.image_viewer.analysis_annotation_items(
             saved_metadata["annotation"]["id"]
-        ]
+        )
         overview_texts = [
             item.textItem.toPlainText()
             for item in overview_items
@@ -7382,7 +7482,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 2.0),
             QPointF(6.0, 2.0),
         )
-        display_a.viewer._line_profile_defined = True
+        display_a.viewer.set_line_profile_defined(True)
         display_a.viewer.line_roi.show()
         display_a.viewer._update_line_profile_band()
         self.window.launch_xps_profile()
@@ -7405,7 +7505,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(5.0, 2.0),
             QPointF(1.0, 2.0),
         )
-        display_b.viewer._line_profile_defined = True
+        display_b.viewer.set_line_profile_defined(True)
         display_b.viewer.line_roi.show()
         display_b.viewer._update_line_profile_band()
         self.window.launch_xps_profile()
@@ -7437,7 +7537,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(3.0, 2.0),
             QPointF(7.0, 2.0),
         )
-        display_a.viewer._line_profile_defined = True
+        display_a.viewer.set_line_profile_defined(True)
         display_a.viewer.line_roi.show()
         self.window._on_display_line_changed(item_a)
         np.testing.assert_allclose(
@@ -7511,7 +7611,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 2.0),
             QPointF(6.0, 2.0),
         )
-        display_a.viewer._line_profile_defined = True
+        display_a.viewer.set_line_profile_defined(True)
         display_a.viewer.line_roi.show()
         display_a.viewer._update_line_profile_band()
         self.window.launch_xps_profile()
@@ -7568,7 +7668,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -7764,7 +7864,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
         self.window.line_profile_width = 3
@@ -7811,7 +7911,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
         self.window.line_profile_width = 5
@@ -7875,7 +7975,7 @@ class WorkspaceTests(unittest.TestCase):
             "source_lprof_0",
         )
         self.assertEqual(
-            len(display.viewer._analysis_annotations),
+            display.viewer.analysis_annotation_count(),
             2,
         )
         self.window.show_saved_profiles_overview(source_id)
@@ -7890,7 +7990,7 @@ class WorkspaceTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            len(overview.image_viewer._analysis_annotations),
+            overview.image_viewer.analysis_annotation_count(),
             2,
         )
         self.assertIsNone(saved[0].stack)
@@ -7919,9 +8019,9 @@ class WorkspaceTests(unittest.TestCase):
             metadata["annotation"]["color"],
         )
         self.assertTrue(viewer.chk_show_source.isChecked())
-        annotation_items = display.viewer._analysis_annotations[
+        annotation_items = display.viewer.analysis_annotation_items(
             metadata["annotation"]["id"]
-        ]
+        )
         viewer.chk_show_source.setChecked(False)
         self.assertTrue(
             all(not overlay.isVisible() for overlay in annotation_items)
@@ -8004,7 +8104,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(1.0, 2.0),
             QPointF(7.0, 2.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         self.window.plot_line_profile()
         profile_window = self.window.line_profile_window
@@ -8098,7 +8198,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 7.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
         self.window.line_profile_width = 3
@@ -8128,7 +8228,7 @@ class WorkspaceTests(unittest.TestCase):
             "#000000",
         )
         self.assertEqual(
-            len(display.viewer._analysis_annotations),
+            display.viewer.analysis_annotation_count(),
             2,
         )
         self.window.show_saved_profiles_overview(source_id)
@@ -8144,7 +8244,7 @@ class WorkspaceTests(unittest.TestCase):
             [plane_item.item_id],
         )
         self.assertEqual(
-            len(overview.image_viewer._analysis_annotations),
+            overview.image_viewer.analysis_annotation_count(),
             2,
         )
         self.assertEqual(
@@ -8219,9 +8319,10 @@ class WorkspaceTests(unittest.TestCase):
         source_display = self.window.stack_display_windows[
             plane_metadata["source"]["item_id"]
         ]
-        self.assertIn(
-            plane_metadata["annotation"]["id"],
-            source_display.viewer._analysis_annotations,
+        self.assertTrue(
+            source_display.viewer.analysis_annotation_items(
+                plane_metadata["annotation"]["id"]
+            )
         )
 
     def test_line_slice_window_controls_averaging_width(self) -> None:
@@ -8237,7 +8338,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -8264,6 +8365,167 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(display.viewer.line_profile_width_px, 5)
         np.testing.assert_allclose(slice_window._slice_image, expected)
 
+    def test_line_slice_window_has_image_controls_and_histogram_shortcut(
+        self,
+    ) -> None:
+        data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="slice-controls")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_slice()
+        slice_window = self.window.line_slice_window
+        self.assertEqual(slice_window.btn_auto_contrast.text(), "Auto")
+        self.assertEqual(slice_window.btn_hist_mean_sigma.text(), "µ±3σ")
+        self.assertEqual(slice_window.btn_hist.text(), "Hist")
+        self.assertEqual(slice_window.btn_save_display.text(), "Save")
+        self.assertEqual(slice_window.btn_copy_display.text(), "Copy")
+        self.assertEqual(slice_window.btn_save_profile.text(), "Save profile")
+        self.assertEqual(slice_window.lbl_profile_width.text(), "width")
+        self.assertFalse(slice_window.btn_hist.isChecked())
+        self.assertFalse(display.btn_hist.isChecked())
+
+        slice_window.show()
+        slice_window.raise_()
+        slice_window.activateWindow()
+        slice_window.graphics.viewport().setFocus()
+        self.app.processEvents()
+        QTest.keyClick(slice_window.graphics.viewport(), Qt.Key.Key_R)
+        self.app.processEvents()
+
+        self.assertTrue(slice_window.btn_hist.isChecked())
+        self.assertTrue(slice_window.hist.isVisible())
+        self.assertFalse(display.btn_hist.isChecked())
+
+        visible = slice_window.update_histogram_from_visible_image()
+        slice_window.btn_hist_mean_sigma.click()
+        finite = visible[np.isfinite(visible)]
+        mean = float(np.mean(finite))
+        sigma = float(np.std(finite))
+        np.testing.assert_allclose(
+            slice_window.hist.getLevels(),
+            [mean - 3.0 * sigma, mean + 3.0 * sigma],
+        )
+
+        self.assertTrue(slice_window.copy_displayed_image_to_clipboard())
+        self.assertFalse(QApplication.clipboard().image().isNull())
+
+    def test_line_profile_can_use_plane_profile_window_as_source(self) -> None:
+        data = np.arange(4 * 8 * 10, dtype=np.float64).reshape(4, 8, 10)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="plane-line-source").with_linear_axis_ranges(
+                x_range=(0.0, 9.0),
+                y_range=(0.0, 7.0),
+                z_range=(40.0, 43.0),
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(8.0, 2.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_slice()
+        plane_window = self.window.line_slice_window
+        plane_window.show()
+        plane_window.raise_()
+        plane_window.activateWindow()
+        plane_window.graphics.viewport().setFocus()
+        self.app.processEvents()
+
+        self.window.launch_line_profile_shortcut()
+        self.assertTrue(plane_window._line_draw_mode)
+        profile_window = self.window.line_profile_window
+        plane_window._set_line_roi_points(
+            QPointF(
+                float(plane_window._distance[1]),
+                float(plane_window._z_values[0]),
+            ),
+            QPointF(
+                float(plane_window._distance[-2]),
+                float(plane_window._z_values[-1]),
+            ),
+        )
+        plane_window.set_line_profile_defined(True)
+        with patch.object(profile_window, "raise_") as graph_raise:
+            plane_window._emit_line_profile_finished()
+            graph_raise.assert_not_called()
+        self.app.processEvents()
+
+        self.assertIs(
+            self.window._display_for_profile_window(profile_window),
+            plane_window,
+        )
+        profile_window.move(25, 91)
+        profile_window.resize(620, 430)
+        self.app.processEvents()
+        original_geometry = QRect(profile_window.geometry())
+        with (
+            patch.object(
+                self.window,
+                "_show_graph_linked_window",
+                wraps=self.window._show_graph_linked_window,
+            ) as show_linked,
+            patch.object(profile_window, "raise_") as graph_raise,
+            patch.object(plane_window, "raise_") as plane_raise,
+            patch.object(plane_window, "activateWindow") as plane_activate,
+        ):
+            profile_window.spin_profile_width.setValue(3)
+            self.app.processEvents()
+            graph_raise.assert_not_called()
+            plane_raise.assert_not_called()
+            plane_activate.assert_not_called()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(profile_window.geometry(), original_geometry)
+
+        with (
+            patch.object(
+                self.window,
+                "_show_graph_linked_window",
+                wraps=self.window._show_graph_linked_window,
+            ) as show_linked,
+            patch.object(profile_window, "raise_") as graph_raise,
+            patch.object(plane_window, "raise_") as plane_raise,
+            patch.object(plane_window, "activateWindow") as plane_activate,
+        ):
+            profile_window.btn_reverse_line.click()
+            self.app.processEvents()
+            graph_raise.assert_not_called()
+            plane_raise.assert_not_called()
+            plane_activate.assert_not_called()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(profile_window.geometry(), original_geometry)
+
+        plane_item = self.window._plane_profile_item_for_window(plane_window)
+        expected = sample_line_profile_from_surface(
+            plane_item.stack,
+            plane_window,
+            width_px=self.window.line_profile_width,
+        )
+        np.testing.assert_allclose(profile_window._x, expected.distance)
+        np.testing.assert_allclose(profile_window._y, expected.profile)
+        self.assertEqual(
+            profile_window._analysis_metadata["source"]["item_id"],
+            plane_window.item_id,
+        )
+
     def test_closing_plane_profile_clears_source_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((3, 12, 14)), name="plane-close")
@@ -8275,7 +8537,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
@@ -8303,7 +8565,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(2.0, 3.0),
             QPointF(10.0, 3.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
         self.window.processing.chk_line_roi.setChecked(False)
@@ -8324,7 +8586,7 @@ class WorkspaceTests(unittest.TestCase):
             QPointF(1.0, 1.0),
             QPointF(2.0, 2.0),
         )
-        display.viewer._line_profile_defined = True
+        display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         self.window.processing.draw_actions["line"].trigger()
 
@@ -8445,11 +8707,11 @@ class WorkspaceTests(unittest.TestCase):
             },
             {"ellipse", "point", "polygon", "circle"},
         )
-        self.assertEqual(len(display.viewer._analysis_annotations), 4)
+        self.assertEqual(display.viewer.analysis_annotation_count(), 4)
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
         self.assertEqual(
-            len(overview.image_viewer._analysis_annotations),
+            overview.image_viewer.analysis_annotation_count(),
             4,
         )
 

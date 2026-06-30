@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QEvent, Qt, QRectF, pyqtSignal
+import pyqtgraph.exporters
+from PyQt6.QtCore import QEvent, QPointF, Qt, QRectF, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPen, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QFileDialog,
+    QGraphicsPolygonItem,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -15,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.viewer import (
+    VisibleHistogramImageItem,
     configure_histogram_toggle,
     style_histogram_gradient_ticks,
 )
@@ -40,11 +49,17 @@ class LineSliceWindow(QMainWindow):
     profile_width_changed = pyqtSignal(int)
     save_requested = pyqtSignal()
     reverse_requested = pyqtSignal()
+    line_roi_changed = pyqtSignal(str)
+    line_roi_finished = pyqtSignal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Plane profile")
         self.resize(980, 620)
+        self.item_id = "live-plane-profile"
+        self.display_id = "live-plane-profile"
+        self.current_index = 0
+        self.viewer = self
 
         self._distance = np.array([], dtype=np.float64)
         self._z_values = np.array([], dtype=np.float64)
@@ -57,6 +72,12 @@ class LineSliceWindow(QMainWindow):
         self._source_name = ""
         self._analysis_metadata = None
         self._measurement_scale = 1.0
+        self._line_draw_mode = False
+        self._line_drag_active = False
+        self._line_profile_defined = False
+        self._line_start = QPointF()
+        self._line_profile_width_px = 1
+        self._line_endpoint_labels_visible = True
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -64,27 +85,62 @@ class LineSliceWindow(QMainWindow):
         outer.setSpacing(4)
 
         controls = QHBoxLayout()
-        self.btn_save_profile = QPushButton("Save")
+        controls.setSpacing(4)
+        self.btn_auto_contrast = QPushButton("Auto")
+        self.btn_auto_contrast.setToolTip(
+            "Auto contrast from the visible plane profile area"
+        )
+        self.btn_hist_mean_sigma = QPushButton("µ±3σ")
+        self.btn_hist_mean_sigma.setToolTip(
+            "Set histogram levels to mean plus or minus three sigma"
+        )
+        self.btn_hist = QPushButton("Hist")
+        self.btn_save_display = QPushButton("Save")
+        self.btn_save_display.setToolTip(
+            "Save the displayed plane profile with axes"
+        )
+        self.btn_copy_display = QPushButton("Copy")
+        self.btn_copy_display.setToolTip(
+            "Copy the displayed plane profile with axes"
+        )
+        for button, width in (
+            (self.btn_auto_contrast, 48),
+            (self.btn_hist_mean_sigma, 52),
+            (self.btn_hist, 42),
+            (self.btn_save_display, 48),
+            (self.btn_copy_display, 48),
+        ):
+            button.setFixedWidth(width)
+        self.btn_save_profile = QPushButton("Save profile")
         self.btn_save_profile.setToolTip("Save this z-slice to the Data Browser")
         self.btn_save_profile.setEnabled(False)
-        self.btn_hist = QPushButton("Hist")
+        self.btn_auto_contrast.setEnabled(False)
+        self.btn_hist_mean_sigma.setEnabled(False)
+        self.btn_save_display.setEnabled(False)
+        self.btn_copy_display.setEnabled(False)
         self.chk_autolevels = QCheckBox("Auto levels")
         self.chk_autolevels.setChecked(True)
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
         self.spin_profile_width.setSuffix(" px")
+        self.lbl_profile_width = QLabel("width")
         self.btn_reverse_line = QPushButton("Reverse")
         self.btn_reverse_line.setToolTip(
             "Swap Start and End for the current plane profile"
         )
-        controls.addWidget(self.btn_save_profile)
+        controls.addWidget(self.btn_auto_contrast)
+        controls.addWidget(self.btn_hist_mean_sigma)
         controls.addWidget(self.btn_hist)
+        controls.addWidget(self.btn_save_display)
+        controls.addWidget(self.btn_copy_display)
         controls.addSpacing(6)
         controls.addWidget(self.chk_autolevels)
-        controls.addWidget(QLabel("Width"))
+        controls.addWidget(self.lbl_profile_width)
         controls.addWidget(self.spin_profile_width)
         controls.addWidget(self.btn_reverse_line)
+        controls.addSpacing(6)
+        controls.addWidget(self.btn_save_profile)
         controls.addStretch()
 
         self.info_label = QLabel("No z-slice computed")
@@ -97,7 +153,7 @@ class LineSliceWindow(QMainWindow):
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setMenuEnabled(True)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
-        self.image_item = pg.ImageItem()
+        self.image_item = VisibleHistogramImageItem()
         self.plot.addItem(self.image_item)
         self.current_index_line = pg.InfiniteLine(
             angle=0,
@@ -116,6 +172,42 @@ class LineSliceWindow(QMainWindow):
                 first, second
             ),
         )
+        self.line_profile_band = QGraphicsPolygonItem(self.plot.vb.childGroup)
+        self.line_profile_band.setBrush(QBrush(QColor(255, 0, 0, 70)))
+        self.line_profile_band.setPen(QPen(Qt.PenStyle.NoPen))
+        self.line_profile_band.setZValue(15)
+        self.line_profile_band.hide()
+        self.line_roi = pg.LineSegmentROI(
+            [[0.0, 0.0], [1.0, 1.0]],
+            pen=pg.mkPen("y", width=2),
+            hoverPen=pg.mkPen("c", width=2),
+        )
+        self.line_roi.setZValue(20)
+        self.line_roi.hide()
+        self.plot.addItem(self.line_roi)
+        self.line_roi.sigRegionChanged.connect(self._on_line_roi_changed)
+        if hasattr(self.line_roi, "sigRegionChangeFinished"):
+            self.line_roi.sigRegionChangeFinished.connect(
+                self._on_line_roi_change_finished
+            )
+        self.line_start_label = pg.TextItem(
+            "Start",
+            color="#2e7d32",
+            anchor=(1.05, 1.15),
+            fill=pg.mkBrush(255, 255, 255, 210),
+            border=pg.mkPen("#2e7d32", width=1),
+        )
+        self.line_end_label = pg.TextItem(
+            "End",
+            color="#d32f2f",
+            anchor=(-0.05, 1.15),
+            fill=pg.mkBrush(255, 255, 255, 210),
+            border=pg.mkPen("#d32f2f", width=1),
+        )
+        for label in (self.line_start_label, self.line_end_label):
+            label.setZValue(26)
+            label.hide()
+            self.plot.addItem(label)
 
         self.graphics.nextColumn()
         self.hist = pg.HistogramLUTItem()
@@ -127,17 +219,162 @@ class LineSliceWindow(QMainWindow):
             self.hist,
             visible=False,
         )
+        self._histogram_shortcut = QShortcut(QKeySequence("R"), self)
+        self._histogram_shortcut.setContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self._histogram_shortcut.activated.connect(self.toggle_histogram)
 
         outer.addLayout(controls)
         outer.addWidget(self.info_label)
         outer.addWidget(self.graphics, stretch=1)
         self.setCentralWidget(central)
 
+        self.btn_auto_contrast.clicked.connect(self.auto_contrast)
+        self.btn_hist_mean_sigma.clicked.connect(
+            self.histogram_mean_3sigma
+        )
+        self.btn_save_display.clicked.connect(self.save_displayed_image)
+        self.btn_copy_display.clicked.connect(
+            self.copy_displayed_image_to_clipboard
+        )
         self.btn_save_profile.clicked.connect(self.save_requested)
         self.spin_profile_width.valueChanged.connect(
             self.profile_width_changed
         )
         self.btn_reverse_line.clicked.connect(self.reverse_requested)
+        for widget in (
+            self,
+            central,
+            self.graphics,
+            self.graphics.viewport(),
+            self.chk_autolevels,
+            self.spin_profile_width,
+        ):
+            widget.installEventFilter(self)
+
+    def set_histogram_shortcut(self, shortcut: str) -> None:
+        sequence = QKeySequence(str(shortcut or ""))
+        self._histogram_shortcut.setKey(sequence)
+        self._histogram_shortcut.setEnabled(not sequence.isEmpty())
+
+    def toggle_histogram(self) -> None:
+        self.btn_hist.setChecked(not self.btn_hist.isChecked())
+
+    @staticmethod
+    def _shortcut_text_from_event(event) -> str:
+        key = int(event.key())
+        modifier_keys = {
+            int(Qt.Key.Key_Shift),
+            int(Qt.Key.Key_Control),
+            int(Qt.Key.Key_Alt),
+            int(Qt.Key.Key_Meta),
+        }
+        if key in modifier_keys:
+            return ""
+        modifiers = event.modifiers() & (
+            Qt.KeyboardModifier.ShiftModifier
+            | Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        modifier_value = (
+            int(modifiers.value)
+            if hasattr(modifiers, "value")
+            else int(modifiers)
+        )
+        return QKeySequence(modifier_value | key).toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+
+    def _handle_histogram_shortcut_event(self, event) -> bool:
+        shortcut = self._histogram_shortcut.key().toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+        if (
+            shortcut
+            and not event.isAutoRepeat()
+            and self._shortcut_text_from_event(event) == shortcut
+        ):
+            self.toggle_histogram()
+            event.accept()
+            return True
+        return False
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() in {
+            QEvent.Type.FocusIn,
+            QEvent.Type.MouseButtonPress,
+        }:
+            self.activated.emit()
+        if (
+            watched is self.graphics.viewport()
+            and self._line_draw_mode
+            and self._slice_image.size > 0
+        ):
+            event_type = event.type()
+            if (
+                event_type == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                scene_pos = self.graphics.mapToScene(
+                    event.position().toPoint()
+                )
+                start = self._scene_pos_to_profile_point(
+                    scene_pos,
+                    clip=False,
+                )
+                if start is None:
+                    return False
+                self._line_start = start
+                self._line_drag_active = True
+                self._set_line_roi_points(start, start)
+                self.line_roi.show()
+                self._emit_line_profile_changed()
+                return True
+            if event_type == QEvent.Type.MouseMove and self._line_drag_active:
+                scene_pos = self.graphics.mapToScene(
+                    event.position().toPoint()
+                )
+                end = self._scene_pos_to_profile_point(
+                    scene_pos,
+                    clip=False,
+                )
+                if end is not None:
+                    self._set_line_roi_points(self._line_start, end)
+                    self._emit_line_profile_changed()
+                return True
+            if (
+                event_type == QEvent.Type.MouseButtonRelease
+                and self._line_drag_active
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                scene_pos = self.graphics.mapToScene(
+                    event.position().toPoint()
+                )
+                end = self._scene_pos_to_profile_point(
+                    scene_pos,
+                    clip=False,
+                )
+                if end is None:
+                    end = self._line_start
+                self._set_line_roi_points(self._line_start, end)
+                self._line_drag_active = False
+                self._line_draw_mode = False
+                self._line_profile_defined = True
+                self._emit_line_profile_finished()
+                return True
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and self._handle_histogram_shortcut_event(event)
+        ):
+            return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event) -> None:
+        if self._handle_histogram_shortcut_event(event):
+            return
+        super().keyPressEvent(event)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -155,13 +392,285 @@ class LineSliceWindow(QMainWindow):
         self._y_label = "z"
         self._source_name = ""
         self._analysis_metadata = None
+        self.clear_line_profile_roi()
         self.btn_save_profile.setEnabled(False)
+        self.btn_auto_contrast.setEnabled(False)
+        self.btn_hist_mean_sigma.setEnabled(False)
+        self.btn_save_display.setEnabled(False)
+        self.btn_copy_display.setEnabled(False)
+        self.image_item.set_histogram_image(None)
         self.image_item.setImage(np.empty((0, 0)), autoLevels=False)
         self.current_index_line.hide()
         self.info_label.setText("No z-slice computed")
         self.plot.setTitle("")
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
+
+    def set_line_width(self, width_px: int) -> None:
+        self._line_profile_width_px = max(1, int(width_px))
+        self._update_line_profile_band()
+
+    def start_line_roi(self, width_px: int) -> None:
+        self.set_line_width(width_px)
+        self.start_line_profile_drawing()
+
+    def start_line_profile_drawing(self) -> None:
+        self.stop_distance_measurement()
+        self._line_draw_mode = True
+        self._line_drag_active = False
+        self._line_profile_defined = False
+        self.line_roi.hide()
+        self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
+
+    def has_line_profile_roi(self) -> bool:
+        return bool(self.line_roi.isVisible())
+
+    def line_profile_is_defined(self) -> bool:
+        return bool(self._line_profile_defined)
+
+    def set_line_profile_defined(self, defined: bool = True) -> None:
+        self._line_profile_defined = bool(defined)
+        if self._line_profile_defined:
+            self.line_roi.show()
+            self._update_line_profile_band()
+        else:
+            self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
+
+    def show_line_profile_roi(self) -> None:
+        if self._line_profile_defined:
+            self.line_roi.show()
+            self._update_line_profile_band()
+
+    def hide_line_profile_roi(self) -> None:
+        self._line_draw_mode = False
+        self._line_drag_active = False
+        self.line_roi.hide()
+        self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
+
+    def clear_line_profile_roi(self) -> None:
+        self._line_draw_mode = False
+        self._line_drag_active = False
+        self._line_profile_defined = False
+        self.line_roi.hide()
+        self.line_profile_band.hide()
+        self._hide_line_endpoint_labels()
+
+    def get_line_profile_points(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        if not self.line_roi.isVisible():
+            raise ValueError("Line ROI is not visible")
+        handles = self.line_roi.getSceneHandlePositions()
+        if len(handles) < 2:
+            raise ValueError("Line ROI has insufficient handles")
+        points = []
+        for _handle, scene_pos in handles[:2]:
+            view_pos = self.plot.vb.mapSceneToView(scene_pos)
+            points.append((float(view_pos.x()), float(view_pos.y())))
+        return points[0], points[1]
+
+    def _hide_line_endpoint_labels(self) -> None:
+        self.line_start_label.hide()
+        self.line_end_label.hide()
+
+    def set_line_endpoint_labels_visible(self, visible: bool) -> None:
+        self._line_endpoint_labels_visible = bool(visible)
+        if self._line_endpoint_labels_visible:
+            self._update_line_endpoint_labels()
+        else:
+            self._hide_line_endpoint_labels()
+
+    def _update_line_endpoint_labels(self) -> None:
+        if (
+            not self._line_endpoint_labels_visible
+            or not self.line_roi.isVisible()
+        ):
+            self._hide_line_endpoint_labels()
+            return
+        try:
+            start, end = self.get_line_profile_points()
+        except Exception:
+            self._hide_line_endpoint_labels()
+            return
+        self.line_start_label.setPos(float(start[0]), float(start[1]))
+        self.line_end_label.setPos(float(end[0]), float(end[1]))
+        self.line_start_label.show()
+        self.line_end_label.show()
+
+    @staticmethod
+    def _coord_to_pixel_float(
+        values: np.ndarray,
+        value: float,
+        *,
+        extrapolate: bool = True,
+    ) -> float:
+        vals = np.asarray(values, dtype=np.float64)
+        if vals.size <= 1:
+            return 0.0
+        descending = bool(vals[0] > vals[-1])
+        work = vals[::-1] if descending else vals
+        indexes = np.arange(work.size, dtype=np.float64)
+        value = float(value)
+        if not extrapolate:
+            pixel = float(np.interp(value, work, indexes))
+        elif value < work[0]:
+            denom = work[1] - work[0]
+            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
+            pixel = (value - work[0]) * slope
+        elif value > work[-1]:
+            denom = work[-1] - work[-2]
+            slope = 1.0 / denom if abs(denom) > 0.0 else 0.0
+            pixel = (work.size - 1) + (value - work[-1]) * slope
+        else:
+            pixel = float(np.interp(value, work, indexes))
+        if descending:
+            pixel = (vals.size - 1) - pixel
+        return float(pixel)
+
+    @staticmethod
+    def _pixel_to_coord_float(values: np.ndarray, pixel_value: float) -> float:
+        vals = np.asarray(values, dtype=np.float64)
+        if vals.size == 0:
+            return 0.0
+        if vals.size == 1:
+            return float(vals[0])
+        coord_edges = _coord_edges(vals)
+        pixel_edges = np.arange(vals.size + 1, dtype=np.float64) - 0.5
+        pixel_value = float(pixel_value)
+        if pixel_value < pixel_edges[0]:
+            slope = (coord_edges[1] - coord_edges[0]) / (
+                pixel_edges[1] - pixel_edges[0]
+            )
+            return float(coord_edges[0] + (pixel_value - pixel_edges[0]) * slope)
+        if pixel_value > pixel_edges[-1]:
+            slope = (coord_edges[-1] - coord_edges[-2]) / (
+                pixel_edges[-1] - pixel_edges[-2]
+            )
+            return float(
+                coord_edges[-1] + (pixel_value - pixel_edges[-1]) * slope
+            )
+        return float(np.interp(pixel_value, pixel_edges, coord_edges))
+
+    def _update_line_profile_band(self) -> None:
+        if not self.line_roi.isVisible():
+            self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
+            return
+        self._update_line_endpoint_labels()
+        if self._distance.size == 0 or self._z_values.size == 0:
+            self.line_profile_band.hide()
+            return
+        try:
+            (x1, y1), (x2, y2) = self.get_line_profile_points()
+        except Exception:
+            self.line_profile_band.hide()
+            self._hide_line_endpoint_labels()
+            return
+        start_px = np.array(
+            [
+                self._coord_to_pixel_float(self._distance, x1),
+                self._coord_to_pixel_float(self._z_values, y1),
+            ],
+            dtype=np.float64,
+        )
+        end_px = np.array(
+            [
+                self._coord_to_pixel_float(self._distance, x2),
+                self._coord_to_pixel_float(self._z_values, y2),
+            ],
+            dtype=np.float64,
+        )
+        width_px = max(1, int(self._line_profile_width_px))
+        delta = end_px - start_px
+        length = float(np.hypot(delta[0], delta[1]))
+        half_width = 0.5 * float(width_px)
+        if length <= 1e-12:
+            cx, cy = start_px
+            corners = np.array(
+                [
+                    [cx - half_width, cy - half_width],
+                    [cx + half_width, cy - half_width],
+                    [cx + half_width, cy + half_width],
+                    [cx - half_width, cy + half_width],
+                ],
+                dtype=np.float64,
+            )
+        else:
+            perp = np.array([-delta[1], delta[0]], dtype=np.float64) / length
+            offset = perp * half_width
+            corners = np.array(
+                [
+                    start_px + offset,
+                    end_px + offset,
+                    end_px - offset,
+                    start_px - offset,
+                ],
+                dtype=np.float64,
+            )
+        polygon = QPolygonF(
+            [
+                QPointF(
+                    self._pixel_to_coord_float(self._distance, px),
+                    self._pixel_to_coord_float(self._z_values, py),
+                )
+                for px, py in corners
+            ]
+        )
+        self.line_profile_band.setPolygon(polygon)
+        self.line_profile_band.show()
+
+    def _set_line_roi_points(self, start: QPointF, end: QPointF) -> None:
+        x1, y1 = float(start.x()), float(start.y())
+        x2, y2 = float(end.x()), float(end.y())
+        state = self.line_roi.saveState()
+        state["pos"] = (0.0, 0.0)
+        state["size"] = (1.0, 1.0)
+        state["angle"] = 0.0
+        state["points"] = [(x1, y1), (x2, y2)]
+        self.line_roi.setState(state)
+        self.line_roi.setZValue(20)
+        self._update_line_profile_band()
+
+    def _scene_pos_to_profile_point(self, scene_pos, *, clip: bool) -> QPointF | None:
+        if (
+            self._slice_image.size == 0
+            or self._distance.size == 0
+            or self._z_values.size == 0
+        ):
+            return None
+        view_pos = self.plot.vb.mapSceneToView(scene_pos)
+        x = float(view_pos.x())
+        y = float(view_pos.y())
+        if clip:
+            x = min(max(x, float(np.min(self._distance))), float(np.max(self._distance)))
+            y = min(max(y, float(np.min(self._z_values))), float(np.max(self._z_values)))
+        return QPointF(x, y)
+
+    def _emit_line_profile_changed(self) -> None:
+        if not self.line_roi.isVisible():
+            return
+        self._update_line_profile_band()
+        self.line_roi_changed.emit(self.item_id)
+
+    def _emit_line_profile_finished(self) -> None:
+        if not self.line_roi.isVisible():
+            return
+        self._line_drag_active = False
+        self._line_draw_mode = False
+        self._line_profile_defined = True
+        self._update_line_profile_band()
+        self.line_roi_finished.emit(self.item_id)
+
+    def _on_line_roi_changed(self) -> None:
+        if self.line_roi.isVisible() and not self._line_drag_active:
+            self._emit_line_profile_changed()
+
+    def _on_line_roi_change_finished(self) -> None:
+        if self.line_roi.isVisible() and not self._line_drag_active:
+            self._emit_line_profile_finished()
 
     def start_distance_measurement(self) -> None:
         self._distance_measurement.set_enabled(True)
@@ -219,7 +728,12 @@ class LineSliceWindow(QMainWindow):
         self._y_label = str(y_label)
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
-        self.btn_save_profile.setEnabled(self._slice_image.size > 0)
+        has_image = self._slice_image.size > 0
+        self.btn_save_profile.setEnabled(has_image)
+        self.btn_auto_contrast.setEnabled(has_image)
+        self.btn_hist_mean_sigma.setEnabled(has_image)
+        self.btn_save_display.setEnabled(has_image)
+        self.btn_copy_display.setEnabled(has_image)
         self.spin_profile_width.blockSignals(True)
         self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.blockSignals(False)
@@ -227,6 +741,7 @@ class LineSliceWindow(QMainWindow):
         self.plot.setLabel("left", self._y_label)
 
         auto_levels = self.chk_autolevels.isChecked() or self.image_item.image is None
+        self.image_item.set_histogram_image(None)
         self.image_item.setImage(self._slice_image, autoLevels=auto_levels)
 
         if self._slice_image.size > 0 and self._distance.size > 0 and self._z_values.size > 0:
@@ -246,6 +761,7 @@ class LineSliceWindow(QMainWindow):
         )
         self.plot.setTitle("Plane profile along line ROI")
         self.autorange()
+        self.update_histogram_from_visible_image()
 
     def set_current_value(self, value: float) -> None:
         if self._slice_image.size == 0:
@@ -258,6 +774,154 @@ class LineSliceWindow(QMainWindow):
         self.plot.enableAutoRange(x=True, y=True)
         self.plot.autoRange()
         self.plot.enableAutoRange(x=False, y=False)
+        self.update_histogram_from_visible_image()
+
+    def _visible_slice_image(self) -> np.ndarray:
+        image = np.asarray(self._slice_image, dtype=np.float64)
+        if image.size == 0:
+            return image
+        try:
+            x_range, y_range = self.plot.vb.viewRange()
+        except Exception:
+            return image
+        x0, x1 = sorted(float(value) for value in x_range)
+        y0, y1 = sorted(float(value) for value in y_range)
+        x_mask = (
+            (self._distance >= x0)
+            & (self._distance <= x1)
+            if self._distance.size
+            else np.array([], dtype=bool)
+        )
+        y_mask = (
+            (self._z_values >= y0)
+            & (self._z_values <= y1)
+            if self._z_values.size
+            else np.array([], dtype=bool)
+        )
+        if not np.any(x_mask):
+            x_mask = np.ones(self._distance.size, dtype=bool)
+        if not np.any(y_mask):
+            y_mask = np.ones(self._z_values.size, dtype=bool)
+        if image.shape == (self._z_values.size, self._distance.size):
+            return image[np.ix_(y_mask, x_mask)]
+        if image.shape == (self._distance.size, self._z_values.size):
+            return image[np.ix_(x_mask, y_mask)]
+        return image
+
+    def update_histogram_from_visible_image(self) -> np.ndarray:
+        image = self._visible_slice_image()
+        self.image_item.set_histogram_image(image if image.size else None)
+        self.hist.imageChanged(autoLevel=False)
+        return image
+
+    def _set_levels_from_image(self, image: np.ndarray, mode: str) -> None:
+        finite = np.asarray(image, dtype=np.float64)
+        finite = finite[np.isfinite(finite)]
+        if finite.size == 0:
+            return
+        if str(mode) == "mean_sigma":
+            mean = float(np.mean(finite))
+            sigma = float(np.std(finite))
+            low = mean - 3.0 * sigma
+            high = mean + 3.0 * sigma
+        else:
+            low = float(np.min(finite))
+            high = float(np.max(finite))
+        if high <= low:
+            center = float(np.mean(finite))
+            low = center - 0.5
+            high = center + 0.5
+        self.hist.setLevels(low, high)
+
+    def auto_contrast(self) -> None:
+        self._set_levels_from_image(
+            self.update_histogram_from_visible_image(),
+            "auto",
+        )
+
+    def histogram_mean_3sigma(self) -> None:
+        self._set_levels_from_image(
+            self.update_histogram_from_visible_image(),
+            "mean_sigma",
+        )
+
+    def _render_displayed_image(self, width: int | None = None):
+        exporter = pyqtgraph.exporters.ImageExporter(self.graphics.scene())
+        if width is not None:
+            exporter.parameters()["width"] = int(width)
+        image = exporter.export(toBytes=True)
+        image.setText("Software", "pyAthina")
+        image.setText("Dataset", self.windowTitle())
+        image.setText("Source", self._source_name)
+        image.setText("ProfileWidth", str(self._profile_width))
+        return image
+
+    @staticmethod
+    def _image_save_format(path: Path, selected_filter: str) -> tuple[Path, str]:
+        suffix = path.suffix.lower()
+        if not suffix:
+            if "JPEG" in selected_filter:
+                path = path.with_suffix(".jpg")
+            elif "TIFF" in selected_filter:
+                path = path.with_suffix(".tif")
+            else:
+                path = path.with_suffix(".png")
+            suffix = path.suffix.lower()
+        if suffix in {".jpg", ".jpeg"}:
+            return path, "JPEG"
+        if suffix in {".tif", ".tiff"}:
+            return path, "TIFF"
+        return path, "PNG"
+
+    def save_displayed_image(self) -> bool:
+        if self._slice_image.size == 0:
+            return False
+        invalid = '\\/:*?"<>|'
+        safe_name = "".join(
+            "_" if character in invalid else character
+            for character in (self._source_name or self._stack_name or "plane_profile")
+        ).strip() or "plane_profile"
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Save plane profile image",
+            str(Path.home() / f"{safe_name}_pprof.png"),
+            "PNG Images (*.png);;TIFF Images (*.tif *.tiff);;JPEG Images (*.jpg *.jpeg)",
+        )
+        if not path:
+            return False
+        destination, format_name = self._image_save_format(
+            Path(path),
+            selected_filter,
+        )
+        try:
+            image = self._render_displayed_image(
+                max(1600, int(self.graphics.width() * 2))
+            )
+            if not image.save(str(destination), format_name):
+                raise ValueError(
+                    f"Qt could not write the selected {format_name} format."
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Image export error", str(exc))
+            return False
+        self.statusBar().showMessage(f"Saved plane profile image to {destination}")
+        return True
+
+    def copy_displayed_image_to_clipboard(self) -> bool:
+        if self._slice_image.size == 0:
+            return False
+        try:
+            image = self._render_displayed_image(
+                max(1600, int(self.graphics.width() * 2))
+            )
+            QApplication.clipboard().setImage(image)
+        except Exception as exc:
+            QMessageBox.critical(self, "Clipboard error", str(exc))
+            return False
+        self.statusBar().showMessage(
+            f"Copied plane profile image at {image.width()} x {image.height()} px."
+        )
+        return True
 
     def set_annotation_color(self, color: str) -> None:
         self.current_index_line.setPen(

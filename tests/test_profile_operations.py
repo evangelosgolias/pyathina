@@ -19,6 +19,8 @@ from pyAthina.baseline import (
     xas_l23_background,
 )
 from pyAthina.lineprofile import LineProfileWindow
+from pyAthina.profile_style import ProfileCurveStyle
+from pyAthina.zprofile import ZProfileWindow
 from pyAthina.profile_operations import (
     PROFILE_MIME_TYPE,
     ProfileDropPlotWidget,
@@ -327,6 +329,59 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(details["window"], 3)
         np.testing.assert_allclose(smoothed, [5.0, 0.0, 10.0, 0.0, 5.0])
 
+    def test_z_profile_uses_shared_curve_style_controls(self) -> None:
+        window = ZProfileWindow()
+        self.addCleanup(window.close)
+
+        self.assertFalse(hasattr(window, "spin_linewidth"))
+        self.assertTrue(hasattr(window, "btn_style"))
+
+        window.set_profile(
+            np.array([1.0, 2.0, 3.0]),
+            np.array([0.0, 1.0, 2.0]),
+            (0.0, 0.0, 2.0, 2.0),
+            "source",
+        )
+        style = ProfileCurveStyle(
+            color="#d81b60",
+            width=4.0,
+            line_style="dash",
+            symbol="o",
+            symbol_size=9.0,
+            fill_enabled=True,
+            fill_color="#f8bbd0",
+            fill_opacity=0.35,
+        )
+        window.set_profile_curve_style_state("main", style.to_dict())
+
+        pen = window.curve.opts["pen"]
+        self.assertEqual(pen.color().name(), "#d81b60")
+        self.assertAlmostEqual(pen.widthF(), 4.0)
+        self.assertEqual(window.curve.opts["symbol"], "o")
+        self.assertEqual(window.curve.opts["fillLevel"], 0.0)
+
+    def test_line_profile_keeps_sampling_width_separate_from_curve_style(self) -> None:
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.arange(4, dtype=float),
+            np.arange(4, dtype=float),
+            0.0,
+            "source",
+            ((0.0, 0.0), (3.0, 0.0)),
+            7,
+        )
+
+        self.assertEqual(window.spin_profile_width.value(), 7)
+        window.set_profile_curve_style_state(
+            "main",
+            ProfileCurveStyle(color="#43a047", width=5.0).to_dict(),
+        )
+
+        self.assertEqual(window.spin_profile_width.value(), 7)
+        self.assertEqual(window._profile_width, 7)
+        self.assertAlmostEqual(window.curve.opts["pen"].widthF(), 5.0)
+
     def test_dropped_profiles_are_plotted_and_removable(self) -> None:
         window = LineProfileWindow()
         self.addCleanup(window.close)
@@ -344,27 +399,31 @@ class ProfileOperationTests(unittest.TestCase):
         window.add_dropped_profile(
             "b", "saved B", np.arange(4), 2 * np.ones(4)
         )
-        self.assertEqual(len(window._dropped_profiles), 2)
+        window.add_dropped_profile(
+            "a", "saved A", np.arange(4), 3 * np.ones(4)
+        )
+        self.assertEqual(len(window._dropped_profiles), 3)
+        self.assertEqual(
+            [entry["name"] for entry in window._dropped_profiles],
+            ["saved A", "saved B", "saved A (2)"],
+        )
         self.assertFalse(window.legend.isVisible())
-        self.assertTrue(window.btn_legend.isEnabled())
-        self.assertTrue(window.btn_cycle_colors.isEnabled())
+        self.assertFalse(hasattr(window, "btn_legend"))
+        self.assertFalse(hasattr(window, "btn_cycle_colors"))
         self.assertTrue(window.btn_curve_menu.isEnabled())
         colors = [
             entry["curve"].opts["pen"].color().name()
             for entry in window._dropped_profiles
         ]
-        self.assertEqual(colors, ["#1976d2", "#43a047"])
-        window.btn_legend.setChecked(True)
+        self.assertEqual(colors, ["#1976d2", "#43a047", "#8e24aa"])
+        window._show_profile_style_panel()
+        self.assertIsNotNone(window._profile_style_panel)
+        self.assertTrue(window._profile_style_panel.chk_legend.isEnabled())
+        window._profile_style_panel.chk_legend.setChecked(True)
         self.assertTrue(window.legend.isVisible())
-        window.btn_cycle_colors.click()
-        cycled_colors = [
-            entry["curve"].opts["pen"].color().name()
-            for entry in window._dropped_profiles
-        ]
-        self.assertEqual(cycled_colors, ["#43a047", "#8e24aa"])
         window._set_dropped_profile_visible(0, False)
         self.assertFalse(window._dropped_profiles[0]["curve"].isVisible())
-        window._set_dropped_profile_color(0, "#d81b60")
+        window.set_profile_curve_style_state("dropped:0", {"color": "#d81b60"})
         self.assertEqual(
             window._dropped_profiles[0]["curve"].opts["pen"].color().name(),
             "#d81b60",
@@ -375,28 +434,28 @@ class ProfileOperationTests(unittest.TestCase):
             for action in window.curve_menu.actions()
             if action.menu() is not None
         ]
-        color_menu = next(
-            action.menu()
-            for action in curve_menus[0].actions()
-            if action.menu() is not None and action.text() == "Color"
-        )
-        color_labels = [action.text() for action in color_menu.actions()]
-        self.assertIn("Blue", color_labels)
-        self.assertIn("Magenta", color_labels)
-        self.assertFalse(any(label.startswith("#") for label in color_labels))
+        curve_actions = [action.text() for action in curve_menus[0].actions()]
+        self.assertIn("Visible", curve_actions)
+        self.assertIn("Remove", curve_actions)
+        self.assertNotIn("Color", curve_actions)
         _, _, extra_profiles = window._operation_profile_data()
-        self.assertEqual([profile[0] for profile in extra_profiles], ["saved A", "saved B"])
-        self.assertEqual(window.operations_bar.extra_profiles.count(), 2)
+        self.assertEqual(
+            [profile[0] for profile in extra_profiles],
+            ["saved A", "saved B", "saved A (2)"],
+        )
+        self.assertEqual(window.operations_bar.extra_profiles.count(), 3)
         self.assertFalse(window.operations_bar.extra_profiles.isHidden())
 
         window.remove_dropped_profile(0)
-        self.assertEqual(len(window._dropped_profiles), 1)
+        self.assertEqual(len(window._dropped_profiles), 2)
         self.assertEqual(window._dropped_profiles[0]["name"], "saved B")
+        window.remove_dropped_profile(0)
+        self.assertEqual(len(window._dropped_profiles), 1)
+        self.assertEqual(window._dropped_profiles[0]["name"], "saved A (2)")
         window.remove_dropped_profile(0)
         self.assertTrue(window.operations_bar.extra_profiles.isHidden())
         self.assertFalse(window.legend.isVisible())
-        self.assertFalse(window.btn_legend.isEnabled())
-        self.assertFalse(window.btn_cycle_colors.isEnabled())
+        self.assertFalse(window._profile_style_panel.chk_legend.isEnabled())
         self.assertFalse(window.btn_curve_menu.isEnabled())
 
 

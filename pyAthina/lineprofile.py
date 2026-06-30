@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -147,6 +147,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._x_label = "distance"
         self._source_name = ""
         self._analysis_metadata = None
+        self._quiet_action_geometry: QRect | None = None
         self._comparison_x = np.array([], dtype=np.float64)
         self._comparison_y = np.array([], dtype=np.float64)
         self._comparison_label = "comparison dataset"
@@ -292,9 +293,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.curve = self.plot_widget.plot(
             [],
             [],
-            pen=pg.mkPen("k", width=2),
             symbol=None,
         )
+        self._profile_graph_apply_target_style("main")
         self.legend.hide()
         self.comparison_view = pg.ViewBox()
         self.plot_widget.showAxis("right")
@@ -304,11 +305,11 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_curve = pg.PlotDataItem(
             [],
             [],
-            pen=pg.mkPen("#1976d2", width=2),
             symbol=None,
             connect="finite",
         )
         self.comparison_view.addItem(self.comparison_curve)
+        self._profile_graph_apply_target_style("comparison")
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
         self.plot_widget.hideAxis("right")
@@ -330,8 +331,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.operations_bar.hide()
 
         controls.addWidget(self.btn_measure)
-        controls.addWidget(self.btn_legend)
-        controls.addWidget(self.btn_cycle_colors)
+        controls.addWidget(self.btn_style)
         controls.addWidget(self.btn_curve_menu)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)
@@ -342,8 +342,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.spin_profile_width,
             self.btn_reverse_line,
             self.btn_measure,
-            self.btn_legend,
-            self.btn_cycle_colors,
+            self.btn_style,
             self.btn_curve_menu,
             self.chk_compare_profile,
             self.edit_compare_path,
@@ -366,6 +365,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self.spin_profile_width.valueChanged.connect(
             self.profile_width_changed
+        )
+        self.btn_reverse_line.pressed.connect(
+            self._capture_quiet_action_geometry
         )
         self.btn_reverse_line.clicked.connect(self.reverse_requested)
         self.chk_compare_profile.toggled.connect(
@@ -397,7 +399,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
     def clear_profile(self) -> None:
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
-        self.btn_legend.setChecked(False)
+        self._set_profile_legend_visible(False)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -420,6 +422,16 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
+
+    def _capture_quiet_action_geometry(self) -> None:
+        self._quiet_action_geometry = (
+            QRect(self.geometry()) if self.isVisible() else None
+        )
+
+    def take_quiet_action_geometry(self) -> QRect | None:
+        geometry = self._quiet_action_geometry
+        self._quiet_action_geometry = None
+        return QRect(geometry) if geometry is not None else None
 
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
         self._x = np.asarray(distance_axis, dtype=np.float64)
@@ -460,14 +472,14 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.curve.setData(
             self._x,
             self._y,
-            pen=pg.mkPen("k", width=2),
             symbol=None,
             connect="finite",
         )
+        self._profile_graph_apply_target_style("main")
         self._refresh_comparison_curve()
 
     def set_annotation_color(self, color: str) -> None:
-        self.curve.setPen(pg.mkPen(str(color), width=2))
+        self._profile_graph_set_target_color("main", str(color))
 
     def comparison_path(self) -> str:
         return self.edit_compare_path.text().strip()
@@ -503,10 +515,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_curve.setData(
             self._comparison_x,
             self._comparison_y,
-            pen=pg.mkPen("#1976d2", width=2),
             symbol=None,
             connect="finite",
         )
+        self._profile_graph_apply_target_style("comparison")
         self._update_comparison_visibility()
         self._update_comparison_view()
 
