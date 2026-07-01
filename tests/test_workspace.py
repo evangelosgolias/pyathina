@@ -7100,6 +7100,17 @@ class WorkspaceTests(unittest.TestCase):
         self.app.processEvents()
         original_geometry = QRect(profile_window.geometry())
 
+        with patch.object(
+            self.window,
+            "_show_graph_linked_window",
+            wraps=self.window._show_graph_linked_window,
+        ) as show_linked:
+            profile_window.spin_profile_width.setValue(3)
+            self.app.processEvents()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(profile_window.geometry(), original_geometry)
+
         with (
             patch.object(
                 self.window,
@@ -8362,8 +8373,19 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.plot_line_slice()
         slice_window = self.window.line_slice_window
-        slice_window.spin_profile_width.setValue(5)
+        slice_window.setGeometry(35, 80, 640, 420)
         self.app.processEvents()
+        original_geometry = QRect(slice_window.geometry())
+        with patch.object(
+            self.window,
+            "_show_graph_linked_window",
+            wraps=self.window._show_graph_linked_window,
+        ) as show_linked:
+            slice_window.spin_profile_width.setValue(5)
+            self.app.processEvents()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(slice_window.geometry(), original_geometry)
 
         item = self.window.experiment.get(item_id)
         start_xy, end_xy = slice_window._line_points
@@ -8382,6 +8404,31 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.window.line_profile_width, 5)
         self.assertEqual(display.viewer.line_profile_width_px, 5)
         np.testing.assert_allclose(slice_window._slice_image, expected)
+
+        with patch.object(
+            self.window,
+            "_show_graph_linked_window",
+            wraps=self.window._show_graph_linked_window,
+        ) as show_linked:
+            slice_window.btn_reverse_line.click()
+            self.app.processEvents()
+        self.assertFalse(show_linked.call_args.kwargs.get("raise_window"))
+        self.assertFalse(show_linked.call_args.kwargs.get("place"))
+        self.assertEqual(slice_window.geometry(), original_geometry)
+        reversed_start_xy, reversed_end_xy = slice_window._line_points
+        reversed_start_px, reversed_end_px = item.stack.physical_line_to_pixel(
+            reversed_start_xy,
+            reversed_end_xy,
+        )
+        _, expected_reversed = line_slice_from_stack(
+            data,
+            reversed_start_px,
+            reversed_end_px,
+            width_px=5,
+        )
+        np.testing.assert_allclose(reversed_start_xy, end_xy)
+        np.testing.assert_allclose(reversed_end_xy, start_xy)
+        np.testing.assert_allclose(slice_window._slice_image, expected_reversed)
 
     def test_line_slice_window_has_image_controls_and_histogram_shortcut(
         self,

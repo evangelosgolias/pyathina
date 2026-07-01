@@ -120,6 +120,8 @@ SUPPORTED_FILE_PATTERNS = (
     "*.hdf",
     "*.tif",
     "*.tiff",
+    "*.ibw",
+    "*.IBW",
 )
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"

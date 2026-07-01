@@ -20,7 +20,16 @@ from pyAthina.elmitec import (
 )
 
 
-_SUPPORTED_STACK_EXTENSIONS = {".npy", ".h5", ".hdf5", ".hdf", ".tif", ".tiff", ".dat"}
+_SUPPORTED_STACK_EXTENSIONS = {
+    ".npy",
+    ".h5",
+    ".hdf5",
+    ".hdf",
+    ".tif",
+    ".tiff",
+    ".dat",
+    ".ibw",
+}
 
 # Preferred TVIPS stack dataset paths.
 #
@@ -825,6 +834,10 @@ def load_stack_auto(
         return load_stack_from_tiff(path, dtype=dtype)
     if suffix == ".dat":
         return load_stack_from_dat(path, dtype=dtype)
+    if suffix == ".ibw":
+        from pyAthina.igor_io import load_ibw_stack
+
+        return load_ibw_stack(path, dtype=dtype)
     return load_stack_from_h5(
         path,
         dataset_path=dataset_path,

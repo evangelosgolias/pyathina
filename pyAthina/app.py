@@ -4153,7 +4153,7 @@ class MainWindow(QMainWindow):
             self,
             "Select image files to load as one stack",
             "",
-            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.tif *.tiff *.dat);;"
+            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.tif *.tiff *.dat *.ibw);;"
             "All files (*)",
         )
         if paths:
@@ -10846,10 +10846,17 @@ class MainWindow(QMainWindow):
             and self.line_profile_window.isVisible()
             and display.viewer.has_line_profile_roi()
         ):
+            line_geometry = (
+                QRect(self.line_profile_window.geometry())
+                if profile_window is self.line_profile_window
+                else None
+            )
             self.plot_line_profile(
                 show_errors=False,
-                bring_to_front=not isinstance(display, LineSliceWindow),
+                bring_to_front=profile_window is not self.line_profile_window
+                and not isinstance(display, LineSliceWindow),
                 source_display=display,
+                restore_geometry=line_geometry,
             )
         if (
             isinstance(profile_window, XPSProfileWindow)
@@ -10870,7 +10877,17 @@ class MainWindow(QMainWindow):
             and display is not self.line_slice_window
             and display.viewer.has_line_profile_roi()
         ):
-            self.plot_line_slice(show_errors=False)
+            slice_geometry = (
+                QRect(self.line_slice_window.geometry())
+                if profile_window is self.line_slice_window
+                else None
+            )
+            self.plot_line_slice(
+                show_errors=False,
+                bring_to_front=False,
+                source_display=display,
+                restore_geometry=slice_geometry,
+            )
 
     def reverse_line_profile_direction(self, window=None) -> None:
         display = (
@@ -10888,6 +10905,8 @@ class MainWindow(QMainWindow):
             getattr(window, "take_quiet_action_geometry", None)
         ):
             restore_geometry = window.take_quiet_action_geometry()
+        elif window is not None and window.isVisible():
+            restore_geometry = QRect(window.geometry())
         try:
             start_xy, end_xy = display.viewer.get_line_profile_points()
         except ValueError:
@@ -10907,7 +10926,12 @@ class MainWindow(QMainWindow):
                 source_display=display,
             )
         elif window is self.line_slice_window:
-            self.plot_line_slice(show_errors=False)
+            self.plot_line_slice(
+                show_errors=False,
+                bring_to_front=False,
+                source_display=display,
+                restore_geometry=restore_geometry,
+            )
         else:
             self.plot_line_profile(
                 show_errors=False,
@@ -11462,11 +11486,30 @@ class MainWindow(QMainWindow):
         elif not window.isVisible():
             window.show()
 
-    def plot_line_slice(self, *, show_errors: bool = True) -> None:
-        context = self._active_context(show_message=show_errors)
-        if context is None:
-            return
-        item, display = context
+    def plot_line_slice(
+        self,
+        *,
+        show_errors: bool = True,
+        bring_to_front: bool = True,
+        source_display=None,
+        restore_geometry: QRect | None = None,
+    ) -> None:
+        if source_display is None:
+            context = self._active_context(show_message=show_errors)
+            if context is None:
+                return
+            item, display = context
+        else:
+            display = source_display
+            item = self.experiment.get(str(getattr(display, "item_id", "")))
+            if item is None or item.stack is None:
+                if show_errors:
+                    QMessageBox.information(
+                        self,
+                        "Plane profile source missing",
+                        "The source image for this plane profile is no longer available.",
+                    )
+                return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
                 QMessageBox.information(
@@ -11499,6 +11542,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Z-slice error", str(exc))
             return
         slice_window = self._ensure_line_slice_window()
+        preserve_geometry = not bring_to_front and slice_window.isVisible()
+        previous_geometry = (
+            QRect(restore_geometry)
+            if restore_geometry is not None
+            else QRect(slice_window.geometry())
+            if preserve_geometry
+            else None
+        )
         metadata = analysis_metadata(
             "plane_profile",
             item,
@@ -11543,8 +11594,18 @@ class MainWindow(QMainWindow):
         self._show_graph_linked_window(
             slice_window,
             display,
-            activate=True,
+            activate=bring_to_front,
+            raise_window=bring_to_front,
+            place=not (not bring_to_front and slice_window.isVisible()),
         )
+        if previous_geometry is not None:
+            slice_window.setGeometry(previous_geometry)
+            QTimer.singleShot(
+                0,
+                lambda w=slice_window, g=QRect(previous_geometry): (
+                    w.setGeometry(g) if w.isVisible() else None
+                ),
+            )
         self._last_measurement_surface = "plane"
 
     def _save_analysis_stack(

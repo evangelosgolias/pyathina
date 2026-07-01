@@ -19,6 +19,7 @@ dependencies = [
     "scikit-image",
     "scikit-learn",
     "h5py",
+    "igor2",
     "tifffile",
     "opencv-python-headless",
     "xarray",

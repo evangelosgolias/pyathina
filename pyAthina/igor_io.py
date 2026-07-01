@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import struct
 from typing import Any
 
 import h5py
@@ -25,6 +26,16 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
     suffix = source.suffix.casefold()
     if suffix == ".h5xp":
         return load_h5xp_experiment(source)
+    if suffix == ".ibw":
+        experiment = Experiment()
+        stack = load_ibw_stack(source)
+        experiment.add_stack(
+            stack,
+            name=stack.name,
+            kind="Igor wave",
+            parent_id=experiment.root_folder_id,
+        )
+        return experiment
 
     from pyAthina.project_io import load_experiment_hdf5
     from pyAthina.project_io import PROJECT_FORMAT
@@ -136,6 +147,187 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
             "No numeric 2D or 3D Igor waves were found in /Packed Data."
         )
     return experiment
+
+
+def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load a numeric 2D or 3D Igor binary wave as an image stack."""
+    source = Path(path).expanduser()
+    payload = _load_binary_wave(source)
+    version = int(payload.get("version", 0))
+    wave = payload["wave"]
+    header = wave["wave_header"]
+    source_data = np.asarray(wave["wData"])
+    if source_data.ndim not in {2, 3}:
+        raise ValueError(
+            "Only 2D or 3D numeric Igor binary waves can be imported as images."
+        )
+    if not np.issubdtype(source_data.dtype, np.number):
+        raise ValueError("Text Igor binary waves can not be imported as images.")
+    if np.iscomplexobj(source_data):
+        raise ValueError(
+            "Complex Igor binary waves can not be imported as image stacks."
+        )
+
+    data = _igor_array_to_zyx(np.asarray(source_data, dtype=dtype))
+    axis_info = _ibw_axis_info(wave, source_data.shape)
+    wave_name = _ibw_wave_name(source, payload)
+    metadata = {
+        IGOR_SOURCE_FORMAT_KEY: "igor_ibw",
+        IGOR_WAVE_METADATA_KEY: {
+            "path": str(source.resolve()),
+            "version": version,
+            "wave_name": wave_name,
+            "type": int(header.get("type", 0)),
+            "npnts": int(header.get("npnts", source_data.size)),
+            "nDim": [int(value) for value in header.get("nDim", [])],
+            "axis_scaling": _axis_scaling_metadata(axis_info),
+            "data_units": _ibw_data_units(wave),
+            "note": _text(wave.get("note")),
+            "formula": _text(wave.get("formula")),
+        },
+    }
+    data_array = xr.DataArray(
+        data,
+        dims=("z", "y", "x"),
+        coords=_coords_from_source_axes(axis_info, source_data.shape),
+        attrs=metadata,
+        name="intensity",
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=wave_name or source.stem,
+        source_path=str(source.resolve()),
+    )
+
+
+def _load_binary_wave(path: Path) -> dict[str, Any]:
+    try:
+        from igor2 import binarywave
+    except ImportError as exc:
+        raise ImportError(
+            "Reading Igor .ibw files requires the igor2 package."
+        ) from exc
+
+    version = _ibw_version(path)
+    if version == 7:
+        wave = binarywave.setup_wave(byte_order="=")
+        wave._wave_versions[7] = wave._wave_versions[5]
+        with path.open("rb") as handle:
+            return wave.unpack_stream(handle)
+    return binarywave.load(str(path))
+
+
+def _ibw_version(path: Path) -> int:
+    with path.open("rb") as handle:
+        first = handle.read(2)
+    if len(first) != 2:
+        raise ValueError(f"Not a valid Igor binary wave file: {path}")
+    byte_order = ">" if first[0] == 0 else "<"
+    return int(struct.unpack(f"{byte_order}h", first)[0])
+
+
+def _ibw_byte_order(path: Path) -> str:
+    with path.open("rb") as handle:
+        first = handle.read(2)
+    if len(first) != 2:
+        raise ValueError(f"Not a valid Igor binary wave file: {path}")
+    return ">" if first[0] == 0 else "<"
+
+
+def _ibw_wave_name(path: Path, payload: dict[str, Any]) -> str:
+    if int(payload.get("version", 0)) == 7:
+        long_name = _ibw_long_wave_name(path)
+        if long_name:
+            return long_name
+    wave = payload["wave"]
+    return _text(wave["wave_header"].get("bname")) or path.stem
+
+
+def _ibw_long_wave_name(path: Path) -> str:
+    byte_order = _ibw_byte_order(path)
+    data = path.read_bytes()
+    if len(data) < 58:
+        return ""
+    size = int(struct.unpack_from(f"{byte_order}H", data, 56)[0])
+    if size <= 0 or size > len(data):
+        return ""
+    return data[-size:].decode("utf-8", errors="replace").split("\0", 1)[0]
+
+
+def _ibw_axis_info(
+    wave: dict[str, Any],
+    shape: tuple[int, ...],
+) -> list[dict[str, Any]]:
+    header = wave["wave_header"]
+    deltas = np.asarray(header.get("sfA", []), dtype=np.float64)
+    starts = np.asarray(header.get("sfB", []), dtype=np.float64)
+    units = _ibw_dimension_units(wave)
+    labels = _ibw_dimension_labels(wave)
+    result: list[dict[str, Any]] = []
+    for index, size in enumerate(shape):
+        delta = float(deltas[index]) if index < deltas.size else 1.0
+        start = float(starts[index]) if index < starts.size else 0.0
+        values = _linear_igor_coordinates(start, delta, int(size))
+        result.append(
+            {
+                "values": values,
+                "start": start,
+                "delta": delta,
+                "end": float(values[-1]),
+                "units": units[index] if index < len(units) else "",
+                "label": labels[index] if index < len(labels) else "",
+            }
+        )
+    return result
+
+
+def _ibw_dimension_units(wave: dict[str, Any]) -> list[str]:
+    header = wave["wave_header"]
+    short_units = _string_vector(header.get("dimUnits"), 4)
+    sizes = [int(value) for value in wave["bin_header"].get("dimEUnitsSize", [])]
+    extended = _split_optional_strings(wave.get("dimension_units"), sizes)
+    return [
+        extended[index] or short_units[index]
+        for index in range(4)
+    ]
+
+
+def _ibw_data_units(wave: dict[str, Any]) -> str:
+    extended = _text(wave.get("data_units"))
+    if extended:
+        return extended
+    return _text(wave["wave_header"].get("dataUnits"))
+
+
+def _ibw_dimension_labels(wave: dict[str, Any]) -> list[str]:
+    labels = wave.get("labels")
+    result: list[str] = []
+    if isinstance(labels, (list, tuple)):
+        for axis_labels in labels[:4]:
+            if isinstance(axis_labels, (list, tuple)) and axis_labels:
+                result.append(_text(axis_labels[0]))
+            else:
+                result.append("")
+    while len(result) < 4:
+        result.append("")
+    return result
+
+
+def _split_optional_strings(value: Any, sizes: list[int]) -> list[str]:
+    data = value if isinstance(value, bytes) else _text(value).encode()
+    result: list[str] = []
+    start = 0
+    for size in sizes[:4]:
+        end = start + max(0, int(size))
+        result.append(
+            data[start:end].decode("utf-8", errors="replace")
+            if end > start
+            else ""
+        )
+        start = end
+    while len(result) < 4:
+        result.append("")
+    return result
 
 
 def _import_h5_group(
