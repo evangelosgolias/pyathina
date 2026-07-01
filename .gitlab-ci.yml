@@ -1,8 +1,6 @@
 image: python:3.13
 
 pages:
-    tags:
-    - kubernetes
   stage: deploy
   before_script:
     - python -m pip install --upgrade pip
@@ -12,3 +10,6 @@ pages:
   artifacts:
     paths:
       - public
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
