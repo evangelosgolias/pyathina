@@ -8504,7 +8504,8 @@ class MainWindow(QMainWindow):
             self.stack_display_windows[item_id] = window
         else:
             self.additional_stack_display_windows[display_id] = window
-        self._refresh_source_annotations(item_id)
+        if display_id == item.item_id:
+            self._refresh_source_annotations(item_id)
         self._place_window_on_available_screen(window, force=True)
         window.show()
         window.raise_()

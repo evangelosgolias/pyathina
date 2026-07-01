@@ -7978,6 +7978,15 @@ class WorkspaceTests(unittest.TestCase):
             display.viewer.analysis_annotation_count(),
             2,
         )
+        self.window.display_experiment_item(source_id)
+        redisplayed = next(
+            window
+            for window in self.window._stack_displays_for_item(source_id)
+            if window is not display
+        )
+        self.assertEqual(redisplayed.viewer.analysis_annotation_count(), 0)
+        redisplayed.close()
+        self.app.processEvents()
         self.window.show_saved_profiles_overview(source_id)
         overview = self.window.saved_profile_overview_windows[source_id]
         overview_curves = overview.curve_plots["line_profile"].listDataItems()
@@ -8231,6 +8240,15 @@ class WorkspaceTests(unittest.TestCase):
             display.viewer.analysis_annotation_count(),
             2,
         )
+        self.window.display_experiment_item(source_id)
+        redisplayed = next(
+            window
+            for window in self.window._stack_displays_for_item(source_id)
+            if window is not display
+        )
+        self.assertEqual(redisplayed.viewer.analysis_annotation_count(), 0)
+        redisplayed.close()
+        self.app.processEvents()
         self.window.show_saved_profiles_overview(source_id)
         overview = self.window.saved_profile_overview_windows[source_id]
         z_curves = overview.curve_plots["z_profile"].listDataItems()
