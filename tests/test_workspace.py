@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QGroupBox,
     QInputDialog,
+    QLabel,
     QMenu,
     QMessageBox,
     QScrollArea,
@@ -258,11 +259,15 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing.btn_align.text(),
+            "Drift",
+        )
+        self.assertEqual(
+            self.window.processing.btn_align.property("base_tooltip"),
             "Drift correction",
         )
         self.assertEqual(
             self.window.processing.btn_auto_align.text(),
-            "Auto drift correction",
+            "Auto drift",
         )
         self.assertIn(
             "#1976d2",
@@ -270,7 +275,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing.btn_apply_saved_drift.text(),
-            "Apply saved drift correction",
+            "Apply saved",
         )
         self.assertEqual(self.window.processing.spin_auto_roi_count.value(), 5)
 
@@ -743,6 +748,8 @@ class WorkspaceTests(unittest.TestCase):
         for page, _title in self.window.processing.tab_pages.values():
             self.assertIsInstance(page, QScrollArea)
             self.assertTrue(page.widgetResizable())
+            self.assertEqual(page.minimumSize().width(), 0)
+            self.assertEqual(page.minimumSize().height(), 0)
             self.assertIsNotNone(page.widget())
 
         panel_window = self.window.processing_window
@@ -759,13 +766,76 @@ class WorkspaceTests(unittest.TestCase):
         self.assertLessEqual(panel_window.frameGeometry().right(), 459)
         self.assertLessEqual(panel_window.frameGeometry().bottom(), 499)
 
+        for panel_id in self.window.processing.tab_pages:
+            self.window._show_individual_processing_window(panel_id)
+            individual = self.window.individual_processing_windows[panel_id]
+            individual._fit_to_available_geometry(available)
+            self.app.processEvents()
+            self.assertLessEqual(individual.frameGeometry().width(), 380)
+            self.assertLessEqual(individual.frameGeometry().height(), 440)
+            individual.hide()
+            self.window.processing.attach_tab(panel_id)
+
+        one_d = self.window.one_d_operations_window
+        one_d.show()
+        self.app.processEvents()
+        one_d._fit_to_available_geometry(QRect(20, 30, 300, 360))
+        self.app.processEvents()
+        self.assertLessEqual(one_d.frameGeometry().width(), 300)
+        self.assertLessEqual(one_d.frameGeometry().height(), 360)
+        self.assertEqual(
+            self.window.one_d_operations.btn_baseline.text(),
+            "Baseline...",
+        )
+        self.assertEqual(
+            self.window.one_d_operations.btn_background.text(),
+            "Background...",
+        )
+
         for spin in (
             self.window.processing.spin_reference,
             self.window.processing.spin_upsample,
             self.window.processing.spin_workers,
         ):
-            self.assertGreaterEqual(spin.minimumWidth(), 96)
+            self.assertLessEqual(spin.width(), 86)
             self.assertIn("color: #666", spin.styleSheet())
+        self.assertEqual(
+            self.window.processing.btn_manual_drift.text(),
+            "Manual drift",
+        )
+        self.assertEqual(
+            self.window.processing.btn_set_manual_anchor.text(),
+            "Anchor",
+        )
+        self.assertEqual(
+            self.window.processing.btn_apply_saved_drift.text(),
+            "Apply saved",
+        )
+        self.assertEqual(
+            self.window.processing.btn_apply_saved_drift.toolTip(),
+            "Apply saved drift correction",
+        )
+        for button in (
+            self.window.processing.btn_apply_saved_drift,
+            self.window.processing.btn_restore,
+            self.window.processing.btn_operations_restore,
+            self.window.processing.btn_save_roi_view,
+            self.window.processing.btn_apply_roi_view,
+            self.window.processing.btn_add_scale_bar,
+            self.window.processing.btn_remove_scale_bar,
+        ):
+            self.assertGreater(button.maximumWidth(), 10000)
+            self.assertEqual(button.maximumHeight(), 32)
+        for button in (
+            self.window.processing.btn_apply_saved_drift,
+            self.window.processing.btn_restore,
+            self.window.processing.btn_operations_restore,
+            self.window.processing.btn_save_roi_view,
+            self.window.processing.btn_add_scale_bar,
+            self.window.processing.btn_remove_scale_bar,
+        ):
+            self.assertIn("border-radius: 6px", button.styleSheet())
+            self.assertIn("padding: 2px 8px", button.styleSheet())
 
     def test_image_measurements_scale_reciprocal_angle_and_persist(
         self,
@@ -9212,15 +9282,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Domains", titles)
         self.assertEqual(
             self.window.processing.btn_domain_segmentation.text(),
-            "Domain segmentation",
+            "Segment",
         )
         self.assertEqual(
             self.window.processing.btn_domain_polar_plot.text(),
-            "Make domain polar plot",
+            "Polar plot",
         )
+        for button in (
+            self.window.processing.btn_calculate_xmcd,
+            self.window.processing.btn_interactive_xmcd,
+            self.window.processing.btn_xmcd_combinations,
+            self.window.processing.btn_toggle_comb_metadata,
+            self.window.processing.btn_split_stack_xmcd,
+            self.window.processing.btn_random_sample_xmcd,
+            self.window.processing.btn_domain_segmentation,
+            self.window.processing.btn_domain_polar_plot,
+            self.window.processing.btn_fit_xmld,
+            self.window.processing.btn_inspect_xmld,
+        ):
+            self.assertEqual(button.maximumHeight(), 32)
+            self.assertGreater(button.maximumWidth(), 10000)
         self.assertEqual(
             self.window.processing.btn_restore.text(),
-            "Restore from backup",
+            "Restore",
         )
         self.assertIn(
             "#1565c0",
@@ -9228,10 +9312,35 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing.btn_linear_drift.text(),
-            "Linear Drift correction",
+            "Linear drift",
         )
         self.assertTrue(
             self.window.processing.chk_manual_subpixel.isChecked()
+        )
+        drift_page, _title = self.window.processing.tab_pages["drift"]
+        drift_tab_index = self.window.processing.tabs.indexOf(drift_page)
+        self.assertIn(
+            "With Use ROI enabled",
+            self.window.processing.tabs.tabToolTip(drift_tab_index),
+        )
+        self.assertIn(
+            "Manual mode",
+            self.window.processing.tabs.tabToolTip(drift_tab_index),
+        )
+        visible_help_texts = [
+            label.text()
+            for label in self.window.processing.findChildren(QLabel)
+            if label.isVisible()
+        ]
+        self.assertFalse(
+            any("With Use ROI enabled" in text for text in visible_help_texts)
+        )
+        self.assertFalse(
+            any("Enable manual mode" in text for text in visible_help_texts)
+        )
+        self.assertLessEqual(
+            self.window.processing.btn_align.maximumHeight(),
+            32,
         )
 
     def test_alignment_options_are_restored_from_settings(self) -> None:
@@ -9496,6 +9605,10 @@ class WorkspaceTests(unittest.TestCase):
         self.window.processing.btn_linear_drift.click()
         self.assertEqual(
             self.window.processing.btn_linear_drift.text(),
+            "Set final",
+        )
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.toolTip(),
             "Set the final position/layer",
         )
         self.assertTrue(
@@ -9514,7 +9627,7 @@ class WorkspaceTests(unittest.TestCase):
             )
         self.assertEqual(
             self.window.processing.btn_linear_drift.text(),
-            "Linear Drift correction",
+            "Linear drift",
         )
         self.assertFalse(
             display.viewer.linear_reference_vline.isVisible()

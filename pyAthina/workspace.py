@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import pprint
@@ -4226,24 +4227,44 @@ class ProcessingPanel(QWidget):
         self._linked_view_active = False
         self.tabs = QTabWidget()
         content_pages = {
-            "profilers": (self._build_profilers_tab(), "Profilers"),
-            "drift": (self._build_drift_tab(), "Drift Correction"),
+            "profilers": (
+                self._build_profilers_tab(),
+                "Profilers",
+                "Profiler operations apply to the image window most recently brought to the front.",
+            ),
+            "drift": (
+                self._build_drift_tab(),
+                "Drift Correction",
+                "With Use ROI enabled, the transform is estimated from the rectangular ROI and then applied to the complete stack. An _undo backup is created automatically before correction. Manual mode: place the crosshair on a feature and set the anchor; a global reference can be reused on another image or compatible stack.",
+            ),
             "image_processing": (
                 self._build_image_operations_tab(),
                 "Image processing",
+                "Layer lists use 0-based entries such as 0,3,5-8. For removal, a single number means how many layers to remove starting at the currently displayed image. Background operations modify the active dataset and retain an _undo backup.",
             ),
             "explore_images": (
                 self._build_explore_images_tab(),
                 "Explore images",
+                "Saved views and linked views use calibrated axis coordinates. Linked windows must use matching X and Y units. Press Linked view again while either linked window is active to unlink them.",
             ),
-            "xmcd": (self._build_xmcd_tab(), "Magnetism/FE"),
+            "xmcd": (
+                self._build_xmcd_tab(),
+                "Magnetism/FE",
+                "Select exactly two image datasets in the Data Browser. Standard XMC(L)D accepts equally shaped images or stacks; interactive XMCD accepts two equally shaped single images. Combinations and XMLD fitting operate on one selected image stack. Domain segmentation uses the active displayed image. Domain polar plots pair equal-shaped angle and radius datasets pixel by pixel.",
+            ),
         }
         self.tab_pages = {
             panel_id: (self._scrollable_page(content), title)
-            for panel_id, (content, title) in content_pages.items()
+            for panel_id, (content, title, _tooltip) in content_pages.items()
         }
-        for page, title in self.tab_pages.values():
-            self.tabs.addTab(page, title)
+        self.tab_tooltips = {
+            panel_id: tooltip
+            for panel_id, (_content, _title, tooltip) in content_pages.items()
+        }
+        for panel_id, (page, title) in self.tab_pages.items():
+            index = self.tabs.addTab(page, title)
+            page.setToolTip(self.tab_tooltips.get(panel_id, ""))
+            self.tabs.setTabToolTip(index, page.toolTip())
         self.tabs.setUsesScrollButtons(True)
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         layout = QVBoxLayout(self)
@@ -4258,6 +4279,8 @@ class ProcessingPanel(QWidget):
     def _scrollable_page(content: QWidget) -> QScrollArea:
         page = QScrollArea()
         page.setWidgetResizable(True)
+        page.setMinimumSize(0, 0)
+        page.setToolTip(content.toolTip())
         page.setFrameShape(QScrollArea.Shape.NoFrame)
         page.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
@@ -4267,6 +4290,65 @@ class ProcessingPanel(QWidget):
         )
         page.setWidget(content)
         return page
+
+    @staticmethod
+    def _compact_action_button(
+        button: QPushButton,
+        *,
+        text: str | None = None,
+        tooltip: str | None = None,
+        expand: bool = False,
+    ) -> QPushButton:
+        if text is not None:
+            button.setText(text)
+        if tooltip is None:
+            tooltip = button.toolTip() or button.text()
+        button.setToolTip(tooltip)
+        button.setProperty("base_tooltip", tooltip)
+        button.setMinimumWidth(0)
+        button.setSizePolicy(
+            (
+                QSizePolicy.Policy.Expanding
+                if expand
+                else QSizePolicy.Policy.Maximum
+            ),
+            QSizePolicy.Policy.Fixed,
+        )
+        button.setMaximumWidth(16777215 if expand else 150)
+        button.setMinimumHeight(24)
+        button.setMaximumHeight(32)
+        return button
+
+    @staticmethod
+    def _colored_button_style(
+        color: str,
+        *,
+        foreground: str = "white",
+        border: str | None = None,
+        disabled_color: str | None = None,
+        disabled_foreground: str | None = None,
+    ) -> str:
+        border_color = border or color
+        disabled_background = disabled_color or color
+        disabled_text = disabled_foreground or foreground
+        return (
+            "QPushButton {"
+            f"background-color: {color};"
+            f"color: {foreground};"
+            f"border: 1px solid {border_color};"
+            "border-radius: 6px;"
+            "padding: 2px 8px;"
+            "font-weight: 600;"
+            "}"
+            "QPushButton:disabled {"
+            f"background-color: {disabled_background};"
+            f"color: {disabled_text};"
+            f"border: 1px solid {border_color};"
+            "border-radius: 6px;"
+            "padding: 2px 8px;"
+            "font-weight: 600;"
+            "}"
+        )
 
     def detach_tab(self, panel_id: str) -> QWidget | None:
         entry = self.tab_pages.get(str(panel_id))
@@ -4292,6 +4374,10 @@ class ProcessingPanel(QWidget):
             for key in ordered_ids[: ordered_ids.index(str(panel_id))]
         )
         self.tabs.insertTab(target_position, page, title)
+        self.tabs.setTabToolTip(
+            target_position,
+            self.tab_tooltips.get(str(panel_id), page.toolTip()),
+        )
 
     def attach_all_tabs(self) -> None:
         for panel_id in self.tab_pages:
@@ -4358,13 +4444,6 @@ class ProcessingPanel(QWidget):
         self.btn_line_profile = QPushButton("Plot line profile")
         self.btn_xps_profile = QPushButton("Plot XPS profile")
         self.btn_line_slice = QPushButton("Plot plane profile")
-        note = QLabel(
-            "Profiler operations apply to the image window most recently "
-            "brought to the front."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
-
         layout.addWidget(self.lbl_profile_target)
         layout.addSpacing(8)
         layout.addWidget(self.btn_draw)
@@ -4377,7 +4456,6 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.btn_line_slice)
         layout.addWidget(self.btn_xps_profile)
         layout.addStretch()
-        layout.addWidget(note)
 
         self.chk_profile_roi.toggled.connect(self.show_roi_toggled)
         self.chk_line_roi.toggled.connect(self.line_roi_toggled)
@@ -4403,12 +4481,13 @@ class ProcessingPanel(QWidget):
         automatic_group = QGroupBox("Automatic drift correction")
         automatic_layout = QVBoxLayout(automatic_group)
         method_layout = QVBoxLayout()
-        self.radio_registration = QRadioButton("Image registration")
-        self.radio_feature_registration = QRadioButton(
-            "Feature registration"
-        )
+        self.radio_registration = QRadioButton("Image")
+        self.radio_registration.setToolTip("Image registration")
+        self.radio_feature_registration = QRadioButton("Feature")
+        self.radio_feature_registration.setToolTip("Feature registration")
         self.radio_correlation = QRadioButton("Correlation")
-        self.radio_phase = QRadioButton("Phase correlation")
+        self.radio_phase = QRadioButton("Phase")
+        self.radio_phase.setToolTip("Phase correlation")
         self.radio_registration.setChecked(True)
         self.alignment_method_group = QButtonGroup(self)
         for button in (
@@ -4444,7 +4523,8 @@ class ProcessingPanel(QWidget):
             self.spin_workers,
             self.spin_auto_roi_count,
         ):
-            spin.setMinimumWidth(96)
+            spin.setMinimumWidth(0)
+            spin.setFixedWidth(86)
             spin.setStyleSheet(
                 "QSpinBox:disabled {"
                 "color: #666; background-color: #f2f2f2;"
@@ -4454,9 +4534,7 @@ class ProcessingPanel(QWidget):
         self.chk_alignment_roi.setToolTip(
             "Estimate drift from the active image window's rectangular ROI."
         )
-        self.chk_cumulative_alignment = QCheckBox(
-            "Frame-to-frame cumulative"
-        )
+        self.chk_cumulative_alignment = QCheckBox("Cumulative")
         self.chk_cumulative_alignment.setToolTip(
             "Estimate each step against the neighboring frame and compose "
             "the transforms back to the reference frame. This helps when "
@@ -4468,7 +4546,8 @@ class ProcessingPanel(QWidget):
         self.chk_allow_rotation = QCheckBox("Allow rotation")
         self.chk_allow_scale = QCheckBox("Allow scale")
         self.chk_allow_skew = QCheckBox("Allow skew")
-        self.chk_save_drift_metadata = QCheckBox(
+        self.chk_save_drift_metadata = QCheckBox("Save drift metadata")
+        self.chk_save_drift_metadata.setToolTip(
             "Save drift corrections in dataset metadata"
         )
         self.chk_save_drift_metadata.setChecked(True)
@@ -4485,46 +4564,44 @@ class ProcessingPanel(QWidget):
         options_form.addRow("Auto ROI count", self.spin_auto_roi_count)
 
         self.btn_align = QPushButton("Drift correction")
+        self._compact_action_button(
+            self.btn_align,
+            text="Drift",
+            tooltip="Drift correction",
+            expand=True,
+        )
         self.btn_align.setStyleSheet(
-            "QPushButton {"
-            "background-color: #1976d2; color: white; font-weight: 700; "
-            "padding: 5px;"
-            "}"
-            "QPushButton:hover { background-color: #1565c0; }"
-            "QPushButton:pressed { background-color: #0d47a1; }"
-            "QPushButton:disabled {"
-            "background-color: #90caf9; color: #f5f5f5; font-weight: 700;"
-            "}"
+            self._colored_button_style(
+                "#1976d2",
+                border="#1565c0",
+                disabled_color="#90caf9",
+                disabled_foreground="#f5f5f5",
+            )
         )
         self.btn_auto_align = QPushButton("Auto drift correction")
+        self._compact_action_button(
+            self.btn_auto_align,
+            text="Auto drift",
+            tooltip="Auto drift correction",
+            expand=True,
+        )
         self.btn_auto_align.setToolTip(
             "Find several stable feature-rich ROIs automatically, combine "
             "their drift estimates, and apply the correction to the complete "
             "stack."
         )
         self.btn_auto_align.setStyleSheet(
-            "QPushButton {"
-            "background-color: #2e7d32; color: white; font-weight: 700; "
-            "padding: 5px;"
-            "}"
-            "QPushButton:hover { background-color: #1b5e20; }"
-            "QPushButton:pressed { background-color: #0d3d16; }"
-            "QPushButton:disabled {"
-            "background-color: #a5d6a7; color: #f5f5f5; font-weight: 700;"
-            "}"
+            self._colored_button_style(
+                "#2e7d32",
+                border="#1b5e20",
+                disabled_color="#a5d6a7",
+                disabled_foreground="#f5f5f5",
+            )
         )
         self.progress_align = QProgressBar()
         self.progress_align.setRange(0, 100)
         self.progress_align.setValue(0)
         self.progress_align.setFormat("Idle")
-        note = QLabel(
-            "With Use ROI enabled, the transform is estimated from the "
-            "rectangular ROI and then applied to the complete stack. An "
-            "_undo backup is created automatically before correction."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
-
         automatic_layout.addLayout(method_layout)
         automatic_layout.addSpacing(8)
         automatic_layout.addLayout(options_form)
@@ -4538,9 +4615,18 @@ class ProcessingPanel(QWidget):
         transform_option_row.addWidget(self.chk_allow_skew)
         automatic_layout.addLayout(transform_option_row)
         automatic_layout.addWidget(self.chk_save_drift_metadata)
-        automatic_layout.addWidget(self.btn_align)
-        automatic_layout.addWidget(self.btn_auto_align)
-        automatic_layout.addWidget(self.btn_apply_saved_drift)
+        self._compact_action_button(
+            self.btn_apply_saved_drift,
+            text="Apply saved",
+            tooltip="Apply saved drift correction",
+            expand=True,
+        )
+        automatic_action_row = QHBoxLayout()
+        automatic_action_row.setSpacing(4)
+        automatic_action_row.addWidget(self.btn_align)
+        automatic_action_row.addWidget(self.btn_auto_align)
+        automatic_action_row.addWidget(self.btn_apply_saved_drift)
+        automatic_layout.addLayout(automatic_action_row)
         automatic_layout.addWidget(self.progress_align)
 
         manual_group = QGroupBox("Manual drift correction")
@@ -4548,24 +4634,62 @@ class ProcessingPanel(QWidget):
         self.btn_manual_drift = QPushButton(
             "Enable manual drift correction"
         )
+        self._compact_action_button(
+            self.btn_manual_drift,
+            text="Manual drift",
+            tooltip="Enable manual drift correction",
+            expand=True,
+        )
         self.btn_manual_drift.setCheckable(True)
         self.btn_set_manual_anchor = QPushButton("Set anchor")
+        self._compact_action_button(
+            self.btn_set_manual_anchor,
+            text="Anchor",
+            tooltip="Set anchor",
+            expand=True,
+        )
         self.btn_drift_image = QPushButton("Drift image")
+        self._compact_action_button(self.btn_drift_image, expand=True)
         self.btn_cascade_drift = QPushButton("Cascade drift")
+        self._compact_action_button(
+            self.btn_cascade_drift,
+            text="Cascade",
+            tooltip="Cascade drift",
+            expand=True,
+        )
         self.chk_manual_subpixel = QCheckBox("Subpixel correction")
         self.chk_manual_subpixel.setChecked(True)
         self.chk_manual_subpixel.setToolTip(
             "Apply fractional-pixel shifts. Untick to round manual drift "
             "corrections to the nearest whole pixel."
         )
-        self.chk_click_drift = QCheckBox("Click to drift and advance")
+        self.chk_click_drift = QCheckBox("Click + advance")
+        self.chk_click_drift.setToolTip("Click to drift and advance")
         self.btn_linear_drift = QPushButton("Linear Drift correction")
+        self._compact_action_button(
+            self.btn_linear_drift,
+            text="Linear drift",
+            tooltip="Linear Drift correction",
+            expand=True,
+        )
         global_reference_row = QHBoxLayout()
         self.btn_save_global_reference = QPushButton(
             "Save global reference"
         )
+        self._compact_action_button(
+            self.btn_save_global_reference,
+            text="Save ref",
+            tooltip="Save global reference",
+            expand=True,
+        )
         self.btn_show_global_reference = QPushButton(
             "Show global reference"
+        )
+        self._compact_action_button(
+            self.btn_show_global_reference,
+            text="Show ref",
+            tooltip="Show global reference",
+            expand=True,
         )
         self.btn_show_global_reference.setCheckable(True)
         global_reference_row.addWidget(self.btn_save_global_reference)
@@ -4583,20 +4707,21 @@ class ProcessingPanel(QWidget):
         self.btn_global_reference_drift = QPushButton(
             "Drift wrt global reference"
         )
+        self._compact_action_button(
+            self.btn_global_reference_drift,
+            text="Drift to ref",
+            tooltip="Drift wrt global reference",
+            expand=True,
+        )
         global_drift_row.addWidget(self.cmb_global_drift_scope)
         global_drift_row.addWidget(self.btn_global_reference_drift)
-        self.lbl_manual_drift = QLabel(
-            "Enable manual mode, place the crosshair on a feature, and set "
-            "the anchor. A global reference can be reused on another image "
-            "or compatible stack."
-        )
-        self.lbl_manual_drift.setWordWrap(True)
-        self.lbl_manual_drift.setStyleSheet("color: #666;")
         manual_mode_row = QHBoxLayout()
+        manual_mode_row.setSpacing(6)
         manual_mode_row.addWidget(self.btn_manual_drift)
         manual_mode_row.addWidget(self.btn_set_manual_anchor)
         manual_layout.addLayout(manual_mode_row)
         manual_apply_row = QHBoxLayout()
+        manual_apply_row.setSpacing(6)
         manual_apply_row.addWidget(self.btn_drift_image)
         manual_apply_row.addWidget(self.btn_cascade_drift)
         manual_layout.addLayout(manual_apply_row)
@@ -4605,16 +4730,24 @@ class ProcessingPanel(QWidget):
         manual_layout.addWidget(self.btn_linear_drift)
         manual_layout.addLayout(global_reference_row)
         manual_layout.addLayout(global_drift_row)
-        manual_layout.addWidget(self.lbl_manual_drift)
 
         recovery_group = QGroupBox("Backup recovery")
         recovery_layout = QVBoxLayout(recovery_group)
         self.btn_restore = QPushButton("Restore from backup")
+        self._compact_action_button(
+            self.btn_restore,
+            text="Restore",
+            tooltip="Restore from backup",
+            expand=True,
+        )
         self.btn_restore.setToolTip(
             "Restore the active drift-corrected dataset from its automatic "
             "_undo backup."
         )
-        recovery_layout.addWidget(self.btn_restore)
+        recovery_row = QHBoxLayout()
+        recovery_row.addWidget(self.btn_restore, stretch=1)
+        recovery_row.addStretch(1)
+        recovery_layout.addLayout(recovery_row)
 
         layout.addWidget(self.lbl_drift_target)
         layout.addSpacing(8)
@@ -4622,7 +4755,6 @@ class ProcessingPanel(QWidget):
         layout.addWidget(manual_group)
         layout.addWidget(recovery_group)
         layout.addStretch()
-        layout.addWidget(note)
 
         self.radio_registration.toggled.connect(
             self._update_registration_controls
@@ -4682,17 +4814,42 @@ class ProcessingPanel(QWidget):
         self.lbl_operations_target.setWordWrap(True)
         self.lbl_operations_target.setStyleSheet("font-weight: 600;")
         self.btn_insert_images = QPushButton("Insert before layer")
+        self._compact_action_button(
+            self.btn_insert_images,
+            text="Insert",
+            tooltip="Insert before layer",
+        )
         self.btn_append_images = QPushButton("Append to stack")
+        self._compact_action_button(
+            self.btn_append_images,
+            text="Append",
+            tooltip="Append to stack",
+        )
         self.btn_remove_images = QPushButton("Remove")
         self.btn_operations_restore = QPushButton("Restore from backup")
+        self._compact_action_button(
+            self.btn_operations_restore,
+            text="Restore",
+            tooltip="Restore from backup",
+        )
         self.btn_average_stack = QPushButton("Average stack")
         self.btn_flip_stack = QPushButton("Flip stack")
         self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Binning")
         self.btn_resample_image = QPushButton("Resampling")
         self.btn_rgb_to_grayscale = QPushButton("RGB → Grayscale")
+        self._compact_action_button(
+            self.btn_rgb_to_grayscale,
+            text="RGB → Gray",
+            tooltip="RGB → Grayscale",
+        )
         self.btn_grayscale_to_rgb = QPushButton(
             "Grayscale → RGB (false colour)"
+        )
+        self._compact_action_button(
+            self.btn_grayscale_to_rgb,
+            text="Gray → RGB",
+            tooltip="Grayscale → RGB (false colour)",
         )
         self.btn_rgb_to_grayscale.setToolTip(
             "Convert a legacy three-layer RGB or four-layer RGBA dataset "
@@ -4704,13 +4861,38 @@ class ProcessingPanel(QWidget):
             "The numerical image remains unchanged."
         )
         self.btn_normalize_by_image = QPushButton("Normalise by image")
+        self._compact_action_button(
+            self.btn_normalize_by_image,
+            text="By image",
+            tooltip="Normalise by image",
+        )
         self.btn_normalize_by_line = QPushButton("Normalise by line")
+        self._compact_action_button(
+            self.btn_normalize_by_line,
+            text="By line",
+            tooltip="Normalise by line",
+        )
         self.btn_interactive_image_calculation = QPushButton(
             "Interactive calculation"
         )
+        self._compact_action_button(
+            self.btn_interactive_image_calculation,
+            text="Calculate",
+            tooltip="Interactive calculation",
+        )
         self.btn_remove_background = QPushButton("Remove background")
+        self._compact_action_button(
+            self.btn_remove_background,
+            text="Background",
+            tooltip="Remove background",
+        )
         self.btn_flatten_background = QPushButton(
             "Flatten background"
+        )
+        self._compact_action_button(
+            self.btn_flatten_background,
+            text="Flatten",
+            tooltip="Flatten background",
         )
         self.btn_filter_image = QPushButton("Filter")
         self.btn_threshold_image = QPushButton("Threshold")
@@ -4720,31 +4902,35 @@ class ProcessingPanel(QWidget):
             "image selected in the Data Browser."
         )
         self.btn_detect_edges = QPushButton("Edge detection")
+        self._compact_action_button(
+            self.btn_detect_edges,
+            text="Edges",
+            tooltip="Edge detection",
+        )
         self.btn_extract_images = QPushButton("Extract range")
         self.btn_unpack_to_source = QPushButton("Unpack to source")
         self.chk_operations_roi = QCheckBox("Set Rectangular ROI")
         self.btn_partition_stack = QPushButton("Stack from ROI")
         self.btn_partition_image = QPushButton("Current image from ROI")
-        note = QLabel(
-            "Layer lists use 0-based entries such as 0,3,5-8. For "
-            "removal, a single number means how many layers to remove "
-            "starting at the currently displayed image. Background "
-            "operations modify the active dataset and retain an _undo backup."
+        self._compact_action_button(
+            self.btn_partition_image,
+            text="Image from ROI",
+            tooltip="Current image from ROI",
         )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
-
         def compact_group(title: str, rows: list[tuple[QWidget, ...]]) -> QGroupBox:
             group = QGroupBox(title)
-            group_layout = QVBoxLayout(group)
+            group_layout = QGridLayout(group)
             group_layout.setContentsMargins(8, 6, 8, 8)
-            group_layout.setSpacing(4)
+            group_layout.setHorizontalSpacing(8)
+            group_layout.setVerticalSpacing(6)
+            group_layout.setColumnStretch(0, 1)
+            group_layout.setColumnStretch(1, 1)
             for row_widgets in rows:
-                row = QHBoxLayout()
-                row.setSpacing(6)
-                for widget in row_widgets:
-                    row.addWidget(widget)
-                group_layout.addLayout(row)
+                row_index = group_layout.rowCount()
+                for column, widget in enumerate(row_widgets[:2]):
+                    if isinstance(widget, QPushButton):
+                        self._compact_action_button(widget, expand=True)
+                    group_layout.addWidget(widget, row_index, column)
             return group
 
         layout.setSpacing(6)
@@ -4799,7 +4985,6 @@ class ProcessingPanel(QWidget):
             )
         )
         layout.addStretch()
-        layout.addWidget(note)
 
         self.btn_average_stack.clicked.connect(self.average_stack_requested)
         self.btn_insert_images.clicked.connect(self.insert_images_requested)
@@ -4859,7 +5044,9 @@ class ProcessingPanel(QWidget):
         self.lbl_explore_target.setWordWrap(True)
         self.lbl_explore_target.setStyleSheet("font-weight: 600;")
         self.btn_save_roi_view = QPushButton("Save view")
+        self._compact_action_button(self.btn_save_roi_view, expand=True)
         self.btn_apply_roi_view = QPushButton("Apply view")
+        self._compact_action_button(self.btn_apply_roi_view, expand=True)
         self.btn_apply_roi_view.setToolTip(
             "Apply the saved view to the active image window. Hold Shift "
             "to apply it to every visible image window."
@@ -4867,27 +5054,46 @@ class ProcessingPanel(QWidget):
         self.btn_save_image_display_defaults = QPushButton(
             "Grab window settings as default"
         )
+        self._compact_action_button(
+            self.btn_save_image_display_defaults,
+            text="Grab default",
+            tooltip="Grab window settings as default",
+            expand=True,
+        )
         self.btn_save_image_display_defaults.setToolTip(
             "Remember this window size and its display checkboxes for "
             "current and future image windows."
         )
         self.btn_save_image_display_defaults.setStyleSheet(
-            "QPushButton { background: #fbc02d; color: #1f1f1f; "
-            "border: 1px solid #8a6d00; border-radius: 0px; "
-            "font-weight: 600; padding: 6px 10px; } "
-            "QPushButton:hover { background: #fdd835; } "
-            "QPushButton:pressed { background: #f9a825; }"
+            self._colored_button_style(
+                "#fbc02d",
+                foreground="#1f1f1f",
+                border="#8a6d00",
+            )
         )
         self.btn_apply_image_display_defaults = QPushButton(
             "Apply window settings"
+        )
+        self._compact_action_button(
+            self.btn_apply_image_display_defaults,
+            text="Apply settings",
+            tooltip="Apply window settings",
+            expand=True,
         )
         self.btn_apply_image_display_defaults.setToolTip(
             "Apply the grabbed window defaults to the active image window. "
             "Hold Shift to apply them to every visible image window."
         )
         self.btn_linked_view = QPushButton("Linked view")
+        self._compact_action_button(self.btn_linked_view, expand=True)
         self.btn_rotate_image_from_metadata = QPushButton(
             "Rotate image from metadata"
+        )
+        self._compact_action_button(
+            self.btn_rotate_image_from_metadata,
+            text="Rotate metadata",
+            tooltip="Rotate image from metadata",
+            expand=True,
         )
         self.btn_rotate_image_from_metadata.setToolTip(
             "Flip the Y axis, then rotate the image by -FoVRot while "
@@ -4898,12 +5104,32 @@ class ProcessingPanel(QWidget):
         measurement_mode_row = QHBoxLayout()
         self.btn_measure_distance = QPushButton("Measure distance")
         self.btn_measure_angle = QPushButton("Measure angle")
+        self._compact_action_button(
+            self.btn_measure_distance,
+            text="Distance",
+            tooltip="Measure distance",
+            expand=True,
+        )
+        self._compact_action_button(
+            self.btn_measure_angle,
+            text="Angle",
+            tooltip="Measure angle",
+            expand=True,
+        )
         measurement_mode_style = (
-            "QPushButton { background-color: #f2f2f2; color: #c62828; "
-            "border: 1px solid #c62828; border-radius: 4px; "
-            "padding: 3px 10px; font-weight: 600; }"
-            "QPushButton:checked { background-color: #e8f5e9; "
-            "color: #2e7d32; border-color: #2e7d32; }"
+            "QPushButton {"
+            "background-color: #f2f2f2;"
+            "color: #c62828;"
+            "border: 1px solid #c62828;"
+            "border-radius: 6px;"
+            "padding: 2px 8px;"
+            "font-weight: 600;"
+            "}"
+            "QPushButton:checked {"
+            "background-color: #e8f5e9;"
+            "color: #2e7d32;"
+            "border-color: #2e7d32;"
+            "}"
         )
         for button in (self.btn_measure_distance, self.btn_measure_angle):
             button.setCheckable(True)
@@ -4913,21 +5139,54 @@ class ProcessingPanel(QWidget):
         mark_row = QHBoxLayout()
         self.btn_mark_distance = QPushButton("Mark distance")
         self.btn_mark_angle = QPushButton("Mark angle")
+        self._compact_action_button(
+            self.btn_mark_distance,
+            text="Mark dist.",
+            tooltip="Mark distance",
+            expand=True,
+        )
+        self._compact_action_button(
+            self.btn_mark_angle,
+            text="Mark angle",
+            tooltip="Mark angle",
+            expand=True,
+        )
         mark_row.addWidget(self.btn_mark_distance)
         mark_row.addWidget(self.btn_mark_angle)
         edit_row = QHBoxLayout()
         self.btn_edit_measurement_markings = QPushButton("Edit markings")
+        self._compact_action_button(
+            self.btn_edit_measurement_markings,
+            text="Edit",
+            tooltip="Edit markings",
+            expand=True,
+        )
         self.btn_edit_measurement_markings.setCheckable(True)
         self.btn_edit_measurement_markings.setStyleSheet(
-            "QPushButton { background-color: #eeeeee; color: #c62828; "
-            "font-weight: 600; }"
-            "QPushButton:checked { background-color: #eeeeee; "
-            "color: #2e7d32; }"
+            "QPushButton {"
+            "background-color: #eeeeee;"
+            "color: #c62828;"
+            "border: 1px solid #b8bec7;"
+            "border-radius: 6px;"
+            "padding: 2px 8px;"
+            "font-weight: 600;"
+            "}"
+            "QPushButton:checked {"
+            "background-color: #eeeeee;"
+            "color: #2e7d32;"
+            "}"
         )
         self.btn_clear_measurement_markings = QPushButton("Clear markings")
+        self._compact_action_button(
+            self.btn_clear_measurement_markings,
+            text="Clear",
+            tooltip="Clear markings",
+            expand=True,
+        )
         edit_row.addWidget(self.btn_edit_measurement_markings)
         edit_row.addWidget(self.btn_clear_measurement_markings)
         self.btn_set_measurement_scale = QPushButton("Set scale...")
+        self._compact_action_button(self.btn_set_measurement_scale, expand=True)
         self.chk_reciprocal_measurement = QCheckBox("Reciprocal space")
         self.chk_inverse_two_pi = QCheckBox("Adjust inverse scale by 2π")
         self.chk_inverse_two_pi.setEnabled(False)
@@ -4939,23 +5198,36 @@ class ProcessingPanel(QWidget):
             self.chk_inverse_two_pi,
         )
         self._set_measurement_controls_active(False)
+        scale_row = QHBoxLayout()
+        scale_row.addWidget(self.btn_set_measurement_scale, stretch=1)
+        scale_row.addStretch(1)
         measurement_layout.addLayout(measurement_mode_row)
         measurement_layout.addLayout(mark_row)
         measurement_layout.addLayout(edit_row)
-        measurement_layout.addWidget(self.btn_set_measurement_scale)
+        measurement_layout.addLayout(scale_row)
         measurement_layout.addWidget(self.chk_reciprocal_measurement)
         measurement_layout.addWidget(self.chk_inverse_two_pi)
         scale_bar_group = QGroupBox("Scale bar")
         scale_bar_layout = QHBoxLayout(scale_bar_group)
         self.btn_add_scale_bar = QPushButton("Add scale bar...")
         self.btn_remove_scale_bar = QPushButton("Remove scale bar")
+        self._compact_action_button(
+            self.btn_add_scale_bar,
+            text="Add...",
+            tooltip="Add scale bar...",
+            expand=True,
+        )
+        self._compact_action_button(
+            self.btn_remove_scale_bar,
+            text="Remove",
+            tooltip="Remove scale bar",
+            expand=True,
+        )
         self.btn_add_scale_bar.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 600; }"
+            self._colored_button_style("#2e7d32", border="#1b5e20")
         )
         self.btn_remove_scale_bar.setStyleSheet(
-            "QPushButton { background: #c62828; color: white; "
-            "font-weight: 600; }"
+            self._colored_button_style("#c62828", border="#8e1b1b")
         )
         self.btn_add_scale_bar.setToolTip(
             "Add a bottom-right scale bar using calibrated X-axis units."
@@ -4970,13 +5242,6 @@ class ProcessingPanel(QWidget):
             "Zooming either window synchronizes the physical view; hold "
             "Shift while moving the mouse to mark the same axis position."
         )
-        note = QLabel(
-            "Saved views and linked views use calibrated axis coordinates. "
-            "Linked windows must use matching X and Y units. Press Linked "
-            "view again while either linked window is active to unlink them."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
         view_group = QGroupBox("Views")
         view_layout = QVBoxLayout(view_group)
         view_layout.setContentsMargins(8, 6, 8, 8)
@@ -5002,7 +5267,6 @@ class ProcessingPanel(QWidget):
         layout.addWidget(measurement_group)
         layout.addWidget(scale_bar_group)
         layout.addStretch()
-        layout.addWidget(note)
         self.btn_save_roi_view.clicked.connect(
             self.save_roi_view_requested
         )
@@ -5116,57 +5380,100 @@ class ProcessingPanel(QWidget):
         title.setStyleSheet("font-weight: 600;")
         title.setWordWrap(True)
         self.btn_calculate_xmcd = QPushButton("Calculate XMC(L)D")
+        self._compact_action_button(
+            self.btn_calculate_xmcd,
+            text="XMC(L)D",
+            tooltip="Calculate XMC(L)D",
+        )
         self.btn_interactive_xmcd = QPushButton("Interactive XMCD")
+        self._compact_action_button(
+            self.btn_interactive_xmcd,
+            text="Interactive",
+            tooltip="Interactive XMCD",
+        )
         self.btn_xmcd_combinations = QPushButton(
             "XMC(L)D Combinations"
         )
+        self._compact_action_button(
+            self.btn_xmcd_combinations,
+            text="Combinations",
+            tooltip="XMC(L)D Combinations",
+        )
         self.btn_split_stack_xmcd = QPushButton("Split stack XMCD")
+        self._compact_action_button(
+            self.btn_split_stack_xmcd,
+            text="Split stack",
+            tooltip="Split stack XMCD",
+        )
         self.btn_random_sample_xmcd = QPushButton(
             "XMCD using random sample"
+        )
+        self._compact_action_button(
+            self.btn_random_sample_xmcd,
+            text="Random sample",
+            tooltip="XMCD using random sample",
         )
         self.btn_fit_xmld = QPushButton("Fit XMLD map")
         self.btn_inspect_xmld = QPushButton("Inspect XMLD fit")
         self.btn_domain_segmentation = QPushButton("Domain segmentation")
+        self._compact_action_button(
+            self.btn_domain_segmentation,
+            text="Segment",
+            tooltip="Domain segmentation",
+        )
         self.btn_domain_polar_plot = QPushButton("Make domain polar plot")
-        xmld_fit_row = QHBoxLayout()
-        xmld_fit_row.addWidget(self.btn_fit_xmld)
-        xmld_fit_row.addWidget(self.btn_inspect_xmld)
+        self._compact_action_button(
+            self.btn_domain_polar_plot,
+            text="Polar plot",
+            tooltip="Make domain polar plot",
+        )
         self.btn_toggle_comb_metadata = QPushButton(
             "Toggle comb meta display"
         )
-        self.btn_toggle_comb_metadata.setCheckable(True)
-        note = QLabel(
-            "Select exactly two image datasets in the Data Browser. "
-            "Standard XMC(L)D accepts equally shaped images or stacks; "
-            "interactive XMCD accepts two equally shaped single images. "
-            "Combinations and XMLD fitting operate on one selected image stack. "
-            "Domain segmentation uses the active displayed image. Domain polar "
-            "plots pair equal-shaped angle and radius datasets pixel by pixel."
+        self._compact_action_button(
+            self.btn_toggle_comb_metadata,
+            text="Comb meta",
+            tooltip="Toggle comb meta display",
         )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
-        calculation_group = QGroupBox("Pair calculations")
-        calculation_layout = QVBoxLayout(calculation_group)
-        calculation_layout.setContentsMargins(8, 6, 8, 8)
-        calculation_row = QHBoxLayout()
-        calculation_row.addWidget(self.btn_calculate_xmcd)
-        calculation_row.addWidget(self.btn_interactive_xmcd)
-        calculation_layout.addLayout(calculation_row)
-        calculation_layout.addWidget(self.btn_xmcd_combinations)
-        calculation_layout.addWidget(self.btn_toggle_comb_metadata)
+        self.btn_toggle_comb_metadata.setCheckable(True)
 
-        stack_group = QGroupBox("XMC(L)D from sampling")
-        stack_layout = QHBoxLayout(stack_group)
-        stack_layout.setContentsMargins(8, 6, 8, 8)
-        stack_layout.addWidget(self.btn_split_stack_xmcd)
-        stack_layout.addWidget(self.btn_random_sample_xmcd)
+        def compact_button_grid(
+            title_text: str,
+            rows: Sequence[Sequence[QPushButton]],
+        ) -> QGroupBox:
+            group = QGroupBox(title_text)
+            grid = QGridLayout(group)
+            grid.setContentsMargins(8, 6, 8, 8)
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(6)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            for row_index, row_buttons in enumerate(rows):
+                for column_index, button in enumerate(row_buttons):
+                    self._compact_action_button(button, expand=True)
+                    grid.addWidget(button, row_index, column_index)
+            return group
 
-        domain_group = QGroupBox("Domains")
-        domain_layout = QVBoxLayout(domain_group)
-        domain_layout.setContentsMargins(8, 6, 8, 8)
-        domain_layout.addWidget(self.btn_domain_segmentation)
-        domain_layout.addWidget(self.btn_domain_polar_plot)
-        domain_layout.addLayout(xmld_fit_row)
+        calculation_group = compact_button_grid(
+            "Pair calculations",
+            (
+                (self.btn_calculate_xmcd, self.btn_interactive_xmcd),
+                (self.btn_xmcd_combinations, self.btn_toggle_comb_metadata),
+            ),
+        )
+        stack_group = compact_button_grid(
+            "XMC(L)D from sampling",
+            (
+                (self.btn_split_stack_xmcd, self.btn_random_sample_xmcd),
+            ),
+        )
+        domain_group = compact_button_grid(
+            "Domains",
+            (
+                (self.btn_domain_segmentation, self.btn_domain_polar_plot),
+                (self.btn_fit_xmld, self.btn_inspect_xmld),
+            ),
+        )
 
         layout.setSpacing(6)
         layout.addWidget(title)
@@ -5174,7 +5481,6 @@ class ProcessingPanel(QWidget):
         layout.addWidget(stack_group)
         layout.addWidget(domain_group)
         layout.addStretch()
-        layout.addWidget(note)
         self.btn_calculate_xmcd.clicked.connect(
             self.calculate_xmcd_requested
         )
@@ -5368,7 +5674,9 @@ class ProcessingPanel(QWidget):
         else:
             for widget in context_widgets:
                 if widget.toolTip().startswith("Display an image dataset"):
-                    widget.setToolTip("")
+                    widget.setToolTip(
+                        str(widget.property("base_tooltip") or "")
+                    )
         if enabled and interactive_preview:
             for widget in (
                 self.radio_registration,
@@ -5562,6 +5870,13 @@ class ProcessingPanel(QWidget):
         self.btn_linear_drift.setEnabled(self._manual_enabled)
         self.btn_linear_drift.setText(
             (
+                "Set final"
+                if self._linear_drift_pending
+                else "Linear drift"
+            )
+        )
+        self.btn_linear_drift.setToolTip(
+            (
                 "Set the final position/layer"
                 if self._linear_drift_pending
                 else "Linear Drift correction"
@@ -5589,43 +5904,25 @@ class ProcessingPanel(QWidget):
     def _update_manual_anchor_style(self) -> None:
         color = "#2e7d32" if self._manual_anchor_set else "#c62828"
         self.btn_set_manual_anchor.setStyleSheet(
-            f"background-color: {color}; color: white; font-weight: 600;"
+            self._colored_button_style(color)
         )
 
     def _update_manual_enable_style(self) -> None:
         color = "#2e7d32" if self._manual_enabled else "#c62828"
         self.btn_manual_drift.setStyleSheet(
-            f"background-color: {color}; color: white; font-weight: 600;"
+            self._colored_button_style(color)
         )
 
     def _update_restore_button_style(self) -> None:
         color = "#2e7d32" if self._backup_available else "#c62828"
-        style = (
-            "QPushButton {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-            "QPushButton:disabled {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-        )
+        style = self._colored_button_style(color)
         self.btn_restore.setStyleSheet(style)
         self.btn_operations_restore.setStyleSheet(style)
 
     def set_roi_view_saved(self, saved: bool) -> None:
         self._roi_view_saved = bool(saved)
         color = "#2e7d32" if self._roi_view_saved else "#c62828"
-        style = (
-            "QPushButton {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-            "QPushButton:disabled {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-        )
+        style = self._colored_button_style(color)
         self.btn_save_roi_view.setStyleSheet(style)
         self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
 
@@ -5636,16 +5933,7 @@ class ProcessingPanel(QWidget):
             if self._image_display_defaults_available
             else "#c62828"
         )
-        style = (
-            "QPushButton {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-            "QPushButton:disabled {"
-            f"background-color: {color}; "
-            "color: white; font-weight: 600;"
-            "}"
-        )
+        style = self._colored_button_style(color)
         self.btn_apply_image_display_defaults.setStyleSheet(style)
         self.btn_apply_image_display_defaults.setEnabled(
             self._image_display_defaults_available
@@ -5658,7 +5946,7 @@ class ProcessingPanel(QWidget):
     def _update_linked_view_style(self) -> None:
         color = "#2e7d32" if self._linked_view_active else "#1976d2"
         self.btn_linked_view.setStyleSheet(
-            f"background-color: {color}; color: white; font-weight: 600;"
+            self._colored_button_style(color)
         )
         self.btn_linked_view.setText(
             "Unlink view" if self._linked_view_active else "Linked view"
@@ -5668,7 +5956,7 @@ class ProcessingPanel(QWidget):
         self._saved_drift_available = bool(available)
         color = "#2e7d32" if self._saved_drift_available else "#c62828"
         self.btn_apply_saved_drift.setStyleSheet(
-            f"background-color: {color}; color: white; font-weight: 600;"
+            self._colored_button_style(color)
         )
         self.btn_apply_saved_drift.setEnabled(
             self._saved_drift_available and self.btn_align.isEnabled()
@@ -5699,9 +5987,11 @@ class ProcessingPanel(QWidget):
 class _MonitorAwarePanelWindow(QMainWindow):
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
-        self._preferred_panel_size = QSize(470, 680)
+        self._preferred_panel_size = QSize(420, 620)
         self._screen_signal_connected = False
         self._fitting_to_screen = False
+        self._fit_generation = 0
+        self.setMinimumSize(260, 220)
         self.resize(self._preferred_panel_size)
 
     def showEvent(self, event) -> None:
@@ -5710,7 +6000,15 @@ class _MonitorAwarePanelWindow(QMainWindow):
         if handle is not None and not self._screen_signal_connected:
             handle.screenChanged.connect(self._screen_changed)
             self._screen_signal_connected = True
-        QTimer.singleShot(0, self.fit_to_current_screen)
+        generation = self._fit_generation
+        QTimer.singleShot(
+            0,
+            lambda generation=generation: (
+                self.fit_to_current_screen()
+                if generation == self._fit_generation
+                else None
+            ),
+        )
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -5735,22 +6033,36 @@ class _MonitorAwarePanelWindow(QMainWindow):
     def _fit_to_available_geometry(self, available: QRect) -> None:
         if available.isEmpty():
             return
+        self._fit_generation += 1
+        self.setMinimumSize(
+            min(self.minimumWidth(), max(1, available.width())),
+            min(self.minimumHeight(), max(1, available.height())),
+        )
         frame = self.frameGeometry()
         frame_extra_width = max(0, frame.width() - self.width())
         frame_extra_height = max(0, frame.height() - self.height())
         maximum_width = max(1, available.width() - frame_extra_width)
         maximum_height = max(1, available.height() - frame_extra_height)
-        target_width = min(
+        target_width = max(
+            1,
+            min(
             self._preferred_panel_size.width(),
             maximum_width,
+            ),
         )
-        target_height = min(
+        target_height = max(
+            1,
+            min(
             self._preferred_panel_size.height(),
             maximum_height,
+            ),
         )
 
         self._fitting_to_screen = True
         try:
+            old_minimum = self.minimumSize()
+            old_maximum = self.maximumSize()
+            self.setFixedSize(target_width, target_height)
             self.resize(target_width, target_height)
             frame = self.frameGeometry()
             left = min(
@@ -5763,6 +6075,24 @@ class _MonitorAwarePanelWindow(QMainWindow):
             )
             frame_offset = self.pos() - frame.topLeft()
             self.move(left + frame_offset.x(), top + frame_offset.y())
+            restored_minimum = (
+                QSize(
+                    min(old_minimum.width(), maximum_width),
+                    min(old_minimum.height(), maximum_height),
+                )
+                if (
+                    old_minimum.width() > maximum_width
+                    or old_minimum.height() > maximum_height
+                )
+                else old_minimum
+            )
+            QTimer.singleShot(
+                0,
+                lambda: (
+                    self.setMinimumSize(restored_minimum),
+                    self.setMaximumSize(old_maximum),
+                ),
+            )
         finally:
             self._fitting_to_screen = False
 
@@ -5772,6 +6102,8 @@ class ProcessingWindow(_MonitorAwarePanelWindow):
         super().__init__(parent)
         self._allow_close = False
         self.setWindowTitle("pyAthina Operations Panel")
+        self._preferred_panel_size = QSize(420, 620)
+        self.resize(self._preferred_panel_size)
         self.setCentralWidget(panel)
 
     def closeEvent(self, event) -> None:
@@ -5809,11 +6141,11 @@ class OneDOperationsPanel(QWidget):
 
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(8)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
 
         title = QLabel("1D operations")
-        title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        title.setStyleSheet("font-size: 14px; font-weight: 700;")
         self.lbl_target = QLabel(self._target_label_text)
         self.lbl_target.setWordWrap(True)
         self.lbl_target.setStyleSheet("font-weight: 600;")
@@ -5822,7 +6154,7 @@ class OneDOperationsPanel(QWidget):
 
         operations_group = QGroupBox("Operations")
         operations_layout = QVBoxLayout(operations_group)
-        operations_layout.setContentsMargins(8, 8, 8, 8)
+        operations_layout.setContentsMargins(6, 7, 6, 6)
         operations_layout.setSpacing(4)
         self.operations_bar = ProfileOperationsBar(
             None,
@@ -5839,15 +6171,15 @@ class OneDOperationsPanel(QWidget):
 
         smoothing_group = QGroupBox("Smoothing")
         smoothing_layout = QVBoxLayout(smoothing_group)
-        smoothing_layout.setContentsMargins(8, 8, 8, 8)
-        smoothing_layout.setSpacing(6)
+        smoothing_layout.setContentsMargins(6, 7, 6, 6)
+        smoothing_layout.setSpacing(5)
         smoothing_top = QHBoxLayout()
         smoothing_top.setContentsMargins(0, 0, 0, 0)
         smoothing_top.setSpacing(6)
         smoothing_top.addWidget(QLabel("Algorithm"))
         self.cmb_smoothing_algorithm = QComboBox()
-        self.cmb_smoothing_algorithm.setMinimumContentsLength(14)
-        self.cmb_smoothing_algorithm.setMaximumWidth(220)
+        self.cmb_smoothing_algorithm.setMinimumContentsLength(8)
+        self.cmb_smoothing_algorithm.setMaximumWidth(170)
         for key, label in SMOOTHING_ALGORITHMS:
             self.cmb_smoothing_algorithm.addItem(label, key)
         smoothing_top.addWidget(self.cmb_smoothing_algorithm)
@@ -5860,7 +6192,7 @@ class OneDOperationsPanel(QWidget):
 
         smoothing_grid = QGridLayout()
         smoothing_grid.setContentsMargins(0, 0, 0, 0)
-        smoothing_grid.setHorizontalSpacing(6)
+        smoothing_grid.setHorizontalSpacing(5)
         smoothing_grid.setVerticalSpacing(4)
         self.spin_smoothing_window = QSpinBox()
         self.spin_smoothing_window.setRange(3, 999)
@@ -5912,8 +6244,8 @@ class OneDOperationsPanel(QWidget):
             ("Coeffs", self.edit_smoothing_coefficients),
         )
         for index, (label, widget) in enumerate(controls):
-            row = index // 4
-            column = 2 * (index % 4)
+            row = index // 2
+            column = 2 * (index % 2)
             self._add_smoothing_control(
                 smoothing_grid,
                 row,
@@ -5927,15 +6259,15 @@ class OneDOperationsPanel(QWidget):
 
         baseline_group = QGroupBox("Background / baseline")
         baseline_layout = QVBoxLayout(baseline_group)
-        baseline_layout.setContentsMargins(8, 8, 8, 8)
+        baseline_layout.setContentsMargins(6, 7, 6, 6)
         baseline_layout.setSpacing(4)
-        self.btn_baseline = QPushButton("Interactive baseline subtraction...")
+        self.btn_baseline = QPushButton("Baseline...")
         self._style_round_button(self.btn_baseline)
         self.btn_baseline.setEnabled(False)
         self.btn_baseline.setToolTip(
             "Open Baseline Controls for the active 1D profile."
         )
-        self.btn_background = QPushButton("Interactive background subtraction...")
+        self.btn_background = QPushButton("Background...")
         self._style_round_button(self.btn_background)
         self.btn_background.setEnabled(False)
         self.btn_background.setToolTip(
@@ -5946,7 +6278,6 @@ class OneDOperationsPanel(QWidget):
         baseline_row.setContentsMargins(0, 0, 0, 0)
         baseline_row.addWidget(self.btn_baseline)
         baseline_row.addWidget(self.btn_background)
-        baseline_row.addStretch()
         baseline_layout.addLayout(baseline_row)
         self._style_group_box(baseline_group)
         layout.addWidget(baseline_group)
@@ -5962,6 +6293,7 @@ class OneDOperationsPanel(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setMinimumSize(0, 0)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidget(content)
         outer = QVBoxLayout(self)
@@ -6197,7 +6529,7 @@ class OneDOperationsWindow(_MonitorAwarePanelWindow):
         self._allow_close = False
         self.setWindowTitle("pyAthina 1D Operations Panel")
         self.setCentralWidget(panel)
-        self._preferred_panel_size = QSize(720, 420)
+        self._preferred_panel_size = QSize(380, 520)
         self.resize(self._preferred_panel_size)
 
     def closeEvent(self, event) -> None:
@@ -6271,7 +6603,8 @@ class ExperimentalWindow(_MonitorAwarePanelWindow):
         self._allow_close = False
         self.setWindowTitle("pyAthina Experimental Panel")
         self.setCentralWidget(panel)
-        self.resize(430, 360)
+        self._preferred_panel_size = QSize(360, 320)
+        self.resize(self._preferred_panel_size)
 
     def closeEvent(self, event) -> None:
         if self._allow_close:
@@ -6305,6 +6638,11 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
         widget.setWindowFlags(Qt.WindowType.Widget)
         widget.setParent(self)
         self.setCentralWidget(widget)
+        self._preferred_panel_size = QSize(
+            min(self._preferred_panel_size.width(), 420),
+            min(self._preferred_panel_size.height(), 620),
+        )
+        self.resize(self._preferred_panel_size)
         widget.show()
 
     def take_panel_widget(self) -> QWidget | None:

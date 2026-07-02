@@ -865,12 +865,18 @@ class ProfileOperationsBar(QWidget):
         self.normalize_mean_action = mean_action
         self.normalize_max_action = max_action
 
-        self.btn_formula = QPushButton("Calculate from expression...")
+        self.btn_formula = QPushButton("Expression")
         self.btn_smoothing = QPushButton("Smooth...")
-        self.btn_normalize_average = QPushButton("Normalise average to one")
-        self.btn_zero_average = QPushButton("Pull average to zero")
-        self.btn_normalize_mean = QPushButton("Normalize region mean to 1")
-        self.btn_normalize_max = QPushButton("Normalize region maximum to 1")
+        self.btn_normalize_average = QPushButton("Mean = 1")
+        self.btn_zero_average = QPushButton("Mean = 0")
+        self.btn_normalize_mean = QPushButton("Region mean")
+        self.btn_normalize_max = QPushButton("Region max")
+        self.btn_formula.setToolTip("Calculate from expression...")
+        self.btn_smoothing.setToolTip("Smooth...")
+        self.btn_normalize_average.setToolTip("Normalise average to one")
+        self.btn_zero_average.setToolTip("Pull average to zero")
+        self.btn_normalize_mean.setToolTip("Normalize region mean to 1")
+        self.btn_normalize_max.setToolTip("Normalize region maximum to 1")
         self._expanded_action_buttons = (
             self.btn_formula,
             self.btn_normalize_average,
@@ -920,7 +926,7 @@ class ProfileOperationsBar(QWidget):
             actions_grid.setHorizontalSpacing(4)
             actions_grid.setVerticalSpacing(4)
             for index, button in enumerate(self._expanded_action_buttons):
-                actions_grid.addWidget(button, index // 3, index % 3)
+                actions_grid.addWidget(button, index // 2, index % 2)
             layout.addLayout(actions_grid)
             layout.addWidget(self.region_label)
             apply_row = QHBoxLayout()
