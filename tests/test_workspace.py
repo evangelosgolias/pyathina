@@ -274,6 +274,58 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(self.window.processing.spin_auto_roi_count.value(), 5)
 
+    def test_data_browser_supports_compact_width_and_collapsible_details(self) -> None:
+        workspace = self.window.workspace
+
+        self.assertLessEqual(workspace.minimumWidth(), 300)
+        self.assertTrue(workspace.details_tabs.isHidden())
+        workspace.btn_details.setChecked(True)
+        self.assertFalse(workspace.details_tabs.isHidden())
+        workspace.btn_details.setChecked(False)
+        self.assertTrue(workspace.details_tabs.isHidden())
+
+        self.assertEqual(workspace.btn_sort_direction.text(), "Asc")
+        self.assertFalse(workspace.btn_folder_menu.isHidden())
+        self.assertFalse(workspace.btn_actions_menu.isHidden())
+        self.assertTrue(workspace.btn_make_stack.isHidden())
+        self.assertTrue(workspace.btn_metadata.isHidden())
+
+    def test_loader_help_is_tooltip_not_large_visible_text(self) -> None:
+        workspace = self.window.workspace
+
+        self.assertFalse(workspace.loader_help_text.isVisible())
+        self.assertIn("Load:", workspace.tabs.tabToolTip(0))
+        self.assertIn("Stack:", workspace.file_tree.toolTip())
+        self.assertEqual(workspace.btn_load_selected.text(), "Load")
+        self.assertEqual(workspace.btn_load_stack.text(), "Stack")
+        self.assertEqual(workspace.btn_load_id_stack.text(), "ID")
+        self.assertEqual(workspace.btn_browse_experiment.text(), "Browse")
+
+    def test_data_browser_inline_rename_dataset_and_folder(self) -> None:
+        folder = self.window.experiment.create_folder("old folder")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="old dataset")
+        )
+        self.window._refresh_browser(select_id=item_id)
+
+        item_node = self.window.workspace._browser_items[item_id]
+        item_node.setText(0, "new dataset")
+        self.app.processEvents()
+        self.assertEqual(
+            self.window.experiment.get(item_id).name,
+            "new dataset",
+        )
+
+        folder_node = self.window.workspace._browser_nodes[
+            ("folder", folder.folder_id)
+        ]
+        folder_node.setText(0, "new folder")
+        self.app.processEvents()
+        self.assertEqual(
+            self.window.experiment.get_folder(folder.folder_id).name,
+            "new folder",
+        )
+
     def test_command_shortcuts_have_athina_defaults(self) -> None:
         shortcuts = self.window._effective_command_shortcuts()
 
@@ -1545,19 +1597,19 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.workspace.btn_load_selected.text(),
-            "Load selected",
+            "Load",
         )
         self.assertEqual(
             self.window.workspace.btn_browse_experiment.text(),
-            "Browse experiment",
+            "Browse",
         )
         self.assertEqual(
             self.window.workspace.btn_load_stack.text(),
-            "Load stack",
+            "Stack",
         )
         self.assertEqual(
             self.window.workspace.btn_load_id_stack.text(),
-            "Load ID to stack",
+            "ID",
         )
         root_item = self.window.workspace.data_tree.topLevelItem(0)
         self.assertEqual(root_item.text(0), "root")

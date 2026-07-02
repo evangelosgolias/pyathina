@@ -583,6 +583,12 @@ class MainWindow(QMainWindow):
         self.workspace.rename_folder_requested.connect(
             self.rename_experiment_folder
         )
+        self.workspace.rename_item_to_requested.connect(
+            self.rename_experiment_item
+        )
+        self.workspace.rename_folder_to_requested.connect(
+            self.rename_experiment_folder
+        )
         self.workspace.create_folder_requested.connect(self.create_data_folder)
         self.workspace.set_current_folder_requested.connect(
             self.set_current_data_folder
@@ -4496,23 +4502,31 @@ class MainWindow(QMainWindow):
             f"Created data folder {self.experiment.folder_path(folder.folder_id)}"
         )
 
-    def rename_experiment_item(self, item_id: str) -> None:
+    def rename_experiment_item(
+        self,
+        item_id: str,
+        requested_name: str | None = None,
+    ) -> None:
         item = self.experiment.get(item_id)
         if item is None:
             return
         previous_name = item.name
-        name, accepted = QInputDialog.getText(
-            self,
-            "Rename dataset",
-            "Dataset name:",
-            text=item.name,
-        )
-        if not accepted:
-            return
+        if requested_name is None:
+            name, accepted = QInputDialog.getText(
+                self,
+                "Rename dataset",
+                "Dataset name:",
+                text=item.name,
+            )
+            if not accepted:
+                return
+        else:
+            name = str(requested_name)
         try:
             item = self.experiment.rename_item(item.item_id, name)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot rename dataset", str(exc))
+            self._refresh_browser(select_id=item.item_id)
             return
         self._mark_experiment_dirty("rename_item")
         if (
@@ -4572,25 +4586,33 @@ class MainWindow(QMainWindow):
             f"Renamed dataset to {item.name}. Source metadata is unchanged."
         )
 
-    def rename_experiment_folder(self, folder_id: str) -> None:
+    def rename_experiment_folder(
+        self,
+        folder_id: str,
+        requested_name: str | None = None,
+    ) -> None:
         folder = self.experiment.get_folder(folder_id)
         if (
             folder is None
             or folder.folder_id == self.experiment.root_folder_id
         ):
             return
-        name, accepted = QInputDialog.getText(
-            self,
-            "Rename data folder",
-            "Folder name:",
-            text=folder.name,
-        )
-        if not accepted:
-            return
+        if requested_name is None:
+            name, accepted = QInputDialog.getText(
+                self,
+                "Rename data folder",
+                "Folder name:",
+                text=folder.name,
+            )
+            if not accepted:
+                return
+        else:
+            name = str(requested_name)
         try:
             folder = self.experiment.rename_folder(folder.folder_id, name)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot rename folder", str(exc))
+            self._refresh_browser(select_id=folder.folder_id)
             return
         self._mark_experiment_dirty("rename_folder")
         self._refresh_browser(select_id=folder.folder_id)

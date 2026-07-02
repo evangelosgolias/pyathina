@@ -2444,6 +2444,10 @@ class DataBrowserTree(QTreeWidget):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setEditTriggers(
+            QAbstractItemView.EditTrigger.SelectedClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
 
     def startDrag(self, supported_actions) -> None:
         source = self.currentItem()
@@ -2679,6 +2683,8 @@ class WorkspaceDock(QWidget):
     remove_folder_requested = pyqtSignal(str)
     rename_item_requested = pyqtSignal(str)
     rename_folder_requested = pyqtSignal(str)
+    rename_item_to_requested = pyqtSignal(str, str)
+    rename_folder_to_requested = pyqtSignal(str, str)
     create_folder_requested = pyqtSignal(str)
     set_current_folder_requested = pyqtSignal(str)
     show_metadata_requested = pyqtSignal(str)
@@ -2701,7 +2707,8 @@ class WorkspaceDock(QWidget):
     def __init__(self, root_path: str | Path, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("experiment_browser_dock")
-        self.resize(470, 720)
+        self.setMinimumWidth(300)
+        self.resize(360, 680)
         self._experiment: Experiment | None = None
         self._current_folder_id: str | None = None
         self._folder_icons = {
@@ -2725,6 +2732,7 @@ class WorkspaceDock(QWidget):
         tabs = QTabWidget()
         tabs.addTab(self._build_loader_tab(), "Loader")
         tabs.addTab(self._build_data_browser_tab(), "Data Browser")
+        tabs.setTabToolTip(0, self._loader_help_text())
         self.tabs = tabs
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -2734,6 +2742,8 @@ class WorkspaceDock(QWidget):
     def _build_loader_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
 
         root_row = QHBoxLayout()
         self.root_edit = QLineEdit()
@@ -2772,35 +2782,66 @@ class WorkspaceDock(QWidget):
         self.file_tree.setAlternatingRowColors(True)
         self.file_tree.setExpandsOnDoubleClick(True)
         self.file_tree.setColumnWidth(0, 260)
+        self.file_tree.setToolTip(self._loader_help_text())
 
         button_row = QHBoxLayout()
-        self.btn_load_selected = QPushButton("Load selected")
-        self.btn_load_stack = QPushButton("Load stack")
-        self.btn_load_id_stack = QPushButton("Load ID to stack")
-        self.btn_browse_experiment = QPushButton("Browse experiment")
+        button_row.setSpacing(4)
+        self.btn_load_selected = QPushButton("Load")
+        self.btn_load_selected.setToolTip(
+            "Load each selected file separately. "
+            "Selected folders contribute their DAT files separately."
+        )
+        self.btn_load_stack = QPushButton("Stack")
+        self.btn_load_stack.setToolTip(
+            "Combine selected files and DAT-folder contents into one stack."
+        )
+        self.btn_load_id_stack = QPushButton("ID")
+        self.btn_load_id_stack.setToolTip(
+            "Search the current root directory for files named *-ID-* "
+            "and combine them as wID."
+        )
+        self.btn_browse_experiment = QPushButton("Browse")
+        self.btn_browse_experiment.setToolTip(
+            "Open another experiment in a separate browser. Drag its "
+            "datasets or folders into this Data Browser."
+        )
+        for button in (
+            self.btn_load_selected,
+            self.btn_load_stack,
+            self.btn_load_id_stack,
+            self.btn_browse_experiment,
+        ):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed,
+            )
         button_row.addWidget(self.btn_load_selected)
         button_row.addWidget(self.btn_load_stack)
         button_row.addWidget(self.btn_load_id_stack)
         button_row.addWidget(self.btn_browse_experiment)
 
-        note = QLabel(
-            "Load selected imports each selected file separately; selected "
-            "folders contribute their DAT files separately. Load stack combines "
-            "all selected files and DAT-folder contents into one stack. "
-            "Load ID to stack searches only the current root directory for "
-            "files named *-ID-* and combines them as wID. "
-            "Browse experiment opens another experiment in a separate window; "
-            "drag its datasets or folders into the Data Browser. "
-            "Double-click a single file to load it; double-click folders only "
-            "to expand or collapse them."
+        self.loader_help_text = QLabel("Hover over Loader or buttons for help.")
+        self.loader_help_text.setStyleSheet("color: #666;")
+        self.loader_help_text.setToolTip(self._loader_help_text())
+        self.loader_help_text.setWordWrap(True)
+        self.loader_help_text.setMaximumHeight(
+            self.loader_help_text.sizeHint().height()
         )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        self.loader_help_text.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Maximum,
+        )
+        self.loader_help_text.setTextInteractionFlags(
+            Qt.TextInteractionFlag.NoTextInteraction
+        )
+        self.loader_help_text.setVisible(False)
+        tab.setToolTip(self._loader_help_text())
 
         layout.addLayout(root_row)
         layout.addLayout(navigation_row)
         layout.addWidget(self.file_tree, stretch=1)
-        layout.addWidget(note)
+        layout.addWidget(self.loader_help_text)
         layout.addLayout(button_row)
 
         self.btn_set_root.clicked.connect(self._choose_root)
@@ -2828,9 +2869,26 @@ class WorkspaceDock(QWidget):
         self._update_loader_selection_actions()
         return tab
 
+    @staticmethod
+    def _loader_help_text() -> str:
+        return (
+            "Load: import each selected file separately; selected folders "
+            "contribute their DAT files separately.\n"
+            "Stack: combine all selected files and DAT-folder contents into "
+            "one stack.\n"
+            "ID: search only the current root directory for files named "
+            "*-ID-* and combine them as wID.\n"
+            "Browse: open another experiment in a separate window; drag its "
+            "datasets or folders into the Data Browser.\n"
+            "Double-click a single file to load it; double-click folders only "
+            "to expand or collapse them."
+        )
+
     def _build_data_browser_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(5)
 
         status_row = QHBoxLayout()
         self.current_folder_dot = QLabel()
@@ -2844,6 +2902,10 @@ class WorkspaceDock(QWidget):
         sort_row = QHBoxLayout()
         sort_row.addWidget(QLabel("Sort by:"))
         self.cmb_data_sort = QComboBox()
+        self.cmb_data_sort.setMinimumContentsLength(8)
+        self.cmb_data_sort.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.cmb_data_sort.addItem("Name (natural)", "name")
         self.cmb_data_sort.addItem("Acquisition time", "acquisition")
         self.cmb_data_sort.addItem("Added to experiment", "added")
@@ -2851,7 +2913,8 @@ class WorkspaceDock(QWidget):
         self.cmb_data_sort.addItem("Frame count", "frames")
         self.cmb_data_sort.addItem("Dimensions", "dimensions")
         self.cmb_data_sort.addItem("Insertion order", "insertion")
-        self.btn_sort_direction = QPushButton("Ascending")
+        self.btn_sort_direction = QPushButton("Asc")
+        self.btn_sort_direction.setToolTip("Toggle sort direction")
         sort_row.addWidget(self.cmb_data_sort, stretch=1)
         sort_row.addWidget(self.btn_sort_direction)
 
@@ -2865,7 +2928,9 @@ class WorkspaceDock(QWidget):
         self.data_tree.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
-        self.data_tree.setColumnWidth(0, 220)
+        self.data_tree.setColumnWidth(0, 150)
+        self.data_tree.setColumnWidth(1, 86)
+        self.data_tree.setColumnWidth(2, 58)
 
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
@@ -2900,33 +2965,70 @@ class WorkspaceDock(QWidget):
         self.details_tabs.addTab(preview_tab, "Preview")
         self.details_tabs.addTab(self.inspector_text, "Inspector")
         self.details_tabs.addTab(self.history_text, "History")
+        self.details_tabs.hide()
 
-        folder_button_row = QHBoxLayout()
+        compact_action_row = QHBoxLayout()
         self.btn_new_folder = QPushButton("New data folder")
         self.btn_set_current_folder = QPushButton("Set current folder")
         self.btn_rename = QPushButton("Rename")
-        folder_button_row.addWidget(self.btn_new_folder)
-        folder_button_row.addWidget(self.btn_set_current_folder)
-        folder_button_row.addWidget(self.btn_rename)
-
-        action_button_row = QHBoxLayout()
         self.btn_display = QPushButton("Display")
         self.btn_make_stack = QPushButton("Make stack")
         self.btn_metadata = QPushButton("Show metadata")
         self.btn_scaling = QPushButton("Set dataset scaling")
         self.btn_remove = QPushButton("Remove")
-        action_button_row.addWidget(self.btn_display)
-        action_button_row.addWidget(self.btn_make_stack)
-        action_button_row.addWidget(self.btn_metadata)
-        action_button_row.addWidget(self.btn_scaling)
-        action_button_row.addWidget(self.btn_remove)
+        hidden_buttons = (
+            self.btn_new_folder,
+            self.btn_set_current_folder,
+            self.btn_rename,
+            self.btn_make_stack,
+            self.btn_metadata,
+            self.btn_scaling,
+            self.btn_remove,
+        )
+        for button in hidden_buttons:
+            button.hide()
+
+        self.btn_details = QPushButton("Details")
+        self.btn_details.setCheckable(True)
+        self.btn_details.setToolTip("Show or hide preview, inspector, and history")
+        self.btn_folder_menu = QToolButton()
+        self.btn_folder_menu.setText("Folder")
+        self.btn_folder_menu.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        self.btn_actions_menu = QToolButton()
+        self.btn_actions_menu.setText("Actions")
+        self.btn_actions_menu.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+
+        folder_menu = QMenu(self.btn_folder_menu)
+        self.action_new_folder = folder_menu.addAction("New data folder")
+        self.action_set_current_folder = folder_menu.addAction(
+            "Set current folder"
+        )
+        self.action_rename = folder_menu.addAction("Rename")
+        self.btn_folder_menu.setMenu(folder_menu)
+
+        actions_menu = QMenu(self.btn_actions_menu)
+        self.action_make_stack = actions_menu.addAction("Make stack")
+        self.action_metadata = actions_menu.addAction("Show metadata")
+        self.action_scaling = actions_menu.addAction("Set dataset scaling")
+        actions_menu.addSeparator()
+        self.action_remove = actions_menu.addAction("Remove")
+        self.btn_actions_menu.setMenu(actions_menu)
+
+        compact_action_row.addWidget(self.btn_display)
+        compact_action_row.addWidget(self.btn_folder_menu)
+        compact_action_row.addWidget(self.btn_actions_menu)
+        compact_action_row.addWidget(self.btn_details)
+        compact_action_row.addStretch()
 
         layout.addLayout(status_row)
         layout.addLayout(sort_row)
         layout.addWidget(self.data_tree, stretch=1)
         layout.addWidget(self.details_tabs)
-        layout.addLayout(folder_button_row)
-        layout.addLayout(action_button_row)
+        layout.addLayout(compact_action_row)
 
         self.data_tree.itemSelectionChanged.connect(
             self._handle_data_selection_changed
@@ -2934,6 +3036,7 @@ class WorkspaceDock(QWidget):
         self.data_tree.itemDoubleClicked.connect(
             self._handle_data_double_click
         )
+        self.data_tree.itemChanged.connect(self._handle_data_item_changed)
         self.data_tree.itemExpanded.connect(
             lambda *_: self._update_current_folder_status()
         )
@@ -2964,6 +3067,18 @@ class WorkspaceDock(QWidget):
         self.btn_metadata.clicked.connect(self._emit_metadata_selected)
         self.btn_scaling.clicked.connect(self._emit_scaling_selected)
         self.btn_remove.clicked.connect(self._emit_remove_selected)
+        self.btn_details.toggled.connect(self.details_tabs.setVisible)
+        self.action_new_folder.triggered.connect(self._emit_create_folder)
+        self.action_set_current_folder.triggered.connect(
+            self._emit_set_current_folder
+        )
+        self.action_rename.triggered.connect(self._emit_rename_selected)
+        self.action_make_stack.triggered.connect(
+            self._emit_make_stack_selected
+        )
+        self.action_metadata.triggered.connect(self._emit_metadata_selected)
+        self.action_scaling.triggered.connect(self._emit_scaling_selected)
+        self.action_remove.triggered.connect(self._emit_remove_selected)
         self._set_browser_actions_enabled(False)
         self._update_current_folder_status()
         return tab
@@ -3267,7 +3382,10 @@ class WorkspaceDock(QWidget):
     def _toggle_sort_direction(self) -> None:
         self._sort_descending = not self._sort_descending
         self.btn_sort_direction.setText(
-            "Descending" if self._sort_descending else "Ascending"
+            "Desc" if self._sort_descending else "Asc"
+        )
+        self.btn_sort_direction.setToolTip(
+            "Sort descending" if self._sort_descending else "Sort ascending"
         )
         self._refresh_for_sort()
 
@@ -3292,6 +3410,7 @@ class WorkspaceDock(QWidget):
             flags &= ~Qt.ItemFlag.ItemIsDragEnabled
         else:
             flags |= Qt.ItemFlag.ItemIsDragEnabled
+            flags |= Qt.ItemFlag.ItemIsEditable
         flags |= Qt.ItemFlag.ItemIsDropEnabled
         tree_item.setFlags(flags)
         font = tree_item.font(0)
@@ -3299,6 +3418,7 @@ class WorkspaceDock(QWidget):
         tree_item.setFont(0, font)
         tree_item.setData(0, Qt.ItemDataRole.UserRole, folder.folder_id)
         tree_item.setData(0, Qt.ItemDataRole.UserRole + 1, "folder")
+        tree_item.setData(0, Qt.ItemDataRole.UserRole + 2, folder.name)
         tree_item.setToolTip(0, "Data folder")
         if folder.folder_id == self._current_folder_id:
             tree_item.setIcon(0, self._folder_icons["current"])
@@ -3324,10 +3444,12 @@ class WorkspaceDock(QWidget):
             flags &= ~Qt.ItemFlag.ItemIsDragEnabled
         else:
             flags |= Qt.ItemFlag.ItemIsDragEnabled
+            flags |= Qt.ItemFlag.ItemIsEditable
         flags &= ~Qt.ItemFlag.ItemIsDropEnabled
         tree_item.setFlags(flags)
         tree_item.setData(0, Qt.ItemDataRole.UserRole, item.item_id)
         tree_item.setData(0, Qt.ItemDataRole.UserRole + 1, "dataset")
+        tree_item.setData(0, Qt.ItemDataRole.UserRole + 2, item.name)
         tree_item.setToolTip(
             0,
             _item_source_path(item) or "In-memory dataset",
@@ -3411,6 +3533,32 @@ class WorkspaceDock(QWidget):
             tree_item.setExpanded(not tree_item.isExpanded())
             return
         self._emit_display_selected()
+
+    def _handle_data_item_changed(
+        self,
+        tree_item: QTreeWidgetItem,
+        column: int,
+    ) -> None:
+        if column != 0:
+            return
+        node_type = tree_item.data(0, Qt.ItemDataRole.UserRole + 1)
+        node_id = tree_item.data(0, Qt.ItemDataRole.UserRole)
+        old_name = str(tree_item.data(0, Qt.ItemDataRole.UserRole + 2) or "")
+        new_name = str(tree_item.text(0)).replace("  [active]", "").strip()
+        if not node_id or node_type not in {"dataset", "folder"}:
+            return
+        if not new_name or new_name == old_name:
+            if tree_item.text(0) != old_name:
+                self.data_tree.blockSignals(True)
+                try:
+                    tree_item.setText(0, old_name)
+                finally:
+                    self.data_tree.blockSignals(False)
+            return
+        if node_type == "dataset":
+            self.rename_item_to_requested.emit(str(node_id), new_name)
+        elif node_type == "folder":
+            self.rename_folder_to_requested.emit(str(node_id), new_name)
 
     def update_preview(self, item: ExperimentItem | None) -> None:
         if item is None:
@@ -3588,6 +3736,19 @@ class WorkspaceDock(QWidget):
             and not is_backup
         )
         self.btn_remove.setEnabled(is_dataset or (is_folder and not is_root))
+        self.action_new_folder.setEnabled(True)
+        self.action_set_current_folder.setEnabled(is_folder)
+        self.action_rename.setEnabled(self.btn_rename.isEnabled())
+        self.action_make_stack.setEnabled(can_make_stack)
+        self.action_metadata.setEnabled(is_dataset)
+        self.action_scaling.setEnabled(self.btn_scaling.isEnabled())
+        self.action_remove.setEnabled(self.btn_remove.isEnabled())
+        self.btn_actions_menu.setEnabled(
+            can_make_stack
+            or is_dataset
+            or self.btn_scaling.isEnabled()
+            or self.btn_remove.isEnabled()
+        )
         disabled_reasons = {
             self.btn_display: "Select one dataset to display.",
             self.btn_make_stack: "Select at least two image datasets.",
@@ -3599,6 +3760,9 @@ class WorkspaceDock(QWidget):
         }
         for button, reason in disabled_reasons.items():
             button.setToolTip("" if button.isEnabled() else reason)
+        self.btn_actions_menu.setToolTip(
+            "" if self.btn_actions_menu.isEnabled() else "Select a dataset or folder."
+        )
 
     def _clear_preview(self) -> None:
         self.thumbnail.clear_preview("Select a dataset for a preview")
