@@ -4409,52 +4409,78 @@ class ProcessingPanel(QWidget):
         self.chk_line_roi = QCheckBox("Set Line ROI")
         self.chk_profile_roi.hide()
         self.chk_line_roi.hide()
-        self.btn_draw = QToolButton()
-        self.btn_draw.setText("Draw")
-        self.btn_draw.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        draw_group = QGroupBox("Draw")
+        draw_layout = QGridLayout(draw_group)
+        draw_layout.setContentsMargins(8, 8, 8, 8)
+        draw_layout.setHorizontalSpacing(6)
+        draw_layout.setVerticalSpacing(6)
+        self.draw_button_group = QButtonGroup(self)
+        self.draw_button_group.setExclusive(True)
+        self.draw_shape_buttons: dict[str, QPushButton] = {}
+        self._draw_button_default_style = ""
+        self._draw_button_selected_style = self._colored_button_style(
+            "#f6c945",
+            foreground="#202020",
+            border="#b68b00",
+            disabled_color="#efd98a",
+            disabled_foreground="#8a7a2a",
         )
-        self.btn_draw.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.draw_menu = QMenu(self.btn_draw)
-        self.draw_actions: dict[str, QAction] = {}
-        for mode, label in (
-            ("select", "Select / move"),
-            ("point", "Point"),
-            ("line", "Line"),
-            ("rectangle", "Rectangle"),
-            ("circle", "Circle"),
-            ("ellipse", "Ellipse"),
-            ("polygon", "Polygon"),
-        ):
-            action = self.draw_menu.addAction(label)
-            action.triggered.connect(
-                lambda _checked=False, key=mode, text=label: (
-                    self._request_draw_mode(key, text)
-                )
+        for row, modes in enumerate(
+            (
+                (
+                    ("line", "Line"),
+                    ("rectangle", "Rectangle"),
+                    ("circle", "Circle"),
+                ),
+                (
+                    ("ellipse", "Ellipse"),
+                    ("polygon", "Polygon"),
+                    ("clear", "Clear"),
+                ),
             )
-            self.draw_actions[mode] = action
-        self.draw_menu.addSeparator()
-        clear_action = self.draw_menu.addAction("Clear selection")
-        clear_action.triggered.connect(
-            lambda: self._request_draw_mode("clear", "Draw")
-        )
-        self.draw_actions["clear"] = clear_action
-        self.btn_draw.setMenu(self.draw_menu)
+        ):
+            for column, (mode, label) in enumerate(modes):
+                button = self._compact_action_button(
+                    QPushButton(label),
+                    tooltip=(
+                        "Clear the active drawing selection."
+                        if mode == "clear"
+                        else f"Draw a {label.lower()} selection."
+                    ),
+                    expand=True,
+                )
+                button.setMinimumHeight(26)
+                if mode != "clear":
+                    button.setCheckable(True)
+                    self.draw_button_group.addButton(button)
+                setattr(self, f"btn_draw_{mode}", button)
+                button.clicked.connect(
+                    lambda _checked=False, key=mode: (
+                        self._request_draw_mode(key)
+                    )
+                )
+                self.draw_shape_buttons[mode] = button
+                draw_layout.addWidget(button, row, column)
         self.cmb_zprofile_stat = QComboBox()
         self.cmb_zprofile_stat.addItem("Mean value", userData="mean")
         self.cmb_zprofile_stat.addItem("Summed ROI intensity", userData="sum")
         self.btn_z_profile = QPushButton("Plot z-profile")
+        z_profile_group = QGroupBox("Z-profile")
+        z_profile_layout = QVBoxLayout(z_profile_group)
+        z_profile_layout.setContentsMargins(8, 8, 8, 8)
+        z_profile_layout.setSpacing(6)
+        z_profile_layout.addWidget(self.cmb_zprofile_stat)
+        z_profile_layout.addWidget(self.btn_z_profile)
 
         self.btn_line_profile = QPushButton("Plot line profile")
         self.btn_xps_profile = QPushButton("Plot XPS profile")
         self.btn_line_slice = QPushButton("Plot plane profile")
         layout.addWidget(self.lbl_profile_target)
         layout.addSpacing(8)
-        layout.addWidget(self.btn_draw)
+        layout.addWidget(draw_group)
         layout.addWidget(self.chk_profile_roi)
-        layout.addWidget(self.cmb_zprofile_stat)
-        layout.addWidget(self.btn_z_profile)
-        layout.addSpacing(12)
+        layout.addWidget(z_profile_group)
+        layout.addSpacing(8)
         layout.addWidget(self.chk_line_roi)
         layout.addWidget(self.btn_line_profile)
         layout.addWidget(self.btn_line_slice)
@@ -4469,10 +4495,37 @@ class ProcessingPanel(QWidget):
         self.btn_line_slice.clicked.connect(self.line_slice_requested)
         return tab
 
-    def _request_draw_mode(self, mode: str, label: str) -> None:
-        self.btn_draw.setText(
-            "Draw" if mode in {"clear", "select"} else f"Draw: {label}"
-        )
+    def select_draw_mode(self, mode: str, *, emit: bool = False) -> None:
+        mode_key = str(mode).strip().lower()
+        self._set_draw_button_state(mode_key)
+        if emit:
+            self.draw_mode_requested.emit(mode_key)
+
+    def _set_draw_button_state(self, mode: str | None) -> None:
+        mode_key = str(mode or "").strip().lower()
+        self.draw_button_group.setExclusive(False)
+        try:
+            for key, button in self.draw_shape_buttons.items():
+                if key == "clear":
+                    continue
+                selected = key == mode_key
+                button.blockSignals(True)
+                button.setChecked(selected)
+                button.blockSignals(False)
+                button.setStyleSheet(
+                    self._draw_button_selected_style
+                    if selected
+                    else self._draw_button_default_style
+                )
+        finally:
+            self.draw_button_group.setExclusive(True)
+
+    def _request_draw_mode(self, mode: str) -> None:
+        mode_key = str(mode).strip().lower()
+        if mode_key == "clear":
+            self._set_draw_button_state(None)
+        else:
+            self._set_draw_button_state(mode_key)
         self.draw_mode_requested.emit(str(mode))
 
     def _build_drift_tab(self) -> QWidget:
@@ -5560,7 +5613,7 @@ class ProcessingPanel(QWidget):
             finally:
                 self.spin_reference.blockSignals(False)
         for widget in (
-            self.btn_draw,
+            *self.draw_shape_buttons.values(),
             self.chk_profile_roi,
             self.chk_line_roi,
             self.cmb_zprofile_stat,

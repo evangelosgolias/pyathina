@@ -1650,7 +1650,8 @@ class WorkspaceTests(unittest.TestCase):
             "Set Line ROI",
         )
         self.assertFalse(hasattr(self.window.processing, "spin_line_width"))
-        self.assertFalse(hasattr(self.window.processing, "btn_draw_line"))
+        self.assertTrue(hasattr(self.window.processing, "btn_draw_line"))
+        self.assertTrue(hasattr(self.window.processing, "btn_draw_rectangle"))
         self.assertEqual(
             self.window.processing.chk_operations_roi.text(),
             "Set Rectangular ROI",
@@ -9140,7 +9141,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(display.viewer.has_line_profile_roi())
         self.assertFalse(display.viewer.line_profile_band.isVisible())
 
-    def test_draw_menu_line_starts_a_replacement_line_roi(self) -> None:
+    def test_draw_button_line_starts_a_replacement_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((1, 10, 10)), name="draw-line")
         )
@@ -9155,11 +9156,15 @@ class WorkspaceTests(unittest.TestCase):
         )
         display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
-        self.window.processing.draw_actions["line"].trigger()
+        self.window.processing.btn_draw_line.click()
 
         self.assertTrue(display.viewer._line_draw_mode)
         self.assertFalse(display.viewer.line_roi.isVisible())
-        self.assertEqual(self.window.processing.btn_draw.text(), "Draw: Line")
+        self.assertTrue(self.window.processing.btn_draw_line.isChecked())
+        self.assertIn(
+            "background-color",
+            self.window.processing.btn_draw_line.styleSheet(),
+        )
 
         def viewport_point(x: float, y: float):
             scene = display.viewer.plot.vb.mapViewToScene(QPointF(x, y))
@@ -10373,11 +10378,14 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_z_profile.text(),
             "Plot z-profile",
         )
+        self.window.processing.select_draw_mode("rectangle")
+        self.assertTrue(self.window.processing.btn_draw_rectangle.isChecked())
 
         self.window.plot_z_profile()
 
         self.assertIsNotNone(self.window.z_profile_window)
         self.assertEqual(self.window.z_profile_window._y.size, 3)
+        self.assertFalse(self.window.processing.btn_draw_rectangle.isChecked())
         self.assertFalse(hasattr(self.window.z_profile_window, "chk_grid"))
         self.assertFalse(hasattr(self.window.z_profile_window, "chk_symbols"))
 
@@ -10387,14 +10395,136 @@ class WorkspaceTests(unittest.TestCase):
             patch.object(z_window, "raise_") as raise_mock,
         ):
             display.viewer.set_roi(7.0, 7.0, 3.0, 3.0)
+        show_mock.assert_not_called()
+        raise_mock.assert_not_called()
 
         selected_values = np.asarray(display.stack.data)[
             :, display.viewer.selection_mask()
         ]
         expected = selected_values.mean(axis=1)
         np.testing.assert_allclose(z_window._y, expected)
-        show_mock.assert_not_called()
-        raise_mock.assert_not_called()
+
+    def test_z_profile_without_selection_arms_rectangle_drawing(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14), dtype=np.float32), name="z-arm")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.plot_z_profile()
+
+        self.assertEqual(display.viewer.drawing_mode(), "rectangle")
+        self.assertTrue(self.window.processing.btn_draw_rectangle.isChecked())
+        self.assertEqual(
+            self.window._pending_profile_after_draw.get(item_id),
+            "z",
+        )
+
+    def test_plane_profile_without_line_arms_line_drawing(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14), dtype=np.float32), name="plane-arm")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        try:
+            with patch("pyAthina.app.QMessageBox.information") as information:
+                self.window.plot_line_slice()
+            information.assert_not_called()
+            self.assertTrue(display.viewer._line_draw_mode)
+            self.assertTrue(self.window.processing.btn_draw_line.isChecked())
+            self.assertFalse(self.window.processing.btn_draw_rectangle.isChecked())
+            self.assertEqual(
+                self.window._pending_profile_after_draw.get(item_id),
+                "plane",
+            )
+        finally:
+            display.viewer.clear_drawing_selection()
+            self.window.processing.select_draw_mode("", emit=False)
+            self.window._pending_profile_after_draw.clear()
+
+    def test_plane_profile_clears_draw_button_after_plotting(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(3 * 12 * 14, dtype=np.float32).reshape(3, 12, 14),
+                name="plane-clear",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 1.0),
+            QPointF(8.0, 6.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        self.window.processing.select_draw_mode("line")
+        self.assertTrue(self.window.processing.btn_draw_line.isChecked())
+
+        self.window.plot_line_slice()
+
+        self.assertIsNotNone(self.window.line_slice_window)
+        self.assertFalse(self.window.processing.btn_draw_line.isChecked())
+
+    def test_draw_line_button_targets_active_plane_profile_window(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(3 * 12 * 14, dtype=np.float32).reshape(3, 12, 14),
+                name="plane-draw-target",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 1.0),
+            QPointF(8.0, 6.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        self.window.plot_line_slice()
+        plane_window = self.window.line_slice_window
+        plane_window.clear_line_profile_roi()
+        self.window._last_measurement_surface = "plane"
+
+        self.window.processing.btn_draw_line.click()
+
+        self.assertTrue(plane_window._line_draw_mode)
+        self.assertFalse(display.viewer._line_draw_mode)
+        self.assertTrue(self.window.processing.btn_draw_line.isChecked())
+
+    def test_line_profile_from_plane_profile_arms_plane_line_drawing(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(3 * 12 * 14, dtype=np.float32).reshape(3, 12, 14),
+                name="plane-line-profile",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 1.0),
+            QPointF(8.0, 6.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        self.window.plot_line_slice()
+        plane_window = self.window.line_slice_window
+        plane_window.clear_line_profile_roi()
+        self.window._last_measurement_surface = "plane"
+
+        self.window.plot_line_profile()
+
+        self.assertTrue(plane_window._line_draw_mode)
+        self.assertTrue(self.window.processing.btn_draw_line.isChecked())
+        self.assertEqual(
+            self.window._pending_profile_after_draw.get(plane_window.item_id),
+            "line",
+        )
 
 
 if __name__ == "__main__":

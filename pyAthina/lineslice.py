@@ -460,6 +460,24 @@ class LineSliceWindow(QMainWindow):
         self.line_profile_band.hide()
         self._hide_line_endpoint_labels()
 
+    def start_drawing(self, mode: str) -> None:
+        mode_key = str(mode).strip().lower()
+        if mode_key == "clear":
+            self.clear_line_profile_roi()
+            return
+        if mode_key == "select":
+            self._line_draw_mode = False
+            self._line_drag_active = False
+            return
+        if mode_key != "line":
+            raise ValueError(
+                "Plane profile windows only support line drawing."
+            )
+        self.start_line_profile_drawing()
+
+    def drawing_mode(self) -> str | None:
+        return "line" if self._line_draw_mode else None
+
     def has_line_profile_roi(self) -> bool:
         return bool(self.line_roi.isVisible())
 

@@ -368,6 +368,7 @@ class MainWindow(QMainWindow):
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None
         self._saved_xps_profile_parameters: dict | None = None
+        self._pending_profile_after_draw: dict[str, str] = {}
 
         self._alignment_thread = None
         self._alignment_worker = None
@@ -10422,11 +10423,39 @@ class MainWindow(QMainWindow):
         window.set_trace_fraction(fraction)
         display.viewer.show_xps_trace_marker(*projected)
 
-    def start_active_drawing(self, mode: str) -> None:
-        context = self._active_context(show_message=mode != "clear")
+    def _drawing_target_for_mode(self, mode: str, *, show_message: bool):
+        mode_key = str(mode).strip().lower()
+        if mode_key in {"line", "clear", "select"}:
+            plane_window = self._active_plane_profile_window()
+            if plane_window is not None:
+                return plane_window
+        context = self._active_context(show_message=show_message)
         if context is None:
+            return None
+        return context[1]
+
+    @staticmethod
+    def _focus_display_viewport(display) -> None:
+        viewer = getattr(display, "viewer", None)
+        viewport_getter = getattr(viewer, "viewport", None)
+        if callable(viewport_getter):
+            viewport_getter().setFocus()
             return
-        _, display = context
+        graphics = getattr(display, "graphics", None)
+        graphics_viewport = getattr(graphics, "viewport", None)
+        if callable(graphics_viewport):
+            graphics_viewport().setFocus()
+            return
+        if viewer is not None:
+            viewer.setFocus()
+
+    def start_active_drawing(self, mode: str) -> None:
+        display = self._drawing_target_for_mode(
+            mode,
+            show_message=mode != "clear",
+        )
+        if display is None:
+            return
         display.viewer.start_drawing(mode)
         instructions = {
             "point": "Click in the image to place a point.",
@@ -10441,6 +10470,38 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             instructions.get(str(mode), "Drawing tool ready.")
         )
+
+    def _arm_profile_drawing(
+        self,
+        display,
+        mode: str,
+        pending_kind: str,
+        message: str,
+    ) -> None:
+        mode_key = str(mode).strip().lower()
+        self._pending_profile_after_draw[str(display.item_id)] = str(
+            pending_kind
+        )
+        self.processing.select_draw_mode(mode_key, emit=False)
+        display.viewer.start_drawing(mode_key)
+        if mode_key == "line":
+            display.set_line_width(self.line_profile_width)
+            display.viewer.set_line_endpoint_labels_visible(True)
+        display.raise_()
+        display.activateWindow()
+        self._focus_display_viewport(display)
+        self.notify(message)
+
+    def _clear_profile_draw_selection_if_idle(self, display=None) -> None:
+        viewer = getattr(display, "viewer", None)
+        if viewer is not None and (
+            bool(getattr(viewer, "_draw_drag_active", False))
+            or bool(getattr(viewer, "_line_drag_active", False))
+            or bool(getattr(viewer, "_line_draw_mode", False))
+            or viewer.drawing_mode() is not None
+        ):
+            return
+        self.processing.select_draw_mode("", emit=False)
 
     def _ensure_z_profile_window(self) -> ZProfileWindow:
         if self.z_profile_window is None:
@@ -11156,10 +11217,12 @@ class MainWindow(QMainWindow):
             "point", "rectangle", "circle", "ellipse", "polygon"
         }:
             if show_errors:
-                QMessageBox.information(
-                    self,
-                    "Area selection required",
-                    "Draw a point, rectangle, circle, ellipse, or polygon first.",
+                self._arm_profile_drawing(
+                    display,
+                    "rectangle",
+                    "z",
+                    "Draw a rectangle in the active image window, then "
+                    "the z-profile will be plotted.",
                 )
             return
         try:
@@ -11256,6 +11319,7 @@ class MainWindow(QMainWindow):
         self._set_1d_operations_target(profile_window)
         if bring_to_front:
             self._show_graph_linked_window(profile_window, display)
+        self._clear_profile_draw_selection_if_idle(display)
 
     def _on_line_profile_width_changed(
         self,
@@ -11436,10 +11500,12 @@ class MainWindow(QMainWindow):
             return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
-                QMessageBox.information(
-                    self,
-                    "Line ROI required",
-                    "Draw a line ROI in the active plane profile first.",
+                self._arm_profile_drawing(
+                    display,
+                    "line",
+                    "line",
+                    "Draw a line ROI in the active plane profile, then "
+                    "the line profile will be plotted.",
                 )
             return
         width = int(self.line_profile_width)
@@ -11551,6 +11617,7 @@ class MainWindow(QMainWindow):
                     w.setGeometry(g) if w.isVisible() else None
                 ),
             )
+        self._clear_profile_draw_selection_if_idle(display)
 
     def plot_line_profile(
         self,
@@ -11593,17 +11660,13 @@ class MainWindow(QMainWindow):
             if item is None or item.stack is None:
                 return
         if not display.viewer.has_line_profile_roi():
-            display.set_line_width(self.line_profile_width)
-            if self.processing.chk_line_roi.isChecked():
-                self.show_active_line_roi(True)
-            else:
-                self.processing.chk_line_roi.setChecked(True)
-            display.raise_()
-            display.activateWindow()
             if show_errors:
-                self.notify(
+                self._arm_profile_drawing(
+                    display,
+                    "line",
+                    "line",
                     "Draw a line ROI in the active image window, then "
-                    "the plane profile will update."
+                    "the line profile will be plotted.",
                 )
             return
         width = int(self.line_profile_width)
@@ -11684,6 +11747,7 @@ class MainWindow(QMainWindow):
                     w.setGeometry(g) if w.isVisible() else None
                 ),
             )
+        self._clear_profile_draw_selection_if_idle(display)
 
     def set_xps_scale_from_markers(
         self,
@@ -11829,10 +11893,12 @@ class MainWindow(QMainWindow):
             return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
-                QMessageBox.information(
-                    self,
-                    "Line ROI required",
-                    "Draw a line ROI in the active image window first.",
+                self._arm_profile_drawing(
+                    display,
+                    "line",
+                    "xps",
+                    "Draw a line ROI in the active image window, then "
+                    "the XPS profile will be plotted.",
                 )
             return
         width = int(self.line_profile_width)
@@ -11926,6 +11992,7 @@ class MainWindow(QMainWindow):
             self._show_graph_linked_window(window, display)
         elif not window.isVisible():
             window.show()
+        self._clear_profile_draw_selection_if_idle(display)
 
     def plot_line_slice(
         self,
@@ -11953,10 +12020,12 @@ class MainWindow(QMainWindow):
                 return
         if not display.viewer.has_line_profile_roi():
             if show_errors:
-                QMessageBox.information(
-                    self,
-                    "Line ROI required",
-                    "Draw a line ROI in the active image window first.",
+                self._arm_profile_drawing(
+                    display,
+                    "line",
+                    "plane",
+                    "Draw a line ROI in the active image window, then "
+                    "the plane profile will be plotted.",
                 )
             return
         width = int(self.line_profile_width)
@@ -12048,6 +12117,7 @@ class MainWindow(QMainWindow):
                 ),
             )
         self._last_measurement_surface = "plane"
+        self._clear_profile_draw_selection_if_idle(display)
 
     def _save_analysis_stack(
         self,
@@ -12651,6 +12721,7 @@ class MainWindow(QMainWindow):
             )
 
     def _on_display_roi_changed(self, item_id: str) -> None:
+        item_key = str(item_id)
         if item_id == self.active_window_id:
             _, display = self._target_for_id(item_id)
             if display is not None:
@@ -12676,6 +12747,18 @@ class MainWindow(QMainWindow):
                     self.processing.chk_alignment_roi.blockSignals(True)
                     self.processing.chk_alignment_roi.setChecked(True)
                     self.processing.chk_alignment_roi.blockSignals(False)
+                pending = self._pending_profile_after_draw.get(item_key)
+                if (
+                    pending == "z"
+                    and not bool(getattr(display.viewer, "_draw_drag_active", False))
+                    and display.viewer.drawing_mode() is None
+                ):
+                    self._pending_profile_after_draw.pop(item_key, None)
+                    self.plot_z_profile(
+                        show_errors=False,
+                        bring_to_front=True,
+                    )
+                    return
         if (
             item_id == self.active_window_id
             and self.z_profile_window is not None
@@ -12737,12 +12820,29 @@ class MainWindow(QMainWindow):
 
     def _on_plane_profile_line_finished(self, item_id: str) -> None:
         self.statusBar().showMessage("Plane-profile line ROI ready.")
+        pending = self._pending_profile_after_draw.pop(str(item_id), None)
+        if pending == "line":
+            self.plot_line_profile(
+                show_errors=False,
+                bring_to_front=True,
+                source_display=self.line_slice_window,
+            )
+            return
         self._on_plane_profile_line_changed(item_id)
 
     def _on_display_line_finished(self, item_id: str) -> None:
+        item_key = str(item_id)
         if item_id == self.active_window_id:
             self.statusBar().showMessage("Line ROI ready.")
-            self._on_display_line_changed(item_id)
+            pending = self._pending_profile_after_draw.pop(item_key, None)
+            if pending == "line":
+                self.plot_line_profile(show_errors=False)
+            elif pending == "plane":
+                self.plot_line_slice(show_errors=False)
+            elif pending == "xps":
+                self.plot_xps_profile(show_errors=False)
+            else:
+                self._on_display_line_changed(item_id)
         pending = self._pending_background_removal
         if pending is None or pending.get("item_id") != item_id:
             return
