@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.formatting import compact_number
 from pyAthina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
@@ -837,7 +838,12 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self._z_display_scale = previous_scale
         self._apply_z_display_scale(autoscale=False)
         rx, ry, rw, rh = self._roi
-        self.info_label.setText(f"Stack: {self._stack_name} | ROI: x={rx:.3f}, y={ry:.3f}, w={rw:.3f}, h={rh:.3f} | Statistic: {statistic_text} | Points: {self._y.size}")
+        self.info_label.setText(
+            f"Stack: {self._stack_name} | "
+            f"ROI: x={compact_number(rx)}, y={compact_number(ry)}, "
+            f"w={compact_number(rw)}, h={compact_number(rh)} | "
+            f"Statistic: {statistic_text} | Points: {self._y.size}"
+        )
         self.plot_widget.setTitle(self._title)
         self.autoscale()
 

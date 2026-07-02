@@ -27,15 +27,19 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QInputDialog,
     QKeySequenceEdit,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
     QTextEdit,
+    QVBoxLayout,
 )
 
 from pyAthina.analysis import (
@@ -214,6 +218,7 @@ from pyAthina.xmcd import (
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
     calculate_averaged_xmcd,
+    calculate_image_expression_stack,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
     random_sample_xmcd_indices,
@@ -236,10 +241,62 @@ IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
 RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
 COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
 ALIGNMENT_SETTINGS_KEY = "alignment/options"
+ALIGNMENT_EXPERIMENT_METADATA_KEY = "pyathina_alignment_options"
 WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
 CURRENT_WORKSPACE_LAYOUT_METADATA_KEY = "pyathina_current_workspace_layout"
 PINNED_SPACE_TAG = "__pinned__"
 XPS_MIN_BINDING_ENERGY_EV = -10.0
+
+
+class ImageCalculationDialog(QDialog):
+    def __init__(
+        self,
+        first: ExperimentItem,
+        second: ExperimentItem,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Calculate image expression")
+        self._items = (first, second)
+        self.cmb_w1 = QComboBox()
+        self.cmb_w2 = QComboBox()
+        for combo in (self.cmb_w1, self.cmb_w2):
+            combo.addItem(first.name, first.item_id)
+            combo.addItem(second.name, second.item_id)
+        self.cmb_w2.setCurrentIndex(1)
+        self.expression_edit = QLineEdit("(w1-w2)/(w1+w2)")
+        self.expression_edit.setPlaceholderText("Example: w1 + 2*log(w2)")
+
+        note = QLabel(
+            "Use w1 and w2 in the expression. Supported functions are the "
+            "same as iCalculate."
+        )
+        note.setWordWrap(True)
+        form = QFormLayout()
+        form.addRow("w1", self.cmb_w1)
+        form.addRow("w2", self.cmb_w2)
+        form.addRow("Expression", self.expression_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(note)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def source_ids(self) -> tuple[str, str]:
+        return (
+            str(self.cmb_w1.currentData()),
+            str(self.cmb_w2.currentData()),
+        )
+
+    def expression(self) -> str:
+        return self.expression_edit.text().strip()
 
 
 class MainWindow(QMainWindow):
@@ -317,6 +374,8 @@ class MainWindow(QMainWindow):
         self._alignment_target_id: str | None = None
         self._alignment_running = False
         self._alignment_operation_details: dict = {}
+        self._alignment_reference_target_id: str | None = None
+        self._alignment_reference_user_set = False
         self._xmld_fit_thread = None
         self._xmld_fit_worker = None
         self._xmld_fit_source_id: str | None = None
@@ -378,8 +437,10 @@ class MainWindow(QMainWindow):
             bool(self._image_display_defaults())
         )
         self.processing.set_worker_range(available_worker_count())
-        self._restore_alignment_settings()
         self._connect_alignment_settings_persistence()
+        self.processing.spin_reference.valueChanged.connect(
+            self._mark_alignment_reference_user_set
+        )
         self.processing_window = ProcessingWindow(self.processing, self)
         self.one_d_operations = OneDOperationsPanel()
         self.one_d_operations_window = OneDOperationsWindow(
@@ -708,6 +769,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.normalize_by_line_requested.connect(
             self.normalize_active_stack_by_line
+        )
+        self.processing.image_calculation_requested.connect(
+            self.calculate_selected_image_expression
         )
         self.processing.interactive_image_calculation_requested.connect(
             self.open_interactive_image_calculation
@@ -2044,7 +2108,7 @@ class MainWindow(QMainWindow):
     def _set_alignment_method(self, method: str) -> None:
         button = self._alignment_method_buttons().get(str(method))
         if button is None:
-            button = self.processing.radio_registration
+            button = self.processing.radio_correlation
         for candidate in self._alignment_method_buttons().values():
             candidate.blockSignals(True)
         try:
@@ -2075,14 +2139,26 @@ class MainWindow(QMainWindow):
             "global_drift_scope": self.processing.global_drift_scope(),
         }
 
-    def _restore_alignment_settings(self) -> None:
-        raw = self.settings.value(ALIGNMENT_SETTINGS_KEY, "")
-        if not isinstance(raw, str) or not raw:
-            return
-        try:
-            settings = json.loads(raw)
-        except (TypeError, ValueError):
-            return
+    def _restore_alignment_settings(
+        self,
+        *,
+        from_experiment: bool = False,
+    ) -> None:
+        settings = None
+        if from_experiment:
+            raw_experiment = self.experiment.metadata.get(
+                ALIGNMENT_EXPERIMENT_METADATA_KEY
+            )
+            if isinstance(raw_experiment, dict):
+                settings = raw_experiment
+        if settings is None:
+            raw = self.settings.value(ALIGNMENT_SETTINGS_KEY, "")
+            if not isinstance(raw, str) or not raw:
+                return
+            try:
+                settings = json.loads(raw)
+            except (TypeError, ValueError):
+                return
         if not isinstance(settings, dict):
             return
 
@@ -2141,11 +2217,13 @@ class MainWindow(QMainWindow):
         )
 
     def _save_alignment_settings(self, *_args) -> None:
+        payload = self._alignment_settings_payload()
         self.settings.setValue(
             ALIGNMENT_SETTINGS_KEY,
-            json.dumps(self._alignment_settings_payload(), sort_keys=True),
+            json.dumps(payload, sort_keys=True),
         )
         self.settings.sync()
+        self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = payload
 
     def notify(self, message: str, timeout_ms: int = 3500) -> None:
         self.statusBar().showMessage(str(message), timeout_ms)
@@ -3754,6 +3832,7 @@ class MainWindow(QMainWindow):
         self.processing.set_roi_view_saved(
             self._saved_roi_view is not None
         )
+        self._restore_alignment_settings(from_experiment=True)
         self._global_reference_visible = False
         self.project_path = Path(path).expanduser().resolve()
         self._rebind_script_session()
@@ -3839,6 +3918,9 @@ class MainWindow(QMainWindow):
     def save_experiment_file(self, path: str | Path) -> bool:
         self._commit_open_notebooks()
         self._store_current_workspace_layout()
+        self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
+            self._alignment_settings_payload()
+        )
         destination_path = Path(path).expanduser().resolve()
         if (
             destination_path != self.project_path
@@ -5237,6 +5319,8 @@ class MainWindow(QMainWindow):
         display = self.stack_display_windows.get(source.item_id)
         if display is not None:
             display.set_stack(source.stack, source.name)
+            display.set_frame(display.current_index)
+            display._update_visible_contrast(force=True)
             display.viewer.show_crosshair(False, reset_position=False)
             display.viewer.set_anchor_marker(None)
             display.viewer.set_linear_reference(None)
@@ -5449,8 +5533,6 @@ class MainWindow(QMainWindow):
             source_layers=list(range(item.stack.n_images)),
             result_layers=list(range(item.stack.n_images - 1, -1, -1)),
         )
-        if not self._ensure_processing_backup(item, display):
-            return
         item = self.experiment.update_stack(
             item.item_id,
             result,
@@ -5517,8 +5599,6 @@ class MainWindow(QMainWindow):
             source_axes=source_axis_metadata,
             archived_source_layer_metadata=archived_layer_metadata,
         )
-        if not self._ensure_processing_backup(item, display):
-            return
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Rotated axes of {item.name} to {permutation}."
@@ -5530,6 +5610,9 @@ class MainWindow(QMainWindow):
             return
         item, display = context
         assert item.stack is not None
+        if self._metadata_rotation_can_undo(item):
+            self.restore_experiment_backup(item.item_id)
+            return
         try:
             result, applied_rotation = rotate_image_from_metadata(item.stack)
         except ValueError as exc:
@@ -6732,8 +6815,6 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot edit stack", str(exc))
             return
-        if not self._ensure_processing_backup(target, display):
-            return
         operation = "append_images" if append else "insert_images"
         self._record_image_operation(
             result,
@@ -7019,8 +7100,6 @@ class MainWindow(QMainWindow):
             removed_layers=list(indices),
             removed_layer_names=removed_names,
         )
-        if not self._ensure_processing_backup(item, display):
-            return
         item = self.experiment.update_stack(
             item.item_id,
             result,
@@ -8181,6 +8260,71 @@ class MainWindow(QMainWindow):
         self._refresh_profile_overview_for_metadata(annotated)
         self.display_experiment_item(item.item_id)
 
+    def calculate_selected_image_expression(self) -> None:
+        selected = [
+            item
+            for item_id in self.workspace.selected_item_ids()
+            if (item := self.experiment.get(item_id)) is not None
+            and item.is_image
+            and item.stack is not None
+        ]
+        if len(selected) != 2:
+            QMessageBox.information(
+                self,
+                "Select two image datasets",
+                "Select exactly two image datasets in the Data Browser.",
+            )
+            return
+        dialog = ImageCalculationDialog(selected[0], selected[1], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        w1_id, w2_id = dialog.source_ids()
+        if w1_id == w2_id:
+            QMessageBox.warning(
+                self,
+                "Choose different datasets",
+                "w1 and w2 must be different datasets.",
+            )
+            return
+        w1_item = self.experiment.get(w1_id)
+        w2_item = self.experiment.get(w2_id)
+        if w1_item is None or w2_item is None:
+            return
+        assert w1_item.stack is not None
+        assert w2_item.stack is not None
+        expression = dialog.expression()
+        try:
+            result = calculate_image_expression_stack(
+                w1_item.stack,
+                w2_item.stack,
+                expression=expression,
+                name="calculateW",
+            )
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot calculate expression",
+                str(exc),
+            )
+            return
+        self._record_xmcd_operation(
+            result,
+            operation="image_calculation",
+            function_name="calculate_image_expression_stack",
+            w1_source=self._xmcd_source_metadata(w1_item),
+            w2_source=self._xmcd_source_metadata(w2_item),
+            formula=expression,
+            factor=1.0,
+        )
+        saved = self._save_derived_image(
+            result,
+            name="calculateW",
+            kind="image calculation",
+        )
+        self.statusBar().showMessage(
+            f"Calculated expression as {saved.name}."
+        )
+
     def open_interactive_image_calculation(self) -> None:
         sources = self._select_xmcd_sources(
             interactive=True,
@@ -9119,11 +9263,16 @@ class MainWindow(QMainWindow):
         )
         if item is None or window is None or item.kind == "backup":
             self.processing.set_active_target(None, None)
+            self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
             return
+        metadata_rotation_applied = self._metadata_rotation_can_undo(item)
         self.processing.set_active_target(
             item,
-            window.current_index,
+            self._alignment_reference_frame_for_target(
+                item.item_id,
+                window.current_index,
+            ),
             backup_available=(
                 self.experiment.backup_for(item.item_id) is not None
             ),
@@ -9132,10 +9281,30 @@ class MainWindow(QMainWindow):
             ),
             roi_available=window.viewer.has_roi(),
         )
+        self.processing.set_metadata_rotation_applied(
+            metadata_rotation_applied
+        )
         if item.item_id in self._interactive_xmcd_items:
             self._sync_manual_drift_controls(None, None)
         else:
             self._sync_manual_drift_controls(item, window)
+
+    def _metadata_rotation_can_undo(self, item: ExperimentItem) -> bool:
+        if item.stack is None or self.experiment.backup_for(item.item_id) is None:
+            return False
+        history = item.stack.data_array.attrs.get(
+            IMAGE_OPERATIONS_METADATA_KEY,
+            [],
+        )
+        if isinstance(history, dict):
+            history = [history]
+        if not isinstance(history, (list, tuple)) or not history:
+            return False
+        latest = history[-1]
+        return (
+            isinstance(latest, dict)
+            and latest.get("operation") == "rotate_image_from_metadata"
+        )
 
     def _set_active_window(
         self,
@@ -9170,6 +9339,7 @@ class MainWindow(QMainWindow):
             candidate.set_active_indicator(candidate is window)
         if item.kind == "backup":
             self.processing.set_active_target(None, None)
+            self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
             self._update_browser_active_item(item_id)
             self.statusBar().showMessage(
@@ -9178,7 +9348,10 @@ class MainWindow(QMainWindow):
             return
         self.processing.set_active_target(
             item,
-            window.current_index,
+            self._alignment_reference_frame_for_target(
+                item.item_id,
+                window.current_index,
+            ),
             backup_available=(
                 self.experiment.backup_for(item.item_id) is not None
             ),
@@ -9187,12 +9360,16 @@ class MainWindow(QMainWindow):
             ),
             roi_available=window.viewer.has_roi(),
         )
+        self.processing.set_metadata_rotation_applied(
+            self._metadata_rotation_can_undo(item)
+        )
         if item.item_id in self._interactive_xmcd_items:
             self._sync_manual_drift_controls(None, None)
         else:
             self._sync_manual_drift_controls(item, window)
         if self._alignment_running:
             self.processing.set_alignment_running(True)
+
         if self.processing.chk_alignment_roi.isChecked():
             window.show_roi(True)
         self.processing.chk_profile_roi.blockSignals(True)
@@ -9211,6 +9388,46 @@ class MainWindow(QMainWindow):
         if item.item_id not in self._interactive_xmcd_items:
             self._update_browser_active_item(item_id)
         self.statusBar().showMessage(f"Operations target: {item.name}")
+
+    def _mark_alignment_reference_user_set(self, *_args) -> None:
+        self._alignment_reference_user_set = True
+
+    def _alignment_reference_frame_for_target(
+        self,
+        item_id: str,
+        current_index: int,
+    ) -> int | None:
+        if self._alignment_reference_target_id != str(item_id):
+            self._alignment_reference_target_id = str(item_id)
+            self._alignment_reference_user_set = False
+        if self._alignment_reference_user_set:
+            return None
+        return int(current_index)
+
+    def _sync_alignment_reference_to_frame(
+        self,
+        item_id: str,
+        current_index: int,
+    ) -> None:
+        reference_frame = self._alignment_reference_frame_for_target(
+            item_id,
+            current_index,
+        )
+        if reference_frame is None:
+            return
+        self.processing.spin_reference.blockSignals(True)
+        try:
+            self.processing.spin_reference.setValue(
+                max(
+                    self.processing.spin_reference.minimum(),
+                    min(
+                        int(reference_frame),
+                        self.processing.spin_reference.maximum(),
+                    ),
+                )
+            )
+        finally:
+            self.processing.spin_reference.blockSignals(False)
 
     def _update_browser_active_item(self, item_id: str) -> None:
         """Update active styling without touching accessible selection state."""
@@ -11376,11 +11593,17 @@ class MainWindow(QMainWindow):
             if item is None or item.stack is None:
                 return
         if not display.viewer.has_line_profile_roi():
+            display.set_line_width(self.line_profile_width)
+            if self.processing.chk_line_roi.isChecked():
+                self.show_active_line_roi(True)
+            else:
+                self.processing.chk_line_roi.setChecked(True)
+            display.raise_()
+            display.activateWindow()
             if show_errors:
-                QMessageBox.information(
-                    self,
-                    "Line ROI required",
-                    "Draw a line ROI in the active image window first.",
+                self.notify(
+                    "Draw a line ROI in the active image window, then "
+                    "the plane profile will update."
                 )
             return
         width = int(self.line_profile_width)
@@ -12399,6 +12622,7 @@ class MainWindow(QMainWindow):
         self.processing.spin_reference.setMaximum(
             max(0, item.stack.n_images - 1)
         )
+        self._sync_alignment_reference_to_frame(item.item_id, index)
         if self.z_profile_window is not None and self.z_profile_window.isVisible():
             self.z_profile_window.set_current_frame(
                 index,
@@ -12480,6 +12704,7 @@ class MainWindow(QMainWindow):
             xps_window is not None
             and xps_window.isVisible()
             and isinstance(display, StackDisplayWindow)
+            and not display.viewer.xps_scale_markers_visible()
         ):
             self.plot_xps_profile(
                 window=xps_window,

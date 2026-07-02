@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QGraphicsPolygonItem,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -22,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.formatting import compact_number
 from pyAthina.viewer import (
     VisibleHistogramImageItem,
     configure_histogram_toggle,
@@ -78,6 +80,7 @@ class LineSliceWindow(QMainWindow):
         self._line_start = QPointF()
         self._line_profile_width_px = 1
         self._line_endpoint_labels_visible = True
+        self._syncing_histogram_fields = False
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -88,13 +91,16 @@ class LineSliceWindow(QMainWindow):
         controls.setSpacing(4)
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
-            "Auto contrast from the visible plane profile area"
+            "Auto contrast from the visible plane profile area."
         )
         self.btn_hist_mean_sigma = QPushButton("µ±3σ")
         self.btn_hist_mean_sigma.setToolTip(
-            "Set histogram levels to mean plus or minus three sigma"
+            "Set histogram levels to mean plus or minus three sigma."
         )
         self.btn_hist = QPushButton("Hist")
+        self.btn_hist.setToolTip(
+            "Show or hide the histogram and precise low/high level fields."
+        )
         self.btn_save_display = QPushButton("Save")
         self.btn_save_display.setToolTip(
             "Save the displayed plane profile with axes"
@@ -129,11 +135,30 @@ class LineSliceWindow(QMainWindow):
         self.btn_reverse_line.setToolTip(
             "Swap Start and End for the current plane profile"
         )
+        self.edit_hist_low = QLineEdit()
+        self.edit_hist_high = QLineEdit()
+        for edit, placeholder in (
+            (self.edit_hist_low, "low"),
+            (self.edit_hist_high, "high"),
+        ):
+            edit.setPlaceholderText(placeholder)
+            edit.setMinimumWidth(0)
+            edit.setFixedWidth(54)
+            edit.setToolTip("Set histogram display level")
+            edit.hide()
+        self.lbl_hist_low = QLabel("L")
+        self.lbl_hist_high = QLabel("H")
+        self.lbl_hist_low.hide()
+        self.lbl_hist_high.hide()
         controls.addWidget(self.btn_auto_contrast)
         controls.addWidget(self.btn_hist_mean_sigma)
         controls.addWidget(self.btn_hist)
         controls.addWidget(self.btn_save_display)
         controls.addWidget(self.btn_copy_display)
+        controls.addWidget(self.lbl_hist_low)
+        controls.addWidget(self.edit_hist_low)
+        controls.addWidget(self.lbl_hist_high)
+        controls.addWidget(self.edit_hist_high)
         controls.addSpacing(6)
         controls.addWidget(self.chk_autolevels)
         controls.addWidget(self.lbl_profile_width)
@@ -218,6 +243,16 @@ class LineSliceWindow(QMainWindow):
             self.btn_hist,
             self.hist,
             visible=False,
+        )
+        self.hist.sigLevelsChanged.connect(
+            self._update_histogram_level_fields
+        )
+        self.btn_hist.toggled.connect(self._set_histogram_field_visibility)
+        self.edit_hist_low.editingFinished.connect(
+            self._apply_histogram_level_fields
+        )
+        self.edit_hist_high.editingFinished.connect(
+            self._apply_histogram_level_fields
         )
         self._histogram_shortcut = QShortcut(QKeySequence("R"), self)
         self._histogram_shortcut.setContext(
@@ -405,6 +440,8 @@ class LineSliceWindow(QMainWindow):
         self.plot.setTitle("")
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
+        self.edit_hist_low.clear()
+        self.edit_hist_high.clear()
 
     def set_line_width(self, width_px: int) -> None:
         self._line_profile_width_px = max(1, int(width_px))
@@ -756,7 +793,9 @@ class LineSliceWindow(QMainWindow):
         (x1, y1), (x2, y2) = line_points
         width_info = str(width_text) if width_text else f"{self._profile_width} px"
         self.info_label.setText(
-            f"Stack: {self._stack_name} | Line: ({x1:.3f}, {y1:.3f}) → ({x2:.3f}, {y2:.3f}) | "
+            f"Stack: {self._stack_name} | "
+            f"Line: ({compact_number(x1)}, {compact_number(y1)}) → "
+            f"({compact_number(x2)}, {compact_number(y2)}) | "
             f"Profile width: {width_info} | Slice shape: {self._slice_image.shape}"
         )
         self.plot.setTitle("Plane profile along line ROI")
@@ -812,6 +851,7 @@ class LineSliceWindow(QMainWindow):
         image = self._visible_slice_image()
         self.image_item.set_histogram_image(image if image.size else None)
         self.hist.imageChanged(autoLevel=False)
+        self._update_histogram_level_fields()
         return image
 
     def _set_levels_from_image(self, image: np.ndarray, mode: str) -> None:
@@ -832,6 +872,48 @@ class LineSliceWindow(QMainWindow):
             low = center - 0.5
             high = center + 0.5
         self.hist.setLevels(low, high)
+        self._update_histogram_level_fields()
+
+    def _set_histogram_field_visibility(self, visible: bool) -> None:
+        visible = bool(visible)
+        self.lbl_hist_low.setVisible(visible)
+        self.lbl_hist_high.setVisible(visible)
+        self.edit_hist_low.setVisible(visible)
+        self.edit_hist_high.setVisible(visible)
+        if not visible:
+            self.edit_hist_low.clearFocus()
+            self.edit_hist_high.clearFocus()
+
+    def _update_histogram_level_fields(self, *_args) -> None:
+        levels = self.hist.getLevels()
+        if levels is None or self._syncing_histogram_fields:
+            return
+        low, high = (float(value) for value in levels)
+        self._syncing_histogram_fields = True
+        try:
+            self.edit_hist_low.setText(compact_number(low))
+            self.edit_hist_high.setText(compact_number(high))
+        finally:
+            self._syncing_histogram_fields = False
+
+    def _apply_histogram_level_fields(self) -> None:
+        if self._syncing_histogram_fields:
+            return
+        try:
+            low = float(self.edit_hist_low.text().strip())
+            high = float(self.edit_hist_high.text().strip())
+        except ValueError:
+            self._update_histogram_level_fields()
+            return
+        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
+            self._update_histogram_level_fields()
+            return
+        self._syncing_histogram_fields = True
+        try:
+            self.hist.setLevels(low, high)
+        finally:
+            self._syncing_histogram_fields = False
+        self._update_histogram_level_fields()
 
     def auto_contrast(self) -> None:
         self._set_levels_from_image(

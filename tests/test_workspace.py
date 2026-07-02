@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.app import (
+    ALIGNMENT_EXPERIMENT_METADATA_KEY,
     ALIGNMENT_SETTINGS_KEY,
     COMMAND_SHORTCUTS_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
@@ -1470,7 +1471,7 @@ class WorkspaceTests(unittest.TestCase):
         second_item = self.window.workspace._browser_items[second_id]
         self.assertEqual(first_item.text(0), "first-image")
         self.assertFalse(first_item.font(0).bold())
-        self.assertEqual(second_item.text(0), "second-image  [active]")
+        self.assertEqual(second_item.text(0), "second-image")
         self.assertTrue(second_item.font(0).bold())
         self.assertIs(
             self.window.workspace.data_tree.currentItem(),
@@ -3212,6 +3213,38 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["sources"]["w1"]["name"], "calc-first")
         self.assertEqual(operation["sources"]["w2"]["name"], "calc-second")
 
+    def test_image_calculation_dialog_saves_formula(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 5.0), name="calcw-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), np.e), name="calcw-second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (first_id, second_id)
+        dialog.expression.return_value = "w1-2*log(w2)"
+
+        with patch("pyAthina.app.ImageCalculationDialog", return_value=dialog):
+            self.window.processing.btn_image_calculation.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "calculateW"
+        )
+        np.testing.assert_allclose(saved.stack.data, 3.0)
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "image_calculation")
+        self.assertEqual(operation["formula"], "w1-2*log(w2)")
+        self.assertEqual(operation["sources"]["w1"]["name"], "calcw-first")
+        self.assertEqual(operation["sources"]["w2"]["name"], "calcw-second")
+
     def test_interactive_image_calculation_prompts_without_two_images(self) -> None:
         self.window.processing.set_active_target(None, None)
         self.assertTrue(
@@ -3932,11 +3965,9 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.processing.btn_flip_stack.click()
 
-        self.assertEqual(len(self.window.experiment), 2)
+        self.assertEqual(len(self.window.experiment), 1)
         item = self.window.experiment.get(item_id)
-        backup = self.window.experiment.backup_for(item_id)
-        self.assertIsNotNone(backup)
-        np.testing.assert_array_equal(backup.stack.data, stack.data)
+        self.assertIsNone(self.window.experiment.backup_for(item_id))
         np.testing.assert_array_equal(item.stack.data, stack.data[::-1])
         np.testing.assert_allclose(item.stack.z_coords, stack.z_coords[::-1])
         self.assertEqual(
@@ -3979,9 +4010,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_rotate_axes.click()
 
         item = self.window.experiment.get(item_id)
-        backup = self.window.experiment.backup_for(item_id)
-        self.assertIsNotNone(backup)
-        np.testing.assert_array_equal(backup.stack.data, stack.data)
+        self.assertIsNone(self.window.experiment.backup_for(item_id))
         np.testing.assert_array_equal(
             item.stack.data,
             stack.data.transpose(1, 0, 2),
@@ -4777,8 +4806,7 @@ class WorkspaceTests(unittest.TestCase):
             ),
             5,
         )
-        backup = self.window.experiment.backup_for(target_id)
-        np.testing.assert_allclose(backup.stack.data[:, 0, 0], [1.0, 2.0])
+        self.assertIsNone(self.window.experiment.backup_for(target_id))
 
         tree.clearSelection()
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
@@ -4866,8 +4894,7 @@ class WorkspaceTests(unittest.TestCase):
 
         source = self.window.experiment.get(source_id)
         backup = self.window.experiment.backup_for(source_id)
-        self.assertIsNotNone(backup)
-        np.testing.assert_array_equal(backup.stack.data, data)
+        self.assertIsNone(backup)
         np.testing.assert_allclose(
             source.stack.data[:, 0, 0],
             [0.0, 1.0, 4.0, 5.0],
@@ -5051,7 +5078,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(names(), ["alpha", "scan_2", "scan_10"])
         self.assertEqual(
             self.window.workspace.btn_sort_direction.text(),
-            "Descending",
+            "Desc",
         )
 
     def test_deferred_drop_refreshes_destination_after_drop_event(self) -> None:
@@ -6493,15 +6520,20 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertFalse(display.chk_lock_aspect.isChecked())
         self.assertFalse(display.chk_tight_area.isChecked())
-        self.assertEqual(display.chk_tight_area.text(), "Tight display")
+        self.assertEqual(display.chk_lock_levels.text(), "Lock")
+        self.assertEqual(display.chk_lock_aspect.text(), "1:1")
+        self.assertEqual(display.chk_tight_area.text(), "Tight")
+        self.assertIn("Lock contrast", display.chk_lock_levels.toolTip())
+        self.assertIn("Resize", display.chk_tight_area.toolTip())
         self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
         for checkbox in (
             display.chk_lock_levels,
             display.chk_lock_aspect,
             display.chk_tight_area,
         ):
+            self.assertTrue(checkbox.text())
             self.assertGreaterEqual(
-                checkbox.width(),
+                checkbox.minimumWidth(),
                 checkbox.sizeHint().width(),
             )
         rect = display.viewer._image_rect()
@@ -6783,6 +6815,24 @@ class WorkspaceTests(unittest.TestCase):
             display.viewer.image_item._histogram_image,
             visible,
         )
+
+    def test_histogram_level_inputs_are_bidirectional(self) -> None:
+        image = np.arange(25, dtype=np.float64).reshape(5, 5)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="hist-inputs")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        display.edit_hist_low.setText("2.5")
+        display.edit_hist_high.setText("18")
+        display.edit_hist_low.editingFinished.emit()
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), [2.5, 18])
+        self.assertTrue(display.chk_lock_levels.isChecked())
+
+        display.viewer.hist.setLevels(1.25, 20.5)
+        self.assertEqual(display.edit_hist_low.text(), "1.25")
+        self.assertEqual(display.edit_hist_high.text(), "20.5")
 
     def test_contrast_operations_use_roi_instead_of_visible_area(self) -> None:
         image = np.tile(
@@ -7542,7 +7592,7 @@ class WorkspaceTests(unittest.TestCase):
         profile_window = self.window.line_profile_window
         np.testing.assert_allclose(
             profile_window._y,
-            np.arange(2.0, 11.0),
+            np.linspace(2.0, 10.0, 10),
         )
         profile_window.move(25, 103)
         profile_window.resize(620, 430)
@@ -7683,7 +7733,10 @@ class WorkspaceTests(unittest.TestCase):
 
         expected_ke = np.linspace(98.0, 102.0, 9)
         np.testing.assert_allclose(profile_window._x, expected_ke)
-        np.testing.assert_allclose(profile_window._y, np.arange(2.0, 11.0))
+        np.testing.assert_allclose(
+            profile_window._y,
+            np.arange(2.0, 11.0),
+        )
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
         self.assertIn("#2e7d32", profile_window.btn_set_xps_scale.styleSheet())
@@ -9278,8 +9331,25 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Backup recovery", titles)
         self.assertIn("Image stack", titles)
         self.assertIn("Stack/image operations", titles)
-        self.assertIn("XMC(L)D from sampling", titles)
+        self.assertIn("Dichroism Calculation", titles)
+        self.assertIn("Stack sampling XMC(L)D", titles)
         self.assertIn("Domains", titles)
+        self.assertEqual(
+            self.window.processing.btn_interactive_xmcd.text(),
+            "iXMC(L)D",
+        )
+        self.assertEqual(
+            self.window.processing.btn_xmcd_combinations.text(),
+            "Comb 3D",
+        )
+        self.assertEqual(
+            self.window.processing.btn_image_calculation.text(),
+            "Calculate",
+        )
+        self.assertEqual(
+            self.window.processing.btn_interactive_image_calculation.text(),
+            "iCalculate",
+        )
         self.assertEqual(
             self.window.processing.btn_domain_segmentation.text(),
             "Segment",
@@ -9343,7 +9413,7 @@ class WorkspaceTests(unittest.TestCase):
             32,
         )
 
-    def test_alignment_options_are_restored_from_settings(self) -> None:
+    def test_alignment_defaults_to_correlation_for_new_experiment(self) -> None:
         settings = QSettings("pyAthina", "pyAthina")
         settings.setValue(
             ALIGNMENT_SETTINGS_KEY,
@@ -9368,28 +9438,62 @@ class WorkspaceTests(unittest.TestCase):
         restored = MainWindow()
         restored._suppress_close_save_prompt = True
         try:
-            self.assertTrue(restored.processing.radio_phase.isChecked())
-            self.assertTrue(
+            self.assertTrue(restored.processing.radio_correlation.isChecked())
+            self.assertFalse(
                 restored.processing.chk_cumulative_alignment.isChecked()
             )
-            self.assertEqual(restored.processing.spin_upsample.value(), 17)
-            self.assertEqual(restored.processing.spin_workers.value(), 2)
-            self.assertEqual(
-                restored.processing.spin_auto_roi_count.value(),
-                7,
-            )
-            self.assertTrue(restored.processing.chk_allow_rotation.isChecked())
-            self.assertTrue(restored.processing.chk_allow_scale.isChecked())
-            self.assertTrue(restored.processing.chk_allow_skew.isChecked())
-            self.assertFalse(
-                restored.processing.chk_save_drift_metadata.isChecked()
-            )
-            self.assertFalse(
-                restored.processing.chk_manual_subpixel.isChecked()
-            )
-            self.assertEqual(restored.processing.global_drift_scope(), "image")
+            self.assertNotEqual(restored.processing.spin_upsample.value(), 17)
         finally:
             restored.close()
+
+    def test_alignment_options_are_restored_from_experiment(self) -> None:
+        self.window.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = {
+            "method": "phase_correlation",
+            "reference_mode": "frame_to_frame_cumulative",
+            "upsample_factor": 17,
+            "workers": 2,
+            "auto_roi_count": 7,
+            "allow_rotation": True,
+            "allow_scale": True,
+            "allow_skew": True,
+            "save_metadata": False,
+            "manual_subpixel": False,
+            "global_drift_scope": "image",
+        }
+
+        self.window._restore_alignment_settings(from_experiment=True)
+
+        self.assertTrue(self.window.processing.radio_phase.isChecked())
+        self.assertTrue(
+            self.window.processing.chk_cumulative_alignment.isChecked()
+        )
+        self.assertEqual(self.window.processing.spin_upsample.value(), 17)
+        self.assertEqual(self.window.processing.spin_workers.value(), 2)
+        self.assertEqual(
+            self.window.processing.spin_auto_roi_count.value(),
+            7,
+        )
+        self.assertTrue(self.window.processing.chk_allow_rotation.isChecked())
+        self.assertTrue(self.window.processing.chk_allow_scale.isChecked())
+        self.assertTrue(self.window.processing.chk_allow_skew.isChecked())
+        self.assertFalse(
+            self.window.processing.chk_save_drift_metadata.isChecked()
+        )
+        self.assertFalse(
+            self.window.processing.chk_manual_subpixel.isChecked()
+        )
+        self.assertEqual(self.window.processing.global_drift_scope(), "image")
+
+    def test_alignment_options_are_saved_to_experiment_metadata(self) -> None:
+        self.window.processing.radio_phase.setChecked(True)
+        self.window.processing.spin_upsample.setValue(17)
+
+        payload = self.window.experiment.metadata[
+            ALIGNMENT_EXPERIMENT_METADATA_KEY
+        ]
+
+        self.assertEqual(payload["method"], "phase_correlation")
+        self.assertEqual(payload["upsample_factor"], 17)
 
     def test_domain_polar_plot_uses_prompted_equal_shape_datasets(self) -> None:
         angles = np.arange(20, dtype=float).reshape(1, 4, 5)
@@ -10093,15 +10197,30 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertFalse(display.btn_hist.isChecked())
         self.assertFalse(display.viewer.hist.isVisible())
+        self.assertFalse(display.edit_hist_low.isVisible())
+        self.assertFalse(display.edit_hist_high.isVisible())
+        self.assertIn("low/high", display.btn_hist.toolTip())
         self.assertIn("#c62828", display.btn_hist.styleSheet())
+        visible_texts = [
+            label.text()
+            for label in display.findChildren(QLabel)
+            if label.isVisible()
+        ]
+        self.assertFalse(
+            any("Auto contrast and Hist" in text for text in visible_texts)
+        )
 
         display.btn_hist.click()
         self.assertTrue(display.btn_hist.isChecked())
         self.assertTrue(display.viewer.hist.isVisible())
+        self.assertTrue(display.edit_hist_low.isVisible())
+        self.assertTrue(display.edit_hist_high.isVisible())
         self.assertIn("#2e7d32", display.btn_hist.styleSheet())
 
         display.btn_hist.click()
         self.assertFalse(display.viewer.hist.isVisible())
+        self.assertFalse(display.edit_hist_low.isVisible())
+        self.assertFalse(display.edit_hist_high.isVisible())
 
         display.chk_tight_area.setChecked(True)
         with patch.object(
@@ -10147,6 +10266,52 @@ class WorkspaceTests(unittest.TestCase):
             "Target: second",
         )
         self.assertEqual(self.window.processing.spin_reference.maximum(), 2)
+
+    def test_alignment_reference_follows_displayed_layer_until_manual_override(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 8, 9)), name="drift-reference-follow")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.assertEqual(self.window.processing.spin_reference.value(), 0)
+        display.slider.setValue(2)
+        self.assertEqual(display.current_index, 2)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
+
+        self.window.processing.spin_reference.setValue(1)
+        display.slider.setValue(3)
+
+        self.assertEqual(display.current_index, 3)
+        self.assertEqual(self.window.processing.spin_reference.value(), 1)
+
+    def test_alignment_reference_auto_follow_resets_for_new_target(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 8, 9)), name="manual-reference")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 9)), name="auto-reference")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+
+        self.window._set_active_window(first_id)
+        first.slider.setValue(2)
+        self.window.processing.spin_reference.setValue(1)
+        first.slider.setValue(3)
+        self.assertEqual(self.window.processing.spin_reference.value(), 1)
+
+        self.window._set_active_window(second_id)
+        self.assertEqual(self.window.processing.spin_reference.value(), 0)
+        second.slider.setValue(2)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
 
     def test_stack_layer_number_control_is_zero_based_and_synchronized(
         self,

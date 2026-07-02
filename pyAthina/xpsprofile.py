@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.formatting import compact_number
 from pyAthina.lineprofile import LineProfileWindow
 
 
@@ -38,19 +39,7 @@ class CompactDoubleSpinBox(QDoubleSpinBox):
         self._significant_digits = max(1, int(significant_digits))
 
     def textFromValue(self, value: float) -> str:
-        number = float(value)
-        if not np.isfinite(number):
-            return str(number)
-        text = f"{number:.{self._significant_digits}g}"
-        if "e" in text or "E" in text:
-            mantissa, exponent = text.lower().split("e", 1)
-            mantissa = mantissa.rstrip("0").rstrip(".")
-            sign = ""
-            if exponent.startswith(("+", "-")):
-                sign, exponent = exponent[0], exponent[1:]
-            exponent = exponent.lstrip("0") or "0"
-            return f"{mantissa}e{sign if sign == '-' else ''}{exponent}"
-        return text.rstrip("0").rstrip(".") if "." in text else text
+        return compact_number(value, self._significant_digits)
 
 
 @dataclass(frozen=True)

@@ -44,7 +44,10 @@ def configure_histogram_toggle(
     button.setCheckable(True)
     button.setChecked(bool(visible))
     button.setStyleSheet(HISTOGRAM_TOGGLE_STYLE)
-    button.setToolTip("Show or hide the image histogram and colour map")
+    button.setToolTip(
+        "Show or hide the image histogram, colour map, and low/high "
+        "level fields when available."
+    )
 
     def update(shown: bool) -> None:
         for histogram in histograms:

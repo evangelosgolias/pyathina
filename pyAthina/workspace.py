@@ -98,6 +98,7 @@ from pyAthina.data_browser_menu import (
     DataBrowserMenuAction,
     populate_menu,
 )
+from pyAthina.formatting import compact_metadata_value, compact_number
 from pyAthina.models import ImageStack
 from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
@@ -830,7 +831,9 @@ def _summarize_metadata_value(value):
             )
         return summary + ")"
     if isinstance(value, np.generic):
-        return value.item()
+        return compact_metadata_value(value.item())
+    if isinstance(value, float):
+        return compact_number(value)
     if isinstance(value, dict):
         return {
             str(key): _summarize_metadata_value(item)
@@ -860,8 +863,8 @@ def _metadata_text(item: ExperimentItem) -> str:
             "dims": tuple(data_array.dims),
             "coordinates": {
                 dim: {
-                    "start": float(data_array.coords[dim].values[0]),
-                    "stop": float(data_array.coords[dim].values[-1]),
+                    "start": compact_number(data_array.coords[dim].values[0]),
+                    "stop": compact_number(data_array.coords[dim].values[-1]),
                     "size": int(data_array.coords[dim].size),
                     "attrs": dict(data_array.coords[dim].attrs),
                 }
@@ -884,8 +887,8 @@ def _metadata_text(item: ExperimentItem) -> str:
         "dims": tuple(da.dims),
         "coordinates": {
             axis: {
-                "start": float(da.coords[axis].values[0]),
-                "stop": float(da.coords[axis].values[-1]),
+                "start": compact_number(da.coords[axis].values[0]),
+                "stop": compact_number(da.coords[axis].values[-1]),
                 "size": int(da.coords[axis].size),
                 "attrs": dict(da.coords[axis].attrs),
             }
@@ -1194,7 +1197,7 @@ class DatasetScalingDialog(QDialog):
 
     @staticmethod
     def _format_scaling_value(value: float) -> str:
-        return f"{float(value):.12g}"
+        return compact_number(value, 12)
 
     @staticmethod
     def _line_edit(row: dict[str, object], key: str) -> QLineEdit:
@@ -4180,6 +4183,7 @@ class ProcessingPanel(QWidget):
     grayscale_to_rgb_requested = pyqtSignal()
     normalize_by_image_requested = pyqtSignal()
     normalize_by_line_requested = pyqtSignal()
+    image_calculation_requested = pyqtSignal()
     interactive_image_calculation_requested = pyqtSignal()
     remove_background_requested = pyqtSignal()
     flatten_background_requested = pyqtSignal()
@@ -4488,7 +4492,7 @@ class ProcessingPanel(QWidget):
         self.radio_correlation = QRadioButton("Correlation")
         self.radio_phase = QRadioButton("Phase")
         self.radio_phase.setToolTip("Phase correlation")
-        self.radio_registration.setChecked(True)
+        self.radio_correlation.setChecked(True)
         self.alignment_method_group = QButtonGroup(self)
         for button in (
             self.radio_registration,
@@ -4877,8 +4881,14 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_interactive_image_calculation,
-            text="Calculate",
+            text="iCalculate",
             tooltip="Interactive calculation",
+        )
+        self.btn_image_calculation = QPushButton("Calculate")
+        self._compact_action_button(
+            self.btn_image_calculation,
+            text="Calculate",
+            tooltip="Calculate an expression from two selected datasets",
         )
         self.btn_remove_background = QPushButton("Remove background")
         self._compact_action_button(
@@ -4952,7 +4962,6 @@ class ProcessingPanel(QWidget):
                     (self.btn_average_stack, self.btn_flip_stack),
                     (self.btn_rotate_axes, self.btn_bin_image),
                     (self.btn_resample_image,),
-                    (self.btn_rgb_to_grayscale, self.btn_grayscale_to_rgb),
                 ],
             )
         )
@@ -4961,7 +4970,10 @@ class ProcessingPanel(QWidget):
                 "Normalise / calculate",
                 [
                     (self.btn_normalize_by_image, self.btn_normalize_by_line),
-                    (self.btn_interactive_image_calculation,),
+                    (
+                        self.btn_image_calculation,
+                        self.btn_interactive_image_calculation,
+                    ),
                 ],
             )
         )
@@ -5001,6 +5013,9 @@ class ProcessingPanel(QWidget):
         )
         self.btn_grayscale_to_rgb.clicked.connect(
             self.grayscale_to_rgb_requested
+        )
+        self.btn_image_calculation.clicked.connect(
+            self.image_calculation_requested
         )
         self.btn_normalize_by_image.clicked.connect(
             self.normalize_by_image_requested
@@ -5091,7 +5106,7 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_rotate_image_from_metadata,
-            text="Rotate metadata",
+            text="Rotate (meta)",
             tooltip="Rotate image from metadata",
             expand=True,
         )
@@ -5388,7 +5403,7 @@ class ProcessingPanel(QWidget):
         self.btn_interactive_xmcd = QPushButton("Interactive XMCD")
         self._compact_action_button(
             self.btn_interactive_xmcd,
-            text="Interactive",
+            text="iXMC(L)D",
             tooltip="Interactive XMCD",
         )
         self.btn_xmcd_combinations = QPushButton(
@@ -5396,7 +5411,7 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_xmcd_combinations,
-            text="Combinations",
+            text="Comb 3D",
             tooltip="XMC(L)D Combinations",
         )
         self.btn_split_stack_xmcd = QPushButton("Split stack XMCD")
@@ -5455,14 +5470,14 @@ class ProcessingPanel(QWidget):
             return group
 
         calculation_group = compact_button_grid(
-            "Pair calculations",
+            "Dichroism Calculation",
             (
                 (self.btn_calculate_xmcd, self.btn_interactive_xmcd),
                 (self.btn_xmcd_combinations, self.btn_toggle_comb_metadata),
             ),
         )
         stack_group = compact_button_grid(
-            "XMC(L)D from sampling",
+            "Stack sampling XMC(L)D",
             (
                 (self.btn_split_stack_xmcd, self.btn_random_sample_xmcd),
             ),
@@ -5537,9 +5552,13 @@ class ProcessingPanel(QWidget):
         self.lbl_operations_target.setText(text)
         self.spin_reference.setMaximum(frame_max)
         if current_frame is not None:
-            self.spin_reference.setValue(
-                max(0, min(int(current_frame), frame_max))
-            )
+            self.spin_reference.blockSignals(True)
+            try:
+                self.spin_reference.setValue(
+                    max(0, min(int(current_frame), frame_max))
+                )
+            finally:
+                self.spin_reference.blockSignals(False)
         for widget in (
             self.btn_draw,
             self.chk_profile_roi,
@@ -5583,10 +5602,10 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_axes,
             self.btn_bin_image,
             self.btn_resample_image,
-            self.btn_rgb_to_grayscale,
-            self.btn_grayscale_to_rgb,
             self.btn_normalize_by_image,
             self.btn_normalize_by_line,
+            self.btn_image_calculation,
+            self.btn_interactive_image_calculation,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
@@ -5618,10 +5637,6 @@ class ProcessingPanel(QWidget):
         self.btn_average_stack.setEnabled(enabled and frame_max > 0)
         self.btn_flip_stack.setEnabled(enabled and frame_max > 0)
         self.btn_rotate_axes.setEnabled(enabled and frame_max > 0)
-        self.btn_rgb_to_grayscale.setEnabled(
-            enabled and item is not None and item.stack.n_images in {3, 4}
-        )
-        self.btn_grayscale_to_rgb.setEnabled(enabled)
         self.btn_restore.setEnabled(enabled and self._backup_available)
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
@@ -5633,6 +5648,7 @@ class ProcessingPanel(QWidget):
             self.chk_alignment_roi.blockSignals(False)
         self.btn_linked_view.setEnabled(enabled)
         self.btn_rotate_image_from_metadata.setEnabled(enabled)
+        self.btn_image_calculation.setEnabled(True)
         self.btn_interactive_image_calculation.setEnabled(True)
         if self.btn_interactive_image_calculation.toolTip().startswith(
             "Display an image dataset"
@@ -5950,6 +5966,29 @@ class ProcessingPanel(QWidget):
         )
         self.btn_linked_view.setText(
             "Unlink view" if self._linked_view_active else "Linked view"
+        )
+
+    def set_metadata_rotation_applied(self, applied: bool) -> None:
+        if bool(applied):
+            self.btn_rotate_image_from_metadata.setText("Undo rotation")
+            self.btn_rotate_image_from_metadata.setStyleSheet(
+                self._colored_button_style(
+                    "#81d4fa",
+                    foreground="#0d47a1",
+                    border="#4fc3f7",
+                )
+            )
+            self.btn_rotate_image_from_metadata.setToolTip(
+                "Restore this dataset from the metadata-rotation backup"
+            )
+            return
+        self.btn_rotate_image_from_metadata.setText("Rotate (meta)")
+        self.btn_rotate_image_from_metadata.setStyleSheet("")
+        self.btn_rotate_image_from_metadata.setToolTip(
+            str(
+                self.btn_rotate_image_from_metadata.property("base_tooltip")
+                or "Rotate image from metadata"
+            )
         )
 
     def set_saved_drift_available(self, available: bool) -> None:
@@ -6760,6 +6799,7 @@ class StackDisplayWindow(QMainWindow):
         self._tight_resize_axis = "width"
         self._tight_resize_levels = None
         self._tight_resize_ready = False
+        self._syncing_histogram_fields = False
         self.measurement_report = MeasurementReportWindow(self)
         self.measurement_report.closed.connect(self.stop_measurement)
         self.signals = PEEMSignals()
@@ -6773,13 +6813,19 @@ class StackDisplayWindow(QMainWindow):
         secondary_controls = QHBoxLayout()
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
-            "Auto contrast from the visible image or ROI"
+            "Auto contrast from the rectangular ROI when visible, "
+            "otherwise from the visible image area."
         )
         self.btn_hist_mean_sigma = QPushButton("µ±3σ")
         self.btn_hist_mean_sigma.setToolTip(
-            "Set histogram levels to mean plus or minus three sigma"
+            "Set histogram levels to mean plus or minus three sigma, using "
+            "the rectangular ROI when visible and otherwise the visible "
+            "image area."
         )
         self.btn_hist = QPushButton("Hist")
+        self.btn_hist.setToolTip(
+            "Show or hide the histogram and precise low/high level fields."
+        )
         self.btn_show_acquisition = QPushButton(
             "Show acquisition geometry"
         )
@@ -6802,14 +6848,17 @@ class StackDisplayWindow(QMainWindow):
             (self.btn_copy_display, 48),
         ):
             button.setFixedWidth(width)
-        self.chk_lock_levels = QCheckBox("Lock contrast")
+        self.chk_lock_levels = QCheckBox("Lock")
         self.chk_lock_levels.setChecked(False)
-        self.chk_lock_aspect = QCheckBox("Aspect 1:1")
+        self.chk_lock_levels.setToolTip(
+            "Lock contrast and freeze the histogram levels."
+        )
+        self.chk_lock_aspect = QCheckBox("1:1")
         self.chk_lock_aspect.setChecked(False)
         self.chk_lock_aspect.setToolTip(
             "Lock the calibrated X and Y axis scale to a 1:1 aspect ratio."
         )
-        self.chk_tight_area = QCheckBox("Tight display")
+        self.chk_tight_area = QCheckBox("Tight")
         self.chk_tight_area.setChecked(False)
         for checkbox in (
             self.chk_lock_levels,
@@ -6825,6 +6874,21 @@ class StackDisplayWindow(QMainWindow):
             "Resize the window so the calibrated image fills the display "
             "without large white margins."
         )
+        self.edit_hist_low = QLineEdit()
+        self.edit_hist_high = QLineEdit()
+        for edit, placeholder in (
+            (self.edit_hist_low, "low"),
+            (self.edit_hist_high, "high"),
+        ):
+            edit.setPlaceholderText(placeholder)
+            edit.setMinimumWidth(0)
+            edit.setMaximumWidth(36)
+            edit.setSizePolicy(
+                QSizePolicy.Policy.Ignored,
+                QSizePolicy.Policy.Fixed,
+            )
+            edit.setToolTip("Set histogram display level")
+            edit.hide()
         self.lbl_frame = QLabel()
         self.lbl_frame.hide()
         self.lbl_frame.setSizePolicy(
@@ -6849,6 +6913,8 @@ class StackDisplayWindow(QMainWindow):
         secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.chk_lock_aspect)
         secondary_controls.addWidget(self.chk_tight_area)
+        secondary_controls.addWidget(self.edit_hist_low)
+        secondary_controls.addWidget(self.edit_hist_high)
         secondary_controls.addStretch()
 
         self.viewer = PEEMImageView(self.signals)
@@ -6856,6 +6922,15 @@ class StackDisplayWindow(QMainWindow):
             self.btn_hist,
             self.viewer.hist,
             visible=False,
+        )
+        self.viewer.hist.sigLevelsChanged.connect(
+            self._update_histogram_level_fields
+        )
+        self.edit_hist_low.editingFinished.connect(
+            self._apply_histogram_level_fields
+        )
+        self.edit_hist_high.editingFinished.connect(
+            self._apply_histogram_level_fields
         )
         self.viewer.set_layer_wheel_callback(
             lambda step: self.set_frame(self.current_index + step),
@@ -6915,24 +6990,11 @@ class StackDisplayWindow(QMainWindow):
         )
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
-        note = QLabel(
-            "Auto contrast and Hist µ±3σ use the rectangular ROI when "
-            "visible, otherwise the visible image area. Lock contrast "
-            "freezes the histogram levels."
-        )
-        note.setWordWrap(True)
-        note.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred,
-        )
-        note.setStyleSheet("color: #666;")
-
         layout.addLayout(primary_controls)
         layout.addLayout(secondary_controls)
         layout.addWidget(self.viewer, stretch=1)
         layout.addWidget(self.layer_controls)
         layout.addWidget(self.lbl_combination_pair)
-        layout.addWidget(note)
         self.setCentralWidget(panel)
 
         self.slider.valueChanged.connect(self.set_frame)
@@ -6943,6 +7005,9 @@ class StackDisplayWindow(QMainWindow):
         )
         self.btn_hist.toggled.connect(
             self._refresh_tight_fit_after_layout_change
+        )
+        self.btn_hist.toggled.connect(
+            self._set_histogram_field_visibility
         )
         self.btn_show_acquisition.clicked.connect(
             lambda: self.source_geometry_requested.emit(self.item_id)
@@ -7983,6 +8048,45 @@ class StackDisplayWindow(QMainWindow):
         if not locked:
             self._update_visible_contrast()
 
+    def _set_histogram_field_visibility(self, visible: bool) -> None:
+        self.edit_hist_low.setVisible(bool(visible))
+        self.edit_hist_high.setVisible(bool(visible))
+        if not visible:
+            self.edit_hist_low.clearFocus()
+            self.edit_hist_high.clearFocus()
+
+    def _update_histogram_level_fields(self, *_args) -> None:
+        levels = self.viewer.hist.getLevels()
+        if levels is None or self._syncing_histogram_fields:
+            return
+        low, high = (float(value) for value in levels)
+        self._syncing_histogram_fields = True
+        try:
+            self.edit_hist_low.setText(compact_number(low))
+            self.edit_hist_high.setText(compact_number(high))
+        finally:
+            self._syncing_histogram_fields = False
+
+    def _apply_histogram_level_fields(self) -> None:
+        if self._syncing_histogram_fields:
+            return
+        try:
+            low = float(self.edit_hist_low.text().strip())
+            high = float(self.edit_hist_high.text().strip())
+        except ValueError:
+            self._update_histogram_level_fields()
+            return
+        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
+            self._update_histogram_level_fields()
+            return
+        self._syncing_histogram_fields = True
+        try:
+            self.chk_lock_levels.setChecked(True)
+            self.viewer.hist.setLevels(low, high)
+        finally:
+            self._syncing_histogram_fields = False
+        self._update_histogram_level_fields()
+
     def _schedule_visible_contrast_update(self, *_args) -> None:
         if (
             self._suspend_contrast_updates
@@ -8015,6 +8119,7 @@ class StackDisplayWindow(QMainWindow):
             high = center + 0.5
         self.viewer.hist.setLevels(low, high)
         self._has_contrast_levels = True
+        self._update_histogram_level_fields()
 
     def closeEvent(self, event) -> None:
         self.measurement_report.close()

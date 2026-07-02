@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.formatting import compact_number
 from pyAthina.viewer import LinkedCrosshairLine
 from pyAthina.profile_operations import (
     ProfileDropPlotWidget,
@@ -457,8 +458,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         (x1, y1), (x2, y2) = line_points
         width_info = str(width_text) if width_text else f"{self._profile_width} px"
         self.info_label.setText(
-            f"Stack: {self._stack_name} | z={self._frame_value:.6g} | "
-            f"Line: ({x1:.3f}, {y1:.3f}) → ({x2:.3f}, {y2:.3f}) | "
+            f"Stack: {self._stack_name} | "
+            f"z={compact_number(self._frame_value)} | "
+            f"Line: ({compact_number(x1)}, {compact_number(y1)}) → "
+            f"({compact_number(x2)}, {compact_number(y2)}) | "
             f"Profile width: {width_info} | Points: {self._y.size}"
         )
         self.plot_widget.setTitle("Line profile for current frame")
