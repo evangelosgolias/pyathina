@@ -434,6 +434,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._measurement_changed_callback = None
         self._measurement_mode = "distance"
         self._measurement_targets_syncing = False
+        self._measurement_raw_positions: list[tuple[float, float]] = []
         self._measurement_last_positions: list[tuple[float, float]] = []
         self.measurement_targets = []
         for index, (color, size) in enumerate((
@@ -500,6 +501,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             item.hide()
             self.plot.addItem(item, ignoreBounds=True)
         self.plot.vb.sigRangeChanged.connect(self._update_scale_bar)
+        self.plot.vb.sigRangeChanged.connect(
+            self._sync_measurement_edge_handles
+        )
 
     def set_layer_wheel_callback(self, callback, *, enabled=True) -> None:
         """Set the callback used by ordinary wheel events over the image."""
@@ -578,27 +582,24 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         x0, x1 = float(self.x_coords[0]), float(self.x_coords[-1])
         y0, y1 = float(self.y_coords[0]), float(self.y_coords[-1])
         if not self.measurement_targets[0].isVisible():
-            self.measurement_targets[0].setPos(
-                x0 + 0.3 * (x1 - x0),
-                y0 + 0.5 * (y1 - y0),
-            )
-            self.measurement_targets[1].setPos(
-                x0 + 0.7 * (x1 - x0),
-                y0 + 0.5 * (y1 - y0),
-            )
-            self.measurement_targets[2].setPos(
-                x0 + 0.5 * (x1 - x0),
-                y0 + 0.7 * (y1 - y0),
-            )
+            self._measurement_raw_positions = [
+                (x0 + 0.3 * (x1 - x0), y0 + 0.5 * (y1 - y0)),
+                (x0 + 0.7 * (x1 - x0), y0 + 0.5 * (y1 - y0)),
+                (x0 + 0.5 * (x1 - x0), y0 + 0.7 * (y1 - y0)),
+            ]
+        elif len(self._measurement_raw_positions) != 3:
+            self._measurement_raw_positions = self.measurement_points()
         self.measurement_targets[0].show()
         self.measurement_targets[1].show()
         self.measurement_targets[2].setVisible(
             self._measurement_mode == "angle"
         )
         self._measurement_last_positions = self.measurement_points()
-        self._measurement_target_changed()
+        self._update_measurement_visuals()
 
     def measurement_points(self) -> list[tuple[float, float]]:
+        if len(self._measurement_raw_positions) == 3:
+            return [tuple(point) for point in self._measurement_raw_positions]
         return [
             (float(target.pos().x()), float(target.pos().y()))
             for target in self.measurement_targets
@@ -610,35 +611,40 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.measurement_line.hide()
         self.measurement_angle_lines.hide()
 
-    def _measurement_target_changed(
+    def _clamped_measurement_point(
         self,
-        moved_index: int | None = None,
-    ) -> None:
+        x: float,
+        y: float,
+    ) -> tuple[float, float]:
+        x_range, y_range = self.plot.vb.viewRange()
+        x_low, x_high = sorted(float(value) for value in x_range)
+        y_low, y_high = sorted(float(value) for value in y_range)
+        x_margin = max((x_high - x_low) * 0.015, 0.0)
+        y_margin = max((y_high - y_low) * 0.015, 0.0)
+        if x_high > x_low:
+            x = min(max(float(x), x_low + x_margin), x_high - x_margin)
+        if y_high > y_low:
+            y = min(max(float(y), y_low + y_margin), y_high - y_margin)
+        return float(x), float(y)
+
+    def _sync_measurement_edge_handles(self, *_args) -> None:
+        if not self.measurement_targets or len(self._measurement_raw_positions) != 3:
+            return
+        self._measurement_targets_syncing = True
+        try:
+            for target, (x, y) in zip(
+                self.measurement_targets,
+                self._measurement_raw_positions,
+            ):
+                target.setPos(*self._clamped_measurement_point(x, y))
+        finally:
+            self._measurement_targets_syncing = False
+
+    def _update_measurement_visuals(self, *, notify: bool = True) -> None:
         if not self.measurement_targets[0].isVisible():
             return
-        if self._measurement_targets_syncing:
-            return
         points = self.measurement_points()
-        if (
-            moved_index in (0, 1)
-            and len(self._measurement_last_positions) == 3
-            and QApplication.keyboardModifiers()
-            & Qt.KeyboardModifier.ShiftModifier
-        ):
-            old_x, old_y = self._measurement_last_positions[moved_index]
-            new_x, new_y = points[moved_index]
-            other_index = 1 - moved_index
-            other_x, other_y = self._measurement_last_positions[other_index]
-            self._measurement_targets_syncing = True
-            try:
-                self.measurement_targets[other_index].setPos(
-                    other_x + new_x - old_x,
-                    other_y + new_y - old_y,
-                )
-            finally:
-                self._measurement_targets_syncing = False
-            points = self.measurement_points()
-        self._measurement_last_positions = points
+        self._sync_measurement_edge_handles()
         first, second, corner = points
         self.measurement_line.setData(
             [first[0], second[0]],
@@ -653,8 +659,44 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.measurement_angle_lines.show()
         else:
             self.measurement_angle_lines.hide()
-        if self._measurement_changed_callback is not None:
+        if notify and self._measurement_changed_callback is not None:
             self._measurement_changed_callback()
+
+    def _measurement_target_changed(
+        self,
+        moved_index: int | None = None,
+    ) -> None:
+        if not self.measurement_targets[0].isVisible():
+            return
+        if self._measurement_targets_syncing:
+            return
+        points = self.measurement_points()
+        if moved_index is not None and 0 <= moved_index < 3:
+            moved_pos = self.measurement_targets[moved_index].pos()
+            if len(self._measurement_raw_positions) != 3:
+                self._measurement_raw_positions = points
+            self._measurement_raw_positions[moved_index] = (
+                float(moved_pos.x()),
+                float(moved_pos.y()),
+            )
+            points = self.measurement_points()
+        if (
+            moved_index in (0, 1)
+            and len(self._measurement_last_positions) == 3
+            and QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        ):
+            old_x, old_y = self._measurement_last_positions[moved_index]
+            new_x, new_y = points[moved_index]
+            other_index = 1 - moved_index
+            other_x, other_y = self._measurement_last_positions[other_index]
+            self._measurement_raw_positions[other_index] = (
+                other_x + new_x - old_x,
+                other_y + new_y - old_y,
+            )
+            points = self.measurement_points()
+        self._measurement_last_positions = points
+        self._update_measurement_visuals()
 
     def add_measurement_annotation(self, record: dict) -> None:
         annotation_id = str(record.get("id", ""))

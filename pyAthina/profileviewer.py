@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -12,7 +13,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_graph import ProfileGraphMixin
+from pyAthina.profile_measurement import measurement_button_style
 from pyAthina.profile_operations import ProfileDropPlotWidget
 
 
@@ -46,6 +49,25 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._x = np.asarray(x, dtype=np.float64).copy()
         self._y = np.asarray(y, dtype=np.float64).copy()
         self._annotation_color = str(annotation_color)
+        self._x_scale = 1.0
+        self._y_scale = 1.0
+        self._scale_kind: str | None = None
+        self._calibration_reference: tuple[float, float] | None = None
+        self._measure_points_raw: list[tuple[float, float]] = []
+        self._measure_items: list[pg.GraphicsObject] = []
+        self._measure_guides: list[pg.PlotDataItem] = []
+        self._measure_crosshairs: list[dict] = []
+        self._marked_measurements_raw: list[
+            tuple[tuple[float, float], tuple[float, float], str]
+        ] = []
+        self._marked_measurement_items: list[pg.GraphicsObject] = []
+        self._average_positions_raw: list[float] = []
+        self._average_items: list[pg.GraphicsObject] = []
+        self._syncing_measure_buttons = False
+        self._scale_annotation_raw: tuple[
+            tuple[float, float], tuple[float, float]
+        ] | None = None
+        self._scale_annotation_items: list[pg.GraphicsObject] = []
         self._init_profile_graph_state()
 
         self.resize(900, 560)
@@ -65,11 +87,65 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.chk_show_source.setChecked(bool(annotation_visible))
         self.btn_show_all = QPushButton("Show all saved profiles")
         self._create_profile_graph_controls()
+        self.btn_measure = QPushButton("Measure")
+        self.btn_measure.setCheckable(True)
+        self.btn_measure_avg = QPushButton("Spacing")
+        self.btn_measure_avg.setCheckable(True)
+        self.btn_measure_avg.setToolTip(
+            "Measure consecutive line spacings and report statistics"
+        )
+        active_style = measurement_button_style()
+        self.btn_measure.setStyleSheet(active_style)
+        self.btn_measure_avg.setStyleSheet(active_style)
+        self.btn_set_scale = QPushButton("Scale…")
+        self.btn_mark_distance = QPushButton("Mark Δ")
+        self.btn_mark_distance.setEnabled(False)
+        self.btn_mark_distance.setToolTip(
+            "Click to mark Δx. Hold Shift while clicking to mark Δy."
+        )
+        self.btn_reciprocal_mode = QPushButton("Direct mode")
+        self.btn_reciprocal_mode.setCheckable(True)
+        self.btn_reciprocal_mode.setToolTip(
+            "Red: real-space distances. Green: reciprocal distances."
+        )
+        self.btn_reciprocal_mode.setStyleSheet(
+            "QPushButton { background-color: #bdbdbd; color: #c62828; "
+            "font-weight: bold; }"
+            "QPushButton:checked { background-color: #bdbdbd; "
+            "color: #2e7d32; font-weight: bold; }"
+        )
+        self.btn_clear_measurements = QPushButton("Clear")
+        self._measurement_detail_buttons = (
+            self.btn_measure_avg,
+            self.btn_set_scale,
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        )
+        for button in self._measurement_detail_buttons:
+            button.hide()
         controls.addWidget(self.chk_show_source)
         controls.addWidget(self.btn_show_all)
+        controls.addWidget(self.btn_measure)
         controls.addWidget(self.btn_style)
         controls.addWidget(self.btn_curve_menu)
         controls.addStretch()
+
+        measurement_controls = QHBoxLayout()
+        measurement_controls.addWidget(self.btn_measure_avg)
+        measurement_controls.addSpacing(12)
+        measurement_controls.addWidget(self.btn_set_scale)
+        measurement_controls.addWidget(self.btn_mark_distance)
+        measurement_controls.addWidget(self.btn_reciprocal_mode)
+        measurement_controls.addWidget(self.btn_clear_measurements)
+        measurement_controls.addStretch()
+
+        self.measurement_label = QLabel("Measurement off — enable Measure")
+        self.measurement_label.setWordWrap(True)
+        self.measurement_label.hide()
+        self.scale_status_label = QLabel()
+        self.scale_status_label.setStyleSheet("color: #00796b;")
+        self.scale_status_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()
         self.plot_widget.setBackground("w")
@@ -87,12 +163,19 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
+        self.plot_widget.getViewBox().sigRangeChanged.connect(
+            self._sync_measurement_edge_handles
+        )
         self.plot_widget.autoRange()
 
         layout.addWidget(self.info_label)
         layout.addLayout(controls)
+        layout.addLayout(measurement_controls)
+        layout.addWidget(self.measurement_label)
         layout.addWidget(self.plot_widget, stretch=1)
+        layout.addWidget(self.scale_status_label)
         self.setCentralWidget(central)
+        self._update_scale_status()
         self.chk_show_source.toggled.connect(
             lambda visible: self.source_geometry_toggled.emit(
                 self.item_id,
@@ -103,6 +186,17 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             lambda: self.show_all_requested.emit(self.item_id)
         )
         self._connect_profile_graph_controls()
+        self.btn_measure.toggled.connect(self._measure_toggled)
+        self.btn_measure_avg.toggled.connect(self._measure_average_toggled)
+        self.btn_set_scale.clicked.connect(self._show_scale_dialog)
+        self.btn_mark_distance.clicked.connect(self.mark_distance)
+        self.btn_reciprocal_mode.toggled.connect(
+            self._reciprocal_mode_toggled
+        )
+        self.btn_clear_measurements.clicked.connect(self.clear_measurements)
+        self.plot_widget.scene().sigMouseClicked.connect(
+            self._plot_mouse_clicked
+        )
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
 
     def set_profile_name(self, name: str) -> None:
@@ -127,6 +221,55 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
+
+    x_scale = LineProfileWindow.x_scale
+    y_scale = LineProfileWindow.y_scale
+    _show_scale_dialog = LineProfileWindow._show_scale_dialog
+    calibrate_current_measurement = (
+        LineProfileWindow.calibrate_current_measurement
+    )
+    set_axis_scales = LineProfileWindow.set_axis_scales
+    _refresh_measurement_outputs = (
+        LineProfileWindow._refresh_measurement_outputs
+    )
+    reset_scale = LineProfileWindow.reset_scale
+    _update_scale_status = LineProfileWindow._update_scale_status
+    _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
+    _reported_distance = LineProfileWindow._reported_distance
+    _distance_name = LineProfileWindow._distance_name
+    _measure_toggled = LineProfileWindow._measure_toggled
+    _measure_average_toggled = LineProfileWindow._measure_average_toggled
+    _update_measurement_controls_visibility = (
+        LineProfileWindow._update_measurement_controls_visibility
+    )
+    _plot_mouse_clicked = LineProfileWindow._plot_mouse_clicked
+    _add_measurement_point = LineProfileWindow._add_measurement_point
+    _remove_items = LineProfileWindow._remove_items
+    _clamped_measurement_point = LineProfileWindow._clamped_measurement_point
+    _sync_measurement_edge_handles = (
+        LineProfileWindow._sync_measurement_edge_handles
+    )
+    _redraw_measurement = LineProfileWindow._redraw_measurement
+    _update_cursor_measurement_label = (
+        LineProfileWindow._update_cursor_measurement_label
+    )
+    _scaled_measurement_point = LineProfileWindow._scaled_measurement_point
+    _crosshair_target_moved = LineProfileWindow._crosshair_target_moved
+    _move_crosshair = LineProfileWindow._move_crosshair
+    mark_distance = LineProfileWindow.mark_distance
+    show_scale_annotation = LineProfileWindow.show_scale_annotation
+    _redraw_scale_annotation = LineProfileWindow._redraw_scale_annotation
+    _redraw_marked_measurements = (
+        LineProfileWindow._redraw_marked_measurements
+    )
+    _add_average_position = LineProfileWindow._add_average_position
+    average_distances = LineProfileWindow.average_distances
+    average_axis_distances = LineProfileWindow.average_axis_distances
+    _redraw_average_measurements = (
+        LineProfileWindow._redraw_average_measurements
+    )
+    _update_average_statistics = LineProfileWindow._update_average_statistics
+    clear_measurements = LineProfileWindow.clear_measurements
 
     def _update_window_title(self) -> None:
         self.setWindowTitle(f"Saved profile - {self._profile_name}")

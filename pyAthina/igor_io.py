@@ -28,13 +28,24 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
         return load_h5xp_experiment(source)
     if suffix == ".ibw":
         experiment = Experiment()
-        stack = load_ibw_stack(source)
-        experiment.add_stack(
-            stack,
-            name=stack.name,
-            kind="Igor wave",
-            parent_id=experiment.root_folder_id,
-        )
+        payload = _load_binary_wave(source)
+        source_data = np.asarray(payload["wave"]["wData"])
+        if source_data.ndim == 1:
+            profile = _ibw_payload_to_profile(source, payload)
+            experiment.add_profile(
+                profile,
+                name=str(profile.name or source.stem),
+                kind="Igor wave",
+                parent_id=experiment.root_folder_id,
+            )
+        else:
+            stack = _ibw_payload_to_stack(source, payload, dtype=np.float32)
+            experiment.add_stack(
+                stack,
+                name=stack.name,
+                kind="Igor wave",
+                parent_id=experiment.root_folder_id,
+            )
         return experiment
 
     from pyAthina.project_io import load_experiment_hdf5
@@ -153,9 +164,24 @@ def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load a numeric 2D or 3D Igor binary wave as an image stack."""
     source = Path(path).expanduser()
     payload = _load_binary_wave(source)
+    return _ibw_payload_to_stack(source, payload, dtype=dtype)
+
+
+def load_ibw_profile(path: str | Path, dtype=np.float64) -> xr.DataArray:
+    """Load a numeric 1D Igor binary wave as a saved profile."""
+    source = Path(path).expanduser()
+    payload = _load_binary_wave(source)
+    return _ibw_payload_to_profile(source, payload, dtype=dtype)
+
+
+def _ibw_payload_to_stack(
+    source: Path,
+    payload: dict[str, Any],
+    *,
+    dtype=np.float32,
+) -> ImageStack:
     version = int(payload.get("version", 0))
     wave = payload["wave"]
-    header = wave["wave_header"]
     source_data = np.asarray(wave["wData"])
     if source_data.ndim not in {2, 3}:
         raise ValueError(
@@ -171,21 +197,14 @@ def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
     data = _igor_array_to_zyx(np.asarray(source_data, dtype=dtype))
     axis_info = _ibw_axis_info(wave, source_data.shape)
     wave_name = _ibw_wave_name(source, payload)
-    metadata = {
-        IGOR_SOURCE_FORMAT_KEY: "igor_ibw",
-        IGOR_WAVE_METADATA_KEY: {
-            "path": str(source.resolve()),
-            "version": version,
-            "wave_name": wave_name,
-            "type": int(header.get("type", 0)),
-            "npnts": int(header.get("npnts", source_data.size)),
-            "nDim": [int(value) for value in header.get("nDim", [])],
-            "axis_scaling": _axis_scaling_metadata(axis_info),
-            "data_units": _ibw_data_units(wave),
-            "note": _text(wave.get("note")),
-            "formula": _text(wave.get("formula")),
-        },
-    }
+    metadata = _ibw_metadata(
+        source,
+        payload,
+        axis_info,
+        source_data.shape,
+        wave_name,
+        version,
+    )
     data_array = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -198,6 +217,73 @@ def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
         name=wave_name or source.stem,
         source_path=str(source.resolve()),
     )
+
+
+def _ibw_payload_to_profile(
+    source: Path,
+    payload: dict[str, Any],
+    *,
+    dtype=np.float64,
+) -> xr.DataArray:
+    version = int(payload.get("version", 0))
+    wave = payload["wave"]
+    source_data = np.asarray(wave["wData"])
+    if source_data.ndim != 1:
+        raise ValueError("Only 1D Igor binary waves can be imported as profiles.")
+    if not np.issubdtype(source_data.dtype, np.number):
+        raise ValueError("Text Igor binary waves can not be imported as profiles.")
+    if np.iscomplexobj(source_data):
+        raise ValueError("Complex Igor binary waves can not be imported as profiles.")
+
+    axis_info = _ibw_axis_info(wave, source_data.shape)
+    wave_name = _ibw_wave_name(source, payload)
+    metadata = _ibw_metadata(
+        source,
+        payload,
+        axis_info,
+        source_data.shape,
+        wave_name,
+        version,
+    )
+    axis_meta = axis_info[0]
+    data_units = _ibw_data_units(wave)
+    attrs = dict(metadata)
+    if data_units:
+        attrs["units"] = data_units
+    return xr.DataArray(
+        np.asarray(source_data, dtype=dtype),
+        dims=("x",),
+        coords={"x": _coord("x", axis_meta, "x", "")},
+        attrs=attrs,
+        name=wave_name or source.stem,
+    )
+
+
+def _ibw_metadata(
+    source: Path,
+    payload: dict[str, Any],
+    axis_info: list[dict[str, Any]],
+    source_shape: tuple[int, ...],
+    wave_name: str,
+    version: int,
+) -> dict[str, Any]:
+    wave = payload["wave"]
+    header = wave["wave_header"]
+    return {
+        IGOR_SOURCE_FORMAT_KEY: "igor_ibw",
+        IGOR_WAVE_METADATA_KEY: {
+            "path": str(source.resolve()),
+            "version": version,
+            "wave_name": wave_name,
+            "type": int(header.get("type", 0)),
+            "npnts": int(header.get("npnts", int(np.prod(source_shape)))),
+            "nDim": [int(value) for value in header.get("nDim", [])],
+            "axis_scaling": _axis_scaling_metadata(axis_info),
+            "data_units": _ibw_data_units(wave),
+            "note": _text(wave.get("note")),
+            "formula": _text(wave.get("formula")),
+        },
+    }
 
 
 def _load_binary_wave(path: Path) -> dict[str, Any]:

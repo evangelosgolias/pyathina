@@ -205,6 +205,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self._marked_measurement_items = []
         self._average_positions_raw: list[float] = []
         self._average_items = []
+        self._syncing_measure_buttons = False
         self._scale_annotation_raw = None
         self._scale_annotation_items = []
         self._init_profile_graph_state()
@@ -353,6 +354,9 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.current_value_text.hide()
         self.plot_widget.getViewBox().sigRangeChanged.connect(
             lambda *_: self._update_current_value_text_position()
+        )
+        self.plot_widget.getViewBox().sigRangeChanged.connect(
+            self._sync_measurement_edge_handles
         )
         self.current_index_line.sigDragged.connect(
             self._current_marker_dragged
@@ -514,6 +518,10 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
     _plot_mouse_clicked = LineProfileWindow._plot_mouse_clicked
     _add_measurement_point = LineProfileWindow._add_measurement_point
     _remove_items = LineProfileWindow._remove_items
+    _clamped_measurement_point = LineProfileWindow._clamped_measurement_point
+    _sync_measurement_edge_handles = (
+        LineProfileWindow._sync_measurement_edge_handles
+    )
     _redraw_measurement = LineProfileWindow._redraw_measurement
     _update_cursor_measurement_label = (
         LineProfileWindow._update_cursor_measurement_label

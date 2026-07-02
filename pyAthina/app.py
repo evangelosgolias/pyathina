@@ -107,6 +107,7 @@ from pyAthina.particle_analysis import (
 from pyAthina.igor_io import (
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
+    load_ibw_profile,
 )
 from pyAthina.io import (
     list_dat_files_in_folder,
@@ -4199,16 +4200,23 @@ class MainWindow(QMainWindow):
         try:
             files = self._expand_loader_paths(paths)
             profile = self._active_hdf5_import_profile()
-            stacks = []
+            loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
             for path in files:
                 if self._is_hdf5_path(path) and profile is None:
-                    stacks.extend(load_all_stacks_from_h5(path))
+                    loaded_items.extend(
+                        ("stack", stack) for stack in load_all_stacks_from_h5(path)
+                    )
+                elif self._is_igor_binary_wave_path(path):
+                    loaded_items.append(("ibw", self._load_ibw_stack_or_profile(path)))
                 else:
-                    stacks.append(
-                        load_stack_auto(
-                            path,
-                            import_profile=(
-                                profile if self._is_hdf5_path(path) else None
+                    loaded_items.append(
+                        (
+                            "stack",
+                            load_stack_auto(
+                                path,
+                                import_profile=(
+                                    profile if self._is_hdf5_path(path) else None
+                                ),
                             ),
                         )
                     )
@@ -4221,13 +4229,27 @@ class MainWindow(QMainWindow):
             return
 
         last_item_id = None
-        for stack in stacks:
-            item = self.experiment.add_stack(stack)
+        stack_count = 0
+        profile_count = 0
+        for _kind, data in loaded_items:
+            if isinstance(data, ImageStack):
+                item = self.experiment.add_stack(data)
+                stack_count += 1
+            else:
+                item = self.experiment.add_profile(
+                    data,
+                    name=str(data.name or "profile"),
+                    kind="Igor wave",
+                )
+                profile_count += 1
             last_item_id = item.item_id
         self._refresh_browser(select_id=last_item_id)
-        self.statusBar().showMessage(
-            f"Added {len(stacks)} dataset(s) separately"
-        )
+        pieces = []
+        if stack_count:
+            pieces.append(f"{stack_count} dataset(s)")
+        if profile_count:
+            pieces.append(f"{profile_count} profile(s)")
+        self.statusBar().showMessage(f"Added {' and '.join(pieces)} separately")
 
     def load_workspace_stack_paths(self, paths: list[str]) -> None:
         selected = [Path(path) for path in paths]
@@ -4327,6 +4349,20 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _is_hdf5_path(path: str | Path) -> bool:
         return Path(path).suffix.lower() in {".h5", ".hdf5", ".hdf"}
+
+    @staticmethod
+    def _is_igor_binary_wave_path(path: str | Path) -> bool:
+        return Path(path).suffix.lower() == ".ibw"
+
+    @staticmethod
+    def _load_ibw_stack_or_profile(path: str | Path) -> ImageStack | xr.DataArray:
+        try:
+            return load_stack_auto(path)
+        except ValueError as exc:
+            message = str(exc)
+            if "Only 2D or 3D numeric Igor binary waves" not in message:
+                raise
+            return load_ibw_profile(path)
 
     @staticmethod
     def _list_hdf5_files_in_folder(folder: str | Path) -> list[Path]:
@@ -8554,21 +8590,27 @@ class MainWindow(QMainWindow):
     ) -> SavedProfileWindow | None:
         profile = item.profile
         metadata = get_analysis_metadata(item)
-        if profile is None or metadata is None:
+        if profile is None:
             return None
+        if metadata is None:
+            metadata = {}
         axis_name = profile.dims[0]
         result = metadata.get("result", {})
         source = metadata.get("source", {})
         profile_type = str(
             metadata.get("analysis_type", item.kind)
         ).replace("_", " ")
+        y_label = str(result.get("y_label", "")).strip()
+        if not y_label:
+            units = str(profile.attrs.get("units", "")).strip()
+            y_label = f"Signal ({units})" if units else "Signal"
         window = SavedProfileWindow(
             item.item_id,
             item.name,
             profile.coords[axis_name].values,
             profile.values,
-            x_label=str(result.get("x_label", axis_name)),
-            y_label=str(result.get("y_label", "Signal")),
+            x_label=str(result.get("x_label", self._profile_axis_label(profile))),
+            y_label=y_label,
             profile_type=profile_type,
             source_name=str(source.get("name", item.name)),
             annotation_color=str(

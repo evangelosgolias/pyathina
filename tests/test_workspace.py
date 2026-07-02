@@ -72,6 +72,7 @@ from pyAthina.particle_analysis import (
     ParticleAnalysisWindow,
     analyze_particles,
 )
+from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.models import ImageStack
 from pyAthina.processing import apply_warp, line_slice_from_stack
 from pyAthina.profile_sampling import sample_line_profile_from_surface
@@ -329,6 +330,124 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         self.assertEqual(called, [True])
+
+    def test_display_imported_profile_without_analysis_metadata(self) -> None:
+        profile = xr.DataArray(
+            np.array([1.0, 3.0, 2.0]),
+            dims=("x",),
+            coords={
+                "x": xr.DataArray(
+                    np.array([40.0, 40.5, 41.0]),
+                    dims=("x",),
+                    attrs={"long_name": "Kinetic Energy", "units": "eV"},
+                ),
+            },
+            attrs={"units": "ct"},
+            name="Clean_Prof1",
+        )
+        item = self.window.experiment.add_profile(
+            profile,
+            name="Clean_Prof1",
+            kind="Igor wave",
+        )
+
+        self.window.display_experiment_item(item.item_id)
+
+        viewers = self.window._saved_profile_viewers_for_item(item.item_id)
+        self.assertEqual(len(viewers), 1)
+        self.assertTrue(viewers[0].isVisible())
+        self.assertIn("Clean_Prof1", viewers[0].windowTitle())
+
+    def test_profile_spacing_toggle_returns_to_measure_mode(self) -> None:
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.linspace(0.0, 10.0, 11),
+            np.linspace(1.0, 2.0, 11),
+            0.0,
+            "stack",
+            ((0.0, 0.0), (1.0, 1.0)),
+            1,
+        )
+
+        window.btn_measure.setChecked(True)
+        window.btn_measure_avg.setChecked(True)
+        window.btn_measure_avg.setChecked(False)
+
+        self.assertTrue(window.btn_measure.isChecked())
+        self.assertFalse(window.btn_measure_avg.isChecked())
+        self.assertTrue(window.btn_mark_distance.isEnabled())
+        self.assertIn("Δx", window.measurement_label.text())
+
+    def test_saved_profile_window_has_measure_controls(self) -> None:
+        window = SavedProfileWindow(
+            "profile-id",
+            "imported",
+            np.linspace(0.0, 4.0, 5),
+            np.array([1.0, 2.0, 4.0, 3.0, 2.0]),
+            x_label="distance (um)",
+            y_label="Signal",
+            profile_type="Igor wave",
+            source_name="imported",
+        )
+        self.addCleanup(window.close)
+
+        window.btn_measure.setChecked(True)
+        window.btn_measure_avg.setChecked(True)
+        window.btn_measure_avg.setChecked(False)
+
+        self.assertTrue(window.btn_measure.isChecked())
+        self.assertFalse(window.btn_measure_avg.isChecked())
+        self.assertTrue(window.btn_mark_distance.isEnabled())
+        self.assertIn("Δx", window.measurement_label.text())
+
+    def test_1d_measurement_handles_clamp_to_visible_edge_without_moving(self) -> None:
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.linspace(0.0, 100.0, 101),
+            np.linspace(0.0, 1.0, 101),
+            0.0,
+            "stack",
+            ((0.0, 0.0), (1.0, 1.0)),
+            1,
+        )
+        window.btn_measure.setChecked(True)
+        window._move_crosshair(0, 80.0, 0.8)
+        window.plot_widget.setXRange(0.0, 10.0, padding=0.0)
+        window.plot_widget.setYRange(0.0, 0.2, padding=0.0)
+        self.app.processEvents()
+
+        self.assertEqual(window._measure_points_raw[0], (80.0, 0.8))
+        target = window._measure_crosshairs[0]["target"]
+        self.assertLessEqual(float(target.pos().x()), 10.0)
+        self.assertLessEqual(float(target.pos().y()), 0.2)
+        self.assertGreaterEqual(float(target.pos().x()), 0.0)
+        self.assertGreaterEqual(float(target.pos().y()), 0.0)
+
+    def test_image_measurement_handles_clamp_to_visible_edge_without_moving(self) -> None:
+        stack = ImageStack(
+            np.zeros((1, 101, 101)),
+            name="edge-measure",
+        ).with_linear_axis_ranges(
+            x_range=(0.0, 100.0),
+            y_range=(0.0, 100.0),
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.start_measurement("distance")
+        display.viewer.measurement_targets[0].setPos(80.0, 80.0)
+        display.viewer.plot.setXRange(0.0, 10.0, padding=0.0)
+        display.viewer.plot.setYRange(0.0, 10.0, padding=0.0)
+        self.app.processEvents()
+
+        self.assertEqual(display.viewer.measurement_points()[0], (80.0, 80.0))
+        target = display.viewer.measurement_targets[0]
+        self.assertLessEqual(float(target.pos().x()), 10.0)
+        self.assertLessEqual(float(target.pos().y()), 10.0)
+        self.assertGreaterEqual(float(target.pos().x()), 0.0)
+        self.assertGreaterEqual(float(target.pos().y()), 0.0)
 
     def test_d_shortcut_opens_drift_options_panel(self) -> None:
         item_id = self.window.add_stack_to_experiment(

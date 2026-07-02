@@ -10,8 +10,10 @@ import numpy as np
 
 from pyAthina.igor_io import (
     IGOR_WAVE_METADATA_KEY,
+    load_browsable_experiment,
     load_h5xp_experiment,
     load_h5xp_packed_data_experiment,
+    load_ibw_profile,
     load_ibw_stack,
 )
 from pyAthina.io import load_stack_auto
@@ -95,6 +97,61 @@ def _write_test_ibw(
 
 
 class IgorIOTests(unittest.TestCase):
+    def test_ibw_imports_1d_wave_as_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "line.ibw"
+            wave = np.array([2.0, 3.5, 7.0, 11.0], dtype=np.float32)
+            _write_test_ibw(
+                path,
+                wave,
+                name="xps_line",
+                sf_a=[0.2],
+                sf_b=[40.0],
+                dim_units=["eV"],
+                data_units="ct",
+                note="line profile",
+            )
+
+            profile = load_ibw_profile(path)
+
+            self.assertEqual(profile.name, "xps_line")
+            self.assertEqual(profile.dims, ("x",))
+            np.testing.assert_allclose(profile.values, wave)
+            np.testing.assert_allclose(
+                profile.coords["x"].values,
+                [40.0, 40.2, 40.4, 40.6],
+            )
+            self.assertEqual(profile.coords["x"].attrs["units"], "eV")
+            self.assertEqual(profile.attrs["units"], "ct")
+            metadata = profile.attrs[IGOR_WAVE_METADATA_KEY]
+            self.assertEqual(metadata["wave_name"], "xps_line")
+            self.assertEqual(metadata["data_units"], "ct")
+            self.assertEqual(metadata["note"], "line profile")
+
+    def test_browsable_ibw_experiment_accepts_1d_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "line.ibw"
+            wave = np.array([1.0, 4.0, 9.0], dtype=np.float32)
+            _write_test_ibw(
+                path,
+                wave,
+                name="profile_wave",
+                sf_a=[1.5],
+                sf_b=[2.0],
+            )
+
+            experiment = load_browsable_experiment(path)
+
+            items = experiment.items()
+            self.assertEqual(len(items), 1)
+            self.assertIsNone(items[0].stack)
+            self.assertIsNotNone(items[0].profile)
+            self.assertEqual(items[0].name, "profile_wave")
+            np.testing.assert_allclose(
+                items[0].profile.coords["x"].values,
+                [2.0, 3.5, 5.0],
+            )
+
     def test_ibw_imports_2d_wave_with_scaling_units_and_note(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "image.ibw"

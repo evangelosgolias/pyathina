@@ -165,6 +165,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._marked_measurement_items: list[pg.GraphicsObject] = []
         self._average_positions_raw: list[float] = []
         self._average_items: list[pg.GraphicsObject] = []
+        self._syncing_measure_buttons = False
         self._init_profile_graph_state()
         self._scale_annotation_raw: tuple[
             tuple[float, float], tuple[float, float]
@@ -315,6 +316,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.hideAxis("right")
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
+        )
+        self.plot_widget.getViewBox().sigRangeChanged.connect(
+            self._sync_measurement_edge_handles
         )
         self.operations_bar = ProfileOperationsBar(
             self.plot_widget,
@@ -706,8 +710,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         return delta
 
     def _measure_toggled(self, enabled: bool) -> None:
-        if enabled and self.btn_measure_avg.isChecked():
-            self.btn_measure_avg.setChecked(False)
+        if self._syncing_measure_buttons:
+            return
         if enabled:
             x_range, y_range = self.plot_widget.getViewBox().viewRange()
             self._measure_points_raw = [
@@ -720,8 +724,16 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                     y_range[0] + 0.65 * (y_range[1] - y_range[0]),
                 ),
             ]
-            self._redraw_measurement()
-        elif not self.btn_measure_avg.isChecked():
+            if not self.btn_measure_avg.isChecked():
+                self._redraw_measurement()
+        else:
+            if self.btn_measure_avg.isChecked():
+                self._syncing_measure_buttons = True
+                try:
+                    self.btn_measure_avg.setChecked(False)
+                finally:
+                    self._syncing_measure_buttons = False
+                self._update_average_statistics(final=True)
             self._measure_points_raw.clear()
             self._redraw_measurement()
             self.btn_mark_distance.setEnabled(False)
@@ -729,10 +741,20 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._update_measurement_controls_visibility()
 
     def _measure_average_toggled(self, enabled: bool) -> None:
-        if enabled and self.btn_measure.isChecked():
-            self.btn_measure.setChecked(False)
+        if self._syncing_measure_buttons:
+            return
         if enabled:
+            if not self.btn_measure.isChecked():
+                self._syncing_measure_buttons = True
+                try:
+                    self.btn_measure.setChecked(True)
+                finally:
+                    self._syncing_measure_buttons = False
+                self._measure_toggled(True)
             self._average_positions_raw.clear()
+            self._remove_items(self._measure_items)
+            self._measure_guides.clear()
+            self._measure_crosshairs.clear()
             self._redraw_average_measurements()
             self.measurement_label.setText(
                 "Measure avg active: click consecutive x positions; "
@@ -740,6 +762,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             )
         else:
             self._update_average_statistics(final=True)
+            if self.btn_measure.isChecked():
+                self._redraw_measurement()
         self._update_measurement_controls_visibility()
 
     def _update_measurement_controls_visibility(self) -> None:
@@ -780,6 +804,34 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         for item in items:
             self.plot_widget.removeItem(item)
         items.clear()
+
+    def _clamped_measurement_point(
+        self,
+        x: float,
+        y: float,
+    ) -> tuple[float, float]:
+        x_range, y_range = self.plot_widget.getViewBox().viewRange()
+        x_low, x_high = sorted(float(value) for value in x_range)
+        y_low, y_high = sorted(float(value) for value in y_range)
+        x_margin = max((x_high - x_low) * 0.015, 0.0)
+        y_margin = max((y_high - y_low) * 0.015, 0.0)
+        if x_high > x_low:
+            x = min(max(float(x), x_low + x_margin), x_high - x_margin)
+        if y_high > y_low:
+            y = min(max(float(y), y_low + y_margin), y_high - y_margin)
+        return float(x), float(y)
+
+    def _sync_measurement_edge_handles(self, *_args) -> None:
+        for index, state in enumerate(self._measure_crosshairs):
+            if index >= len(self._measure_points_raw):
+                continue
+            x, y = self._measure_points_raw[index]
+            display_x, display_y = self._clamped_measurement_point(x, y)
+            state["syncing"] = True
+            try:
+                state["target"].setPos(display_x, display_y)
+            finally:
+                state["syncing"] = False
 
     def _redraw_measurement(self) -> None:
         self._remove_items(self._measure_items)
@@ -822,7 +874,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 ),
             )
             target = pg.TargetItem(
-                pos=(x, y),
+                pos=self._clamped_measurement_point(x, y),
                 size=11,
                 symbol="crosshair",
                 pen=pg.mkPen(color, width=2.5),
@@ -911,7 +963,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         try:
             state["vertical"].setPos(float(scaled_x))
             state["horizontal"].setPos(float(scaled_y))
-            state["target"].setPos(float(scaled_x), float(scaled_y))
+            state["target"].setPos(
+                *self._clamped_measurement_point(scaled_x, scaled_y)
+            )
         finally:
             state["syncing"] = False
         if len(self._measure_points_raw) != 2:
