@@ -205,6 +205,23 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(first_crosshair["horizontal"].value(), 3.5)
         self.assertIn("Δx", self.window.measurement_label.text())
 
+    def test_clear_measurements_keeps_active_distance_crosshairs(self) -> None:
+        self.window.btn_measure.setChecked(True)
+        first_before, second_before = self.window._measure_points_raw
+        self.window.mark_distance(axis="x")
+        self.assertEqual(len(self.window._marked_measurements_raw), 1)
+
+        self.window.clear_measurements()
+
+        self.assertEqual(self.window._marked_measurements_raw, [])
+        self.assertEqual(
+            self.window._measure_points_raw,
+            [first_before, second_before],
+        )
+        self.assertEqual(len(self.window._measure_crosshairs), 2)
+        self.assertTrue(self.window.btn_mark_distance.isEnabled())
+        self.assertIn("Cursor 1", self.window.measurement_label.text())
+
 
 if __name__ == "__main__":
     unittest.main()

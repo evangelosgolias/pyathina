@@ -548,7 +548,6 @@ class WorkspaceTests(unittest.TestCase):
         for button in (
             self.window.processing.btn_save_roi_view,
             self.window.processing.btn_apply_roi_view,
-            self.window.processing.btn_apply_roi_view_to_all,
             self.window.processing.btn_linked_view,
             self.window.processing.btn_rotate_image_from_metadata,
         ):
@@ -615,7 +614,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(
             self.window.processing.btn_measure_distance.isChecked()
         )
+        self.assertTrue(
+            self.window.processing.btn_mark_angle.isEnabled()
+        )
         self.assertTrue(self.window.processing.btn_mark_distance.isEnabled())
+        report_pos = QPoint(123, 157)
+        display.measurement_report.move(report_pos)
+        self.window.start_active_measurement("distance")
+        self.assertTrue(
+            self.window.processing.btn_measure_distance.isChecked()
+        )
+        self.assertEqual(display.measurement_report.pos(), report_pos)
         first, second, corner = display.viewer.measurement_targets
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
@@ -641,6 +650,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(first.isVisible())
         self.assertFalse(second.isVisible())
         self.window.processing.btn_measure_distance.click()
+        self.assertTrue(
+            self.window.processing.btn_measure_distance.isChecked()
+        )
+        self.window.processing.btn_measure_distance.click()
+        self.assertFalse(
+            self.window.processing.btn_measure_distance.isChecked()
+        )
+        self.assertFalse(first.isVisible())
+        self.window.start_active_measurement("distance")
+        self.assertTrue(
+            self.window.processing.btn_measure_distance.isChecked()
+        )
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
         with patch.object(
@@ -1396,10 +1417,6 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(
             self.window.processing.btn_apply_roi_view.text(),
             "Apply view",
-        )
-        self.assertEqual(
-            self.window.processing.btn_apply_roi_view_to_all.text(),
-            "Apply view to all",
         )
         self.assertFalse(
             hasattr(self.window.workspace, "btn_load_folder_elsewhere")
@@ -6321,7 +6338,7 @@ class WorkspaceTests(unittest.TestCase):
         QTest.qWait(40)
         self.assertEqual(display.height(), size.height() + 120)
 
-    def test_image_display_defaults_apply_now_and_to_new_windows(self) -> None:
+    def test_image_display_defaults_grab_apply_and_new_windows(self) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((1, 20, 30)), name="defaults-source")
         )
@@ -6343,19 +6360,22 @@ class WorkspaceTests(unittest.TestCase):
         first.chk_tight_area.setChecked(False)
         first._contrast_mode = "auto"
         self.window._set_active_window(first_id)
+        self.assertFalse(
+            self.window.processing.btn_apply_image_display_defaults.isEnabled()
+        )
 
         self.window.processing.btn_save_image_display_defaults.click()
         QTest.qWait(20)
+        self.assertTrue(
+            self.window.processing.btn_apply_image_display_defaults.isEnabled()
+        )
 
-        self.assertEqual(
+        self.assertNotEqual(
             (second.viewer.width(), second.viewer.height()),
             source_viewer_size,
         )
-        self.assertGreater(second.height(), first.height())
-        self.assertTrue(second.chk_lock_levels.isChecked())
-        self.assertFalse(second.chk_lock_aspect.isChecked())
-        self.assertFalse(second.chk_tight_area.isChecked())
-        self.assertEqual(second._contrast_mode, "auto")
+        self.assertFalse(second.chk_lock_levels.isChecked())
+        self.assertNotEqual(second._contrast_mode, "auto")
         stored = json.loads(
             str(
                 self.window.settings.value(
@@ -6367,6 +6387,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(stored["height"], 610)
         self.assertEqual(stored["viewer_width"], source_viewer_size[0])
         self.assertEqual(stored["viewer_height"], source_viewer_size[1])
+
+        self.window.processing.set_active_target(None, None)
+        self.assertTrue(
+            self.window.processing.btn_apply_image_display_defaults.isEnabled()
+        )
+        self.window._set_active_window(second_id)
+        self.window.processing.btn_apply_image_display_defaults.click()
+        QTest.qWait(20)
+        self.assertTrue(
+            self.window.processing.btn_apply_image_display_defaults.isEnabled()
+        )
+        self.assertIsNotNone(
+            self.window.settings.value(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
+        )
+
+        self.assertEqual(
+            (second.viewer.width(), second.viewer.height()),
+            source_viewer_size,
+        )
+        self.assertTrue(second.chk_lock_levels.isChecked())
+        self.assertFalse(second.chk_lock_aspect.isChecked())
+        self.assertFalse(second.chk_tight_area.isChecked())
+        self.assertEqual(second._contrast_mode, "auto")
 
         third_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((4, 20, 30)), name="defaults-new-stack")
@@ -6382,6 +6425,59 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(third.chk_lock_aspect.isChecked())
         self.assertFalse(third.chk_tight_area.isChecked())
         self.assertEqual(third._contrast_mode, "auto")
+
+    def test_shift_apply_window_settings_updates_visible_space_windows_only(
+        self,
+    ) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-source")
+        )
+        visible_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-visible")
+        )
+        hidden_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-hidden")
+        )
+        for item_id in (source_id, visible_id, hidden_id):
+            self.window.display_experiment_item(item_id)
+        source = self.window.stack_display_windows[source_id]
+        visible = self.window.stack_display_windows[visible_id]
+        hidden = self.window.stack_display_windows[hidden_id]
+        source.resize(740, 600)
+        source.chk_lock_levels.setChecked(True)
+        source._contrast_mode = "auto"
+        visible.chk_lock_levels.setChecked(False)
+        hidden.chk_lock_levels.setChecked(False)
+        visible._contrast_mode = "mean_sigma"
+        hidden._contrast_mode = "mean_sigma"
+        self.window._set_active_window(source_id)
+        self.window.processing.btn_save_image_display_defaults.click()
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Other"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{source_id}": "Main",
+            f"image:{visible_id}": "Main",
+            f"image:{hidden_id}": "Other",
+        }
+        self.window._apply_workplace_space_visibility()
+        self.assertTrue(visible.isVisible())
+        self.assertFalse(hidden.isVisible())
+
+        with patch.object(
+            QApplication,
+            "keyboardModifiers",
+            return_value=Qt.KeyboardModifier.ShiftModifier,
+        ):
+            self.window.processing.btn_apply_image_display_defaults.click()
+        QTest.qWait(20)
+
+        self.assertTrue(visible.chk_lock_levels.isChecked())
+        self.assertEqual(visible._contrast_mode, "auto")
+        self.assertFalse(hidden.chk_lock_levels.isChecked())
+        self.assertEqual(hidden._contrast_mode, "mean_sigma")
 
     def test_old_saved_settings_cannot_enable_aspect_or_tight_by_default(
         self,
@@ -6683,7 +6779,7 @@ class WorkspaceTests(unittest.TestCase):
         warning.assert_called_once()
         self.assertFalse(target_display.viewer.has_roi())
 
-    def test_saved_view_applies_to_all_compatible_displayed_windows(
+    def test_shift_apply_view_updates_compatible_visible_windows_only(
         self,
     ) -> None:
         source_id = self.window.add_stack_to_experiment(
@@ -6722,12 +6818,22 @@ class WorkspaceTests(unittest.TestCase):
                 axis_units={"x": "px", "y": "px"},
             )
         )
+        hidden_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.ones((1, 12, 14)),
+                name="view-hidden-compatible",
+            ).with_linear_axis_ranges(
+                axis_units={"x": "um", "y": "um"},
+            )
+        )
         self.window.display_experiment_item(compatible_id)
         self.window.display_experiment_item(incompatible_id)
+        self.window.display_experiment_item(hidden_id)
         compatible_display = self.window.stack_display_windows[compatible_id]
         incompatible_display = self.window.stack_display_windows[
             incompatible_id
         ]
+        hidden_display = self.window.stack_display_windows[hidden_id]
         for display in (source_display, compatible_display):
             display.viewer.plot.vb.setRange(
                 xRange=(5.0, 7.0),
@@ -6737,17 +6843,43 @@ class WorkspaceTests(unittest.TestCase):
             )
         incompatible_display.chk_tight_area.setChecked(False)
         incompatible_display.chk_lock_aspect.setChecked(False)
+        for display in (incompatible_display, hidden_display):
+            display.chk_tight_area.setChecked(False)
+            display.chk_lock_aspect.setChecked(False)
         incompatible_display.viewer.plot.vb.setRange(
             xRange=(3.0, 5.0),
             yRange=(4.0, 8.0),
             padding=0.0,
             disableAutoRange=True,
         )
+        hidden_display.viewer.plot.vb.setRange(
+            xRange=(8.0, 9.0),
+            yRange=(10.0, 11.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Other"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{source_id}": "Main",
+            f"image:{compatible_id}": "Main",
+            f"image:{incompatible_id}": "Main",
+            f"image:{hidden_id}": "Other",
+        }
+        self.window._apply_workplace_space_visibility()
+        self.assertFalse(hidden_display.isVisible())
 
         self.assertTrue(
-            self.window.processing.btn_apply_roi_view_to_all.isEnabled()
+            self.window.processing.btn_apply_roi_view.isEnabled()
         )
-        self.window.processing.btn_apply_roi_view_to_all.click()
+        with patch.object(
+            QApplication,
+            "keyboardModifiers",
+            return_value=Qt.KeyboardModifier.ShiftModifier,
+        ):
+            self.window.processing.btn_apply_roi_view.click()
 
         for display in (source_display, compatible_display):
             view_x, view_y = display.viewer.plot.vb.viewRange()
@@ -6759,8 +6891,11 @@ class WorkspaceTests(unittest.TestCase):
         )
         np.testing.assert_allclose(incompatible_x, [3.0, 5.0])
         np.testing.assert_allclose(incompatible_y, [4.0, 8.0])
+        hidden_x, hidden_y = hidden_display.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(hidden_x, [8.0, 9.0])
+        np.testing.assert_allclose(hidden_y, [10.0, 11.0])
         self.assertIn(
-            "Applied saved view to 2 displayed window(s).",
+            "Applied saved view to 2 visible window(s).",
             self.window.statusBar().currentMessage(),
         )
         self.assertIn(
@@ -6773,7 +6908,7 @@ class WorkspaceTests(unittest.TestCase):
     ) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(
-                np.zeros((1, 10, 12)),
+                np.zeros((3, 10, 12)),
                 name="linked-first",
             ).with_linear_axis_ranges(
                 x_range=(0.0, 11.0),
@@ -6783,7 +6918,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         second_id = self.window.add_stack_to_experiment(
             ImageStack(
-                np.ones((1, 20, 24)),
+                np.ones((4, 20, 24)),
                 name="linked-second",
             ).with_linear_axis_ranges(
                 x_range=(-5.0, 18.0),
@@ -6818,6 +6953,68 @@ class WorkspaceTests(unittest.TestCase):
         first_x, first_y = first.viewer.plot.vb.viewRange()
         np.testing.assert_allclose(first_x, [-1.0, 4.0])
         np.testing.assert_allclose(first_y, [5.0, 11.0])
+
+        first.slider.setValue(2)
+        self.app.processEvents()
+        self.assertEqual(second.current_index, 2)
+        second.slider.setValue(1)
+        self.app.processEvents()
+        self.assertEqual(first.current_index, 1)
+
+    def test_linked_view_uses_the_active_display_instance(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 10, 12)), name="linked-duplicate")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 10, 12)), name="linked-target")
+        )
+        self.window.display_experiment_item(first_id)
+        primary = self.window.stack_display_windows[first_id]
+        self.window.display_experiment_item(first_id)
+        duplicate = next(
+            window
+            for window in self.window.additional_stack_display_windows.values()
+            if window.item_id == first_id
+        )
+        self.window.display_experiment_item(second_id)
+        target = self.window.stack_display_windows[second_id]
+
+        duplicate_key = duplicate.display_id
+        self.window._set_active_window(first_id, duplicate)
+        self.window._link_views(duplicate_key, second_id)
+
+        self.assertIn(duplicate_key, self.window._linked_views)
+        self.assertNotIn(first_id, self.window._linked_views)
+        duplicate.viewer.plot.vb.setRange(
+            xRange=(2.0, 7.0),
+            yRange=(1.0, 6.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.app.processEvents()
+        target_x, target_y = target.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(target_x, [2.0, 7.0])
+        np.testing.assert_allclose(target_y, [1.0, 6.0])
+
+        duplicate.slider.setValue(2)
+        self.app.processEvents()
+        self.assertEqual(target.current_index, 2)
+        self.assertEqual(primary.current_index, 0)
+        target.slider.setValue(1)
+        self.app.processEvents()
+        self.assertEqual(duplicate.current_index, 1)
+        self.assertEqual(primary.current_index, 0)
+
+        primary.viewer.plot.vb.setRange(
+            xRange=(-5.0, -1.0),
+            yRange=(-4.0, -2.0),
+            padding=0.0,
+            disableAutoRange=True,
+        )
+        self.app.processEvents()
+        target_x, target_y = target.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose(target_x, [2.0, 7.0])
+        np.testing.assert_allclose(target_y, [1.0, 6.0])
 
     def test_linked_cursor_uses_axis_position_and_unlink_clears_marker(
         self,
@@ -6899,14 +7096,16 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_linked_view_button_prompts_for_compatible_display(self) -> None:
         first_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 5, 6)), name="link-source")
+            ImageStack(np.zeros((3, 5, 6)), name="link-source")
         )
         second_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 5, 6)), name="link-target")
+            ImageStack(np.zeros((3, 5, 6)), name="link-target")
         )
         self.window.display_experiment_item(first_id)
         self.window.display_experiment_item(second_id)
         self.window._set_active_window(first_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
 
         with patch.object(
             QInputDialog,
@@ -6925,6 +7124,12 @@ class WorkspaceTests(unittest.TestCase):
             "#2e7d32",
             self.window.processing.btn_linked_view.styleSheet(),
         )
+        second.slider.setValue(2)
+        self.app.processEvents()
+        self.assertEqual(first.current_index, 2)
+        first.slider.setValue(1)
+        self.app.processEvents()
+        self.assertEqual(second.current_index, 1)
 
     def test_histogram_gradient_ticks_have_dark_outlines(self) -> None:
         item_id = self.window.add_stack_to_experiment(

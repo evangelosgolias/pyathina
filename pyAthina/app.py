@@ -339,6 +339,7 @@ class MainWindow(QMainWindow):
         self._analysis_annotation_visibility: dict[str, bool] = {}
         self._linked_views: dict[str, str] = {}
         self._syncing_linked_view = False
+        self._syncing_linked_frame = False
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
         self._commands: dict[str, UserCommand] = {}
@@ -372,6 +373,9 @@ class MainWindow(QMainWindow):
         self.workspace_dock = self.workspace
         self.setCentralWidget(self.workspace)
         self.processing = ProcessingPanel()
+        self.processing.set_image_display_defaults_available(
+            bool(self._image_display_defaults())
+        )
         self.processing.set_worker_range(available_worker_count())
         self._restore_alignment_settings()
         self._connect_alignment_settings_persistence()
@@ -759,13 +763,15 @@ class MainWindow(QMainWindow):
             self.save_active_roi_view
         )
         self.processing.apply_roi_view_requested.connect(
-            self.apply_saved_roi_view
-        )
-        self.processing.apply_roi_view_to_all_requested.connect(
-            self.apply_saved_roi_view_to_all
+            lambda visible_only=False: self.apply_saved_roi_view(
+                visible_only=visible_only
+            )
         )
         self.processing.save_image_display_defaults_requested.connect(
             self.save_active_image_display_defaults
+        )
+        self.processing.apply_image_display_defaults_requested.connect(
+            self.apply_image_display_defaults
         )
         self.processing.linked_view_requested.connect(
             self.toggle_linked_view
@@ -968,11 +974,26 @@ class MainWindow(QMainWindow):
     ) -> list[tuple[str, StackDisplayWindow]]:
         """Return every image display, including duplicate instances."""
         entries = list(self.stack_display_windows.items())
-        entries.extend(
-            (window.item_id, window)
-            for window in self.additional_stack_display_windows.values()
-        )
+        entries.extend(self.additional_stack_display_windows.items())
         return entries
+
+    def _display_key_for_window(
+        self,
+        window: StackDisplayWindow | None,
+    ) -> str:
+        if window is None:
+            return str(self.active_window_id or "")
+        return str(getattr(window, "display_id", window.item_id))
+
+    def _stack_display_for_key(
+        self,
+        display_key: str,
+    ) -> StackDisplayWindow | None:
+        key = str(display_key)
+        return (
+            self.stack_display_windows.get(key)
+            or self.additional_stack_display_windows.get(key)
+        )
 
     def _stack_displays_for_item(
         self,
@@ -983,7 +1004,7 @@ class MainWindow(QMainWindow):
         return [
             window
             for source_id, window in self._all_stack_display_entries()
-            if source_id == target_id
+            if window.item_id == target_id
         ]
 
     def eventFilter(self, watched, event) -> bool:
@@ -2294,14 +2315,6 @@ class MainWindow(QMainWindow):
                 "Shift+S",
             ),
             UserCommand(
-                "apply_view_all",
-                "Apply saved view to all",
-                self.apply_saved_roi_view_to_all,
-                "View",
-                None,
-                "Shift+Q",
-            ),
-            UserCommand(
                 "range_panel",
                 "Show contrast/range panel",
                 self.toggle_active_histogram,
@@ -2319,7 +2332,7 @@ class MainWindow(QMainWindow):
             ),
             UserCommand(
                 "save_display_defaults",
-                "Save axes and display defaults",
+                "Grab window settings as default",
                 self.save_active_image_display_defaults,
                 "View",
                 has_active,
@@ -5549,8 +5562,10 @@ class MainWindow(QMainWindow):
                 )
                 report._plane_stop_connected = True
             self.line_slice_window.start_distance_measurement()
-            report.show()
-            report.raise_()
+            if not report.isVisible():
+                report.show()
+                report.raise_()
+            self.processing.set_measurement_mode_active("distance")
             return
         display = self._active_measurement_window()
         if display is not None:
@@ -5564,6 +5579,9 @@ class MainWindow(QMainWindow):
                 two_pi=self.processing.chk_inverse_two_pi.isChecked(),
             )
             display.start_measurement(mode)
+            self.processing.set_measurement_mode_active(
+                "angle" if str(mode).casefold() == "angle" else "distance"
+            )
 
     def stop_active_measurement(self) -> None:
         if self.line_slice_window is not None:
@@ -5572,6 +5590,7 @@ class MainWindow(QMainWindow):
         if display is not None:
             display.stop_measurement()
             display.measurement_report.hide()
+        self.processing.stop_measurement_mode()
 
     def _measurement_report_closed(self, item_id: str) -> None:
         if str(item_id) != str(self.active_window_id):
@@ -5714,7 +5733,6 @@ class MainWindow(QMainWindow):
         display = self._active_measurement_window()
         if display is None:
             return
-        display.start_measurement(mode)
         display.save_measurement_mark(mode)
 
     def set_active_measurement_marking_editing(self, enabled: bool) -> None:
@@ -8439,20 +8457,36 @@ class MainWindow(QMainWindow):
                 self._set_active_window(target.item_id, target)
             )
         )
-        window.frame_changed.connect(self._on_display_frame_changed)
+        window.frame_changed.connect(
+            lambda emitted_item_id, index, target=window: (
+                self._on_display_frame_changed(
+                    emitted_item_id,
+                    index,
+                    source_display_id=self._display_key_for_window(target),
+                )
+            )
+        )
         window.viewer.plot.vb.sigRangeChanged.connect(
-            lambda *_args, source_id=item.item_id: (
-                self._on_linked_view_range_changed(source_id)
+            lambda *_args, target=window: (
+                self._on_linked_view_range_changed(
+                    self._display_key_for_window(target)
+                )
             )
         )
         window.signals.linked_cursor_moved.connect(
-            lambda x, y, source_id=item.item_id: (
-                self._on_linked_cursor_moved(source_id, x, y)
+            lambda x, y, target=window: (
+                self._on_linked_cursor_moved(
+                    self._display_key_for_window(target),
+                    x,
+                    y,
+                )
             )
         )
         window.signals.linked_cursor_cleared.connect(
-            lambda source_id=item.item_id: (
-                self._on_linked_cursor_cleared(source_id)
+            lambda target=window: (
+                self._on_linked_cursor_cleared(
+                    self._display_key_for_window(target)
+                )
             )
         )
         window.roi_changed.connect(self._on_display_roi_changed)
@@ -8931,6 +8965,7 @@ class MainWindow(QMainWindow):
         """Unregister one display without affecting sibling instances."""
         item_id = str(window.item_id)
         display_id = str(getattr(window, "display_id", item_id))
+        self._unlink_view(display_id)
         is_primary = self.stack_display_windows.get(item_id) is window
         if is_primary:
             self.stack_display_windows.pop(item_id, None)
@@ -8952,6 +8987,7 @@ class MainWindow(QMainWindow):
                 )
                 replacement.display_id = item_id
                 self.stack_display_windows[item_id] = replacement
+                self._remap_linked_view_key(replacement_id, item_id)
         if self._active_stack_display_window is window:
             self._active_stack_display_window = None
         if self._stack_displays_for_item(item_id):
@@ -9011,8 +9047,11 @@ class MainWindow(QMainWindow):
 
     def _sync_processing_target(self) -> None:
         item, window = self._target_for_id(self.active_window_id)
+        active_display_key = self._display_key_for_window(
+            self._active_stack_display_window
+        )
         self.processing.set_linked_view_active(
-            str(self.active_window_id or "") in self._linked_views
+            active_display_key in self._linked_views
         )
         if item is None or window is None or item.kind == "backup":
             self.processing.set_active_target(None, None)
@@ -9058,7 +9097,10 @@ class MainWindow(QMainWindow):
                 self.processing.btn_edit_measurement_markings.isChecked()
             )
         self.processing.set_linked_view_active(
-            item_id in self._linked_views
+            self._display_key_for_window(
+                window if isinstance(window, StackDisplayWindow) else None
+            )
+            in self._linked_views
         )
         for _candidate_id, candidate in self._all_stack_display_entries():
             candidate.set_active_indicator(candidate is window)
@@ -9327,11 +9369,11 @@ class MainWindow(QMainWindow):
         return dict(decoded) if isinstance(decoded, dict) else {}
 
     def save_active_image_display_defaults(self) -> None:
-        """Persist and apply the active image window's display preferences."""
+        """Persist the active image window's display preferences."""
         context = self._active_context()
         if context is None:
             return
-        _, display = context
+        item, display = context
         if not isinstance(display, StackDisplayWindow):
             QMessageBox.information(
                 self,
@@ -9345,18 +9387,71 @@ class MainWindow(QMainWindow):
             json.dumps(defaults, sort_keys=True),
         )
         self.settings.sync()
-        for _item_id, window in self._all_stack_display_entries():
-            window.apply_display_defaults(defaults)
+        self.processing.set_image_display_defaults_available(True)
         self.notify(
-            "Saved image-window defaults and applied them to "
-            f"{len(self._all_stack_display_entries())} displayed image(s)."
+            "Grabbed window settings as default from "
+            f"{item.name if item is not None else 'active image'}."
         )
 
-    def apply_saved_roi_view(self) -> None:
-        context = self._active_context()
-        if context is None:
+    def _visible_stack_display_windows(self) -> list[StackDisplayWindow]:
+        displays = []
+        for _display_id, window in self._all_stack_display_entries():
+            try:
+                if window.isVisible():
+                    displays.append(window)
+            except RuntimeError:
+                continue
+        return displays
+
+    def apply_image_display_defaults(self) -> None:
+        """Apply persisted image-window defaults to active or visible windows."""
+        defaults = self._image_display_defaults()
+        if not defaults:
+            QMessageBox.information(
+                self,
+                "No window defaults",
+                "Grab window settings as default before applying them.",
+            )
             return
-        item, display = context
+        shift = bool(
+            QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        )
+        if shift:
+            displays = self._visible_stack_display_windows()
+            if not displays:
+                QMessageBox.information(
+                    self,
+                    "No visible image windows",
+                    "There are no visible image windows to update.",
+                )
+                return
+        else:
+            context = self._active_context()
+            if context is None:
+                return
+            _item, display = context
+            if not isinstance(display, StackDisplayWindow):
+                QMessageBox.information(
+                    self,
+                    "Image window required",
+                    "Activate a regular displayed image window first.",
+                )
+                return
+            displays = [display]
+
+        for display in displays:
+            display.apply_display_defaults(defaults)
+        scope = "visible image window(s)" if shift else "active image window"
+        self.notify(f"Applied window settings to {len(displays)} {scope}.")
+
+    def _validated_saved_roi_view(
+        self,
+    ) -> tuple[
+        tuple[float, float],
+        tuple[float, float],
+        dict,
+    ] | None:
         roi_view = self._saved_roi_view
         if roi_view is None:
             QMessageBox.information(
@@ -9365,8 +9460,43 @@ class MainWindow(QMainWindow):
                 "Save a view before applying it.",
             )
             self.processing.set_roi_view_saved(False)
+            return None
+        try:
+            x_range = tuple(float(value) for value in roi_view["x_range"])
+            y_range = tuple(float(value) for value in roi_view["y_range"])
+            expected_units = dict(roi_view["axis_units"])
+        except (KeyError, TypeError, ValueError):
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return None
+        if len(x_range) != 2 or len(y_range) != 2:
+            QMessageBox.warning(
+                self,
+                "Invalid saved view",
+                "The saved view metadata is incomplete.",
+            )
+            return None
+        return x_range, y_range, expected_units
+
+    def apply_saved_roi_view(self, visible_only: bool = False) -> None:
+        saved_view = self._validated_saved_roi_view()
+        if saved_view is None:
             return
-        expected_units = dict(roi_view.get("axis_units", {}))
+        x_range, y_range, expected_units = saved_view
+        if visible_only:
+            self._apply_saved_roi_view_to_visible(
+                x_range,
+                y_range,
+                expected_units,
+            )
+            return
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
         actual_units = {
             "x": item.stack.axis_units("x"),
             "y": item.stack.axis_units("y"),
@@ -9379,61 +9509,21 @@ class MainWindow(QMainWindow):
                 f"view ({actual_units!r} instead of {expected_units!r}).",
             )
             return
-        try:
-            x_range = tuple(float(value) for value in roi_view["x_range"])
-            y_range = tuple(float(value) for value in roi_view["y_range"])
-        except (KeyError, TypeError, ValueError):
-            QMessageBox.warning(
-                self,
-                "Invalid saved view",
-                "The saved view metadata is incomplete.",
-            )
-            return
-        if len(x_range) != 2 or len(y_range) != 2:
-            QMessageBox.warning(
-                self,
-                "Invalid saved view",
-                "The saved view metadata is incomplete.",
-            )
-            return
         display.apply_roi_view(x_range, y_range)
         self.statusBar().showMessage(
             f"Applied saved view to {item.name}."
         )
 
-    def apply_saved_roi_view_to_all(self) -> None:
-        roi_view = self._saved_roi_view
-        if roi_view is None:
-            QMessageBox.information(
-                self,
-                "No saved view",
-                "Save a view before applying it.",
-            )
-            self.processing.set_roi_view_saved(False)
-            return
-        try:
-            x_range = tuple(float(value) for value in roi_view["x_range"])
-            y_range = tuple(float(value) for value in roi_view["y_range"])
-            expected_units = dict(roi_view["axis_units"])
-        except (KeyError, TypeError, ValueError):
-            QMessageBox.warning(
-                self,
-                "Invalid saved view",
-                "The saved view metadata is incomplete.",
-            )
-            return
-        if len(x_range) != 2 or len(y_range) != 2:
-            QMessageBox.warning(
-                self,
-                "Invalid saved view",
-                "The saved view metadata is incomplete.",
-            )
-            return
-
+    def _apply_saved_roi_view_to_visible(
+        self,
+        x_range: tuple[float, float],
+        y_range: tuple[float, float],
+        expected_units: dict,
+    ) -> None:
         applied = 0
         skipped = 0
-        for item_id, display in self._all_stack_display_entries():
-            item = self.experiment.get(item_id)
+        for display in self._visible_stack_display_windows():
+            item = self.experiment.get(str(display.item_id))
             if item is None or item.stack is None:
                 continue
             actual_units = {
@@ -9446,15 +9536,19 @@ class MainWindow(QMainWindow):
             display.apply_roi_view(x_range, y_range)
             applied += 1
 
-        message = f"Applied saved view to {applied} displayed window(s)."
+        message = f"Applied saved view to {applied} visible window(s)."
         if skipped:
             message += f" Skipped {skipped} with incompatible axis units."
         self.statusBar().showMessage(message)
 
     def toggle_linked_view(self) -> None:
-        source_id = str(self.active_window_id or "")
-        source_window = self.stack_display_windows.get(source_id)
-        source_item = self.experiment.get(source_id)
+        source_window = self._active_stack_display_window
+        source_id = self._display_key_for_window(source_window)
+        source_item = (
+            self.experiment.get(str(source_window.item_id))
+            if source_window is not None
+            else None
+        )
         if source_window is None or source_item is None:
             QMessageBox.information(
                 self,
@@ -9464,7 +9558,12 @@ class MainWindow(QMainWindow):
             return
         if source_id in self._linked_views:
             linked_id = self._linked_views[source_id]
-            linked_item = self.experiment.get(linked_id)
+            linked_window = self._stack_display_for_key(linked_id)
+            linked_item = (
+                self.experiment.get(str(linked_window.item_id))
+                if linked_window is not None
+                else self.experiment.get(linked_id)
+            )
             self._unlink_view(source_id)
             self.processing.set_linked_view_active(False)
             self.statusBar().showMessage(
@@ -9478,10 +9577,10 @@ class MainWindow(QMainWindow):
             "y": source_item.stack.axis_units("y"),
         }
         candidates = []
-        for item_id, window in self.stack_display_windows.items():
+        for item_id, window in self._all_stack_display_entries():
             if item_id == source_id or item_id in self._linked_views:
                 continue
-            item = self.experiment.get(item_id)
+            item = self.experiment.get(str(window.item_id))
             if item is None or item.stack is None:
                 continue
             units = {
@@ -9491,7 +9590,8 @@ class MainWindow(QMainWindow):
             if units == source_units:
                 candidates.append(
                     (
-                        f"{item.name}  [{self.experiment.item_path(item_id)}]",
+                        f"{item.name}  "
+                        f"[{self.experiment.item_path(window.item_id)}]",
                         item_id,
                     )
                 )
@@ -9521,20 +9621,35 @@ class MainWindow(QMainWindow):
         self._unlink_view(first_id)
         self._unlink_view(second_id)
         for item_id in (first_id, second_id):
-            window = self.stack_display_windows.get(item_id)
+            window = self._stack_display_for_key(item_id)
             if window is not None:
                 window.chk_tight_area.setChecked(False)
                 window.chk_lock_aspect.setChecked(False)
         self._linked_views[first_id] = second_id
         self._linked_views[second_id] = first_id
         self.processing.set_linked_view_active(
-            self.active_window_id in self._linked_views
+            self._display_key_for_window(
+                self._active_stack_display_window
+            )
+            in self._linked_views
         )
         self._on_linked_view_range_changed(first_id)
-        first = self.experiment.get(first_id)
-        second = self.experiment.get(second_id)
+        first_window = self._stack_display_for_key(first_id)
+        second_window = self._stack_display_for_key(second_id)
+        first = (
+            self.experiment.get(str(first_window.item_id))
+            if first_window is not None
+            else None
+        )
+        second = (
+            self.experiment.get(str(second_window.item_id))
+            if second_window is not None
+            else None
+        )
         self.statusBar().showMessage(
-            f"Linked views: {first.name} and {second.name}. "
+            "Linked views: "
+            f"{first.name if first is not None else first_id} and "
+            f"{second.name if second is not None else second_id}. "
             "Hold Shift while moving the mouse to compare positions."
         )
 
@@ -9545,11 +9660,30 @@ class MainWindow(QMainWindow):
             return
         self._linked_views.pop(target_id, None)
         for linked_id in (source_id, target_id):
-            window = self.stack_display_windows.get(linked_id)
+            window = self._stack_display_for_key(linked_id)
             if window is not None:
                 window.viewer.hide_linked_view_marker()
         self.processing.set_linked_view_active(
-            self.active_window_id in self._linked_views
+            self._display_key_for_window(
+                self._active_stack_display_window
+            )
+            in self._linked_views
+        )
+
+    def _remap_linked_view_key(self, old_key: str, new_key: str) -> None:
+        old_id = str(old_key)
+        new_id = str(new_key)
+        if old_id == new_id or old_id not in self._linked_views:
+            return
+        target_id = self._linked_views.pop(old_id)
+        self._linked_views[new_id] = target_id
+        if self._linked_views.get(target_id) == old_id:
+            self._linked_views[target_id] = new_id
+        self.processing.set_linked_view_active(
+            self._display_key_for_window(
+                self._active_stack_display_window
+            )
+            in self._linked_views
         )
 
     def _clear_all_linked_views(self) -> None:
@@ -9562,8 +9696,8 @@ class MainWindow(QMainWindow):
         if self._syncing_linked_view:
             return
         target_id = self._linked_views.get(str(source_id))
-        source = self.stack_display_windows.get(str(source_id))
-        target = self.stack_display_windows.get(str(target_id or ""))
+        source = self._stack_display_for_key(str(source_id))
+        target = self._stack_display_for_key(str(target_id or ""))
         if source is None or target is None:
             return
         x_range, y_range = source.viewer.plot.vb.viewRange()
@@ -9583,14 +9717,34 @@ class MainWindow(QMainWindow):
         y: float,
     ) -> None:
         target_id = self._linked_views.get(str(source_id))
-        target = self.stack_display_windows.get(str(target_id or ""))
+        target = self._stack_display_for_key(str(target_id or ""))
         if target is not None:
             target.viewer.set_linked_view_marker(float(x), float(y))
+
+    def _sync_linked_frame(
+        self,
+        source_id: str,
+        index: int,
+    ) -> None:
+        if self._syncing_linked_frame:
+            return
+        target_id = self._linked_views.get(str(source_id))
+        target = self._stack_display_for_key(str(target_id or ""))
+        if target is None:
+            return
+        target_index = max(0, min(int(index), target.stack.n_images - 1))
+        if target.current_index == target_index:
+            return
+        self._syncing_linked_frame = True
+        try:
+            target.set_frame(target_index)
+        finally:
+            self._syncing_linked_frame = False
 
     def _on_linked_cursor_cleared(self, source_id: str) -> None:
         target_id = self._linked_views.get(str(source_id))
         for item_id in (str(source_id), str(target_id or "")):
-            window = self.stack_display_windows.get(item_id)
+            window = self._stack_display_for_key(item_id)
             if window is not None:
                 window.viewer.hide_linked_view_marker()
 
@@ -12165,7 +12319,14 @@ class MainWindow(QMainWindow):
                 window = self.saved_profile_overview_windows.pop(source_id)
                 window.close()
 
-    def _on_display_frame_changed(self, item_id: str, index: int) -> None:
+    def _on_display_frame_changed(
+        self,
+        item_id: str,
+        index: int,
+        *,
+        source_display_id: str | None = None,
+    ) -> None:
+        self._sync_linked_frame(source_display_id or item_id, index)
         if item_id != self.active_window_id:
             return
         item, _ = self._target_for_id(item_id)

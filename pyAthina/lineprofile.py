@@ -1073,17 +1073,23 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.measurement_label.setText(text)
 
     def clear_measurements(self) -> None:
-        self._measure_points_raw.clear()
         self._marked_measurements_raw.clear()
-        self._average_positions_raw.clear()
-        self._remove_items(self._measure_items)
         self._remove_items(self._marked_measurement_items)
-        self._remove_items(self._average_items)
-        self.btn_mark_distance.setEnabled(False)
         if self.btn_measure.isChecked():
-            text = "Measure active: click to anchor the first crosshair."
+            self._redraw_measurement()
+            if len(self._measure_points_raw) == 2:
+                text = self.measurement_label.text()
+            else:
+                text = "Measure active: click to anchor this crosshair."
         elif self.btn_measure_avg.isChecked():
+            self._average_positions_raw.clear()
+            self._remove_items(self._average_items)
             text = "Measure avg active: click consecutive x positions."
         else:
+            self._measure_points_raw.clear()
+            self._average_positions_raw.clear()
+            self._remove_items(self._measure_items)
+            self._remove_items(self._average_items)
+            self.btn_mark_distance.setEnabled(False)
             text = "Measurement off — enable Measure or Measure avg"
         self.measurement_label.setText(text)

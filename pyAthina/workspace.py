@@ -4013,9 +4013,9 @@ class ProcessingPanel(QWidget):
     partition_stack_requested = pyqtSignal()
     partition_image_requested = pyqtSignal()
     save_roi_view_requested = pyqtSignal()
-    apply_roi_view_requested = pyqtSignal()
-    apply_roi_view_to_all_requested = pyqtSignal()
+    apply_roi_view_requested = pyqtSignal(bool)
     save_image_display_defaults_requested = pyqtSignal()
+    apply_image_display_defaults_requested = pyqtSignal()
     linked_view_requested = pyqtSignal()
     rotate_image_from_metadata_requested = pyqtSignal()
     measure_distance_requested = pyqtSignal()
@@ -4040,6 +4040,7 @@ class ProcessingPanel(QWidget):
         self._global_reference_set = False
         self._global_reference_visible = False
         self._roi_view_saved = False
+        self._image_display_defaults_available = False
         self._saved_drift_available = False
         self._linked_view_active = False
         self.tabs = QTabWidget()
@@ -4069,6 +4070,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.tabs)
         self.set_active_target(None, None)
         self.set_roi_view_saved(False)
+        self.set_image_display_defaults_available(False)
         self.set_saved_drift_available(False)
 
     @staticmethod
@@ -4677,9 +4679,12 @@ class ProcessingPanel(QWidget):
         self.lbl_explore_target.setStyleSheet("font-weight: 600;")
         self.btn_save_roi_view = QPushButton("Save view")
         self.btn_apply_roi_view = QPushButton("Apply view")
-        self.btn_apply_roi_view_to_all = QPushButton("Apply view to all")
+        self.btn_apply_roi_view.setToolTip(
+            "Apply the saved view to the active image window. Hold Shift "
+            "to apply it to every visible image window."
+        )
         self.btn_save_image_display_defaults = QPushButton(
-            "Grab image settings as default"
+            "Grab window settings as default"
         )
         self.btn_save_image_display_defaults.setToolTip(
             "Remember this window size and its display checkboxes for "
@@ -4691,6 +4696,13 @@ class ProcessingPanel(QWidget):
             "font-weight: 600; padding: 6px 10px; } "
             "QPushButton:hover { background: #fdd835; } "
             "QPushButton:pressed { background: #f9a825; }"
+        )
+        self.btn_apply_image_display_defaults = QPushButton(
+            "Apply window settings"
+        )
+        self.btn_apply_image_display_defaults.setToolTip(
+            "Apply the grabbed window defaults to the active image window. "
+            "Hold Shift to apply them to every visible image window."
         )
         self.btn_linked_view = QPushButton("Linked view")
         self.btn_rotate_image_from_metadata = QPushButton(
@@ -4791,10 +4803,10 @@ class ProcessingPanel(QWidget):
         view_row.addWidget(self.btn_save_roi_view)
         view_row.addWidget(self.btn_apply_roi_view)
         view_layout.addLayout(view_row)
-        view_row_all = QHBoxLayout()
-        view_row_all.addWidget(self.btn_apply_roi_view_to_all)
-        view_row_all.addWidget(self.btn_save_image_display_defaults)
-        view_layout.addLayout(view_row_all)
+        window_settings_row = QHBoxLayout()
+        window_settings_row.addWidget(self.btn_save_image_display_defaults)
+        window_settings_row.addWidget(self.btn_apply_image_display_defaults)
+        view_layout.addLayout(window_settings_row)
 
         transform_group = QGroupBox("Compare / transform")
         transform_layout = QHBoxLayout(transform_group)
@@ -4814,13 +4826,13 @@ class ProcessingPanel(QWidget):
             self.save_roi_view_requested
         )
         self.btn_apply_roi_view.clicked.connect(
-            self.apply_roi_view_requested
-        )
-        self.btn_apply_roi_view_to_all.clicked.connect(
-            self.apply_roi_view_to_all_requested
+            self._apply_roi_view_clicked
         )
         self.btn_save_image_display_defaults.clicked.connect(
             self.save_image_display_defaults_requested
+        )
+        self.btn_apply_image_display_defaults.clicked.connect(
+            self.apply_image_display_defaults_requested
         )
         self.btn_linked_view.clicked.connect(self.linked_view_requested)
         self.btn_rotate_image_from_metadata.clicked.connect(
@@ -4868,12 +4880,32 @@ class ProcessingPanel(QWidget):
         self.chk_inverse_two_pi.setEnabled(bool(checked) and active)
         self.reciprocal_measurement_toggled.emit(bool(checked))
 
+    def _apply_roi_view_clicked(self) -> None:
+        shift = bool(
+            QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        )
+        self.apply_roi_view_requested.emit(shift)
+
     def _set_measurement_controls_active(self, active: bool) -> None:
         for widget in self._measurement_dependent_controls:
             widget.setEnabled(bool(active))
         self.chk_inverse_two_pi.setEnabled(
             bool(active) and self.chk_reciprocal_measurement.isChecked()
         )
+
+    def set_measurement_mode_active(self, mode: str | None) -> None:
+        """Synchronize measurement buttons without re-emitting commands."""
+        distance = str(mode).casefold() == "distance"
+        angle = str(mode).casefold() == "angle"
+        for button, checked in (
+            (self.btn_measure_distance, distance),
+            (self.btn_measure_angle, angle),
+        ):
+            button.blockSignals(True)
+            button.setChecked(checked)
+            button.blockSignals(False)
+        self._set_measurement_controls_active(distance or angle)
 
     def _measure_distance_toggled(self, enabled: bool) -> None:
         if enabled and self.btn_measure_angle.isChecked():
@@ -4894,9 +4926,7 @@ class ProcessingPanel(QWidget):
             self.measurement_stopped_requested.emit()
 
     def stop_measurement_mode(self) -> None:
-        self.btn_measure_distance.setChecked(False)
-        self.btn_measure_angle.setChecked(False)
-        self._set_measurement_controls_active(False)
+        self.set_measurement_mode_active(None)
 
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()
@@ -5080,8 +5110,6 @@ class ProcessingPanel(QWidget):
             self.btn_unpack_to_source,
             self.chk_operations_roi,
             self.btn_save_roi_view,
-            self.btn_apply_roi_view,
-            self.btn_apply_roi_view_to_all,
             self.btn_save_image_display_defaults,
             self.btn_linked_view,
             self.btn_rotate_image_from_metadata,
@@ -5111,12 +5139,7 @@ class ProcessingPanel(QWidget):
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
         )
-        self.btn_apply_roi_view.setEnabled(
-            enabled and self._roi_view_saved
-        )
-        self.btn_apply_roi_view_to_all.setEnabled(
-            enabled and self._roi_view_saved
-        )
+        self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
         if roi_available is not None or not enabled:
             self.chk_alignment_roi.blockSignals(True)
             self.chk_alignment_roi.setChecked(bool(enabled and roi_available))
@@ -5276,8 +5299,7 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_axes,
             self.chk_operations_roi,
             self.btn_save_roi_view,
-            self.btn_apply_roi_view,
-            self.btn_apply_roi_view_to_all,
+            self.btn_save_image_display_defaults,
             self.btn_linked_view,
             self.btn_rotate_image_from_metadata,
             self.btn_measure_distance,
@@ -5310,12 +5332,7 @@ class ProcessingPanel(QWidget):
         self.btn_rotate_axes.setEnabled(
             enabled and self.spin_reference.maximum() > 0
         )
-        self.btn_apply_roi_view.setEnabled(
-            enabled and self._roi_view_saved
-        )
-        self.btn_apply_roi_view_to_all.setEnabled(
-            enabled and self._roi_view_saved
-        )
+        self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
         self.btn_linked_view.setEnabled(enabled)
         self.btn_rotate_image_from_metadata.setEnabled(enabled)
         self.chk_inverse_two_pi.setEnabled(
@@ -5429,11 +5446,28 @@ class ProcessingPanel(QWidget):
             "}"
         )
         self.btn_save_roi_view.setStyleSheet(style)
-        self.btn_apply_roi_view.setEnabled(
-            self.btn_save_roi_view.isEnabled() and self._roi_view_saved
+        self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
+
+    def set_image_display_defaults_available(self, available: bool) -> None:
+        self._image_display_defaults_available = bool(available)
+        color = (
+            "#2e7d32"
+            if self._image_display_defaults_available
+            else "#c62828"
         )
-        self.btn_apply_roi_view_to_all.setEnabled(
-            self.btn_save_roi_view.isEnabled() and self._roi_view_saved
+        style = (
+            "QPushButton {"
+            f"background-color: {color}; "
+            "color: white; font-weight: 600;"
+            "}"
+            "QPushButton:disabled {"
+            f"background-color: {color}; "
+            "color: white; font-weight: 600;"
+            "}"
+        )
+        self.btn_apply_image_display_defaults.setStyleSheet(style)
+        self.btn_apply_image_display_defaults.setEnabled(
+            self._image_display_defaults_available
         )
 
     def set_linked_view_active(self, active: bool) -> None:
@@ -6688,8 +6722,9 @@ class StackDisplayWindow(QMainWindow):
         )
         self.viewer.show_measurement(self._measurement_mode)
         self._update_measurement_report()
-        self.measurement_report.show()
-        self.measurement_report.raise_()
+        if not self.measurement_report.isVisible():
+            self.measurement_report.show()
+            self.measurement_report.raise_()
 
     def set_measurement_reciprocal(
         self,
