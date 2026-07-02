@@ -2753,15 +2753,32 @@ class WorkspaceDock(QWidget):
         root_row.addWidget(self.btn_set_root)
 
         navigation_row = QHBoxLayout()
-        self.btn_loader_back = QPushButton("Back")
-        self.btn_loader_forward = QPushButton("Forward")
+        navigation_row.setSpacing(4)
+        self.btn_loader_back = QPushButton("‹")
+        self.btn_loader_back.setToolTip("Go back")
+        self.btn_loader_forward = QPushButton("›")
+        self.btn_loader_forward.setToolTip("Go forward")
         self.btn_loader_up = QPushButton("Up")
-        self.btn_loader_set_root = QPushButton("Set root")
+        self.btn_loader_up.setToolTip("Go to parent folder")
+        self.btn_loader_set_root = QPushButton("Root")
+        self.btn_loader_set_root.setToolTip(
+            "Use the selected folder as the loader root"
+        )
+        for button in (
+            self.btn_loader_back,
+            self.btn_loader_forward,
+            self.btn_loader_up,
+            self.btn_loader_set_root,
+        ):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed,
+            )
         navigation_row.addWidget(self.btn_loader_back)
         navigation_row.addWidget(self.btn_loader_forward)
         navigation_row.addWidget(self.btn_loader_up)
         navigation_row.addWidget(self.btn_loader_set_root)
-        navigation_row.addStretch()
 
         self.file_model = QFileSystemModel(self)
         self.file_model.setFilter(
@@ -2781,7 +2798,7 @@ class WorkspaceDock(QWidget):
         self.file_tree.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.file_tree.setAlternatingRowColors(True)
         self.file_tree.setExpandsOnDoubleClick(True)
-        self.file_tree.setColumnWidth(0, 260)
+        self.file_tree.setColumnWidth(0, 190)
         self.file_tree.setToolTip(self._loader_help_text())
 
         button_row = QHBoxLayout()

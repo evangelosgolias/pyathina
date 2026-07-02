@@ -300,6 +300,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(workspace.btn_load_stack.text(), "Stack")
         self.assertEqual(workspace.btn_load_id_stack.text(), "ID")
         self.assertEqual(workspace.btn_browse_experiment.text(), "Browse")
+        self.assertEqual(workspace.btn_loader_back.text(), "‹")
+        self.assertEqual(workspace.btn_loader_forward.text(), "›")
+        self.assertEqual(workspace.btn_loader_set_root.text(), "Root")
 
     def test_data_browser_inline_rename_dataset_and_folder(self) -> None:
         folder = self.window.experiment.create_folder("old folder")
