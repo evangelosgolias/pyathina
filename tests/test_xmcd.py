@@ -674,9 +674,24 @@ class XMCDTests(unittest.TestCase):
 
             self.assertFalse(window.chk_aspect_1_to_1.isChecked())
             self.assertFalse(window.chk_tight_display.isChecked())
+            self.assertEqual(window.chk_aspect_1_to_1.text(), "1:1")
+            self.assertEqual(window.chk_tight_display.text(), "Tight")
             window.chk_tight_display.click()
             self.assertTrue(window.chk_tight_display.isChecked())
             self.assertTrue(window.chk_aspect_1_to_1.isChecked())
+            self.assertTrue(window.hist_levels.edit_low.isHidden())
+            window.btn_hist.click()
+            self.assertFalse(window.hist_levels.edit_low.isHidden())
+            self.assertIn("sub", window.hist_levels.lbl_low.text())
+            window.btn_lock_hist_sigma.setChecked(True)
+            window.hist_levels.edit_low.setText("0.5")
+            window.hist_levels.edit_high.setText("1.5")
+            window.hist_levels.edit_low.editingFinished.emit()
+            self.assertFalse(window.btn_lock_hist_sigma.isChecked())
+            np.testing.assert_allclose(
+                window.viewer.hist.getLevels(),
+                (0.5, 1.5),
+            )
             self.assertTrue(window.viewer.plot.vb.state["aspectLocked"])
             window.chk_aspect_1_to_1.click()
             self.assertFalse(window.chk_tight_display.isChecked())

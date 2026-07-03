@@ -6,7 +6,18 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPen, QPolygonF
-from PyQt6.QtWidgets import QApplication, QGraphicsPolygonItem, QInputDialog
+from PyQt6.QtWidgets import (
+    QApplication,
+    QGraphicsPolygonItem,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+)
+
+from pyAthina.formatting import compact_number
+
+HISTOGRAM_LEVEL_DIGITS = 6
+HISTOGRAM_LEVEL_FIELD_WIDTH = 72
 
 
 def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
@@ -55,6 +66,112 @@ def configure_histogram_toggle(
 
     button.toggled.connect(update)
     update(bool(visible))
+
+
+class HistogramLevelControls(QObject):
+    """Linked low/high text fields for one or more HistogramLUTItems."""
+
+    def __init__(
+        self,
+        *histograms: pg.HistogramLUTItem,
+        parent=None,
+        on_apply=None,
+        width: int = HISTOGRAM_LEVEL_FIELD_WIDTH,
+    ) -> None:
+        super().__init__(parent)
+        self.histograms = tuple(histograms)
+        self._on_apply = on_apply
+        self._syncing = False
+        self.lbl_low = QLabel("H<sub>low</sub>")
+        self.lbl_high = QLabel("H<sub>high</sub>")
+        self.edit_low = QLineEdit()
+        self.edit_high = QLineEdit()
+        for label in (self.lbl_low, self.lbl_high):
+            label.setToolTip("Histogram display level")
+            label.hide()
+        for edit, tooltip in (
+            (self.edit_low, "Set the histogram low display level"),
+            (self.edit_high, "Set the histogram high display level"),
+        ):
+            edit.setMinimumWidth(0)
+            edit.setFixedWidth(int(width))
+            edit.setAlignment(
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+            )
+            edit.setToolTip(tooltip)
+            edit.hide()
+            edit.editingFinished.connect(self.apply_fields)
+        for histogram in self.histograms:
+            histogram.sigLevelsChanged.connect(
+                lambda *_args, hist=histogram: self.update_fields(hist)
+            )
+
+    def widgets(self) -> tuple[QLabel, QLineEdit, QLabel, QLineEdit]:
+        return (self.lbl_low, self.edit_low, self.lbl_high, self.edit_high)
+
+    def set_visible(self, visible: bool) -> None:
+        shown = bool(visible)
+        for widget in self.widgets():
+            widget.setVisible(shown)
+        if shown:
+            self.update_fields()
+        else:
+            self.edit_low.clearFocus()
+            self.edit_high.clearFocus()
+
+    def _source_histogram(self, histogram=None):
+        if histogram is not None:
+            return histogram
+        for candidate in self.histograms:
+            if candidate.isVisible():
+                return candidate
+        return self.histograms[0] if self.histograms else None
+
+    def update_fields(self, histogram=None) -> None:
+        if self._syncing:
+            return
+        source = self._source_histogram(histogram)
+        if source is None:
+            return
+        levels = source.getLevels()
+        if levels is None:
+            return
+        low, high = (float(value) for value in levels)
+        self._syncing = True
+        try:
+            self.edit_low.setText(
+                compact_number(low, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_high.setText(
+                compact_number(high, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_low.setCursorPosition(0)
+            self.edit_high.setCursorPosition(0)
+        finally:
+            self._syncing = False
+
+    def apply_fields(self) -> None:
+        if self._syncing:
+            return
+        try:
+            low = float(self.edit_low.text().strip())
+            high = float(self.edit_high.text().strip())
+        except ValueError:
+            self.update_fields()
+            return
+        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
+            self.update_fields()
+            return
+        self._syncing = True
+        try:
+            for histogram in self.histograms:
+                histogram.setLevels(low, high)
+            if callable(self._on_apply):
+                self._on_apply(low, high)
+        finally:
+            self._syncing = False
+        self.update_fields()
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:

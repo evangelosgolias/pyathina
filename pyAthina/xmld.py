@@ -21,7 +21,11 @@ from scipy.optimize import least_squares
 
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
+from pyAthina.viewer import (
+    HistogramLevelControls,
+    PEEMImageView,
+    configure_histogram_toggle,
+)
 
 
 DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*cos(2*(x + K2))"
@@ -105,6 +109,13 @@ class XMLDFitInspectionWindow(QMainWindow):
             self.viewer.hist,
             visible=False,
         )
+        self.hist_levels = HistogramLevelControls(
+            self.viewer.hist,
+            parent=self,
+        )
+        for widget in self.hist_levels.widgets():
+            header.addWidget(widget)
+        self.btn_hist.toggled.connect(self.hist_levels.set_visible)
         phase_index = (
             result.parameter_names.index("K2")
             if "K2" in result.parameter_names

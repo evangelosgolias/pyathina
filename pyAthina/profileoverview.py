@@ -20,6 +20,7 @@ from pyAthina.experiment import ExperimentItem
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
+    HistogramLevelControls,
     PEEMImageView,
     configure_histogram_toggle,
     style_histogram_gradient_ticks,
@@ -78,6 +79,15 @@ class SavedProfilesOverviewWindow(QMainWindow):
             self.btn_source_hist,
             self.image_viewer.hist,
             visible=False,
+        )
+        self.source_hist_levels = HistogramLevelControls(
+            self.image_viewer.hist,
+            parent=self,
+        )
+        for widget in self.source_hist_levels.widgets():
+            controls.addWidget(widget)
+        self.btn_source_hist.toggled.connect(
+            self.source_hist_levels.set_visible
         )
         self.image_viewer.set_layer_wheel_callback(
             lambda step: self.spin_layer.setValue(
@@ -319,6 +329,15 @@ class SavedProfilesOverviewWindow(QMainWindow):
             self.btn_plane_hist,
             self.plane_hist,
             visible=False,
+        )
+        self.plane_hist_levels = HistogramLevelControls(
+            self.plane_hist,
+            parent=self,
+        )
+        for widget in self.plane_hist_levels.widgets():
+            selector_row.addWidget(widget)
+        self.btn_plane_hist.toggled.connect(
+            self.plane_hist_levels.set_visible
         )
         layout.addWidget(self.plane_graphics, stretch=1)
         self.cmb_plane.currentIndexChanged.connect(self._show_plane)

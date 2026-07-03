@@ -105,7 +105,12 @@ from pyAthina.profile_operations import (
     ProfileOperationsBar,
 )
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
+from pyAthina.viewer import (
+    HISTOGRAM_LEVEL_DIGITS,
+    HISTOGRAM_LEVEL_FIELD_WIDTH,
+    PEEMImageView,
+    configure_histogram_toggle,
+)
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyAthina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
@@ -6885,10 +6890,6 @@ class StackDisplayWindow(QMainWindow):
         self.btn_show_acquisition.hide()
         self.btn_show_profiles = QPushButton("Show saved profiles")
         self.btn_show_profiles.hide()
-        self.btn_save_display = QPushButton("Save")
-        self.btn_save_display.setToolTip(
-            "Save the displayed image with axes and annotations"
-        )
         self.btn_copy_display = QPushButton("Copy")
         self.btn_copy_display.setToolTip(
             "Copy the displayed image with axes and annotations"
@@ -6897,7 +6898,6 @@ class StackDisplayWindow(QMainWindow):
             (self.btn_auto_contrast, 48),
             (self.btn_hist_mean_sigma, 52),
             (self.btn_hist, 42),
-            (self.btn_save_display, 48),
             (self.btn_copy_display, 48),
         ):
             button.setFixedWidth(width)
@@ -6906,6 +6906,7 @@ class StackDisplayWindow(QMainWindow):
         self.chk_lock_levels.setToolTip(
             "Lock contrast and freeze the histogram levels."
         )
+        self.chk_lock_levels.hide()
         self.chk_lock_aspect = QCheckBox("1:1")
         self.chk_lock_aspect.setChecked(False)
         self.chk_lock_aspect.setToolTip(
@@ -6929,15 +6930,24 @@ class StackDisplayWindow(QMainWindow):
         )
         self.edit_hist_low = QLineEdit()
         self.edit_hist_high = QLineEdit()
+        self.lbl_hist_low = QLabel("H<sub>low</sub>")
+        self.lbl_hist_high = QLabel("H<sub>high</sub>")
+        for label in (self.lbl_hist_low, self.lbl_hist_high):
+            label.setToolTip("Histogram display level")
+            label.hide()
         for edit, placeholder in (
             (self.edit_hist_low, "low"),
             (self.edit_hist_high, "high"),
         ):
             edit.setPlaceholderText(placeholder)
             edit.setMinimumWidth(0)
-            edit.setMaximumWidth(36)
+            edit.setFixedWidth(HISTOGRAM_LEVEL_FIELD_WIDTH)
+            edit.setAlignment(
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+            )
             edit.setSizePolicy(
-                QSizePolicy.Policy.Ignored,
+                QSizePolicy.Policy.Fixed,
                 QSizePolicy.Policy.Fixed,
             )
             edit.setToolTip("Set histogram display level")
@@ -6957,18 +6967,19 @@ class StackDisplayWindow(QMainWindow):
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
         primary_controls.addWidget(self.btn_hist)
-        primary_controls.addWidget(self.btn_save_display)
         primary_controls.addWidget(self.btn_copy_display)
         primary_controls.addWidget(self.btn_show_acquisition)
         primary_controls.addWidget(self.btn_show_profiles)
         primary_controls.addStretch()
         primary_controls.addWidget(self.lbl_active)
-        secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.chk_lock_aspect)
         secondary_controls.addWidget(self.chk_tight_area)
-        secondary_controls.addWidget(self.edit_hist_low)
-        secondary_controls.addWidget(self.edit_hist_high)
         secondary_controls.addStretch()
+        secondary_controls.addWidget(self.chk_lock_levels)
+        secondary_controls.addWidget(self.lbl_hist_low)
+        secondary_controls.addWidget(self.edit_hist_low)
+        secondary_controls.addWidget(self.lbl_hist_high)
+        secondary_controls.addWidget(self.edit_hist_high)
 
         self.viewer = PEEMImageView(self.signals)
         configure_histogram_toggle(
@@ -7068,7 +7079,6 @@ class StackDisplayWindow(QMainWindow):
         self.btn_show_profiles.clicked.connect(
             lambda: self.profile_overview_requested.emit(self.item_id)
         )
-        self.btn_save_display.clicked.connect(self.save_displayed_image)
         self.btn_copy_display.clicked.connect(
             self.copy_displayed_image_to_clipboard
         )
@@ -8098,12 +8108,15 @@ class StackDisplayWindow(QMainWindow):
         self._update_visible_contrast(force=force)
 
     def _set_contrast_locked(self, locked: bool) -> None:
-        if not locked:
-            self._update_visible_contrast()
+        pass
 
     def _set_histogram_field_visibility(self, visible: bool) -> None:
-        self.edit_hist_low.setVisible(bool(visible))
-        self.edit_hist_high.setVisible(bool(visible))
+        shown = bool(visible)
+        self.lbl_hist_low.setVisible(shown)
+        self.lbl_hist_high.setVisible(shown)
+        self.edit_hist_low.setVisible(shown)
+        self.edit_hist_high.setVisible(shown)
+        self.chk_lock_levels.setVisible(shown)
         if not visible:
             self.edit_hist_low.clearFocus()
             self.edit_hist_high.clearFocus()
@@ -8115,8 +8128,14 @@ class StackDisplayWindow(QMainWindow):
         low, high = (float(value) for value in levels)
         self._syncing_histogram_fields = True
         try:
-            self.edit_hist_low.setText(compact_number(low))
-            self.edit_hist_high.setText(compact_number(high))
+            self.edit_hist_low.setText(
+                compact_number(low, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_hist_high.setText(
+                compact_number(high, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_hist_low.setCursorPosition(0)
+            self.edit_hist_high.setCursorPosition(0)
         finally:
             self._syncing_histogram_fields = False
 
@@ -8134,7 +8153,6 @@ class StackDisplayWindow(QMainWindow):
             return
         self._syncing_histogram_fields = True
         try:
-            self.chk_lock_levels.setChecked(True)
             self.viewer.hist.setLevels(low, high)
         finally:
             self._syncing_histogram_fields = False

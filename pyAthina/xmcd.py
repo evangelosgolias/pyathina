@@ -24,7 +24,11 @@ from skimage import filters, measure, morphology
 
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
-from pyAthina.viewer import PEEMImageView, configure_histogram_toggle
+from pyAthina.viewer import (
+    HistogramLevelControls,
+    PEEMImageView,
+    configure_histogram_toggle,
+)
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
@@ -690,6 +694,13 @@ class InteractiveWarpWindow(QMainWindow):
             self.viewer.hist,
             visible=False,
         )
+        self.hist_levels = HistogramLevelControls(
+            self.viewer.hist,
+            parent=self,
+        )
+        for widget in self.hist_levels.widgets():
+            controls.addWidget(widget)
+        self.btn_hist.toggled.connect(self.hist_levels.set_visible)
         layout.addLayout(controls)
         layout.addWidget(self.viewer, stretch=1)
         self.setCentralWidget(panel)
@@ -879,8 +890,8 @@ class InteractiveXMCDWindow(QMainWindow):
             "Unchecked: keep the current histogram levels."
         )
         self.btn_hist = QPushButton("Hist")
-        self.chk_aspect_1_to_1 = QCheckBox("Aspect 1:1")
-        self.chk_tight_display = QCheckBox("Tight display")
+        self.chk_aspect_1_to_1 = QCheckBox("1:1")
+        self.chk_tight_display = QCheckBox("Tight")
         view_controls.addWidget(self.btn_hist)
         view_controls.addWidget(self.btn_lock_hist_sigma)
         view_controls.addWidget(self.chk_aspect_1_to_1)
@@ -901,6 +912,15 @@ class InteractiveXMCDWindow(QMainWindow):
             self.sum_viewer.hist,
             visible=False,
         )
+        self.hist_levels = HistogramLevelControls(
+            self.viewer.hist,
+            self.sum_viewer.hist,
+            parent=self,
+            on_apply=self._histogram_levels_manually_set,
+        )
+        for widget in self.hist_levels.widgets():
+            view_controls.addWidget(widget)
+        self.btn_hist.toggled.connect(self.hist_levels.set_visible)
         self.signals.roi_changed.connect(self._on_roi_changed)
         self.signals.line_profile_changed.connect(
             lambda *_: self.line_roi_changed.emit(self.item_id)
@@ -1424,6 +1444,13 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def set_line_width(self, width_px: int) -> None:
         self.viewer.set_line_profile_width(width_px)
+
+    def _histogram_levels_manually_set(
+        self,
+        _low: float,
+        _high: float,
+    ) -> None:
+        self.btn_lock_hist_sigma.setChecked(False)
 
     def _histogram_sigma_toggled(self, enabled: bool) -> None:
         if enabled:

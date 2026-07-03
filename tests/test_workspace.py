@@ -6829,11 +6829,17 @@ class WorkspaceTests(unittest.TestCase):
         display.edit_hist_high.setText("18")
         display.edit_hist_low.editingFinished.emit()
         np.testing.assert_allclose(display.viewer.hist.getLevels(), [2.5, 18])
-        self.assertTrue(display.chk_lock_levels.isChecked())
+        self.assertFalse(display.chk_lock_levels.isChecked())
 
         display.viewer.hist.setLevels(1.25, 20.5)
         self.assertEqual(display.edit_hist_low.text(), "1.25")
         self.assertEqual(display.edit_hist_high.text(), "20.5")
+
+        display.viewer.hist.setLevels(5.0255132, 143.742001)
+        self.assertEqual(display.edit_hist_low.text(), "5.02551")
+        self.assertEqual(display.edit_hist_high.text(), "143.742")
+        self.assertEqual(display.edit_hist_low.cursorPosition(), 0)
+        self.assertEqual(display.edit_hist_high.cursorPosition(), 0)
 
     def test_contrast_operations_use_roi_instead_of_visible_area(self) -> None:
         image = np.tile(
@@ -7518,6 +7524,23 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_array_equal(
             display.viewer.image_item._histogram_image,
             image[:, 4:],
+        )
+
+    def test_unlocking_contrast_keeps_current_histogram_levels(self) -> None:
+        image = np.arange(25, dtype=np.float64).reshape(5, 5)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image[np.newaxis, ...], name="unlock-contrast")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+
+        display.viewer.hist.setLevels(2.5, 18.0)
+        display.chk_lock_levels.setChecked(True)
+        display.chk_lock_levels.setChecked(False)
+
+        np.testing.assert_allclose(
+            display.viewer.hist.getLevels(),
+            [2.5, 18.0],
         )
 
     def test_line_profile_window_controls_average_width(self) -> None:
@@ -8956,7 +8979,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(slice_window.btn_auto_contrast.text(), "Auto")
         self.assertEqual(slice_window.btn_hist_mean_sigma.text(), "µ±3σ")
         self.assertEqual(slice_window.btn_hist.text(), "Hist")
-        self.assertEqual(slice_window.btn_save_display.text(), "Save")
+        self.assertFalse(hasattr(slice_window, "btn_save_display"))
         self.assertEqual(slice_window.btn_copy_display.text(), "Copy")
         self.assertEqual(slice_window.btn_save_profile.text(), "Save profile")
         self.assertEqual(slice_window.lbl_profile_width.text(), "width")
@@ -8973,6 +8996,9 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertTrue(slice_window.btn_hist.isChecked())
         self.assertTrue(slice_window.hist.isVisible())
+        self.assertTrue(slice_window.lbl_hist_low.isVisible())
+        self.assertTrue(slice_window.edit_hist_low.isVisible())
+        self.assertIn("sub", slice_window.lbl_hist_low.text())
         self.assertFalse(display.btn_hist.isChecked())
 
         visible = slice_window.update_histogram_from_visible_image()
@@ -10202,8 +10228,12 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertFalse(display.btn_hist.isChecked())
         self.assertFalse(display.viewer.hist.isVisible())
+        self.assertFalse(display.lbl_hist_low.isVisible())
         self.assertFalse(display.edit_hist_low.isVisible())
+        self.assertFalse(display.chk_lock_levels.isVisible())
+        self.assertFalse(display.lbl_hist_high.isVisible())
         self.assertFalse(display.edit_hist_high.isVisible())
+        self.assertIn("sub", display.lbl_hist_low.text())
         self.assertIn("low/high", display.btn_hist.toolTip())
         self.assertIn("#c62828", display.btn_hist.styleSheet())
         visible_texts = [
@@ -10218,13 +10248,19 @@ class WorkspaceTests(unittest.TestCase):
         display.btn_hist.click()
         self.assertTrue(display.btn_hist.isChecked())
         self.assertTrue(display.viewer.hist.isVisible())
+        self.assertTrue(display.lbl_hist_low.isVisible())
         self.assertTrue(display.edit_hist_low.isVisible())
+        self.assertTrue(display.chk_lock_levels.isVisible())
+        self.assertTrue(display.lbl_hist_high.isVisible())
         self.assertTrue(display.edit_hist_high.isVisible())
         self.assertIn("#2e7d32", display.btn_hist.styleSheet())
 
         display.btn_hist.click()
         self.assertFalse(display.viewer.hist.isVisible())
+        self.assertFalse(display.lbl_hist_low.isVisible())
         self.assertFalse(display.edit_hist_low.isVisible())
+        self.assertFalse(display.chk_lock_levels.isVisible())
+        self.assertFalse(display.lbl_hist_high.isVisible())
         self.assertFalse(display.edit_hist_high.isVisible())
 
         display.chk_tight_area.setChecked(True)

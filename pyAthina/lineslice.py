@@ -25,6 +25,8 @@ from PyQt6.QtWidgets import (
 
 from pyAthina.formatting import compact_number
 from pyAthina.viewer import (
+    HISTOGRAM_LEVEL_DIGITS,
+    HISTOGRAM_LEVEL_FIELD_WIDTH,
     VisibleHistogramImageItem,
     configure_histogram_toggle,
     style_histogram_gradient_ticks,
@@ -101,10 +103,6 @@ class LineSliceWindow(QMainWindow):
         self.btn_hist.setToolTip(
             "Show or hide the histogram and precise low/high level fields."
         )
-        self.btn_save_display = QPushButton("Save")
-        self.btn_save_display.setToolTip(
-            "Save the displayed plane profile with axes"
-        )
         self.btn_copy_display = QPushButton("Copy")
         self.btn_copy_display.setToolTip(
             "Copy the displayed plane profile with axes"
@@ -113,7 +111,6 @@ class LineSliceWindow(QMainWindow):
             (self.btn_auto_contrast, 48),
             (self.btn_hist_mean_sigma, 52),
             (self.btn_hist, 42),
-            (self.btn_save_display, 48),
             (self.btn_copy_display, 48),
         ):
             button.setFixedWidth(width)
@@ -122,7 +119,6 @@ class LineSliceWindow(QMainWindow):
         self.btn_save_profile.setEnabled(False)
         self.btn_auto_contrast.setEnabled(False)
         self.btn_hist_mean_sigma.setEnabled(False)
-        self.btn_save_display.setEnabled(False)
         self.btn_copy_display.setEnabled(False)
         self.chk_autolevels = QCheckBox("Auto levels")
         self.chk_autolevels.setChecked(True)
@@ -143,17 +139,22 @@ class LineSliceWindow(QMainWindow):
         ):
             edit.setPlaceholderText(placeholder)
             edit.setMinimumWidth(0)
-            edit.setFixedWidth(54)
+            edit.setFixedWidth(HISTOGRAM_LEVEL_FIELD_WIDTH)
+            edit.setAlignment(
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+            )
             edit.setToolTip("Set histogram display level")
             edit.hide()
-        self.lbl_hist_low = QLabel("L")
-        self.lbl_hist_high = QLabel("H")
+        self.lbl_hist_low = QLabel("H<sub>low</sub>")
+        self.lbl_hist_high = QLabel("H<sub>high</sub>")
+        for label in (self.lbl_hist_low, self.lbl_hist_high):
+            label.setToolTip("Histogram display level")
         self.lbl_hist_low.hide()
         self.lbl_hist_high.hide()
         controls.addWidget(self.btn_auto_contrast)
         controls.addWidget(self.btn_hist_mean_sigma)
         controls.addWidget(self.btn_hist)
-        controls.addWidget(self.btn_save_display)
         controls.addWidget(self.btn_copy_display)
         controls.addWidget(self.lbl_hist_low)
         controls.addWidget(self.edit_hist_low)
@@ -269,7 +270,6 @@ class LineSliceWindow(QMainWindow):
         self.btn_hist_mean_sigma.clicked.connect(
             self.histogram_mean_3sigma
         )
-        self.btn_save_display.clicked.connect(self.save_displayed_image)
         self.btn_copy_display.clicked.connect(
             self.copy_displayed_image_to_clipboard
         )
@@ -431,7 +431,6 @@ class LineSliceWindow(QMainWindow):
         self.btn_save_profile.setEnabled(False)
         self.btn_auto_contrast.setEnabled(False)
         self.btn_hist_mean_sigma.setEnabled(False)
-        self.btn_save_display.setEnabled(False)
         self.btn_copy_display.setEnabled(False)
         self.image_item.set_histogram_image(None)
         self.image_item.setImage(np.empty((0, 0)), autoLevels=False)
@@ -787,7 +786,6 @@ class LineSliceWindow(QMainWindow):
         self.btn_save_profile.setEnabled(has_image)
         self.btn_auto_contrast.setEnabled(has_image)
         self.btn_hist_mean_sigma.setEnabled(has_image)
-        self.btn_save_display.setEnabled(has_image)
         self.btn_copy_display.setEnabled(has_image)
         self.spin_profile_width.blockSignals(True)
         self.spin_profile_width.setValue(self._profile_width)
@@ -909,8 +907,14 @@ class LineSliceWindow(QMainWindow):
         low, high = (float(value) for value in levels)
         self._syncing_histogram_fields = True
         try:
-            self.edit_hist_low.setText(compact_number(low))
-            self.edit_hist_high.setText(compact_number(high))
+            self.edit_hist_low.setText(
+                compact_number(low, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_hist_high.setText(
+                compact_number(high, HISTOGRAM_LEVEL_DIGITS)
+            )
+            self.edit_hist_low.setCursorPosition(0)
+            self.edit_hist_high.setCursorPosition(0)
         finally:
             self._syncing_histogram_fields = False
 
