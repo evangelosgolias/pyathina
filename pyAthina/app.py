@@ -1196,6 +1196,8 @@ class MainWindow(QMainWindow):
             candidate_is_profile_like = self._space_key_is_profile_like(
                 candidate_key
             )
+            if candidate_is_profile_like and not candidate_window.isVisible():
+                continue
 
             if (
                 seed_display_key
@@ -1708,7 +1710,17 @@ class MainWindow(QMainWindow):
                     and self._space_key_is_profile_like(key)
                 ):
                     setattr(window, "_suppress_hidden_signal_once", True)
+                    setattr(window, "_hidden_by_workplace_space", True)
+                if (
+                    visible
+                    and self._space_key_is_profile_like(key)
+                    and not window.isVisible()
+                    and not getattr(window, "_hidden_by_workplace_space", False)
+                ):
+                    continue
                 window.setVisible(visible)
+                if visible and self._space_key_is_profile_like(key):
+                    setattr(window, "_hidden_by_workplace_space", False)
             except RuntimeError:
                 continue
 
@@ -9647,8 +9659,13 @@ class MainWindow(QMainWindow):
                     self._set_active_window(item_id, replacement)
             return
         self._hide_saved_analysis_geometry_for_source(item_id)
+        self._close_live_profiles_for_closed_source(item_id)
         xps_window = self.xps_profile_windows.pop(item_id, None)
         if xps_window is not None:
+            self._workplace_spaces_state()["assignments"].pop(
+                f"live_profile:xps:{item_id}",
+                None,
+            )
             if xps_window.isVisible():
                 xps_window.close()
             if self.xps_profile_window is xps_window:
@@ -10590,6 +10607,25 @@ class MainWindow(QMainWindow):
                 if source_id:
                     return source_id
         return str(getattr(window, "_source_display_item_id", "") or "")
+
+    def _close_live_profiles_for_closed_source(self, source_item_id: str) -> None:
+        source_id = str(source_item_id)
+        assignments = self._workplace_spaces_state()["assignments"]
+
+        def close_window(key: str, window) -> None:
+            if window is None:
+                return
+            if self._profile_window_source_id(window) != source_id:
+                return
+            assignments.pop(key, None)
+            if window.isVisible():
+                window.close()
+            setattr(window, "_source_display_item_id", "")
+            setattr(window, "_source_display_id", "")
+
+        close_window("live_profile:z", self.z_profile_window)
+        close_window("live_profile:line", self.line_profile_window)
+        close_window("live_profile:plane", self.line_slice_window)
 
     def _hide_saved_analysis_geometry_for_source(
         self,

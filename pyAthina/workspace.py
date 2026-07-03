@@ -4801,7 +4801,6 @@ class ProcessingPanel(QWidget):
         self.btn_restore = QPushButton("Restore from backup")
         self._compact_action_button(
             self.btn_restore,
-            text="Restore",
             tooltip="Restore from backup",
             expand=True,
         )
@@ -4811,7 +4810,6 @@ class ProcessingPanel(QWidget):
         )
         recovery_row = QHBoxLayout()
         recovery_row.addWidget(self.btn_restore, stretch=1)
-        recovery_row.addStretch(1)
         recovery_layout.addLayout(recovery_row)
 
         layout.addWidget(self.lbl_drift_target)
@@ -4894,11 +4892,14 @@ class ProcessingPanel(QWidget):
         self.btn_operations_restore = QPushButton("Restore from backup")
         self._compact_action_button(
             self.btn_operations_restore,
-            text="Restore",
             tooltip="Restore from backup",
+            expand=True,
         )
         self.btn_average_stack = QPushButton("Average stack")
         self.btn_average_delete_stack = QPushButton("Avg+del stack")
+        self.btn_average_delete_stack.setStyleSheet(
+            self._colored_button_style("#c62828", border="#8e1b1b")
+        )
         self.btn_flip_stack = QPushButton("Flip stack")
         self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Binning")
@@ -5001,10 +5002,18 @@ class ProcessingPanel(QWidget):
             group_layout.setColumnStretch(1, 1)
             for row_widgets in rows:
                 row_index = group_layout.rowCount()
-                for column, widget in enumerate(row_widgets[:2]):
+                visible_widgets = row_widgets[:2]
+                for column, widget in enumerate(visible_widgets):
                     if isinstance(widget, QPushButton):
                         self._compact_action_button(widget, expand=True)
-                    group_layout.addWidget(widget, row_index, column)
+                    column_span = 2 if len(visible_widgets) == 1 else 1
+                    group_layout.addWidget(
+                        widget,
+                        row_index,
+                        column,
+                        1,
+                        column_span,
+                    )
             return group
 
         layout.setSpacing(6)
@@ -5029,8 +5038,7 @@ class ProcessingPanel(QWidget):
                 [
                     (self.btn_average_stack, self.btn_average_delete_stack),
                     (self.btn_flip_stack, self.btn_rotate_axes),
-                    (self.btn_bin_image,),
-                    (self.btn_resample_image,),
+                    (self.btn_bin_image, self.btn_resample_image),
                 ],
             )
         )

@@ -1540,6 +1540,101 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(display.viewer.line_profile_is_defined())
         self.assertTrue(display.viewer.line_roi.isVisible())
 
+    def test_closed_source_does_not_reopen_live_profile_with_spaces(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 9, dtype=np.float64).reshape(2, 8, 9),
+                name="space-profile-reopen",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.plot_line_profile()
+        self.assertTrue(self.window.line_profile_window.isVisible())
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{item_id}": "Main",
+            "live_profile:line": "Main",
+        }
+
+        display.close()
+        self.app.processEvents()
+
+        self.assertNotIn("live_profile:line", state["assignments"])
+        self.assertFalse(self.window.line_profile_window.isVisible())
+        self.assertEqual(
+            getattr(self.window.line_profile_window, "_source_display_item_id", ""),
+            "",
+        )
+
+        self.window.display_experiment_item(item_id)
+        self.app.processEvents()
+
+        self.assertIn(item_id, self.window.stack_display_windows)
+        self.assertFalse(self.window.line_profile_window.isVisible())
+
+    def test_hidden_live_profile_does_not_move_or_reopen_with_source(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 9, dtype=np.float64).reshape(2, 8, 9),
+                name="space-profile-hidden-move",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile()
+        profile = self.window.line_profile_window
+        self.assertTrue(profile.isVisible())
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{item_id}": "Main",
+            "live_profile:line": "Main",
+        }
+
+        profile.close()
+        self.app.processEvents()
+        self.assertFalse(profile.isVisible())
+
+        self.window._spaces_last_window = display
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        self.app.processEvents()
+
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Review")
+        self.assertNotEqual(
+            state["assignments"].get("live_profile:line"),
+            "Review",
+        )
+        self.assertFalse(profile.isVisible())
+
     def test_experimental_panel_is_in_individual_panels_menu(self) -> None:
         window_menu = next(
             action.menu()
@@ -9776,7 +9871,24 @@ class WorkspaceTests(unittest.TestCase):
             self.assertGreater(button.maximumWidth(), 10000)
         self.assertEqual(
             self.window.processing.btn_restore.text(),
-            "Restore",
+            "Restore from backup",
+        )
+        self.assertEqual(
+            self.window.processing.btn_operations_restore.text(),
+            "Restore from backup",
+        )
+        average_delete_style = (
+            self.window.processing.btn_average_delete_stack.styleSheet()
+        )
+        self.assertIn("#c62828", average_delete_style)
+        self.assertIn("color: white", average_delete_style)
+        self.assertEqual(
+            self.window.processing.btn_bin_image.text(),
+            "Binning",
+        )
+        self.assertEqual(
+            self.window.processing.btn_resample_image.text(),
+            "Resampling",
         )
         self.assertIn(
             "#1565c0",
