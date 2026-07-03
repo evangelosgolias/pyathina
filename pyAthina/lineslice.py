@@ -416,6 +416,9 @@ class LineSliceWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        if getattr(self, "_suppress_hidden_signal_once", False):
+            self._suppress_hidden_signal_once = False
+            return
         self.hidden.emit()
 
     def clear_profile(self) -> None:

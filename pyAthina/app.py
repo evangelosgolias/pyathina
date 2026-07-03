@@ -245,6 +245,12 @@ ALIGNMENT_EXPERIMENT_METADATA_KEY = "pyathina_alignment_options"
 WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
 CURRENT_WORKSPACE_LAYOUT_METADATA_KEY = "pyathina_current_workspace_layout"
 PINNED_SPACE_TAG = "__pinned__"
+SPACE_UTILITY_WINDOW_KEYS = {
+    "operations",
+    "one_d_operations",
+    "experimental",
+    "tasks",
+}
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 
 
@@ -448,6 +454,7 @@ class MainWindow(QMainWindow):
             self.one_d_operations,
             self,
         )
+        self._one_d_operations_user_hidden = False
         self._one_d_operations_target = None
         self._one_d_operations_profile_type = "line"
         self.experimental = ExperimentalPanel()
@@ -753,6 +760,9 @@ class MainWindow(QMainWindow):
         self.processing.average_stack_requested.connect(
             self.average_active_stack
         )
+        self.processing.average_delete_stack_requested.connect(
+            self.average_and_delete_active_stack
+        )
         self.processing.flip_stack_requested.connect(self.flip_active_stack)
         self.processing.rotate_axes_requested.connect(self.rotate_active_axes)
         self.processing.bin_image_requested.connect(self.bin_active_image)
@@ -798,6 +808,9 @@ class MainWindow(QMainWindow):
         self.one_d_operations.background_requested.connect(
             self.open_xps_background_subtraction
         )
+        self.one_d_operations_window.user_hidden.connect(
+            self._one_d_operations_window_user_hidden
+        )
         self.processing.filter_image_requested.connect(
             self.filter_active_image
         )
@@ -819,11 +832,17 @@ class MainWindow(QMainWindow):
         self.processing.unpack_to_source_requested.connect(
             self.unpack_active_stack_to_sources
         )
+        self.processing.save_layer_requested.connect(
+            self.save_active_layer
+        )
         self.processing.remove_images_requested.connect(
             self.remove_active_images
         )
         self.processing.extract_images_requested.connect(
             self.extract_active_images
+        )
+        self.processing.extract_images_to_folder_requested.connect(
+            self.extract_active_images_to_folder
         )
         self.processing.partition_stack_requested.connect(
             self.partition_active_stack
@@ -1015,6 +1034,23 @@ class MainWindow(QMainWindow):
             window = getattr(self, attribute)
             if window is not None:
                 entries.append((key, window))
+        seen_xps_windows = set()
+        for source_id, window in self.xps_profile_windows.items():
+            if window is None:
+                continue
+            seen_xps_windows.add(id(window))
+            entries.append((f"live_profile:xps:{source_id}", window))
+        if (
+            self.xps_profile_window is not None
+            and id(self.xps_profile_window) not in seen_xps_windows
+        ):
+            source_id = (
+                self._profile_window_source_id(self.xps_profile_window)
+                or "active"
+            )
+            entries.append(
+                (f"live_profile:xps:{source_id}", self.xps_profile_window)
+            )
         return entries
 
     def _all_saved_profile_entries(
@@ -1040,6 +1076,161 @@ class MainWindow(QMainWindow):
             if window is target:
                 return key
         return None
+
+    def _space_key_for_display_key(self, display_key: str) -> str | None:
+        key = str(display_key or "")
+        if not key:
+            return None
+        if key in self.stack_display_windows:
+            return f"image:{key}"
+        if key in self.additional_stack_display_windows:
+            return f"image_instance:{key}"
+        if (
+            self.line_slice_window is not None
+            and key == str(getattr(self.line_slice_window, "display_id", ""))
+        ):
+            return "live_profile:plane"
+        return None
+
+    @staticmethod
+    def _space_key_is_image_like(key: str) -> bool:
+        return (
+            str(key).startswith("image:")
+            or str(key).startswith("image_instance:")
+            or str(key) == "live_profile:plane"
+        )
+
+    @staticmethod
+    def _space_key_is_profile_like(key: str) -> bool:
+        return (
+            str(key).startswith("live_profile:")
+            or str(key).startswith("profile:")
+            or str(key).startswith("profile_overview:")
+        )
+
+    def _space_display_key_for_entry(self, key: str, window) -> str:
+        if self._space_key_is_image_like(key):
+            return str(getattr(window, "display_id", "") or "")
+        return ""
+
+    def _space_source_item_id_for_entry(self, key: str, window) -> str:
+        if str(key).startswith("image:") or str(key).startswith(
+            "image_instance:"
+        ):
+            return str(getattr(window, "item_id", "") or "")
+        if str(key).startswith("profile_overview:"):
+            return str(key).split(":", 1)[1]
+        if str(key).startswith("profile:"):
+            item = self.experiment.get(str(getattr(window, "item_id", "")))
+            metadata = get_analysis_metadata(item) if item is not None else None
+            source = metadata.get("source", {}) if isinstance(metadata, dict) else {}
+            if isinstance(source, dict):
+                return str(source.get("item_id", "") or "")
+            return ""
+        if str(key).startswith("live_profile:xps:"):
+            source_id = self._profile_window_source_id(window)
+            if source_id:
+                return source_id
+            fallback = str(key).rsplit(":", 1)[-1]
+            return "" if fallback == "active" else fallback
+        if str(key).startswith("live_profile:"):
+            return self._profile_window_source_id(window)
+        return ""
+
+    def _space_directly_linked_window_keys(
+        self,
+        seed_key: str,
+    ) -> set[str]:
+        entries = dict(self._space_window_entries())
+        seed_window = entries.get(seed_key)
+        if seed_window is None or seed_key in SPACE_UTILITY_WINDOW_KEYS:
+            return set()
+        seed_display_key = self._space_display_key_for_entry(
+            seed_key,
+            seed_window,
+        )
+        seed_source_display_key = str(
+            getattr(seed_window, "_source_display_id", "") or ""
+        )
+        seed_source_item_id = self._space_source_item_id_for_entry(
+            seed_key,
+            seed_window,
+        )
+        seed_is_image_like = self._space_key_is_image_like(seed_key)
+        seed_is_profile_like = self._space_key_is_profile_like(seed_key)
+
+        linked_keys = set()
+        linked_display_key = self._linked_views.get(seed_display_key)
+        if (
+            seed_display_key
+            and linked_display_key
+            and self._linked_views.get(str(linked_display_key))
+            == seed_display_key
+        ):
+            linked_space_key = self._space_key_for_display_key(
+                str(linked_display_key)
+            )
+            if linked_space_key is not None:
+                linked_keys.add(linked_space_key)
+
+        for candidate_key, candidate_window in entries.items():
+            if (
+                candidate_key == seed_key
+                or candidate_key in SPACE_UTILITY_WINDOW_KEYS
+            ):
+                continue
+            candidate_display_key = self._space_display_key_for_entry(
+                candidate_key,
+                candidate_window,
+            )
+            candidate_source_display_key = str(
+                getattr(candidate_window, "_source_display_id", "") or ""
+            )
+            candidate_source_item_id = self._space_source_item_id_for_entry(
+                candidate_key,
+                candidate_window,
+            )
+            candidate_is_image_like = self._space_key_is_image_like(
+                candidate_key
+            )
+            candidate_is_profile_like = self._space_key_is_profile_like(
+                candidate_key
+            )
+
+            if (
+                seed_display_key
+                and candidate_source_display_key == seed_display_key
+            ):
+                linked_keys.add(candidate_key)
+                continue
+            if (
+                candidate_display_key
+                and seed_source_display_key == candidate_display_key
+            ):
+                linked_keys.add(candidate_key)
+                continue
+            if (
+                seed_source_item_id
+                and candidate_source_item_id == seed_source_item_id
+                and (
+                    (seed_is_image_like and candidate_is_profile_like)
+                    or (seed_is_profile_like and candidate_is_image_like)
+                )
+            ):
+                linked_keys.add(candidate_key)
+        return linked_keys
+
+    def _space_linked_window_group_keys(self, key: str) -> set[str]:
+        group = {str(key)}
+        pending = [str(key)]
+        while pending:
+            current = pending.pop()
+            for linked_key in self._space_directly_linked_window_keys(current):
+                if linked_key in group:
+                    continue
+                group.add(linked_key)
+                pending.append(linked_key)
+        return group
 
     def _all_stack_display_entries(
         self,
@@ -1101,7 +1292,7 @@ class MainWindow(QMainWindow):
             self._maybe_set_1d_operations_target(watched)
             if watched not in {self, self.spaces_panel}:
                 key = self._space_key_for_window(watched)
-                if key is not None:
+                if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
                     self._spaces_last_window = watched
                     self.spaces_panel.set_top_window(watched.windowTitle())
         elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
@@ -1121,7 +1312,7 @@ class MainWindow(QMainWindow):
 
     def _mark_window_layout_dirty(self, window) -> None:
         key = self._space_key_for_window(window)
-        if key is not None and key not in {"operations", "one_d_operations"}:
+        if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
             self._mark_experiment_layout_dirty("layout_window_event")
 
     @staticmethod
@@ -1208,7 +1399,7 @@ class MainWindow(QMainWindow):
     def _register_space_window(self, window) -> None:
         """Assign a newly shown window only while Spaces is open."""
         key = self._space_key_for_window(window)
-        if key is None or key in {"operations", "one_d_operations"}:
+        if key is None or key in SPACE_UTILITY_WINDOW_KEYS:
             return
         object_id = id(window)
         if object_id in self._spaces_known_windows:
@@ -1232,7 +1423,7 @@ class MainWindow(QMainWindow):
         active_name = state["spaces"][state["active_index"]]["name"]
         changed = False
         for key, window in self._space_window_entries():
-            if key in {"operations", "one_d_operations"}:
+            if key in SPACE_UTILITY_WINDOW_KEYS:
                 continue
             object_id = id(window)
             if object_id in self._spaces_known_windows:
@@ -1266,9 +1457,17 @@ class MainWindow(QMainWindow):
         )
         if self._spaces_last_window is not None:
             try:
-                self.spaces_panel.set_top_window(
-                    self._spaces_last_window.windowTitle()
-                )
+                key = self._space_key_for_window(self._spaces_last_window)
+                if (
+                    key is None
+                    or key in SPACE_UTILITY_WINDOW_KEYS
+                ):
+                    self._spaces_last_window = None
+                    self.spaces_panel.set_top_window(None)
+                else:
+                    self.spaces_panel.set_top_window(
+                        self._spaces_last_window.windowTitle()
+                    )
             except RuntimeError:
                 self._spaces_last_window = None
                 self.spaces_panel.set_top_window(None)
@@ -1337,14 +1536,14 @@ class MainWindow(QMainWindow):
         """Assign the saved layout's windows to its matching Space."""
         assignments = self._workplace_spaces_state()["assignments"]
         for key in sorted(keys):
-            if key and key not in {"operations", "one_d_operations"}:
+            if key and key not in SPACE_UTILITY_WINDOW_KEYS:
                 assignments[key] = space_name
 
     def _current_layout_space_keys(self) -> set[str]:
         """Return visible window keys that should travel with a layout."""
         keys = set()
         for key, window in self._space_window_entries():
-            if key in {"operations", "one_d_operations"}:
+            if key in SPACE_UTILITY_WINDOW_KEYS:
                 continue
             try:
                 if window.isVisible():
@@ -1461,20 +1660,25 @@ class MainWindow(QMainWindow):
         if key is None:
             self.notify("Activate a pyAthina window before assigning it.")
             return
-        if key in {"operations", "one_d_operations"}:
+        if key in SPACE_UTILITY_WINDOW_KEYS:
             self.notify(f"{window.windowTitle()} is visible in every Space.")
             return
         assignments = self._workplace_spaces_state()["assignments"]
+        linked_keys = self._space_linked_window_group_keys(key)
         if assignment is None:
-            assignments.pop(key, None)
+            for linked_key in linked_keys:
+                assignments.pop(linked_key, None)
             message = f"Made {window.windowTitle()} an orphan."
         else:
-            assignments[key] = assignment
+            for linked_key in linked_keys:
+                assignments[linked_key] = assignment
             message = (
                 f"Pinned {window.windowTitle()} to all spaces."
                 if assignment == PINNED_SPACE_TAG
                 else f"Moved {window.windowTitle()} to {assignment}."
             )
+        if len(linked_keys) > 1:
+            message += f" Also moved {len(linked_keys) - 1} linked window(s)."
         self.notify(message)
 
     def set_workplace_space_mode(self, mode: str) -> None:
@@ -1488,8 +1692,7 @@ class MainWindow(QMainWindow):
         mode = state["mode"]
         active_name = state["spaces"][state["active_index"]]["name"]
         for key, window in self._space_window_entries():
-            if key in {"operations", "one_d_operations"}:
-                window.show()
+            if key in SPACE_UTILITY_WINDOW_KEYS:
                 continue
             assignment = state["assignments"].get(key)
             if mode == "all":
@@ -1499,6 +1702,12 @@ class MainWindow(QMainWindow):
             else:
                 visible = assignment in {active_name, PINNED_SPACE_TAG}
             try:
+                if (
+                    not visible
+                    and window.isVisible()
+                    and self._space_key_is_profile_like(key)
+                ):
+                    setattr(window, "_suppress_hidden_signal_once", True)
                 window.setVisible(visible)
             except RuntimeError:
                 continue
@@ -1516,9 +1725,23 @@ class MainWindow(QMainWindow):
         self.experimental_window.show()
         self.experimental_window.raise_()
 
-    def _show_1d_operations_window(self) -> None:
+    def _show_1d_operations_window(
+        self,
+        _checked: bool = False,
+        *,
+        user_requested: bool = True,
+    ) -> None:
+        if user_requested:
+            self._one_d_operations_user_hidden = False
+        elif self._one_d_operations_user_hidden:
+            self.one_d_operations_window.hide()
+            return
         self.one_d_operations_window.show()
         self.one_d_operations_window.raise_()
+
+    def _one_d_operations_window_user_hidden(self) -> None:
+        self._one_d_operations_user_hidden = True
+        self._mark_experiment_layout_dirty("one_d_operations_hidden")
 
     def _profile_target_type(self, target) -> str:
         if isinstance(target, SavedProfilesOverviewWindow):
@@ -2915,13 +3138,11 @@ class MainWindow(QMainWindow):
         else:
             self.processing_window.hide()
         if layout.get("one_d_operations_visible", False):
-            self._show_1d_operations_window()
             self._restore_geometry_text(
                 self.one_d_operations_window,
                 layout.get("one_d_operations_geometry"),
             )
-        else:
-            self.one_d_operations_window.hide()
+        self.one_d_operations_window.hide()
         if layout.get("experimental_visible", False):
             self._show_experimental_window()
         else:
@@ -3135,7 +3356,7 @@ class MainWindow(QMainWindow):
         else:
             self.processing_window.hide()
         if layout.get("one_d_operations_visible", False):
-            self._show_1d_operations_window()
+            self._show_1d_operations_window(user_requested=True)
             self._restore_geometry_text(
                 self.one_d_operations_window,
                 layout.get("one_d_operations_geometry"),
@@ -5445,6 +5666,74 @@ class MainWindow(QMainWindow):
         item, _ = context
         self.average_experiment_item(item.item_id)
 
+    def average_and_delete_active_stack(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        if item is None or item.stack is None or item.stack.n_images <= 1:
+            QMessageBox.warning(
+                self,
+                "Image stack required",
+                "Avg+del stack requires the active top window to be a stack "
+                "with at least two layers.",
+            )
+            return
+        backup = self.experiment.backup_for(item.item_id)
+        answer = QMessageBox.question(
+            self,
+            "Average and delete stack",
+            (
+                f"Average '{item.name}', save the result in the same folder, "
+                "then delete the stack"
+                f"{' and its backup' if backup is not None else ''}?"
+            ),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        assert item.stack is not None
+        labels = layer_labels(item.stack, source_name=item.name)
+        result = average_stack(item.stack)
+        self._record_image_operation(
+            result,
+            item,
+            "average_delete_stack",
+            function_name="average_stack",
+            source_layers=list(range(item.stack.n_images)),
+            source_layer_names=labels,
+            deleted_source=True,
+            deleted_backup=backup is not None,
+        )
+        result.name = f"{item.name}_avg"
+        saved = self.experiment.add_stack(
+            result,
+            name=result.name,
+            kind="average",
+            parent_id=item.parent_id,
+        )
+        removed_ids = {item.item_id}
+        if backup is not None:
+            removed_ids.add(backup.item_id)
+        for source_id in removed_ids:
+            for window in self._stack_displays_for_item(source_id):
+                window.close()
+            self.experiment.remove(source_id)
+        if display is not None and not display.isHidden():
+            display.close()
+        if self.active_window_id in removed_ids:
+            self.active_window_id = None
+            self.processing.set_active_target(None, None)
+        else:
+            self._sync_processing_target()
+        self._refresh_browser(select_id=saved.item_id)
+        self._mark_experiment_dirty("average_delete_stack")
+        self.statusBar().showMessage(
+            f"Averaged {item.name} as {saved.name} and deleted the stack."
+        )
+
     def convert_active_rgb_to_grayscale(self) -> None:
         """Convert a legacy channel stack into a scalar luminance image."""
         context = self._active_context()
@@ -7184,6 +7473,127 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(
             f"Extracted {len(indices)} layer(s) as {saved.name}."
+        )
+
+    def save_active_layer(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        index = max(
+            0,
+            min(int(display.current_index), item.stack.n_images - 1),
+        )
+        try:
+            labels = layer_labels(item.stack, source_name=item.name)
+            result = select_stack_layers(
+                item.stack,
+                [index],
+                source_name=item.name,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot save layer", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "save_layer",
+            function_name="select_stack_layers",
+            source_layers=[index],
+            source_layer_names=[labels[index]],
+        )
+        result.name = f"{item.name}_layer_{index}"
+        saved = self.experiment.add_stack(
+            result,
+            name=result.name,
+            kind="saved layer",
+            parent_id=item.parent_id,
+        )
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=saved.item_id)
+        self._mark_experiment_dirty("save_layer")
+        self.statusBar().showMessage(
+            f"Saved layer {index} from {item.name} as {saved.name}."
+        )
+
+    def _unique_child_folder_name(self, parent_id: str, base_name: str) -> str:
+        existing = {
+            folder.name.casefold()
+            for folder in self.experiment.folders(parent_id)
+        }
+        candidate = str(base_name).strip() or "folder"
+        if candidate.casefold() not in existing:
+            return candidate
+        index = 0
+        while True:
+            candidate = f"{base_name}_{index}"
+            if candidate.casefold() not in existing:
+                return candidate
+            index += 1
+
+    def extract_active_images_to_folder(self) -> None:
+        context = self._active_context()
+        if context is None:
+            return
+        item, _ = context
+        assert item.stack is not None
+        value, accepted = QInputDialog.getText(
+            self,
+            "Extract images to folder",
+            "Enter 0-based layers/ranges such as 0,3,5-8:",
+        )
+        if not accepted:
+            return
+        try:
+            indices = parse_layer_selection(value, item.stack.n_images)
+            labels = layer_labels(item.stack, source_name=item.name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot extract images", str(exc))
+            return
+        folder_name = self._unique_child_folder_name(
+            item.parent_id,
+            f"{item.name}_extract",
+        )
+        folder = self.experiment.create_folder(
+            folder_name,
+            parent_id=item.parent_id,
+        )
+        saved_items = []
+        for index in indices:
+            try:
+                result = select_stack_layers(
+                    item.stack,
+                    [index],
+                    source_name=item.name,
+                )
+            except ValueError as exc:
+                QMessageBox.warning(self, "Cannot extract images", str(exc))
+                return
+            self._record_image_operation(
+                result,
+                item,
+                "extract_image_to_folder",
+                function_name="select_stack_layers",
+                source_layers=[index],
+                source_layer_names=[labels[index]],
+                extract_folder=folder.name,
+            )
+            result.name = f"{item.name}_extract_{index}"
+            saved_items.append(
+                self.experiment.add_stack(
+                    result,
+                    name=result.name,
+                    kind="extracted image",
+                    parent_id=folder.folder_id,
+                )
+            )
+        select_id = saved_items[0].item_id if saved_items else folder.folder_id
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=select_id)
+        self._mark_experiment_dirty("extract_images_to_folder")
+        self.statusBar().showMessage(
+            f"Extracted {len(saved_items)} layer(s) to {folder.name}."
         )
 
     def partition_active_stack(self) -> None:
@@ -9968,11 +10378,27 @@ class MainWindow(QMainWindow):
 
     def _unlink_view(self, item_id: str) -> None:
         source_id = str(item_id)
-        target_id = self._linked_views.pop(source_id, None)
-        if target_id is None:
+        linked_ids = {source_id}
+        target_id = self._linked_views.get(source_id)
+        if target_id is not None:
+            linked_ids.add(str(target_id))
+        changed = False
+        while True:
+            pass_changed = False
+            for current_id, linked_id in list(self._linked_views.items()):
+                current_id = str(current_id)
+                linked_id = str(linked_id)
+                if current_id in linked_ids or linked_id in linked_ids:
+                    linked_ids.add(current_id)
+                    linked_ids.add(linked_id)
+                    self._linked_views.pop(current_id, None)
+                    changed = True
+                    pass_changed = True
+            if not pass_changed:
+                break
+        if not changed:
             return
-        self._linked_views.pop(target_id, None)
-        for linked_id in (source_id, target_id):
+        for linked_id in linked_ids:
             window = self._stack_display_for_key(linked_id)
             if window is not None:
                 window.viewer.hide_linked_view_marker()

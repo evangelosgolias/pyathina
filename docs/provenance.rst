@@ -89,21 +89,30 @@ FFT-filtered images are saved as new derived datasets. Their
 mode, calibrated frequency units, retained-frequency fraction, circle and
 freehand geometry, and the use of conjugate-symmetric masking.
 
-Robust PCA background extraction
---------------------------------
+Experimental robust PCA background extraction
+---------------------------------------------
 
-Robust PCA results are saved as new datasets rather than replacing their
-source. Principal Component Pursuit decomposes the input matrix into a
-low-rank background and sparse foreground using an inexact augmented Lagrange
-method. Metadata records the matrix construction, regularization, tolerance,
-iteration limit, convergence error, recovered rank, sparse fraction, SVD
-solver, optional rank cap, smoothing, and single-image patch geometry.
+Robust PCA background extraction is experimental. Results are saved as new
+datasets rather than replacing their source. Principal Component Pursuit
+decomposes the input matrix into a low-rank background and sparse foreground
+using an inexact augmented Lagrange method. Metadata records the matrix
+construction, regularization, tolerance, iteration limit, convergence error,
+recovered rank, sparse fraction, SVD solver, optional rank cap, smoothing, and
+single-image patch geometry.
 
-Particle analysis
------------------
+The experimental status means that the stored provenance is especially
+important: it lets users compare settings, reproduce promising decompositions,
+and reject unsuitable ones without modifying the source dataset.
 
-Particle label maps store ``pyathina_particle_analysis`` with the source layer,
-complete segmentation recipe, calibrated axis and area units, and a per-object
-measurement table. The operation history also records the source dataset,
-particle count, and segmentation parameters so the label map remains
-reproducible independently of a separately exported CSV file.
+Experimental particle analysis
+------------------------------
+
+Particle analysis is experimental. Particle label maps store
+``pyathina_particle_analysis`` with the source layer, complete segmentation
+recipe, calibrated axis and area units, and a per-object measurement table.
+The operation history also records the source dataset, particle count, and
+segmentation parameters so the label map remains reproducible independently of
+a separately exported CSV file.
+
+Users should treat the saved measurements as segmentation-dependent results
+and keep the label map with the measurement table for review.

@@ -4180,6 +4180,7 @@ class ProcessingPanel(QWidget):
     domain_polar_plot_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
+    average_delete_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
     rotate_axes_requested = pyqtSignal()
     bin_image_requested = pyqtSignal()
@@ -4199,8 +4200,10 @@ class ProcessingPanel(QWidget):
     insert_images_requested = pyqtSignal()
     append_images_requested = pyqtSignal()
     unpack_to_source_requested = pyqtSignal()
+    save_layer_requested = pyqtSignal()
     remove_images_requested = pyqtSignal()
     extract_images_requested = pyqtSignal()
+    extract_images_to_folder_requested = pyqtSignal()
     partition_stack_requested = pyqtSignal()
     partition_image_requested = pyqtSignal()
     save_roi_view_requested = pyqtSignal()
@@ -4895,6 +4898,7 @@ class ProcessingPanel(QWidget):
             tooltip="Restore from backup",
         )
         self.btn_average_stack = QPushButton("Average stack")
+        self.btn_average_delete_stack = QPushButton("Avg+del stack")
         self.btn_flip_stack = QPushButton("Flip stack")
         self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Binning")
@@ -4976,6 +4980,8 @@ class ProcessingPanel(QWidget):
             tooltip="Edge detection",
         )
         self.btn_extract_images = QPushButton("Extract range")
+        self.btn_extract_images_to_folder = QPushButton("Extract to folder")
+        self.btn_save_layer = QPushButton("Save layer")
         self.btn_unpack_to_source = QPushButton("Unpack to source")
         self.chk_operations_roi = QCheckBox("Set Rectangular ROI")
         self.btn_partition_stack = QPushButton("Stack from ROI")
@@ -5005,11 +5011,15 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.lbl_operations_target)
         layout.addWidget(
             compact_group(
-                "Image stack",
+                "Stacks",
                 [
                     (self.btn_insert_images, self.btn_append_images),
-                    (self.btn_extract_images, self.btn_remove_images),
-                    (self.btn_unpack_to_source, self.btn_operations_restore),
+                    (
+                        self.btn_extract_images,
+                        self.btn_extract_images_to_folder,
+                    ),
+                    (self.btn_save_layer, self.btn_remove_images),
+                    (self.btn_operations_restore,),
                 ],
             )
         )
@@ -5017,9 +5027,18 @@ class ProcessingPanel(QWidget):
             compact_group(
                 "Stack/image operations",
                 [
-                    (self.btn_average_stack, self.btn_flip_stack),
-                    (self.btn_rotate_axes, self.btn_bin_image),
+                    (self.btn_average_stack, self.btn_average_delete_stack),
+                    (self.btn_flip_stack, self.btn_rotate_axes),
+                    (self.btn_bin_image,),
                     (self.btn_resample_image,),
+                ],
+            )
+        )
+        layout.addWidget(
+            compact_group(
+                "Unpack",
+                [
+                    (self.btn_unpack_to_source,),
                 ],
             )
         )
@@ -5057,6 +5076,9 @@ class ProcessingPanel(QWidget):
         layout.addStretch()
 
         self.btn_average_stack.clicked.connect(self.average_stack_requested)
+        self.btn_average_delete_stack.clicked.connect(
+            self.average_delete_stack_requested
+        )
         self.btn_insert_images.clicked.connect(self.insert_images_requested)
         self.btn_append_images.clicked.connect(self.append_images_requested)
         self.btn_operations_restore.clicked.connect(self.restore_requested)
@@ -5098,6 +5120,10 @@ class ProcessingPanel(QWidget):
         self.btn_detect_edges.clicked.connect(self.detect_edges_requested)
         self.btn_remove_images.clicked.connect(self.remove_images_requested)
         self.btn_extract_images.clicked.connect(self.extract_images_requested)
+        self.btn_extract_images_to_folder.clicked.connect(
+            self.extract_images_to_folder_requested
+        )
+        self.btn_save_layer.clicked.connect(self.save_layer_requested)
         self.btn_unpack_to_source.clicked.connect(
             self.unpack_to_source_requested
         )
@@ -5653,6 +5679,7 @@ class ProcessingPanel(QWidget):
             self.cmb_global_drift_scope,
             self.btn_global_reference_drift,
             self.btn_average_stack,
+            self.btn_average_delete_stack,
             self.btn_insert_images,
             self.btn_append_images,
             self.btn_operations_restore,
@@ -5671,6 +5698,8 @@ class ProcessingPanel(QWidget):
             self.btn_detect_edges,
             self.btn_remove_images,
             self.btn_extract_images,
+            self.btn_extract_images_to_folder,
+            self.btn_save_layer,
             self.btn_unpack_to_source,
             self.chk_operations_roi,
             self.btn_save_roi_view,
@@ -5693,6 +5722,7 @@ class ProcessingPanel(QWidget):
         ):
             widget.setEnabled(enabled)
         self.btn_average_stack.setEnabled(enabled and frame_max > 0)
+        self.btn_average_delete_stack.setEnabled(enabled and frame_max > 0)
         self.btn_flip_stack.setEnabled(enabled and frame_max > 0)
         self.btn_rotate_axes.setEnabled(enabled and frame_max > 0)
         self.btn_restore.setEnabled(enabled and self._backup_available)
@@ -5728,6 +5758,7 @@ class ProcessingPanel(QWidget):
             self.btn_align,
             self.btn_auto_align,
             self.btn_average_stack,
+            self.btn_average_delete_stack,
             self.btn_flip_stack,
             self.btn_rotate_axes,
             self.btn_bin_image,
@@ -5781,12 +5812,15 @@ class ProcessingPanel(QWidget):
                 self.cmb_global_drift_scope,
                 self.btn_global_reference_drift,
                 self.btn_average_stack,
+                self.btn_average_delete_stack,
                 self.btn_insert_images,
                 self.btn_append_images,
                 self.btn_flip_stack,
                 self.btn_rotate_axes,
                 self.btn_remove_images,
                 self.btn_extract_images,
+                self.btn_extract_images_to_folder,
+                self.btn_save_layer,
                 self.btn_unpack_to_source,
             ):
                 widget.setEnabled(False)
@@ -5858,6 +5892,8 @@ class ProcessingPanel(QWidget):
             self.btn_append_images,
             self.btn_remove_images,
             self.btn_extract_images,
+            self.btn_extract_images_to_folder,
+            self.btn_save_layer,
             self.btn_unpack_to_source,
             self.btn_rotate_axes,
             self.chk_operations_roi,
@@ -5887,6 +5923,9 @@ class ProcessingPanel(QWidget):
             )
         )
         self.btn_average_stack.setEnabled(
+            enabled and self.spin_reference.maximum() > 0
+        )
+        self.btn_average_delete_stack.setEnabled(
             enabled and self.spin_reference.maximum() > 0
         )
         self.btn_flip_stack.setEnabled(
@@ -6621,6 +6660,8 @@ class OneDOperationsPanel(QWidget):
 class OneDOperationsWindow(_MonitorAwarePanelWindow):
     """Persistent standalone window for one-dimensional operations."""
 
+    user_hidden = pyqtSignal()
+
     def __init__(self, panel: OneDOperationsPanel, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
@@ -6634,6 +6675,7 @@ class OneDOperationsWindow(_MonitorAwarePanelWindow):
             super().closeEvent(event)
             return
         self.hide()
+        self.user_hidden.emit()
         event.ignore()
 
     def shutdown(self) -> None:

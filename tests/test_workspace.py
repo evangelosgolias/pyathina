@@ -1338,6 +1338,208 @@ class WorkspaceTests(unittest.TestCase):
             ],
         )
 
+    def test_workplace_spaces_do_not_show_utility_panels(self) -> None:
+        self.window.one_d_operations_window.hide()
+        self.window.experimental_window.hide()
+        self.window.task_center.hide()
+        self.window._spaces_last_window = self.window.one_d_operations_window
+
+        self.window.show_workplace_spaces()
+        self.app.processEvents()
+
+        self.assertTrue(self.window.spaces_panel.isVisible())
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.assertFalse(self.window.experimental_window.isVisible())
+        self.assertFalse(self.window.task_center.isVisible())
+        self.assertEqual(
+            self.window.spaces_panel.lbl_window.text(),
+            "Top window: none",
+        )
+
+        self.window.set_workplace_space_mode("all")
+        self.app.processEvents()
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.assertFalse(self.window.experimental_window.isVisible())
+        self.assertFalse(self.window.task_center.isVisible())
+
+        self.window._show_experimental_window()
+        self.window._show_task_center()
+        self.app.processEvents()
+        self.assertTrue(self.window.experimental_window.isVisible())
+        self.assertTrue(self.window.task_center.isVisible())
+        self.window.experimental_window.hide()
+        self.window.task_center.hide()
+        self.window._workplace_spaces_state()["mode"] = "space"
+        self.window.set_workplace_space_mode("all")
+        self.app.processEvents()
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.assertFalse(self.window.experimental_window.isVisible())
+        self.assertFalse(self.window.task_center.isVisible())
+
+    def test_workplace_spaces_move_linked_view_windows_together(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 6, 7)), name="space-linked-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 6, 7)), name="space-linked-second")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        self.window._link_views(first_id, second_id)
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{first_id}": "Main",
+            f"image:{second_id}": "Main",
+        }
+        self.window._spaces_last_window = first
+
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+
+        self.assertEqual(state["assignments"][f"image:{first_id}"], "Review")
+        self.assertEqual(state["assignments"][f"image:{second_id}"], "Review")
+
+    def test_workplace_spaces_unlinked_views_move_independently(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 6, 7)), name="space-unlinked-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 6, 7)), name="space-unlinked-second")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        self.window._link_views(first_id, second_id)
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{first_id}": "Main",
+            f"image:{second_id}": "Main",
+        }
+        self.window._spaces_last_window = first
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+
+        self.window._unlink_view(first_id)
+        self.window._spaces_last_window = first
+        self.window._workplace_space_row_clicked(
+            0,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+
+        self.assertNotIn(first_id, self.window._linked_views)
+        self.assertNotIn(second_id, self.window._linked_views)
+        self.assertEqual(state["assignments"][f"image:{first_id}"], "Main")
+        self.assertEqual(
+            state["assignments"][f"image:{second_id}"],
+            "Review",
+        )
+
+    def test_workplace_spaces_move_profile_and_source_together(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 9, dtype=np.float64).reshape(2, 8, 9),
+                name="space-profile-source",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile()
+        profile = self.window.line_profile_window
+        self.assertIsNotNone(profile)
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 0
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{item_id}": "Main",
+            "live_profile:line": "Main",
+        }
+
+        self.window._spaces_last_window = display
+        self.window._workplace_space_row_clicked(
+            1,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Review")
+        self.assertEqual(state["assignments"]["live_profile:line"], "Review")
+
+        self.window._spaces_last_window = profile
+        self.window._workplace_space_row_clicked(
+            0,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
+        self.assertEqual(state["assignments"]["live_profile:line"], "Main")
+
+    def test_workplace_spaces_hide_preserves_live_line_profile_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.arange(2 * 8 * 9, dtype=np.float64).reshape(2, 8, 9),
+                name="space-profile-hide",
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(1.0, 2.0),
+            QPointF(6.0, 2.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.plot_line_profile()
+
+        state = self.window._workplace_spaces_state()
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = 1
+        state["mode"] = "space"
+        state["assignments"] = {
+            f"image:{item_id}": "Main",
+            "live_profile:line": "Main",
+        }
+        self.window._apply_workplace_space_visibility()
+        self.app.processEvents()
+
+        self.assertFalse(display.isVisible())
+        self.assertFalse(self.window.line_profile_window.isVisible())
+        self.assertFalse(
+            getattr(
+                self.window.line_profile_window,
+                "_suppress_hidden_signal_once",
+                False,
+            )
+        )
+        self.assertTrue(display.viewer.line_profile_is_defined())
+        self.assertTrue(display.viewer.line_roi.isVisible())
+
+        state["active_index"] = 0
+        self.window._apply_workplace_space_visibility()
+        self.app.processEvents()
+
+        self.assertTrue(display.viewer.line_profile_is_defined())
+        self.assertTrue(display.viewer.line_roi.isVisible())
+
     def test_experimental_panel_is_in_individual_panels_menu(self) -> None:
         window_menu = next(
             action.menu()
@@ -4421,6 +4623,8 @@ class WorkspaceTests(unittest.TestCase):
 
         editor.save_image()
         self.app.processEvents()
+        editor.close()
+        self.app.processEvents()
 
         saved = [
             item
@@ -4437,6 +4641,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["mask_effect"], "remove")
         self.assertTrue(operation["conjugate_symmetric"])
         self.assertEqual(operation["shapes"][0]["type"], "circle")
+        for _item_id, display in list(
+            self.window._all_stack_display_entries()
+        ):
+            display.close()
+        self.app.processEvents()
 
     def test_robust_pca_decomposes_low_rank_and_sparse_matrix(
         self,
@@ -4689,6 +4898,41 @@ class WorkspaceTests(unittest.TestCase):
                 float(np.max(np.abs(np.imag(reconstructed)))),
                 1e-12,
             )
+        finally:
+            editor.close()
+
+    def test_fft_shape_items_move_and_update_mask_geometry(self) -> None:
+        y, x = np.indices((15, 17))
+        image = np.cos(2.0 * np.pi * 3.0 * x / 17.0)[None, :, :]
+        editor = FFTFilterWindow(
+            "source",
+            ImageStack(image, name="movable-frequency-mask"),
+        )
+        try:
+            frequency_step = abs(
+                editor._frequency_x[1] - editor._frequency_x[0]
+            )
+            editor._add_shape(
+                {
+                    "type": "circle",
+                    "center": [float(editor._frequency_x[-5]), 0.0],
+                    "radius": 0.45 * frequency_step,
+                }
+            )
+            self.assertEqual(len(editor._shape_items), 1)
+            editor._refresh_mask_after_shape_edit()
+            original_mask = editor._allowed_mask.copy()
+
+            item = editor._shape_items[0]
+            item.setPos(item.pos().x() + 2.0 * frequency_step, item.pos().y())
+            editor._shape_item_changed(item, immediate=True)
+
+            self.assertAlmostEqual(
+                editor._shapes[0]["center"][0],
+                float(editor._frequency_x[-5]) + 2.0 * frequency_step,
+            )
+            self.assertFalse(np.array_equal(original_mask, editor._allowed_mask))
+            self.assertFalse(editor.btn_save.isEnabled())
         finally:
             editor.close()
 
@@ -4949,6 +5193,108 @@ class WorkspaceTests(unittest.TestCase):
                 (1, "/source/layer_6.dat"),
             ],
         )
+
+    def test_save_layer_saves_current_layer_in_source_folder(self) -> None:
+        folder = self.window.experiment.create_folder("Layer saves")
+        self.window.set_current_data_folder(folder.folder_id)
+        stack = ImageStack(
+            np.arange(4 * 2 * 3, dtype=np.float64).reshape(4, 2, 3),
+            name="sample",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.slider.setValue(2)
+
+        self.window.processing.btn_save_layer.click()
+
+        saved = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "sample_layer_2"
+        )
+        self.assertEqual(saved.kind, "saved layer")
+        np.testing.assert_allclose(saved.stack.data, stack.data[[2]])
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "save_layer")
+        self.assertEqual(operation["source_layers"], [2])
+
+    def test_extract_images_to_folder_saves_layers_individually(self) -> None:
+        folder = self.window.experiment.create_folder("Extract parent")
+        self.window.set_current_data_folder(folder.folder_id)
+        stack = ImageStack(
+            np.arange(5 * 2 * 3, dtype=np.float64).reshape(5, 2, 3),
+            name="scan",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+
+        with patch(
+            "pyAthina.app.QInputDialog.getText",
+            return_value=("1,3", True),
+        ):
+            self.window.processing.btn_extract_images_to_folder.click()
+
+        extract_folder = next(
+            child
+            for child in self.window.experiment.folders(folder.folder_id)
+            if child.name == "scan_extract"
+        )
+        extracted = self.window.experiment.items(extract_folder.folder_id)
+        self.assertEqual(
+            [item.name for item in extracted],
+            ["scan_extract_1", "scan_extract_3"],
+        )
+        np.testing.assert_allclose(extracted[0].stack.data, stack.data[[1]])
+        np.testing.assert_allclose(extracted[1].stack.data, stack.data[[3]])
+        operation = extracted[0].stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "extract_image_to_folder")
+        self.assertEqual(operation["source_layers"], [1])
+
+    def test_average_delete_stack_saves_average_and_removes_source_backup(
+        self,
+    ) -> None:
+        folder = self.window.experiment.create_folder("Avg delete")
+        self.window.set_current_data_folder(folder.folder_id)
+        stack = ImageStack(
+            np.arange(3 * 2 * 4, dtype=np.float64).reshape(3, 2, 4),
+            name="stacky",
+        )
+        source_id = self.window.add_stack_to_experiment(stack)
+        backup = self.window.experiment.create_backup(source_id)
+        self.window._refresh_browser(select_id=source_id)
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            self.window.processing.btn_average_delete_stack.click()
+        self.app.processEvents()
+
+        self.assertIsNone(self.window.experiment.get(source_id))
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertNotIn(source_id, self.window.stack_display_windows)
+        saved = next(
+            item
+            for item in self.window.experiment.items(folder.folder_id)
+            if item.name == "stacky_avg"
+        )
+        self.assertEqual(saved.kind, "average")
+        np.testing.assert_allclose(saved.stack.data[0], np.mean(stack.data, axis=0))
+        operation = saved.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "average_delete_stack")
+        self.assertTrue(operation["deleted_backup"])
 
     def test_partition_roi_preserves_coordinates_and_trace_metadata(
         self,
@@ -5661,10 +6007,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(restored.btn_hist.isChecked())
         self.assertFalse(self.window._experiment_has_unsaved_changes())
 
-    def test_save_experiment_persists_1d_operations_panel_layout(
+    def test_current_experiment_layout_does_not_auto_show_1d_operations_panel(
         self,
     ) -> None:
-        self.window.add_stack_to_experiment(
+        item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 3, 4)), name="ops-layout")
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -5688,8 +6034,20 @@ class WorkspaceTests(unittest.TestCase):
                 )
             )
 
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.window.display_experiment_item(item_id)
+        self.app.processEvents()
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.window._show_1d_operations_window()
+        self.app.processEvents()
         self.assertTrue(self.window.one_d_operations_window.isVisible())
-        self.assertFalse(self.window._experiment_has_unsaved_changes())
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+        self.window.one_d_operations_window.close()
+        self.app.processEvents()
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
+        self.window.display_experiment_item(item_id)
+        self.app.processEvents()
+        self.assertFalse(self.window.one_d_operations_window.isVisible())
 
     def test_1d_operations_panel_has_inline_smoothing_controls(self) -> None:
         panel = self.window.one_d_operations
@@ -9372,8 +9730,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Automatic drift correction", titles)
         self.assertIn("Manual drift correction", titles)
         self.assertIn("Backup recovery", titles)
-        self.assertIn("Image stack", titles)
+        self.assertIn("Stacks", titles)
         self.assertIn("Stack/image operations", titles)
+        self.assertIn("Unpack", titles)
         self.assertIn("Dichroism Calculation", titles)
         self.assertIn("Stack sampling XMC(L)D", titles)
         self.assertIn("Domains", titles)

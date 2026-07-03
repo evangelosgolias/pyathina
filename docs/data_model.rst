@@ -50,17 +50,31 @@ calibrated ``x`` and ``y`` sampling intervals. Frequency masks are mirrored
 about the Fourier origin before reconstruction so filtered real-valued images
 retain the required conjugate symmetry.
 
-Robust PCA background extraction models the data matrix as the sum of a
-low-rank background and sparse foreground. Stacks use one row per layer and
-one column per pixel. A single image is converted into an overlapping-patch
-matrix and reconstructed by averaging patch contributions, allowing the same
-matrix-decomposition workflow to operate without requiring multiple layers.
+Experimental robust PCA background extraction
+---------------------------------------------
 
-Particle measurements
----------------------
+Robust PCA background extraction is available as an experimental analysis
+tool. It models the data matrix as the sum of a low-rank background and a
+sparse foreground. Stacks use one row per layer and one column per pixel. A
+single image is converted into an overlapping-patch matrix and reconstructed
+by averaging patch contributions, allowing the same matrix-decomposition
+workflow to operate without requiring multiple layers.
 
-Particle analysis converts pixel areas using the calibrated X and Y sampling
-intervals and reports centroids in the dataset coordinate system. Available
-segmentation stages include global or adaptive thresholds, rolling-ball
-background correction, Gaussian smoothing, morphology cleanup, border
-exclusion, and distance-transform watershed separation for touching objects.
+Because this workflow is experimental, results should be checked visually and
+against the original data before being used quantitatively. The saved output
+keeps provenance metadata so parameters and matrix construction can be
+reviewed later.
+
+Experimental particle measurements
+----------------------------------
+
+Particle analysis is also experimental. It converts pixel areas using the
+calibrated X and Y sampling intervals and reports centroids in the dataset
+coordinate system. Available segmentation stages include global or adaptive
+thresholds, rolling-ball background correction, Gaussian smoothing,
+morphology cleanup, border exclusion, and distance-transform watershed
+separation for touching objects.
+
+The workflow is intended as an interactive segmentation and measurement aid.
+Users should inspect the label map and measurement table, especially for
+border objects, touching particles, and low-contrast images.

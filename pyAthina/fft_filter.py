@@ -99,6 +99,7 @@ class FFTFilterWindow(QMainWindow):
             min(int(initial_layer), stack.n_images - 1),
         )
         self._shapes: list[dict] = []
+        self._shape_items: list[pg.ROI] = []
         self._drawing = False
         self._drawing_points: list[tuple[float, float]] = []
         self._filtered_image: np.ndarray | None = None
@@ -243,6 +244,7 @@ class FFTFilterWindow(QMainWindow):
         self.image_plot.setLabel("bottom", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
         self._shapes.clear()
+        self._clear_shape_items()
         self._filtered_image = None
         self.btn_save.setEnabled(False)
         self._update_frequency_display()
@@ -299,6 +301,7 @@ class FFTFilterWindow(QMainWindow):
 
     def clear_mask(self, *_args) -> None:
         self._shapes.clear()
+        self._clear_shape_items()
         self._filtered_image = None
         self.btn_save.setEnabled(False)
         self._update_frequency_display()
@@ -306,9 +309,120 @@ class FFTFilterWindow(QMainWindow):
     def undo_shape(self) -> None:
         if self._shapes:
             self._shapes.pop()
+            item = self._shape_items.pop() if self._shape_items else None
+            if item is not None:
+                self.fft_plot.removeItem(item)
             self._filtered_image = None
             self.btn_save.setEnabled(False)
             self._update_frequency_display()
+
+    def _clear_shape_items(self) -> None:
+        for item in list(self._shape_items):
+            self.fft_plot.removeItem(item)
+        self._shape_items.clear()
+
+    def _add_shape(self, shape: dict) -> None:
+        self._shapes.append(deepcopy(shape))
+        self._add_shape_item(self._shapes[-1])
+
+    def _add_shape_item(self, shape: dict) -> None:
+        shape_type = str(shape.get("type", ""))
+        pen = pg.mkPen("#ffeb3b", width=2.2)
+        hover_pen = pg.mkPen("#fff59d", width=3)
+        if shape_type == "circle":
+            center_x, center_y = shape["center"]
+            radius = float(shape["radius"])
+            if radius <= 0.0:
+                return
+            item = pg.CircleROI(
+                [center_x - radius, center_y - radius],
+                radius=radius,
+                pen=pen,
+                hoverPen=hover_pen,
+                movable=True,
+            )
+        else:
+            points = np.asarray(shape.get("points", []), dtype=np.float64)
+            if points.shape[0] < 3:
+                return
+            item = pg.PolyLineROI(
+                points.tolist(),
+                closed=True,
+                pen=pen,
+                hoverPen=hover_pen,
+                movable=True,
+            )
+        item.setZValue(30)
+        item._pyathina_fft_shape_type = shape_type  # type: ignore[attr-defined]
+        item.sigRegionChanged.connect(
+            lambda *_args, roi=item: self._shape_item_changed(roi)
+        )
+        item.sigRegionChangeFinished.connect(
+            lambda *_args, roi=item: self._shape_item_changed(
+                roi,
+                immediate=True,
+            )
+        )
+        self._shape_items.append(item)
+        self.fft_plot.addItem(item)
+
+    def _shape_item_changed(
+        self,
+        item: pg.ROI,
+        *,
+        immediate: bool = False,
+    ) -> None:
+        try:
+            index = self._shape_items.index(item)
+        except ValueError:
+            return
+        if index >= len(self._shapes):
+            return
+        self._shapes[index] = self._shape_from_item(item)
+        self._filtered_image = None
+        self.btn_save.setEnabled(False)
+        self._refresh_mask_after_shape_edit()
+
+    def _shape_from_item(self, item: pg.ROI) -> dict:
+        shape_type = getattr(item, "_pyathina_fft_shape_type", "")
+        state = item.getState()
+        if shape_type == "circle":
+            size = state["size"]
+            center_local = pg.Point(
+                float(size.x()) / 2.0,
+                float(size.y()) / 2.0,
+            )
+            edge_local = pg.Point(float(size.x()), float(size.y()) / 2.0)
+            center = item.mapToParent(center_local)
+            edge = item.mapToParent(edge_local)
+            radius = float(
+                np.hypot(
+                    float(edge.x()) - float(center.x()),
+                    float(edge.y()) - float(center.y()),
+                )
+            )
+            return {
+                "type": "circle",
+                "center": [float(center.x()), float(center.y())],
+                "radius": radius,
+            }
+        points = []
+        for point in state.get("points", []):
+            mapped = item.mapToParent(point)
+            points.append([float(mapped.x()), float(mapped.y())])
+        return {"type": "freehand", "points": points}
+
+    def _refresh_mask_after_shape_edit(self) -> None:
+        self._update_frequency_display()
+
+    def _scene_point_hits_shape(self, scene_point) -> bool:
+        for item in self.graphics.scene().items(scene_point):
+            current = item
+            while current is not None:
+                if current in self._shape_items:
+                    return True
+                current = current.parentItem()
+        return False
 
     def _rebuild_mask(self) -> None:
         selected = np.zeros(self.stack.shape2d, dtype=bool)
@@ -407,6 +521,8 @@ class FFTFilterWindow(QMainWindow):
         ):
             if not self.fft_plot.sceneBoundingRect().contains(scene_point):
                 return super().eventFilter(watched, event)
+            if self._scene_point_hits_shape(scene_point):
+                return super().eventFilter(watched, event)
             point = self.fft_plot.vb.mapSceneToView(scene_point)
             self._drawing = True
             self._drawing_points = [(float(point.x()), float(point.y()))]
@@ -438,9 +554,14 @@ class FFTFilterWindow(QMainWindow):
         ):
             if tool == "circle":
                 start = self._drawing_points[0]
-                radius = float(np.hypot(current[0] - start[0], current[1] - start[1]))
+                radius = float(
+                    np.hypot(
+                        current[0] - start[0],
+                        current[1] - start[1],
+                    )
+                )
                 if radius > 0.0:
-                    self._shapes.append(
+                    self._add_shape(
                         {
                             "type": "circle",
                             "center": [start[0], start[1]],
@@ -449,7 +570,7 @@ class FFTFilterWindow(QMainWindow):
                     )
             elif len(self._drawing_points) >= 3:
                 self._drawing_points.append(current)
-                self._shapes.append(
+                self._add_shape(
                     {
                         "type": "freehand",
                         "points": [
@@ -484,5 +605,11 @@ class FFTFilterWindow(QMainWindow):
         ]
 
     def closeEvent(self, event) -> None:
+        try:
+            self.graphics.viewport().removeEventFilter(self)
+            self.graphics.viewport().removeEventFilter(self._layer_wheel_filter)
+        except RuntimeError:
+            pass
+        self._clear_shape_items()
         self.closed.emit(self)
         super().closeEvent(event)
