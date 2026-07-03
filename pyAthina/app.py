@@ -1093,6 +1093,8 @@ class MainWindow(QMainWindow):
                     and line_slice._handle_histogram_shortcut_event(event)
                 ):
                     return True
+            if self._handle_histogram_shortcut_for_window(watched, event):
+                return True
             if self._handle_command_shortcut(watched, event):
                 return True
         elif event.type() == QEvent.Type.WindowActivate:
@@ -1182,6 +1184,25 @@ class MainWindow(QMainWindow):
         if command is None or not command.is_enabled():
             return False
         self.run_command(command_id)
+        return True
+
+    def _handle_histogram_shortcut_for_window(self, watched, event) -> bool:
+        if event.isAutoRepeat():
+            return False
+        focus = QApplication.focusWidget()
+        if self._shortcut_focus_is_editing(focus):
+            return False
+        sequence = self._shortcut_text_from_event(event)
+        if self._shortcut_to_command.get(sequence) != "range_panel":
+            return False
+        try:
+            watched_window = watched.window()
+        except AttributeError:
+            watched_window = None
+        button = getattr(watched_window, "btn_hist", None)
+        if button is None:
+            return False
+        button.setChecked(not button.isChecked())
         return True
 
     def _register_space_window(self, window) -> None:
@@ -1858,6 +1879,13 @@ class MainWindow(QMainWindow):
         active_window = QApplication.activeWindow()
         focus = QApplication.focusWidget()
         focus_window = focus.window() if focus is not None else None
+        for candidate in (active_window, focus_window):
+            if (
+                candidate is not None
+                and candidate is not self
+                and hasattr(candidate, "btn_hist")
+            ):
+                return candidate
         if (
             self.line_slice_window is not None
             and self.line_slice_window.isVisible()
@@ -2232,6 +2260,9 @@ class MainWindow(QMainWindow):
 
     def _build_command_registry(self) -> None:
         has_active = lambda: self._active_context(show_message=False) is not None
+        has_histogram_target = (
+            lambda: self._active_histogram_target() is not None
+        )
         has_selection = lambda: self.workspace.selected_item_id() is not None
         commands = [
             UserCommand(
@@ -2405,7 +2436,7 @@ class MainWindow(QMainWindow):
                 "Show contrast/range panel",
                 self.toggle_active_histogram,
                 "View",
-                has_active,
+                has_histogram_target,
                 "R",
             ),
             UserCommand(

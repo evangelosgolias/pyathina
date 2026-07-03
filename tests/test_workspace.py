@@ -3066,6 +3066,15 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_interactive_xmcd.click()
 
         interactive = self.window.interactive_xmcd_windows[-1]
+        interactive.show()
+        interactive.activateWindow()
+        interactive.setFocus()
+        self.app.processEvents()
+        self.assertFalse(interactive.btn_hist.isChecked())
+        QTest.keyClick(interactive, Qt.Key.Key_R)
+        self.app.processEvents()
+        self.assertTrue(interactive.btn_hist.isChecked())
+        self.assertFalse(interactive.chk_lock_levels.isHidden())
         interactive.spin_factor.setValue(2.0)
         interactive.spin_drift.setValue(2)
         QTest.keyClick(interactive, Qt.Key.Key_Right)
@@ -8984,6 +8993,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(slice_window.btn_save_profile.text(), "Save profile")
         self.assertEqual(slice_window.lbl_profile_width.text(), "width")
         self.assertFalse(slice_window.btn_hist.isChecked())
+        self.assertEqual(slice_window.chk_lock_levels.text(), "Lock")
+        self.assertTrue(slice_window.chk_lock_levels.isHidden())
         self.assertFalse(display.btn_hist.isChecked())
 
         slice_window.show()
@@ -8996,6 +9007,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertTrue(slice_window.btn_hist.isChecked())
         self.assertTrue(slice_window.hist.isVisible())
+        self.assertFalse(slice_window.chk_lock_levels.isHidden())
         self.assertTrue(slice_window.lbl_hist_low.isVisible())
         self.assertTrue(slice_window.edit_hist_low.isVisible())
         self.assertIn("sub", slice_window.lbl_hist_low.text())

@@ -40,6 +40,8 @@ The manuals now include task-oriented guides for:
 
 - display, histogram visibility, contrast, RGB/grayscale conversion, and image
   export;
+- compact UI reference for the Data Browser, image displays, Operations Panel,
+  drift correction, image processing, Explore Images, and Magnetism/FE tools;
 - ROI drawing, z/line/plane profiles, saved profile geometry, and distance
   measurements;
 - interactive XMCD, live sum images, experimental three-point affine warping,

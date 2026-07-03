@@ -120,8 +120,11 @@ class LineSliceWindow(QMainWindow):
         self.btn_auto_contrast.setEnabled(False)
         self.btn_hist_mean_sigma.setEnabled(False)
         self.btn_copy_display.setEnabled(False)
-        self.chk_autolevels = QCheckBox("Auto levels")
-        self.chk_autolevels.setChecked(True)
+        self.chk_lock_levels = QCheckBox("Lock")
+        self.chk_lock_levels.setToolTip(
+            "Lock contrast and freeze the histogram levels."
+        )
+        self.chk_lock_levels.hide()
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
@@ -156,12 +159,12 @@ class LineSliceWindow(QMainWindow):
         controls.addWidget(self.btn_hist_mean_sigma)
         controls.addWidget(self.btn_hist)
         controls.addWidget(self.btn_copy_display)
+        controls.addWidget(self.chk_lock_levels)
         controls.addWidget(self.lbl_hist_low)
         controls.addWidget(self.edit_hist_low)
         controls.addWidget(self.lbl_hist_high)
         controls.addWidget(self.edit_hist_high)
         controls.addSpacing(6)
-        controls.addWidget(self.chk_autolevels)
         controls.addWidget(self.lbl_profile_width)
         controls.addWidget(self.spin_profile_width)
         controls.addWidget(self.btn_reverse_line)
@@ -283,7 +286,7 @@ class LineSliceWindow(QMainWindow):
             central,
             self.graphics,
             self.graphics.viewport(),
-            self.chk_autolevels,
+            self.chk_lock_levels,
             self.spin_profile_width,
         ):
             widget.installEventFilter(self)
@@ -793,7 +796,10 @@ class LineSliceWindow(QMainWindow):
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setLabel("left", self._y_label)
 
-        auto_levels = self.chk_autolevels.isChecked() or self.image_item.image is None
+        auto_levels = (
+            not self.chk_lock_levels.isChecked()
+            or self.image_item.image is None
+        )
         self.image_item.set_histogram_image(None)
         self.image_item.setImage(self._slice_image, autoLevels=auto_levels)
 
@@ -896,6 +902,7 @@ class LineSliceWindow(QMainWindow):
         self.lbl_hist_high.setVisible(visible)
         self.edit_hist_low.setVisible(visible)
         self.edit_hist_high.setVisible(visible)
+        self.chk_lock_levels.setVisible(visible)
         if not visible:
             self.edit_hist_low.clearFocus()
             self.edit_hist_high.clearFocus()

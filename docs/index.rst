@@ -11,6 +11,7 @@ system, and analysis geometry.
    :caption: User guide
 
    getting_started
+   how_to_operations
    how_to_display_export
    how_to_profiles
    how_to_xmcd_domains

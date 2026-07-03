@@ -76,16 +76,20 @@ class HistogramLevelControls(QObject):
         *histograms: pg.HistogramLUTItem,
         parent=None,
         on_apply=None,
+        lock_widget=None,
         width: int = HISTOGRAM_LEVEL_FIELD_WIDTH,
     ) -> None:
         super().__init__(parent)
         self.histograms = tuple(histograms)
         self._on_apply = on_apply
+        self.lock_widget = lock_widget
         self._syncing = False
         self.lbl_low = QLabel("H<sub>low</sub>")
         self.lbl_high = QLabel("H<sub>high</sub>")
         self.edit_low = QLineEdit()
         self.edit_high = QLineEdit()
+        if self.lock_widget is not None:
+            self.lock_widget.hide()
         for label in (self.lbl_low, self.lbl_high):
             label.setToolTip("Histogram display level")
             label.hide()
@@ -107,8 +111,11 @@ class HistogramLevelControls(QObject):
                 lambda *_args, hist=histogram: self.update_fields(hist)
             )
 
-    def widgets(self) -> tuple[QLabel, QLineEdit, QLabel, QLineEdit]:
-        return (self.lbl_low, self.edit_low, self.lbl_high, self.edit_high)
+    def widgets(self) -> tuple:
+        widgets = [self.lbl_low, self.edit_low, self.lbl_high, self.edit_high]
+        if self.lock_widget is not None:
+            widgets.insert(0, self.lock_widget)
+        return tuple(widgets)
 
     def set_visible(self, visible: bool) -> None:
         shown = bool(visible)

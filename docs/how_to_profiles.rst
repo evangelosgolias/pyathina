@@ -5,9 +5,10 @@ Drawing ROIs and profiles
 -------------------------
 
 The Profiler panel provides a compact ``Draw`` selector for choosing the
-geometry you want to place on the active image. Rectangles, lines, circles,
-ellipses, points, and polygons can be used as visual annotations and, where
-supported, as profile ROIs.
+geometry you want to place on the active image. Lines, rectangles, circles,
+ellipses, and polygons can be used as visual annotations and, where supported,
+as profile ROIs. The selected shape button turns yellow; ``Clear`` removes the
+active drawing selection immediately.
 
 Essential shortcuts remain available:
 
@@ -20,6 +21,8 @@ Z profiles
 
 Choose an ROI statistic, then press ``Plot z-profile``. The default statistic
 is ``mean value``: each layer contributes the mean intensity inside the ROI.
+If no ROI is already present, pyAthina selects rectangle drawing and waits for
+you to draw the ROI before plotting.
 
 Rectangular, circular, elliptical, and polygonal ROIs can be used for z
 profiles. Non-rectangular saved z-profile areas are redrawn on the source image
@@ -32,6 +35,8 @@ Use a line ROI to extract intensity along a spatial line. The profile width is
 controlled by ``Profile width`` and is reported in the profile window. Line
 profiles can be saved with their acquisition geometry, and saved geometries can
 be shown again on the source image.
+If no line is already present, pressing ``Plot line profile`` selects line
+drawing and waits for you to draw it.
 
 Multiple saved line profiles can be shown together in the ``Show all line
 profiles`` panel. The operations there include:
@@ -53,6 +58,19 @@ horizontal axis follows distance along the line; the vertical axis follows the
 stack/layer coordinate. Image-distance measurements for plane-profile windows
 reuse the Explore Images measurement logic, including scale handling and cursor
 colors.
+If no line is already present, pressing ``Plot plane profile`` selects line
+drawing and waits for you to draw it.
+
+XPS profiles
+------------
+
+``Plot XPS profile`` opens a line-profile variant for dispersive-plane images.
+Use the Low KE and High KE crosshairs to calibrate the energy direction, set
+``STV`` and ``EPP`` for the kinetic-energy scale, and enter ``hv`` and
+``W_f`` when a binding-energy axis is needed. The calibrated energy scale is
+fixed from Low KE to High KE; the sampled line can be redrawn or moved without
+changing the energy calibration. Saved XPS profile geometry can be restored on
+demand with ``Show all saved profiles``.
 
 Measuring distances in profile graphs
 -------------------------------------

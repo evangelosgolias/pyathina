@@ -20,14 +20,24 @@ Useful display controls:
    ``Auto``, a visible rectangular ROI limits the statistics.
 
 ``Hist``
-   Show or hide the histogram/color-scale panel. The button is red when the
-   histogram is hidden and green when it is visible.
+   Show or hide the histogram/color-scale panel and the precise ``H_low`` and
+   ``H_high`` fields. The button is red when the histogram is hidden and green
+   when it is visible.
 
-``Aspect 1:1``
+``Lock``
+   Appears only while the histogram panel is enabled. Check it to keep the
+   current low/high histogram levels while changing layers or recalculating an
+   interactive view.
+
+``H_low`` and ``H_high``
+   Set the histogram low and high levels numerically. The fields and histogram
+   handles are linked, so editing either one updates the other.
+
+``1:1``
    Lock the display so one X-axis unit and one Y-axis unit occupy the same
    screen length. This is useful for calibrated spatial images.
 
-``Tight display``
+``Tight``
    Fit the plotted image tightly into the available graph area. Toggle it when
    you want the window to behave more like a compact figure view.
 
@@ -38,9 +48,9 @@ them only when the figure geometry matters.
 Saving rendered images
 ----------------------
 
-Use the display-window ``Save`` button when you want a publication-style image
-of what you see on screen. The export includes axes, visible ROIs, profile
-geometry, measurement markings, and saved annotations.
+Use ``Export > Image`` when you want a publication-style image of what you see
+on screen. The export includes axes, visible ROIs, profile geometry,
+measurement markings, and saved annotations.
 
 The export dialog supports raster formats such as TIFF, PNG, JPEG, BMP, and
 WebP, and vector/page formats such as PDF and SVG where supported by the

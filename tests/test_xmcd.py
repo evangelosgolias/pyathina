@@ -649,15 +649,17 @@ class XMCDTests(unittest.TestCase):
             w2_name="w2",
         )
         try:
-            self.assertTrue(window.btn_lock_hist_sigma.isChecked())
             self.assertEqual(window.btn_lock_hist_sigma.text(), "µ±3σ")
+            self.assertFalse(window.btn_lock_hist_sigma.isCheckable())
+            self.assertEqual(window.chk_lock_levels.text(), "Lock")
             self.assertFalse(hasattr(window, "btn_lock_hist"))
             initial = tuple(window.viewer.hist.getLevels())
-            window.btn_lock_hist_sigma.click()
+            window.chk_lock_levels.setChecked(True)
             window.spin_factor.setValue(1.5)
             self.assertEqual(tuple(window.viewer.hist.getLevels()), initial)
 
-            window.btn_lock_hist_sigma.click()
+            window.chk_lock_levels.setChecked(False)
+            window.spin_factor.setValue(1.25)
             finite = window.result_stack().data[0]
             finite = finite[np.isfinite(finite)]
             expected = (
@@ -680,14 +682,21 @@ class XMCDTests(unittest.TestCase):
             self.assertTrue(window.chk_tight_display.isChecked())
             self.assertTrue(window.chk_aspect_1_to_1.isChecked())
             self.assertTrue(window.hist_levels.edit_low.isHidden())
+            self.assertTrue(window.chk_lock_levels.isHidden())
             window.btn_hist.click()
+            self.assertFalse(window.chk_lock_levels.isHidden())
             self.assertFalse(window.hist_levels.edit_low.isHidden())
             self.assertIn("sub", window.hist_levels.lbl_low.text())
-            window.btn_lock_hist_sigma.setChecked(True)
             window.hist_levels.edit_low.setText("0.5")
             window.hist_levels.edit_high.setText("1.5")
             window.hist_levels.edit_low.editingFinished.emit()
-            self.assertFalse(window.btn_lock_hist_sigma.isChecked())
+            self.assertFalse(window.chk_lock_levels.isChecked())
+            np.testing.assert_allclose(
+                window.viewer.hist.getLevels(),
+                (0.5, 1.5),
+            )
+            window.chk_lock_levels.setChecked(True)
+            window.spin_factor.setValue(1.75)
             np.testing.assert_allclose(
                 window.viewer.hist.getLevels(),
                 (0.5, 1.5),

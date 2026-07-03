@@ -48,6 +48,8 @@ The most-used desktop workflows are documented as short how-to guides:
 * :doc:`how_to_display_export` covers contrast, histogram visibility,
   rendered image export, value export, linked views, and RGB/grayscale
   conversion.
+* :doc:`how_to_operations` explains the main UI elements and summarizes the
+  Operations Panel controls.
 * :doc:`how_to_profiles` covers rectangular and non-rectangular ROIs,
   z-profiles, line profiles, plane profiles, and distance measurements.
 * :doc:`how_to_xmcd_domains` covers interactive XMCD, sum display, experimental

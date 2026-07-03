@@ -1,0 +1,413 @@
+Operations panel and UI reference
+=================================
+
+This page is a compact reference for the main desktop controls. Buttons that
+toggle a mode use color to show their state: red usually means inactive or
+ready to enable, green means active, and yellow marks the currently selected
+drawing tool.
+
+Data Browser
+------------
+
+``Loader`` tab
+   Browse files and folders before importing. The root field chooses the file
+   browser root; ``Back``, ``Forward``, and ``Up`` navigate the file tree.
+   Hover over the tab or controls for import details.
+
+``Data Browser`` tab
+   Shows the experiment tree. Single-click selects datasets, fast double-click
+   displays a dataset, and slow double-click renames a dataset or folder.
+
+``Sort by`` and order
+   Choose how the browser tree is sorted and whether it is ascending or
+   descending.
+
+``Preview``
+   Shows a small preview of the selected image, stack, or 1D profile.
+
+``Inspector``
+   Shows dataset dimensions, coordinates, metadata, and provenance.
+
+``History``
+   Shows the operation history recorded for derived datasets.
+
+``New data folder``
+   Creates a folder under the current experiment location.
+
+``Set current folder``
+   Makes the selected folder the insertion point for newly loaded data.
+
+``Rename``
+   Renames the selected dataset or folder.
+
+``Display``
+   Opens the selected image, stack, or 1D profile in a display window.
+
+``Make stack``
+   Combines compatible selected images into a stack.
+
+``Show metadata``
+   Opens a readable metadata view for the selected item.
+
+``Set dataset scaling``
+   Edits coordinate scaling and axis units for a dataset.
+
+``Remove``
+   Removes the selected item from the in-memory experiment.
+
+Image display windows
+---------------------
+
+``Auto``
+   Recalculates contrast from the visible image area, or from the rectangular
+   ROI when one is visible.
+
+``µ±3σ``
+   Sets contrast to mean plus or minus three standard deviations, using the
+   same visible area or ROI rule as ``Auto``.
+
+``Hist``
+   Shows or hides the histogram panel and precise ``H_low``/``H_high`` fields.
+
+``Lock``
+   Appears with the histogram controls. When checked, contrast levels stay
+   fixed while layers or calculations update.
+
+``H_low`` and ``H_high``
+   Edit the histogram low and high display levels numerically. Moving the
+   histogram handles updates these fields, and editing the fields moves the
+   handles.
+
+``Copy``
+   Copies the rendered display, including axes and visible annotations, to the
+   clipboard.
+
+``1:1``
+   Locks the X and Y axis scales to equal screen spacing.
+
+``Tight``
+   Fits the image tightly inside the graph area to reduce margins.
+
+``Show saved profiles``
+   Redraws saved line, z, plane, and XPS sampling geometries on demand. Profile
+   markings are not shown automatically when a dataset is redisplayed.
+
+Profilers
+---------
+
+``Draw``
+   Select ``Line``, ``Rectangle``, ``Circle``, ``Ellipse``, or ``Polygon``.
+   The selected button turns yellow. ``Clear`` removes the active drawing
+   selection immediately.
+
+``Set Rectangular ROI`` / profile ROI check box
+   Shows or hides the rectangular ROI used by many image statistics and
+   operations.
+
+``Set line ROI`` / line ROI check box
+   Shows or hides the line ROI used by line, plane, and XPS profiles.
+
+``Mean value`` / ``Summed ROI intensity``
+   Chooses the statistic used by z-profiles.
+
+``Plot z-profile``
+   Enables rectangle drawing by default when no ROI is present, then extracts a
+   layer-by-layer signal through the selected ROI.
+
+``Plot line profile``
+   Enables line drawing when no line exists, then extracts signal along the
+   line. ``Profile width`` in the profile window controls sampling width.
+
+``Plot plane profile``
+   Enables line drawing when no line exists, then extracts a distance-vs-layer
+   image slice through a stack.
+
+``Plot XPS profile``
+   Opens the XPS profiler. Calibrate the dispersive axis with Low KE, High KE,
+   STV, EPP, photon energy, and work-function controls before sampling.
+
+Profile graph windows
+---------------------
+
+``Save``
+   Saves the current profile curve and its acquisition geometry.
+
+``Presets``
+   Restores saved profiler settings when available.
+
+``Profile width``
+   Sets the sampling width for line, plane, and XPS profiles. This is a data
+   sampling width, not a plotted-line style.
+
+``Reverse``
+   Reverses ordinary spatial line profiles. XPS profiles keep their calibrated
+   Low-KE to High-KE energy scale instead.
+
+``Measure``
+   Toggles graph measurement cursors and measurement controls.
+
+``Style``
+   Opens plotting appearance controls such as color, line width, line style,
+   markers, fill, grid, and legend visibility.
+
+``Curves``
+   Selects which curve in a multi-curve graph receives style changes.
+
+``Compare dataset``
+   Allows another compatible 1D dataset to be overlaid for comparison.
+
+Drift correction
+----------------
+
+``Image``
+   Uses image-registration alignment on the active stack. Optional rotation,
+   scale, and skew controls make the transform more flexible.
+
+``Feature``
+   Uses feature-based registration where suitable image features can be found.
+
+``Correlation``
+   Uses normalized spatial cross-correlation. This is the default for new
+   experiments.
+
+``Phase``
+   Uses phase correlation for translation-only drift correction.
+
+``Reference frame``
+   Chooses the layer used as the drift reference. It follows the displayed
+   layer until the user changes it manually.
+
+``Phase upsample``
+   Controls sub-pixel precision for phase-correlation alignment.
+
+``Worker processes``
+   Sets the number of worker processes used by automatic correction.
+
+``Auto ROI count``
+   Sets how many automatically selected ROIs are used by auto drift.
+
+``Use ROI``
+   Restricts drift estimation to the active rectangular ROI.
+
+``Cumulative``
+   Estimates drift frame-to-frame and composes transforms back to the
+   reference. This can help when contrast changes gradually through a stack.
+
+``Allow rotation``, ``Allow scale``, ``Allow skew``
+   Enables extra transform degrees of freedom for image registration.
+
+``Save drift metadata``
+   Stores correction matrices and settings in the dataset metadata.
+
+``Drift``
+   Runs drift correction with the selected method and settings.
+
+``Auto drift``
+   Selects stable ROIs automatically, combines their shifts, and applies the
+   correction to the whole stack.
+
+``Apply saved``
+   Applies drift corrections already stored in the selected dataset metadata.
+
+Manual drift correction
+-----------------------
+
+``Manual drift``
+   Enables manual correction mode and shows the cursor used to align layers.
+
+``Anchor``
+   Stores the current cursor position as the reference point.
+
+``Drift image``
+   Shifts the current layer so the current cursor position matches the anchor.
+
+``Cascade``
+   Applies manual shifts cumulatively through neighboring layers.
+
+``Subpixel correction``
+   Allows fractional-pixel manual shifts. Untick it to round to whole pixels.
+
+``Click + advance``
+   Click a feature to drift the current layer to the anchor, then automatically
+   advance one layer.
+
+``Linear drift``
+   Applies a linear drift model between reference positions.
+
+``Save ref`` and ``Show ref``
+   Save and display a reusable global reference marker.
+
+``Whole stack`` / ``Current image``
+   Selects whether global-reference drift applies to the full stack or only the
+   displayed layer.
+
+``Drift to ref``
+   Aligns to the saved global reference.
+
+``Restore``
+   Restores a dataset from its automatic ``_undo`` backup when available.
+
+Image processing operations
+---------------------------
+
+``Insert``
+   Inserts selected images before the current layer of a stack.
+
+``Append``
+   Appends selected images to the end of a stack.
+
+``Extract range``
+   Creates a new stack from a chosen layer range.
+
+``Remove``
+   Removes selected layers from a stack.
+
+``Unpack to source``
+   Splits a stack back into individual source images.
+
+``Restore``
+   Restores the selected processed dataset from its backup.
+
+``Average stack``
+   Averages all layers into one image.
+
+``Flip stack``
+   Reverses layer order.
+
+``Rotate axes``
+   Permutes the X, Y, and Z axes while preserving coordinate metadata.
+
+``Binning``
+   Reduces image size by averaging neighboring pixels or layers.
+
+``Resampling``
+   Resizes data to a requested shape using interpolation.
+
+``Normalise by image``
+   Divides an image or stack by a selected image reference.
+
+``Normalise by line``
+   Divides each image line or compatible stack axis by a selected 1D reference.
+
+``Calculate``
+   Calculates a new dataset from two selected datasets using an expression such
+   as ``w1 + 2*log(w2)``.
+
+``iCalculate``
+   Opens the interactive two-image calculation window.
+
+``Background``
+   Removes a fitted or drawn background from the active image or stack.
+
+``Flatten``
+   Corrects smooth background variation to flatten the image.
+
+``Filter``
+   Applies spatial filters such as smoothing or denoising.
+
+``Threshold``
+   Creates thresholded data or masks from intensity criteria.
+
+``FFT filtering``
+   Opens an interactive Fourier-domain mask editor.
+
+``Edges``
+   Runs edge detection on the selected image.
+
+``Set Rectangular ROI``
+   Shows the ROI used for ROI-based operations.
+
+``Stack from ROI``
+   Creates a cropped stack from the rectangular ROI.
+
+``Image from ROI``
+   Creates a cropped image from the current layer and rectangular ROI.
+
+Explore images
+--------------
+
+``Save view``
+   Stores the current pan/zoom view for the active image.
+
+``Apply view``
+   Applies the saved view to the active image. Hold Shift to apply it to all
+   visible image windows.
+
+``Grab default``
+   Saves the active window's display settings as defaults.
+
+``Apply settings``
+   Applies the grabbed settings to the active window. Hold Shift to apply to
+   all visible windows.
+
+``Linked view``
+   Links two calibrated image windows so panning or zooming either window
+   updates the other.
+
+``Rotate (meta)`` / ``Undo rotation``
+   Applies rotation metadata to the displayed data, or restores the backup when
+   rotation was already applied.
+
+``Distance``
+   Toggles two image-measurement cursors and reports distance.
+
+``Angle``
+   Toggles angle measurement.
+
+``Mark dist.`` and ``Mark angle``
+   Save the current distance or angle annotation on the image.
+
+``Edit``
+   Enables editing of existing measurement annotations.
+
+``Clear``
+   Removes measurement markings without disabling the measurement mode.
+
+``Set scale``
+   Sets a measurement scale for the active image.
+
+``Reciprocal space``
+   Reports measurement values in reciprocal coordinates.
+
+``Adjust inverse scale by 2π``
+   Applies the common reciprocal-space ``2π`` scaling factor.
+
+``Add...`` and ``Remove`` scale bar
+   Add or remove a scale bar from the active image display.
+
+Magnetism and ferroelectric tools
+---------------------------------
+
+``XMC(L)D``
+   Calculates ``(w1-w2)/(w1+w2)`` from two selected images or stack layers.
+
+``iXMC(L)D``
+   Opens the interactive XMCD calculator with factor, drift, histogram, sum,
+   statistics, and warp controls.
+
+``Comb 3D``
+   Calculates all pairwise XMC(L)D combinations in a stack.
+
+``Comb meta``
+   Shows or hides pair metadata for combination stacks.
+
+``Split stack``
+   Splits a stack into two sequential groups, averages each, and calculates
+   XMC(L)D.
+
+``Random sample``
+   Averages two random layer samples and calculates XMC(L)D while recording the
+   sampled indices and seed.
+
+``Segment``
+   Segments magnetic or ferroelectric domains from a suitable map.
+
+``Polar plot``
+   Builds a domain polar profile from angle and radius datasets.
+
+``Fit XMLD map``
+   Fits an angular XMLD model independently at each pixel.
+
+``Inspect XMLD fit``
+   Opens the XMLD fit inspection window for a saved fit result.
+

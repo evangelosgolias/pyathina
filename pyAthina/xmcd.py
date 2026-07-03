@@ -869,27 +869,28 @@ class InteractiveXMCDWindow(QMainWindow):
         self.spin_factor.setSingleStep(0.01)
         self.spin_factor.setValue(1.0)
         self.spin_factor.setKeyboardTracking(False)
-        self.spin_factor.setFixedWidth(82)
+        self.spin_factor.setFixedWidth(50)
         self.spin_drift = CompactDoubleSpinBox()
         self.spin_drift.setDecimals(6)
         self.spin_drift.setRange(0.000001, 1_000_000.0)
         self.spin_drift.setSingleStep(0.1)
         self.spin_drift.setValue(1.0)
         self.spin_drift.setKeyboardTracking(False)
-        self.spin_drift.setFixedWidth(82)
+        self.spin_drift.setFixedWidth(50)
         view_controls.addWidget(QLabel("Factor"))
         view_controls.addWidget(self.spin_factor)
         view_controls.addWidget(QLabel("Drift px"))
         view_controls.addWidget(self.spin_drift)
 
         self.btn_lock_hist_sigma = QPushButton("µ±3σ")
-        self.btn_lock_hist_sigma.setCheckable(True)
-        self.btn_lock_hist_sigma.setChecked(True)
         self.btn_lock_hist_sigma.setToolTip(
-            "Checked: update XMCD contrast to mean ± 3σ after each change. "
-            "Unchecked: keep the current histogram levels."
+            "Set XMCD contrast to mean plus or minus three sigma."
         )
         self.btn_hist = QPushButton("Hist")
+        self.chk_lock_levels = QCheckBox("Lock")
+        self.chk_lock_levels.setToolTip(
+            "Lock contrast and freeze the histogram levels."
+        )
         self.chk_aspect_1_to_1 = QCheckBox("1:1")
         self.chk_tight_display = QCheckBox("Tight")
         view_controls.addWidget(self.btn_hist)
@@ -917,6 +918,7 @@ class InteractiveXMCDWindow(QMainWindow):
             self.sum_viewer.hist,
             parent=self,
             on_apply=self._histogram_levels_manually_set,
+            lock_widget=self.chk_lock_levels,
         )
         for widget in self.hist_levels.widgets():
             view_controls.addWidget(widget)
@@ -971,9 +973,7 @@ class InteractiveXMCDWindow(QMainWindow):
             self._capture_warp_reference
         )
         self.spin_factor.valueChanged.connect(self.recalculate)
-        self.btn_lock_hist_sigma.toggled.connect(
-            self._histogram_sigma_toggled
-        )
+        self.btn_lock_hist_sigma.clicked.connect(self._set_histogram_mean_sigma)
         self.chk_aspect_1_to_1.toggled.connect(
             self._set_viewer_aspect_locked
         )
@@ -1256,7 +1256,7 @@ class InteractiveXMCDWindow(QMainWindow):
             auto_levels=False,
             reset_view=reset_view,
         )
-        if self.btn_lock_hist_sigma.isChecked():
+        if not self.chk_lock_levels.isChecked():
             self._set_histogram_mean_sigma()
         if self.chk_tight_display.isChecked():
             self.viewer.fit_image_tight()
@@ -1450,11 +1450,7 @@ class InteractiveXMCDWindow(QMainWindow):
         _low: float,
         _high: float,
     ) -> None:
-        self.btn_lock_hist_sigma.setChecked(False)
-
-    def _histogram_sigma_toggled(self, enabled: bool) -> None:
-        if enabled:
-            self._set_histogram_mean_sigma()
+        pass
 
     def _set_viewer_aspect_locked(self, locked: bool) -> None:
         self.viewer.set_aspect_locked(bool(locked))
