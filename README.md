@@ -1,8 +1,7 @@
 # pyAthina
 
-pyAthina is a python version of the in-house developed athina package for Igor Pro (see https://gitlab.com/evangelosgolias/athina). pyAthina emulates the functionalities of athina, **and it is AI-developed (Codex)**.
-
-A lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
+pyAthina is a lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
+pyAthina is a python version emulating the functionalities of the in-house developed athina package for Igor Pro (see https://gitlab.com/evangelosgolias/athina).
 
 ## Install
 
