@@ -1,4 +1,1 @@
--r requirements.txt
-sphinx>=8,<9
-sphinx-rtd-theme>=3,<4
-myst-parser>=4,<5
+-e .[docs]

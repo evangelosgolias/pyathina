@@ -817,6 +817,14 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
 
+    def profile_roi(self) -> tuple[float, float, float, float] | None:
+        """Return the physical rectangular ROI used by the profile."""
+        return self._roi
+
+    def selection_geometry(self):
+        """Return the profile selection description, when available."""
+        return getattr(self, "_selection_geometry", None)
+
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
         raw_x = np.asarray(z_values, dtype=np.float64)
         previous_scale = (

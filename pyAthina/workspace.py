@@ -98,7 +98,11 @@ from pyAthina.data_browser_menu import (
     DataBrowserMenuAction,
     populate_menu,
 )
-from pyAthina.formatting import compact_metadata_value, compact_number
+from pyAthina.formatting import (
+    compact_metadata_value,
+    compact_number,
+    parse_finite_range,
+)
 from pyAthina.models import ImageStack
 from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
@@ -8192,15 +8196,14 @@ class StackDisplayWindow(QMainWindow):
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:
             return
-        try:
-            low = float(self.edit_hist_low.text().strip())
-            high = float(self.edit_hist_high.text().strip())
-        except ValueError:
+        levels = parse_finite_range(
+            self.edit_hist_low.text(),
+            self.edit_hist_high.text(),
+        )
+        if levels is None:
             self._update_histogram_level_fields()
             return
-        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
-            self._update_histogram_level_fields()
-            return
+        low, high = levels
         self._syncing_histogram_fields = True
         try:
             self.viewer.hist.setLevels(low, high)

@@ -44,9 +44,9 @@ jupyter = [
     "qtconsole",
 ]
 docs = [
-    "myst-parser",
-    "sphinx",
-    "sphinx-rtd-theme",
+    "myst-parser>=4,<5",
+    "sphinx>=8,<9",
+    "sphinx-rtd-theme>=3,<4",
 ]
 
 [project.scripts]

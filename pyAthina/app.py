@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -252,6 +253,7 @@ SPACE_UTILITY_WINDOW_KEYS = {
     "tasks",
 }
 XPS_MIN_BINDING_ENERGY_EV = -10.0
+logger = logging.getLogger(__name__)
 
 
 class ImageCalculationDialog(QDialog):
@@ -11350,23 +11352,28 @@ class MainWindow(QMainWindow):
             window.clear_comparison_profile()
             return
         comparison = self._comparison_stack_from_path(window.comparison_path())
-        if comparison is None or window._roi is None:
+        roi = window.profile_roi()
+        if comparison is None or roi is None:
             window.clear_comparison_profile()
             return
-        geometry = getattr(window, "_selection_geometry", None)
+        geometry = window.selection_geometry()
         if isinstance(geometry, dict) and geometry.get("type") != "rectangle":
             window.clear_comparison_profile()
             return
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         try:
-            roi_px = comparison.stack.physical_roi_to_pixel(window._roi)
+            roi_px = comparison.stack.physical_roi_to_pixel(roi)
             if mode == "mean":
                 profile = roi_mean_signal(comparison.stack.data, roi_px)
                 label = "Comparison mean"
             else:
                 profile = roi_integrated_signal(comparison.stack.data, roi_px)
                 label = "Comparison sum"
+        except (IndexError, TypeError, ValueError):
+            window.clear_comparison_profile()
+            return
         except Exception:
+            logger.exception("Could not update the Z-profile comparison")
             window.clear_comparison_profile()
             return
         window.set_comparison_profile(
@@ -11387,7 +11394,8 @@ class MainWindow(QMainWindow):
             window.clear_comparison_profile()
             return
         comparison = self._comparison_stack_from_path(window.comparison_path())
-        if comparison is None or window._line_points is None:
+        line_points = window.line_points()
+        if comparison is None or line_points is None:
             window.clear_comparison_profile()
             return
         frame_index = 0
@@ -11397,15 +11405,19 @@ class MainWindow(QMainWindow):
             frame_index = int(display.current_index)
         frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
         try:
-            start_xy, end_xy = window._line_points
+            start_xy, end_xy = line_points
             sample = sample_line_profile_from_points(
                 comparison.stack,
                 frame_index,
                 start_xy,
                 end_xy,
-                width_px=int(window._profile_width),
+                width_px=window.profile_width(),
             )
+        except (IndexError, TypeError, ValueError):
+            window.clear_comparison_profile()
+            return
         except Exception:
+            logger.exception("Could not update the line-profile comparison")
             window.clear_comparison_profile()
             return
         window.set_comparison_profile(
@@ -11427,7 +11439,8 @@ class MainWindow(QMainWindow):
             return
         comparison = self._comparison_stack_from_path(window.comparison_path())
         scale = window.xps_scale()
-        if comparison is None or window._line_points is None or scale is None:
+        line_points = window.line_points()
+        if comparison is None or line_points is None or scale is None:
             window.clear_comparison_profile()
             return
         frame_index = 0
@@ -11437,13 +11450,13 @@ class MainWindow(QMainWindow):
             frame_index = int(display.current_index)
         frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
         try:
-            start_xy, end_xy = window._line_points
+            start_xy, end_xy = line_points
             sample = sample_xps_profile_from_points(
                 comparison.stack,
                 frame_index,
                 start_xy,
                 end_xy,
-                width_px=int(window._profile_width),
+                width_px=window.profile_width(),
                 scale=scale,
             )
             energy, _mode, scale = self._xps_display_axis(
@@ -11451,7 +11464,11 @@ class MainWindow(QMainWindow):
                 scale,
                 sample.kinetic_energy,
             )
+        except (IndexError, TypeError, ValueError):
+            window.clear_comparison_profile()
+            return
         except Exception:
+            logger.exception("Could not update the XPS-profile comparison")
             window.clear_comparison_profile()
             return
         window.set_comparison_profile(
@@ -13273,6 +13290,7 @@ class MainWindow(QMainWindow):
         ):
             self.plot_line_profile(
                 show_errors=False,
+                bring_to_front=False,
                 source_display=display,
             )
         xps_window = self._xps_profile_window_for_source(str(item_id))
@@ -13293,7 +13311,11 @@ class MainWindow(QMainWindow):
                 self.line_slice_window is not None
                 and self.line_slice_window.isVisible()
             ):
-                self.plot_line_slice(show_errors=False)
+                self.plot_line_slice(
+                    show_errors=False,
+                    bring_to_front=False,
+                    source_display=display,
+                )
 
     def _on_plane_profile_line_changed(self, _item_id: str) -> None:
         window = self.line_slice_window

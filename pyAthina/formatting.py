@@ -24,6 +24,21 @@ def compact_number(value: float, significant_digits: int = 10) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def parse_finite_range(
+    low_text: str,
+    high_text: str,
+) -> tuple[float, float] | None:
+    """Parse a finite, increasing numeric range from display fields."""
+    try:
+        low = float(str(low_text).strip())
+        high = float(str(high_text).strip())
+    except ValueError:
+        return None
+    if not (math.isfinite(low) and math.isfinite(high)) or high <= low:
+        return None
+    return low, high
+
+
 def compact_metadata_value(value: Any, significant_digits: int = 10) -> Any:
     """Return metadata with numeric scalars formatted for display only."""
     if isinstance(value, np.generic):

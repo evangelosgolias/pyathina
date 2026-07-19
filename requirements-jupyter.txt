@@ -1,5 +1,1 @@
--r requirements.txt
-ipykernel
-jupyter-client
-jupyterlab
-qtconsole
+-e .[jupyter]

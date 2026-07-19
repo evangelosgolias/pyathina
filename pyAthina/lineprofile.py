@@ -441,6 +441,14 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._quiet_action_geometry = None
         return QRect(geometry) if geometry is not None else None
 
+    def line_points(self):
+        """Return the physical endpoints of the current profile selection."""
+        return self._line_points
+
+    def profile_width(self) -> int:
+        """Return the current sampling width in pixels."""
+        return int(self._profile_width)
+
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
         self._x = np.asarray(distance_axis, dtype=np.float64)
         self._y = np.asarray(profile, dtype=np.float64)
@@ -767,9 +775,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 "disable the button to finish."
             )
         else:
-            self._update_average_statistics(final=True)
             if self.btn_measure.isChecked():
                 self._redraw_measurement()
+            if self.average_axis_distances().size:
+                self._update_average_statistics(final=True)
         self._update_measurement_controls_visibility()
 
     def _update_measurement_controls_visibility(self) -> None:

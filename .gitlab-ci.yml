@@ -1,5 +1,18 @@
 image: python:3.13
 
+stages:
+  - test
+  - deploy
+
+tests:
+  stage: test
+  before_script:
+    - python -m pip install --upgrade pip
+    - python -m pip install -e .
+  script:
+    - python -m compileall -q pyAthina
+    - python -m unittest discover -s tests -q
+
 pages:
   stage: deploy
   before_script:
@@ -12,4 +25,3 @@ pages:
       - public
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-

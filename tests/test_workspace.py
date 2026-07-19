@@ -8037,6 +8037,44 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
         self.assertLess(color.alpha(), 255)
 
+    def test_moving_source_line_preserves_profiler_window_geometry(self) -> None:
+        data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="stable-profiler-geometry")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_profile()
+        self.window.plot_line_slice()
+        line_window = self.window.line_profile_window
+        plane_window = self.window.line_slice_window
+        line_window.setGeometry(25, 90, 620, 430)
+        plane_window.setGeometry(710, 110, 640, 420)
+        self.app.processEvents()
+        line_geometry = QRect(line_window.geometry())
+        plane_geometry = QRect(plane_window.geometry())
+
+        display.viewer._set_line_roi_points(
+            QPointF(3.0, 4.0),
+            QPointF(11.0, 6.0),
+        )
+        self.window._on_display_line_changed(item_id)
+        self.app.processEvents()
+
+        self.assertEqual(line_window.geometry(), line_geometry)
+        self.assertEqual(plane_window.geometry(), plane_geometry)
+        np.testing.assert_allclose(line_window._line_points[0], (3.0, 4.0))
+        np.testing.assert_allclose(plane_window._line_points[1], (11.0, 6.0))
+
     def test_line_profile_marks_start_end_and_reverses_direction(self) -> None:
         data = np.broadcast_to(
             np.arange(14, dtype=np.float64),

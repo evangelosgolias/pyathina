@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.formatting import compact_number
+from pyAthina.formatting import compact_number, parse_finite_range
 from pyAthina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
@@ -931,15 +931,14 @@ class LineSliceWindow(QMainWindow):
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:
             return
-        try:
-            low = float(self.edit_hist_low.text().strip())
-            high = float(self.edit_hist_high.text().strip())
-        except ValueError:
+        levels = parse_finite_range(
+            self.edit_hist_low.text(),
+            self.edit_hist_high.text(),
+        )
+        if levels is None:
             self._update_histogram_level_fields()
             return
-        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
-            self._update_histogram_level_fields()
-            return
+        low, high = levels
         self._syncing_histogram_fields = True
         try:
             self.hist.setLevels(low, high)
