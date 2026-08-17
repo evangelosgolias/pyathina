@@ -15,7 +15,10 @@ from PyQt6.QtWidgets import (
 
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_graph import ProfileGraphMixin
-from pyAthina.profile_measurement import measurement_button_style
+from pyAthina.profile_measurement import (
+    measurement_button_style,
+    rounded_measurement_action_style,
+)
 from pyAthina.profile_operations import ProfileDropPlotWidget
 
 
@@ -97,24 +100,26 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         active_style = measurement_button_style()
         self.btn_measure.setStyleSheet(active_style)
         self.btn_measure_avg.setStyleSheet(active_style)
-        self.btn_set_scale = QPushButton("Scale…")
+        action_style = rounded_measurement_action_style()
+        self.btn_set_scale = QPushButton("Scale")
+        self.btn_set_scale.setEnabled(False)
         self.btn_mark_distance = QPushButton("Mark Δ")
         self.btn_mark_distance.setEnabled(False)
         self.btn_mark_distance.setToolTip(
             "Click to mark Δx. Hold Shift while clicking to mark Δy."
         )
-        self.btn_reciprocal_mode = QPushButton("Direct mode")
+        self.btn_reciprocal_mode = QPushButton("Direct")
         self.btn_reciprocal_mode.setCheckable(True)
         self.btn_reciprocal_mode.setToolTip(
-            "Red: real-space distances. Green: reciprocal distances."
-        )
-        self.btn_reciprocal_mode.setStyleSheet(
-            "QPushButton { background-color: #bdbdbd; color: #c62828; "
-            "font-weight: bold; }"
-            "QPushButton:checked { background-color: #bdbdbd; "
-            "color: #2e7d32; font-weight: bold; }"
+            "Switch between direct and reciprocal distance reporting."
         )
         self.btn_clear_measurements = QPushButton("Clear")
+        for button in (
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        ):
+            button.setStyleSheet(action_style)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -239,6 +244,12 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     _distance_name = LineProfileWindow._distance_name
     _measure_toggled = LineProfileWindow._measure_toggled
     _measure_average_toggled = LineProfileWindow._measure_average_toggled
+    _default_measurement_mode_active = (
+        LineProfileWindow._default_measurement_mode_active
+    )
+    _update_measurement_action_states = (
+        LineProfileWindow._update_measurement_action_states
+    )
     _update_measurement_controls_visibility = (
         LineProfileWindow._update_measurement_controls_visibility
     )

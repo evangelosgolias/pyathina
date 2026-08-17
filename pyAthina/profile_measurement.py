@@ -13,10 +13,21 @@ CURSOR_COLORS = ("#d32f2f", "#1976d2")
 def measurement_button_style() -> str:
     return (
         "QPushButton { background-color: #f2f2f2; color: #c62828; "
-        "border: 1px solid #c62828; border-radius: 4px; "
+        "border: 1px solid #c62828; border-radius: 9px; "
         "padding: 3px 10px; font-weight: 600; }"
         "QPushButton:checked { background-color: #e8f5e9; "
         "color: #2e7d32; border-color: #2e7d32; }"
+    )
+
+
+def rounded_measurement_action_style() -> str:
+    """Neutral rounded styling for measurement action and mode buttons."""
+    return (
+        "QPushButton { background-color: #f2f2f2; color: #202020; "
+        "border: 1px solid #9e9e9e; border-radius: 9px; "
+        "padding: 3px 10px; }"
+        "QPushButton:disabled { background-color: #eeeeee; "
+        "color: #9e9e9e; border-color: #bdbdbd; }"
     )
 
 

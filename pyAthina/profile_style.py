@@ -62,6 +62,14 @@ def _color_with_opacity(value: str, opacity: float) -> QColor:
     return color
 
 
+def _full_brightness_picker_color(value: str) -> QColor:
+    """Open the native color wheel visibly instead of at a black value."""
+    color = QColor(_normalized_color(value, "#000000"))
+    hue, saturation, _value, alpha = color.getHsv()
+    color.setHsv(max(0, hue), saturation, 255, alpha)
+    return color
+
+
 @dataclass(frozen=True)
 class ProfileCurveStyle:
     color: str = "#000000"
@@ -426,7 +434,7 @@ class ProfileStylePanel(QFrame):
 
     def _choose_color(self) -> None:
         color = QColorDialog.getColor(
-            QColor(self._current_style.color),
+            _full_brightness_picker_color(self._current_style.color),
             self,
             "Curve color",
         )
@@ -438,7 +446,7 @@ class ProfileStylePanel(QFrame):
 
     def _choose_fill_color(self) -> None:
         color = QColorDialog.getColor(
-            QColor(self._current_style.fill_color),
+            _full_brightness_picker_color(self._current_style.fill_color),
             self,
             "Fill color",
         )

@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import json
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from PyQt6.QtCore import QMimeData
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication
 
 from pyAthina.baseline import (
@@ -19,7 +21,7 @@ from pyAthina.baseline import (
     xas_l23_background,
 )
 from pyAthina.lineprofile import LineProfileWindow
-from pyAthina.profile_style import ProfileCurveStyle
+from pyAthina.profile_style import ProfileCurveStyle, ProfileStylePanel
 from pyAthina.zprofile import ZProfileWindow
 from pyAthina.profile_operations import (
     PROFILE_MIME_TYPE,
@@ -40,6 +42,32 @@ class ProfileOperationTests(unittest.TestCase):
         w2 = np.exp(np.array([0.0, 1.0, 2.0]))
         result = evaluate_profile_expression("w1 + 2*log(w2)", w1, w2)
         np.testing.assert_allclose(result, [1.0, 4.0, 7.0])
+
+    def test_profile_style_native_picker_opens_at_full_brightness(self) -> None:
+        panel = ProfileStylePanel()
+        self.addCleanup(panel.close)
+        panel.set_targets(
+            [
+                {
+                    "id": "main",
+                    "label": "Profile",
+                    "style": ProfileCurveStyle(color="#000000").to_dict(),
+                    "default_style": ProfileCurveStyle().to_dict(),
+                }
+            ]
+        )
+
+        with patch(
+            "pyAthina.profile_style.QColorDialog.getColor",
+            return_value=QColor(),
+        ) as get_color:
+            panel._choose_color()
+
+        initial_color = get_color.call_args.args[0]
+        self.assertEqual(initial_color.value(), 255)
+        self.assertEqual(initial_color.name(), "#ffffff")
+        self.assertEqual(get_color.call_args.args[2], "Curve color")
+        self.assertEqual(get_color.call_args.kwargs, {})
 
     def test_expression_rejects_arbitrary_python(self) -> None:
         with self.assertRaises(ValueError):

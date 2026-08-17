@@ -33,6 +33,7 @@ from pyAthina.profile_measurement import (
     CURSOR_COLORS,
     measurement_button_style,
     measurement_readout_html,
+    rounded_measurement_action_style,
 )
 
 
@@ -237,24 +238,26 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         active_style = measurement_button_style()
         self.btn_measure.setStyleSheet(active_style)
         self.btn_measure_avg.setStyleSheet(active_style)
-        self.btn_set_scale = QPushButton("Scale…")
+        action_style = rounded_measurement_action_style()
+        self.btn_set_scale = QPushButton("Scale")
+        self.btn_set_scale.setEnabled(False)
         self.btn_mark_distance = QPushButton("Mark Δ")
         self.btn_mark_distance.setEnabled(False)
         self.btn_mark_distance.setToolTip(
             "Click to mark Δx. Hold Shift while clicking to mark Δy."
         )
-        self.btn_reciprocal_mode = QPushButton("Direct mode")
+        self.btn_reciprocal_mode = QPushButton("Direct")
         self.btn_reciprocal_mode.setCheckable(True)
         self.btn_reciprocal_mode.setToolTip(
-            "Red: real-space distances. Green: reciprocal distances."
-        )
-        self.btn_reciprocal_mode.setStyleSheet(
-            "QPushButton { background-color: #bdbdbd; color: #c62828; "
-            "font-weight: bold; }"
-            "QPushButton:checked { background-color: #bdbdbd; "
-            "color: #2e7d32; font-weight: bold; }"
+            "Switch between direct and reciprocal distance reporting."
         )
         self.btn_clear_measurements = QPushButton("Clear")
+        for button in (
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        ):
+            button.setStyleSheet(action_style)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -574,6 +577,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.setLabel("left", "Signal")
 
     def _show_scale_dialog(self) -> None:
+        if not self._default_measurement_mode_active():
+            return
         can_calibrate = len(self._measure_points_raw) == 2
         if can_calibrate:
             (x1, y1), (x2, y2) = self._measure_points_raw
@@ -657,9 +662,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
     def _update_scale_status(self) -> None:
         if self._scale_kind is None:
             self.btn_set_scale.setStyleSheet(
-                "QPushButton { background-color: #c62828; color: white; } "
+                "QPushButton { background-color: #c62828; color: white; "
+                "border-radius: 9px; padding: 3px 10px; } "
                 "QPushButton:disabled { background-color: #c62828; "
-                "color: #eeeeee; }"
+                "color: #eeeeee; border-radius: 9px; padding: 3px 10px; }"
             )
             self.scale_status_label.setText(
                 "Scale not calibrated — using plot-axis distances."
@@ -667,7 +673,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             return
         self.btn_set_scale.setStyleSheet(
             "QPushButton { background-color: #2e7d32; color: white; "
-            "font-weight: bold; } QPushButton:disabled { "
+            "font-weight: bold; border-radius: 9px; padding: 3px 10px; } "
+            "QPushButton:disabled { "
             "background-color: #2e7d32; color: #eeeeee; }"
         )
         domain = (
@@ -687,9 +694,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _reciprocal_mode_toggled(self, enabled: bool) -> None:
         self.btn_reciprocal_mode.setText(
-            "Reciprocal mode" if enabled else "Direct mode"
+            "Reciprocal" if enabled else "Direct"
         )
-        self._redraw_measurement()
+        if not self.btn_measure_avg.isChecked():
+            self._redraw_measurement()
         self._redraw_marked_measurements()
         self._redraw_scale_annotation()
         if self._average_positions_raw:
@@ -781,6 +789,19 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 self._update_average_statistics(final=True)
         self._update_measurement_controls_visibility()
 
+    def _default_measurement_mode_active(self) -> bool:
+        return bool(
+            self.btn_measure.isChecked()
+            and not self.btn_measure_avg.isChecked()
+        )
+
+    def _update_measurement_action_states(self) -> None:
+        default_mode = self._default_measurement_mode_active()
+        self.btn_set_scale.setEnabled(default_mode)
+        self.btn_mark_distance.setEnabled(
+            default_mode and len(self._measure_points_raw) == 2
+        )
+
     def _update_measurement_controls_visibility(self) -> None:
         visible = (
             self.btn_measure.isChecked()
@@ -789,6 +810,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         for button in self._measurement_detail_buttons:
             button.setVisible(visible)
         self.measurement_label.setVisible(visible)
+        self._update_measurement_action_states()
 
     def _plot_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -852,6 +874,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._remove_items(self._measure_items)
         self._measure_guides.clear()
         self._measure_crosshairs.clear()
+        self._update_measurement_action_states()
         if not self._measure_points_raw:
             return
         points = [
@@ -915,7 +938,6 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.measurement_label.setText(
                 "Measure active: click to anchor this crosshair."
             )
-            self.btn_mark_distance.setEnabled(False)
             return
         (x1, y1), (x2, y2) = points
         pen = pg.mkPen("#d32f2f", width=2, style=Qt.PenStyle.DashLine)
@@ -925,7 +947,6 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.plot_widget.addItem(item)
             self._measure_items.append(item)
             self._measure_guides.append(item)
-        self.btn_mark_distance.setEnabled(True)
         self._update_cursor_measurement_label()
 
     def _update_cursor_measurement_label(self) -> None:
@@ -995,6 +1016,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._update_cursor_measurement_label()
 
     def mark_distance(self, checked=False, axis: str | None = None) -> None:
+        if not self._default_measurement_mode_active():
+            return
         if len(self._measure_points_raw) != 2:
             return
         if axis is None:
@@ -1119,20 +1142,26 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 f"{prefix}: click at least two x positions."
             )
             return
+        if self.btn_reciprocal_mode.isChecked():
+            self.measurement_label.setText(
+                f"{prefix}: n={axis_distances.size} | "
+                f"reciprocal average={np.mean(reported_distances):.6g}, "
+                "standard deviation="
+                f"{np.std(reported_distances):.6g}, distances="
+                + ", ".join(
+                    f"{value:.6g}" for value in reported_distances
+                )
+            )
+            return
         text = (
             f"{prefix}: n={axis_distances.size} | "
             f"axis average={np.mean(axis_distances):.6g}, "
             f"standard deviation={np.std(axis_distances):.6g}, distances="
             + ", ".join(f"{value:.6g}" for value in axis_distances)
         )
-        if self._scale_kind is not None or self.btn_reciprocal_mode.isChecked():
-            value_name = (
-                "reciprocal"
-                if self.btn_reciprocal_mode.isChecked()
-                else "scaled"
-            )
+        if self._scale_kind is not None:
             text += (
-                f" | {value_name} average={np.mean(reported_distances):.6g}, "
+                f" | scaled average={np.mean(reported_distances):.6g}, "
                 f"standard deviation={np.std(reported_distances):.6g}, "
                 "distances="
                 + ", ".join(

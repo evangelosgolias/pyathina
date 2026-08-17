@@ -41,10 +41,16 @@ class ProfileMeasurementTests(unittest.TestCase):
         self.assertIn("Δy", text)
         window.mark_distance(axis="x")
         self.assertEqual(len(window._marked_measurements_raw), 1)
+        window.btn_measure_avg.setChecked(True)
+        self.assertFalse(window.btn_set_scale.isEnabled())
+        self.assertFalse(window.btn_mark_distance.isEnabled())
+        window.btn_measure_avg.setChecked(False)
+        self.assertTrue(window.btn_set_scale.isEnabled())
+        self.assertTrue(window.btn_mark_distance.isEnabled())
         window.calibrate_current_measurement(2.0, 3.0)
         self.assertIsNotNone(window._scale_kind)
         window.btn_reciprocal_mode.setChecked(True)
-        self.assertEqual(window.btn_reciprocal_mode.text(), "Reciprocal mode")
+        self.assertEqual(window.btn_reciprocal_mode.text(), "Reciprocal")
 
     def test_plane_profile_has_two_colored_cursors(self) -> None:
         window = LineSliceWindow()

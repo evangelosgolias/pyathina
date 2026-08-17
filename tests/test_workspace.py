@@ -435,6 +435,8 @@ class WorkspaceTests(unittest.TestCase):
 
         window.btn_measure.setChecked(True)
         window.btn_measure_avg.setChecked(True)
+        self.assertFalse(window.btn_set_scale.isEnabled())
+        self.assertFalse(window.btn_mark_distance.isEnabled())
         window.btn_measure_avg.setChecked(False)
 
         self.assertTrue(window.btn_measure.isChecked())
@@ -457,10 +459,13 @@ class WorkspaceTests(unittest.TestCase):
 
         window.btn_measure.setChecked(True)
         window.btn_measure_avg.setChecked(True)
+        self.assertFalse(window.btn_set_scale.isEnabled())
+        self.assertFalse(window.btn_mark_distance.isEnabled())
         window.btn_measure_avg.setChecked(False)
 
         self.assertTrue(window.btn_measure.isChecked())
         self.assertFalse(window.btn_measure_avg.isChecked())
+        self.assertTrue(window.btn_set_scale.isEnabled())
         self.assertTrue(window.btn_mark_distance.isEnabled())
         self.assertIn("Δx", window.measurement_label.text())
 
