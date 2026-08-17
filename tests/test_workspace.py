@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import h5py
+import pyqtgraph as pg
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import (
@@ -80,6 +81,7 @@ from pyAthina.processing import apply_warp, line_slice_from_stack
 from pyAthina.profile_sampling import sample_line_profile_from_surface
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.project_io import save_experiment_hdf5
+from pyAthina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from pyAthina.workspace import (
     BackgroundRemovalDialog,
     DatasetScalingDialog,
@@ -8074,8 +8076,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(plane_window.geometry(), plane_geometry)
         np.testing.assert_allclose(line_window._line_points[0], (3.0, 4.0))
         np.testing.assert_allclose(plane_window._line_points[1], (11.0, 6.0))
+        self.assertEqual(
+            [
+                handle["item"].pen.color().name()
+                for handle in plane_window.line_roi.handles[:2]
+            ],
+            [LINE_START_COLOR, LINE_END_COLOR],
+        )
 
-    def test_line_profile_marks_start_end_and_reverses_direction(self) -> None:
+    def test_line_profile_colors_endpoints_and_reverses_direction(self) -> None:
         data = np.broadcast_to(
             np.arange(14, dtype=np.float64),
             (1, 12, 14),
@@ -8095,21 +8104,14 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
 
-        self.assertTrue(display.viewer.line_start_label.isVisible())
-        self.assertTrue(display.viewer.line_end_label.isVisible())
-        np.testing.assert_allclose(
-            (
-                display.viewer.line_start_label.pos().x(),
-                display.viewer.line_start_label.pos().y(),
-            ),
-            (2.0, 3.0),
-        )
-        np.testing.assert_allclose(
-            (
-                display.viewer.line_end_label.pos().x(),
-                display.viewer.line_end_label.pos().y(),
-            ),
-            (10.0, 3.0),
+        self.assertFalse(hasattr(display.viewer, "line_start_label"))
+        self.assertFalse(hasattr(display.viewer, "line_end_label"))
+        self.assertEqual(
+            [
+                handle["item"].pen.color().name()
+                for handle in display.viewer.line_roi.handles[:2]
+            ],
+            [LINE_START_COLOR, LINE_END_COLOR],
         )
 
         self.window.plot_line_profile()
@@ -8156,19 +8158,12 @@ class WorkspaceTests(unittest.TestCase):
             profile_window._y,
             np.arange(10.0, 1.0, -1.0),
         )
-        np.testing.assert_allclose(
-            (
-                display.viewer.line_start_label.pos().x(),
-                display.viewer.line_start_label.pos().y(),
-            ),
-            (10.0, 3.0),
-        )
-        np.testing.assert_allclose(
-            (
-                display.viewer.line_end_label.pos().x(),
-                display.viewer.line_end_label.pos().y(),
-            ),
-            (2.0, 3.0),
+        self.assertEqual(
+            [
+                handle["item"].pen.color().name()
+                for handle in display.viewer.line_roi.handles[:2]
+            ],
+            [LINE_START_COLOR, LINE_END_COLOR],
         )
 
         profile_window.btn_save_profile.click()
@@ -8187,8 +8182,22 @@ class WorkspaceTests(unittest.TestCase):
             for item in annotation_items
             if hasattr(item, "textItem")
         ]
-        self.assertIn("Start", annotation_texts)
-        self.assertIn("End", annotation_texts)
+        self.assertNotIn("Start", annotation_texts)
+        self.assertNotIn("End", annotation_texts)
+        endpoint_markers = [
+            item
+            for item in annotation_items
+            if isinstance(item, pg.ScatterPlotItem)
+        ]
+        self.assertEqual(len(endpoint_markers), 2)
+        self.assertEqual(
+            [marker.points()[0].brush().color().name() for marker in endpoint_markers],
+            [LINE_START_COLOR, LINE_END_COLOR],
+        )
+        self.assertEqual(
+            [marker.points()[0].symbol() for marker in endpoint_markers],
+            ["s", "s"],
+        )
 
     def test_xps_profile_sets_scale_extracts_energy_axis_and_saves(self) -> None:
         data = np.stack(
@@ -8228,8 +8237,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(display.viewer.xps_scale_markers_visible())
         self.assertFalse(hasattr(profile_window, "btn_edit_xps_scale"))
         self.assertFalse(profile_window.btn_reverse_line.isVisible())
-        self.assertFalse(display.viewer.line_start_label.isVisible())
-        self.assertFalse(display.viewer.line_end_label.isVisible())
+        self.assertFalse(hasattr(display.viewer, "line_start_label"))
+        self.assertFalse(hasattr(display.viewer, "line_end_label"))
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
         self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
         self.assertAlmostEqual(profile_window.spin_stv.value(), 100.0)
@@ -8247,8 +8256,6 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(connector.xData, [1.0, 10.0])
         np.testing.assert_allclose(connector.yData, [2.0, 3.0])
         display.viewer._xps_marker_targets[0].setPos(2.0, 3.0)
-        self.assertFalse(display.viewer.line_start_label.isVisible())
-        self.assertFalse(display.viewer.line_end_label.isVisible())
         profile_window.spin_epp.setValue(0.5)
         profile_window.spin_wf.setValue(4.0)
         self.assertEqual(profile_window.spin_wf.cleanText(), "4")
@@ -8315,8 +8322,6 @@ class WorkspaceTests(unittest.TestCase):
         oriented_start, oriented_end = profile_window._line_points
         np.testing.assert_allclose(oriented_start, (3.0, 3.0))
         np.testing.assert_allclose(oriented_end, (11.0, 3.0))
-        self.assertFalse(display.viewer.line_start_label.isVisible())
-        self.assertFalse(display.viewer.line_end_label.isVisible())
 
         profile_window.btn_trace_dispersion.setChecked(True)
         self.assertTrue(display.viewer.xps_trace_marker.isVisible())

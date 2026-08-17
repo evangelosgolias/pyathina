@@ -29,6 +29,7 @@ from pyAthina.viewer import (
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     VisibleHistogramImageItem,
     configure_histogram_toggle,
+    style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
 )
 from pyAthina.profile_measurement import (
@@ -211,6 +212,7 @@ class LineSliceWindow(QMainWindow):
             pen=pg.mkPen("y", width=2),
             hoverPen=pg.mkPen("c", width=2),
         )
+        style_line_roi_endpoint_handles(self.line_roi)
         self.line_roi.setZValue(20)
         self.line_roi.hide()
         self.plot.addItem(self.line_roi)
@@ -219,25 +221,6 @@ class LineSliceWindow(QMainWindow):
             self.line_roi.sigRegionChangeFinished.connect(
                 self._on_line_roi_change_finished
             )
-        self.line_start_label = pg.TextItem(
-            "Start",
-            color="#2e7d32",
-            anchor=(1.05, 1.15),
-            fill=pg.mkBrush(255, 255, 255, 210),
-            border=pg.mkPen("#2e7d32", width=1),
-        )
-        self.line_end_label = pg.TextItem(
-            "End",
-            color="#d32f2f",
-            anchor=(-0.05, 1.15),
-            fill=pg.mkBrush(255, 255, 255, 210),
-            border=pg.mkPen("#d32f2f", width=1),
-        )
-        for label in (self.line_start_label, self.line_end_label):
-            label.setZValue(26)
-            label.hide()
-            self.plot.addItem(label)
-
         self.graphics.nextColumn()
         self.hist = pg.HistogramLUTItem()
         style_histogram_gradient_ticks(self.hist)
@@ -533,8 +516,9 @@ class LineSliceWindow(QMainWindow):
         return points[0], points[1]
 
     def _hide_line_endpoint_labels(self) -> None:
-        self.line_start_label.hide()
-        self.line_end_label.hide()
+        # Kept as a compatibility hook for callers that suppress the former
+        # text labels. Endpoint identity is now encoded by handle color.
+        return
 
     def set_line_endpoint_labels_visible(self, visible: bool) -> None:
         self._line_endpoint_labels_visible = bool(visible)
@@ -544,21 +528,7 @@ class LineSliceWindow(QMainWindow):
             self._hide_line_endpoint_labels()
 
     def _update_line_endpoint_labels(self) -> None:
-        if (
-            not self._line_endpoint_labels_visible
-            or not self.line_roi.isVisible()
-        ):
-            self._hide_line_endpoint_labels()
-            return
-        try:
-            start, end = self.get_line_profile_points()
-        except Exception:
-            self._hide_line_endpoint_labels()
-            return
-        self.line_start_label.setPos(float(start[0]), float(start[1]))
-        self.line_end_label.setPos(float(end[0]), float(end[1]))
-        self.line_start_label.show()
-        self.line_end_label.show()
+        return
 
     @staticmethod
     def _coord_to_pixel_float(

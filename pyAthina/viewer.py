@@ -18,6 +18,21 @@ from pyAthina.formatting import compact_number
 
 HISTOGRAM_LEVEL_DIGITS = 6
 HISTOGRAM_LEVEL_FIELD_WIDTH = 72
+LINE_START_COLOR = "#1976d2"
+LINE_END_COLOR = "#d32f2f"
+
+
+def style_line_roi_endpoint_handles(line_roi: pg.LineSegmentROI) -> None:
+    """Color line ROI handles by sampling direction: start blue, end red."""
+    for handle_info, color in zip(
+        line_roi.handles[:2],
+        (LINE_START_COLOR, LINE_END_COLOR),
+    ):
+        handle = handle_info["item"]
+        handle.pen = pg.mkPen(color, width=3)
+        handle.hoverPen = pg.mkPen(color, width=4)
+        handle.currentPen = handle.pen
+        handle.update()
 
 
 def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
@@ -463,30 +478,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._line_endpoint_labels_visible = True
 
         self.line_roi = pg.LineSegmentROI([[0.6, 0.6], [1.8, 1.4]], pen=pg.mkPen("y", width=2), hoverPen=pg.mkPen("c", width=2))
+        style_line_roi_endpoint_handles(self.line_roi)
         self.plot.addItem(self.line_roi)
         self.line_roi.hide()
         self.line_roi.sigRegionChanged.connect(self._on_line_roi_changed)
         if hasattr(self.line_roi, "sigRegionChangeFinished"):
             self.line_roi.sigRegionChangeFinished.connect(self._on_line_roi_change_finished)
-        self.line_start_label = pg.TextItem(
-            "Start",
-            color="#2e7d32",
-            anchor=(1.05, 1.15),
-            fill=pg.mkBrush(255, 255, 255, 210),
-            border=pg.mkPen("#2e7d32", width=1),
-        )
-        self.line_end_label = pg.TextItem(
-            "End",
-            color="#d32f2f",
-            anchor=(-0.05, 1.15),
-            fill=pg.mkBrush(255, 255, 255, 210),
-            border=pg.mkPen("#d32f2f", width=1),
-        )
-        for label in (self.line_start_label, self.line_end_label):
-            label.setZValue(26)
-            label.hide()
-            self.plot.addItem(label)
-
         self._xps_marker_items: list[pg.GraphicsObject] = []
         self._xps_marker_targets: list[pg.TargetItem] = []
         self._xps_guide_items: list[pg.GraphicsObject] = []
@@ -1077,11 +1074,20 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 [start[1], end[1]],
                 pen=pen,
             )
-            endpoints = pg.ScatterPlotItem(
-                [start[0], end[0]],
-                [start[1], end[1]],
-                size=8,
-                brush=pg.mkBrush(color),
+            start_endpoint = pg.ScatterPlotItem(
+                [start[0]],
+                [start[1]],
+                symbol="s",
+                size=9,
+                brush=pg.mkBrush(LINE_START_COLOR),
+                pen=pg.mkPen("#ffffff", width=1),
+            )
+            end_endpoint = pg.ScatterPlotItem(
+                [end[0]],
+                [end[1]],
+                symbol="s",
+                size=9,
+                brush=pg.mkBrush(LINE_END_COLOR),
                 pen=pg.mkPen("#ffffff", width=1),
             )
             width_px = max(1, int(geometry.get("width_px", 1)))
@@ -1154,25 +1160,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 band.setPen(QPen(Qt.PenStyle.NoPen))
                 items.append(band)
             label_position = start
-            items.extend((line, endpoints))
-            if not has_xps_scale:
-                start_text = pg.TextItem(
-                    "Start",
-                    color="#2e7d32",
-                    anchor=(1.05, 1.15),
-                    fill=pg.mkBrush(255, 255, 255, 210),
-                    border=pg.mkPen("#2e7d32", width=1),
-                )
-                start_text.setPos(float(start[0]), float(start[1]))
-                end_text = pg.TextItem(
-                    "End",
-                    color="#d32f2f",
-                    anchor=(-0.05, 1.15),
-                    fill=pg.mkBrush(255, 255, 255, 210),
-                    border=pg.mkPen("#d32f2f", width=1),
-                )
-                end_text.setPos(float(end[0]), float(end[1]))
-                items.extend((start_text, end_text))
+            items.extend((line, start_endpoint, end_endpoint))
             if has_xps_scale:
                 try:
                     low_ke = tuple(
@@ -2053,8 +2041,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return points[0], points[1]
 
     def _hide_line_endpoint_labels(self) -> None:
-        self.line_start_label.hide()
-        self.line_end_label.hide()
+        # Kept as a compatibility hook for callers that suppress the former
+        # text labels. Endpoint identity is now encoded by handle color.
+        return
 
     def set_line_endpoint_labels_visible(self, visible: bool) -> None:
         self._line_endpoint_labels_visible = bool(visible)
@@ -2064,21 +2053,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._hide_line_endpoint_labels()
 
     def _update_line_endpoint_labels(self) -> None:
-        if (
-            not self._line_endpoint_labels_visible
-            or not self.line_roi.isVisible()
-        ):
-            self._hide_line_endpoint_labels()
-            return
-        try:
-            start, end = self.get_line_profile_points()
-        except Exception:
-            self._hide_line_endpoint_labels()
-            return
-        self.line_start_label.setPos(float(start[0]), float(start[1]))
-        self.line_end_label.setPos(float(end[0]), float(end[1]))
-        self.line_start_label.show()
-        self.line_end_label.show()
+        return
 
     def set_line_profile_width(self, width_px: int) -> None:
         self.line_profile_width_px = max(1, int(width_px))
