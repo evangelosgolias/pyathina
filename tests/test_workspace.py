@@ -8795,6 +8795,9 @@ class WorkspaceTests(unittest.TestCase):
         )
         try:
             self.assertEqual(dialog.spin_end.value(), 16.0)
+            self.assertEqual(dialog.spin_start.text(), "10")
+            self.assertEqual(dialog.spin_step.text(), "2")
+            self.assertEqual(dialog.spin_end.text(), "16")
 
             index = dialog.cmb_calculated.findData("step")
             dialog.cmb_calculated.setCurrentIndex(index)
@@ -11092,6 +11095,55 @@ class WorkspaceTests(unittest.TestCase):
             self.window._pending_profile_after_draw.get(plane_window.item_id),
             "line",
         )
+
+
+    def test_spectral_pca_opens_selected_snapshot_and_saves_new_folder(self) -> None:
+        from tests.test_spectral_pca import mixture
+        from pyAthina.spectral_pca import fit_spectral_pca, pca_outputs
+
+        item = self.window.experiment.add_stack(mixture())
+        self.window._refresh_browser(select_id=item.item_id)
+        self.window.display_experiment_item(item.item_id)
+        display = self.window.stack_display_windows[item.item_id]
+        display.viewer.set_roi(.3, -.8, 1., .6)
+        display.viewer.show_roi(True)
+        original = item.stack.data.copy()
+        self.window.experimental.btn_spectral_pca.click()
+        self.assertEqual(len(self.window.spectral_pca_windows), 1)
+        popup = self.window.spectral_pca_windows[0]
+        self.assertIsNotNone(popup.mask)
+        self.assertTrue(popup.mask.any())
+        item.stack.data[:] = -10
+        result = fit_spectral_pca(popup.source)
+        outputs = pca_outputs(result, 2, source_metadata=popup.source_metadata, reconstruction=True)
+        popup.save_requested.emit(item.item_id, outputs)
+        popup.save_requested.emit(item.item_id, outputs)
+        folders = self.window.experiment.folders(item.parent_id)
+        pca_folders = [folder for folder in folders if folder.name.startswith("Mixture PCA")]
+        self.assertEqual(len(pca_folders), 2)
+        saved = self.window.experiment.items(pca_folders[0].folder_id)
+        reconstructed = next(value for value in saved if value.name == "PCA reconstruction")
+        np.testing.assert_allclose(reconstructed.stack.data, original, atol=1e-12)
+        np.testing.assert_allclose(item.stack.data, -10)
+        self.assertIs(self.window.stack_display_windows[item.item_id], display)
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+        popup.close()
+        self.app.processEvents()
+        self.assertEqual(self.window.spectral_pca_windows, [])
+
+    def test_main_close_waits_for_spectral_analysis_worker(self) -> None:
+        busy = MagicMock()
+        busy.is_running = True
+        self.window.spectral_pca_windows.append(busy)
+        try:
+            event = QCloseEvent()
+            with patch("pyAthina.app.QMessageBox.information") as information:
+                self.window.closeEvent(event)
+            self.assertFalse(event.isAccepted())
+            information.assert_called_once()
+            busy.close.assert_not_called()
+        finally:
+            self.window.spectral_pca_windows.remove(busy)
 
 
 if __name__ == "__main__":

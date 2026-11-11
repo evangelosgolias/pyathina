@@ -6699,6 +6699,7 @@ class ExperimentalPanel(QWidget):
     """Standalone home for analysis tools still under active development."""
 
     pca_background_requested = pyqtSignal()
+    spectral_pca_requested = pyqtSignal()
     particle_analysis_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
@@ -6714,6 +6715,11 @@ class ExperimentalPanel(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
         self.btn_pca_background = QPushButton("Robust PCA background")
+        self.btn_spectral_pca = QPushButton("Spectral PCA / clusters")
+        self.btn_spectral_pca.setToolTip(
+            "Inspect eigenimages, eigenspectra and scree; select significant "
+            "components, reconstruct spectra and classify pixels."
+        )
         self.btn_pca_background.setToolTip(
             "Separate low-rank background and sparse foreground using robust "
             "matrix decomposition. Supports stacks and single images."
@@ -6726,6 +6732,7 @@ class ExperimentalPanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(note)
         layout.addSpacing(12)
+        layout.addWidget(self.btn_spectral_pca)
         layout.addWidget(self.btn_pca_background)
         layout.addWidget(self.btn_particle_analysis)
         layout.addStretch()
@@ -6741,6 +6748,7 @@ class ExperimentalPanel(QWidget):
         self.btn_pca_background.clicked.connect(
             self.pca_background_requested
         )
+        self.btn_spectral_pca.clicked.connect(self.spectral_pca_requested)
         self.btn_particle_analysis.clicked.connect(
             self.particle_analysis_requested
         )

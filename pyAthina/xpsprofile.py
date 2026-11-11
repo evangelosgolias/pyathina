@@ -8,7 +8,6 @@ import pyqtgraph as pg
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -17,8 +16,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.formatting import compact_number
 from pyAthina.lineprofile import LineProfileWindow
+from pyAthina.ui_features import CompactDoubleSpinBox
 
 
 DEFAULT_XPS_ENERGY_PER_PIXEL = 0.00558659
@@ -29,17 +28,6 @@ XPS_TOGGLE_STYLE = (
     "QPushButton:checked { background-color: #2e7d32; color: white; "
     "font-weight: bold; }"
 )
-
-
-class CompactDoubleSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox display without trailing zeros."""
-
-    def __init__(self, *args, significant_digits: int = 10, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._significant_digits = max(1, int(significant_digits))
-
-    def textFromValue(self, value: float) -> str:
-        return compact_number(value, self._significant_digits)
 
 
 @dataclass(frozen=True)

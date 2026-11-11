@@ -9,7 +9,6 @@ from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.ui_features import CompactDoubleSpinBox
 from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
@@ -112,11 +112,6 @@ IMAGE_CALCULATION_CONSTANTS = {
     "e": np.e,
     "nan": np.nan,
 }
-
-
-class CompactDoubleSpinBox(QDoubleSpinBox):
-    def textFromValue(self, value: float) -> str:
-        return f"{float(value):.6f}".rstrip("0").rstrip(".")
 
 
 def calculate_xmcd_stack(

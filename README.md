@@ -225,6 +225,17 @@ the fitting button, reopens this view independently from either the selected
 source stack or any selected linked fit map. With no unambiguous selection,
 pyAthina prompts for one of the saved fits.
 
+### Spectral PCA and clusters
+
+**Experimental Panel > Spectral PCA / clusters** opens a MANTiS-style explorer
+with eigenimages, eigenspectra, scree and cumulative-fraction plots. Choose
+significant components, save reconstruction/residual stacks, and classify pixels
+using reproducible k-means with optional first-component exclusion. Signal
+preparation is explicit: as supplied, per-pixel mean normalization, or optical
+density using a captured ROI or loaded I0 spectrum. Results preserve physical
+coordinates and snapshot provenance. See the spectral PCA documentation for
+the uncentered default, input requirements and current limitations.
+
 ### Igor Pro experiments
 
 **Browse experiment** also opens Igor Pro `.h5xp` experiments in a separate

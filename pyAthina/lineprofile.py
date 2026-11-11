@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -23,6 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyAthina.formatting import compact_number
+from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.viewer import LinkedCrosshairLine
 from pyAthina.profile_operations import (
     ProfileDropPlotWidget,
@@ -56,8 +56,8 @@ class DistanceCalibrationDialog(QDialog):
         )
         explanation.setWordWrap(True)
         layout.addRow(explanation)
-        self.spin_x_distance = QDoubleSpinBox()
-        self.spin_y_distance = QDoubleSpinBox()
+        self.spin_x_distance = CompactDoubleSpinBox()
+        self.spin_y_distance = CompactDoubleSpinBox()
         for spin, value in (
             (self.spin_x_distance, current_dx),
             (self.spin_y_distance, current_dy),

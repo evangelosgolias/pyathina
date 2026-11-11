@@ -103,6 +103,7 @@ from pyAthina.image_operations import (
 from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
+from pyAthina.spectral_pca_window import SpectralPCAWindow
 from pyAthina.baseline import BaselineSubtractionWindow
 from pyAthina.xps_background import XPSBackgroundSubtractionWindow
 from pyAthina.particle_analysis import (
@@ -351,6 +352,7 @@ class MainWindow(QMainWindow):
         self.metadata_windows: dict[str, MetadataDialog] = {}
         self.fft_filter_windows: list[FFTFilterWindow] = []
         self.pca_background_windows: list[PCABackgroundWindow] = []
+        self.spectral_pca_windows: list[SpectralPCAWindow] = []
         self.profile_baseline_windows: list[BaselineSubtractionWindow] = []
         self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
@@ -798,6 +800,7 @@ class MainWindow(QMainWindow):
         self.experimental.pca_background_requested.connect(
             self.open_pca_background
         )
+        self.experimental.spectral_pca_requested.connect(self.open_spectral_pca)
         self.experimental.particle_analysis_requested.connect(
             self.open_particle_analysis
         )
@@ -4451,6 +4454,9 @@ class MainWindow(QMainWindow):
 
     def _close_data_windows(self) -> None:
         self._clear_all_linked_views()
+        for window in list(self.spectral_pca_windows):
+            window.close()
+        self.spectral_pca_windows.clear()
         for window in list(self.pca_background_windows):
             window.close()
         self.pca_background_windows.clear()
@@ -6714,6 +6720,59 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Flattened background in {item.name}; backup retained."
         )
+
+    def open_spectral_pca(self) -> None:
+        """Open spectral analysis on a snapshot of the selected stack."""
+        item = self.experiment.get(self.workspace.selected_item_id() or "")
+        if (item is None or not item.is_image or item.kind == "backup"
+                or item.stack.n_images < 2):
+            QMessageBox.information(self, "Select a spectral stack",
+                                    "Select an image stack with at least two layers in the Data Browser.")
+            return
+        display = self.stack_display_windows.get(item.item_id)
+        mask = geometry = None
+        if display is not None:
+            geometry = display.viewer.selection_geometry()
+            if geometry is not None and geometry.get("type") != "line":
+                mask = display.viewer.selection_mask()
+        metadata = source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
+        metadata["snapshot_attrs"] = deepcopy(dict(item.stack.data_array.attrs))
+        window = SpectralPCAWindow(
+            item.item_id, item.stack, source_metadata=metadata,
+            selection_mask=mask, selection_geometry=geometry, parent=self,
+        )
+        window.save_requested.connect(self._save_spectral_pca_results)
+        window.closed.connect(self._remove_spectral_pca_window)
+        self.spectral_pca_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_spectral_pca_window(self, window) -> None:
+        if window in self.spectral_pca_windows:
+            self.spectral_pca_windows.remove(window)
+
+    def _save_spectral_pca_results(self, source_id, outputs) -> None:
+        source = self.experiment.get(source_id)
+        if source is None or not source.is_image:
+            QMessageBox.warning(self, "Source unavailable",
+                                "The source is no longer in this experiment. Results were not saved.")
+            return
+        if not outputs:
+            return
+        name = self._unique_child_folder_name(source.parent_id, f"{source.name} PCA")
+        folder = self.experiment.create_folder(name, parent_id=source.parent_id)
+        saved = None
+        for name, array in outputs.items():
+            if array.ndim == 1:
+                saved = self.experiment.add_profile(array, name=name, kind="spectral_pca", parent_id=folder.folder_id)
+            else:
+                saved = self.experiment.add_stack(ImageStack.from_xarray(array, name=name),
+                                                   name=name, kind="spectral_pca", parent_id=folder.folder_id)
+        self.workspace.tabs.setCurrentIndex(1)
+        self._refresh_browser(select_id=saved.item_id)
+        self._mark_experiment_dirty("spectral_pca")
+        self.statusBar().showMessage(f"Saved {len(outputs)} PCA datasets in {folder.name}.")
 
     def open_pca_background(self) -> None:
         """Open interactive PCA background modelling for a selected stack."""
@@ -14524,11 +14583,12 @@ class MainWindow(QMainWindow):
         return self._confirm_unsaved_experiment_changes("closing")
 
     def closeEvent(self, event) -> None:
-        if self._alignment_running or self._xmld_fit_thread is not None:
+        if (self._alignment_running or self._xmld_fit_thread is not None
+                or any(window.is_running for window in self.spectral_pca_windows)):
             QMessageBox.information(
                 self,
                 "Processing running",
-                "Wait for drift correction or XMLD fitting to finish before "
+                "Wait for drift correction, XMLD fitting or spectral analysis to finish before "
                 "closing pyAthina.",
             )
             event.ignore()

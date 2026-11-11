@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -24,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyAthina.formatting import compact_number
+from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
@@ -63,9 +63,9 @@ class ZProfileScaleDialog(QDialog):
         note.setWordWrap(True)
         layout.addRow(note)
 
-        self.spin_start = QDoubleSpinBox()
-        self.spin_step = QDoubleSpinBox()
-        self.spin_end = QDoubleSpinBox()
+        self.spin_start = CompactDoubleSpinBox()
+        self.spin_step = CompactDoubleSpinBox()
+        self.spin_end = CompactDoubleSpinBox()
         for spin, value in (
             (self.spin_start, start),
             (self.spin_step, step),
@@ -125,7 +125,11 @@ class ZProfileScaleDialog(QDialog):
         self._reset_requested = True
         self.accept()
 
-    def _set_spin_value(self, spin: QDoubleSpinBox, value: float) -> None:
+    def _set_spin_value(
+        self,
+        spin: CompactDoubleSpinBox,
+        value: float,
+    ) -> None:
         spin.blockSignals(True)
         try:
             spin.setValue(float(value))

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QHeaderView,
     QHBoxLayout,
     QLabel,
@@ -25,6 +26,19 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from pyAthina.formatting import compact_number
+
+
+class CompactDoubleSpinBox(QDoubleSpinBox):
+    """Show significant digits without padding values with trailing zeroes."""
+
+    def __init__(self, *args, significant_digits: int = 8, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._significant_digits = max(1, int(significant_digits))
+
+    def textFromValue(self, value: float) -> str:
+        return compact_number(value, self._significant_digits)
 
 
 @dataclass(frozen=True)

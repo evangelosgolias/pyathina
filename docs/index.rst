@@ -15,6 +15,7 @@ system, and analysis geometry.
    how_to_display_export
    how_to_profiles
    how_to_xmcd_domains
+   how_to_spectral_pca
    data_model
    provenance
    xps_reference
