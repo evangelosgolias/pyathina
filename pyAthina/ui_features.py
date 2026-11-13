@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeySequence
+from PyQt6.QtCore import QLocale, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -39,6 +39,34 @@ class CompactDoubleSpinBox(QDoubleSpinBox):
 
     def textFromValue(self, value: float) -> str:
         return compact_number(value, self._significant_digits)
+
+    def _numeric_text(self, text: str) -> str:
+        text = text.strip()
+        if self.prefix() and text.startswith(self.prefix()):
+            text = text[len(self.prefix()):]
+        if self.suffix() and text.endswith(self.suffix()):
+            text = text[:-len(self.suffix())]
+        return text.strip()
+
+    def validate(self, text: str, position: int):
+        validator = QDoubleValidator(self.minimum(), self.maximum(), self.decimals())
+        locale = QLocale.c()
+        locale.setNumberOptions(QLocale.NumberOption.RejectGroupSeparator)
+        validator.setLocale(locale)
+        validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
+        state, _, _ = validator.validate(self._numeric_text(text), position)
+        return state, text, position
+
+    def valueFromText(self, text: str) -> float:
+        numeric = self._numeric_text(text)
+        # Qt reparses on focus changes and stepping. An unchanged compact
+        # representation must not replace the stored full-precision value.
+        if numeric == self.textFromValue(self.value()):
+            return self.value()
+        try:
+            return float(numeric)
+        except ValueError:
+            return self.value()
 
 
 @dataclass(frozen=True)

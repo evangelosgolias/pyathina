@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -390,6 +391,9 @@ class MainWindow(QMainWindow):
         self._xmld_fit_thread = None
         self._xmld_fit_worker = None
         self._xmld_fit_source_id: str | None = None
+        self._xmld_fit_source_snapshot = None
+        self._xmld_fit_experiment = None
+        self._xmld_fit_source_record = None
         self._xmld_fit_settings: dict = {}
         self._xmld_fit_progress: QProgressDialog | None = None
         self.xmld_inspection_windows: list[
@@ -3561,11 +3565,11 @@ class MainWindow(QMainWindow):
             window.raise_()
 
     def create_new_experiment(self) -> None:
-        if self._alignment_running:
+        if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
-                "Alignment running",
-                "Wait for drift correction to finish before creating a new "
+                "Processing running",
+                "Wait for drift correction or XMLD fitting to finish before creating a new "
                 "experiment.",
             )
             return
@@ -3736,11 +3740,11 @@ class MainWindow(QMainWindow):
             self.open_igor_h5xp_file(path)
 
     def open_igor_h5xp_file(self, path: str | Path) -> bool:
-        if self._alignment_running:
+        if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
-                "Alignment running",
-                "Wait for drift correction to finish before opening a project.",
+                "Processing running",
+                "Wait for drift correction or XMLD fitting to finish before opening a project.",
             )
             return False
         source_path = Path(path).expanduser().resolve()
@@ -4057,11 +4061,11 @@ class MainWindow(QMainWindow):
         *,
         confirm_unsaved: bool = True,
     ) -> bool:
-        if self._alignment_running:
+        if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
-                "Alignment running",
-                "Wait for drift correction to finish before opening a project.",
+                "Processing running",
+                "Wait for drift correction or XMLD fitting to finish before opening a project.",
             )
             return False
         if (
@@ -4456,7 +4460,8 @@ class MainWindow(QMainWindow):
         self._clear_all_linked_views()
         for window in list(self.spectral_pca_windows):
             window.close()
-        self.spectral_pca_windows.clear()
+        # Busy windows defer closure until their worker finishes. Keep them
+        # registered so shutdown still sees them; the closed signal removes them.
         for window in list(self.pca_background_windows):
             window.close()
         self.pca_background_windows.clear()
@@ -7749,6 +7754,7 @@ class MainWindow(QMainWindow):
         **details,
     ) -> None:
         function_name = str(details.pop("function_name", operation))
+        source_record = details.pop("source_record", None)
         attrs = append_operation_name(
             dict(stack.data_array.attrs),
             function_name,
@@ -7763,7 +7769,7 @@ class MainWindow(QMainWindow):
             {
                 "operation": str(operation),
                 "function": function_name,
-                "source": source_metadata(
+                "source": deepcopy(source_record) if source_record is not None else source_metadata(
                     source_item,
                     data_browser_path=self.experiment.item_path(
                         source_item.item_id
@@ -8207,14 +8213,14 @@ class MainWindow(QMainWindow):
             + settings["angle_step_degrees"]
             * np.arange(item.stack.n_images, dtype=np.float64)
         )
-        self._xmld_fit_source_id = item.item_id
+        self._capture_xmld_fit_source(item)
         self._xmld_fit_settings = {
             **settings,
             "angles_degrees": angles_degrees.tolist(),
             "fit_id": str(uuid.uuid4()),
         }
         self._xmld_fit_worker = XMLDFitWorker(
-            item.stack.data.copy(),
+            self._xmld_fit_source_snapshot.stack.data,
             np.deg2rad(angles_degrees),
             settings,
         )
@@ -8380,6 +8386,12 @@ class MainWindow(QMainWindow):
             if isinstance(source_metadata_value, dict)
             else ""
         )
+        source_item = self.experiment.get(source_id)
+        expected = (source_metadata_value.get("snapshot_fingerprint")
+                    if isinstance(source_metadata_value, dict) else None)
+        if (expected and source_item is not None and source_item.stack is not None
+                and expected != self._xmld_source_fingerprint(source_item.stack)):
+            raise ValueError("The source data or calibration changed after this fit. Restore the fitted source before inspecting it.")
         source = self.experiment.get(source_id)
         if source is None or source.stack is None:
             raise ValueError(
@@ -8462,9 +8474,35 @@ class MainWindow(QMainWindow):
         inspection.raise_()
         inspection.activateWindow()
 
+    @staticmethod
+    def _xmld_source_fingerprint(stack: ImageStack) -> str:
+        digest = hashlib.sha256()
+        for array in (stack.data, stack.z_coords, stack.y_coords, stack.x_coords):
+            values = np.ascontiguousarray(array)
+            digest.update(str((values.shape, values.dtype.str)).encode())
+            digest.update(values.view(np.uint8))
+        for axis in ("z", "y", "x"):
+            digest.update(json.dumps(dict(stack.data_array.coords[axis].attrs),
+                                     sort_keys=True, default=str).encode())
+        return digest.hexdigest()
+
+    def _capture_xmld_fit_source(self, item: ExperimentItem) -> None:
+        self._xmld_fit_source_id = item.item_id
+        self._xmld_fit_experiment = self.experiment
+        self._xmld_fit_source_snapshot = replace(
+            item, stack=item.stack.copy(deep=True), original_stack=None,
+        )
+        self._xmld_fit_source_record = source_metadata(
+            item, data_browser_path=self.experiment.item_path(item.item_id),
+        )
+        self._xmld_fit_source_record["snapshot_attrs"] = deepcopy(dict(item.stack.data_array.attrs))
+        self._xmld_fit_source_record["snapshot_fingerprint"] = self._xmld_source_fingerprint(self._xmld_fit_source_snapshot.stack)
+
     def _on_xmld_fit_finished(self, result) -> None:
-        source = self.experiment.get(self._xmld_fit_source_id or "")
-        if source is None or source.stack is None:
+        source = self._xmld_fit_source_snapshot
+        if (self.experiment is not self._xmld_fit_experiment
+                or self.experiment.get(self._xmld_fit_source_id or "") is None
+                or source is None or source.stack is None):
             self._on_xmld_fit_failed(
                 "The source XMLD stack was removed before fitting finished."
             )
@@ -8611,6 +8649,7 @@ class MainWindow(QMainWindow):
             output_units=units,
             fit_error_count=result.error_count,
             source_shape=list(source.stack.data.shape),
+            source_record=self._xmld_fit_source_record,
         )
         return self._save_derived_image(stack, name=name, kind=kind)
 
@@ -8636,6 +8675,9 @@ class MainWindow(QMainWindow):
             self._xmld_fit_thread = None
         self._xmld_fit_worker = None
         self._xmld_fit_source_id = None
+        self._xmld_fit_source_snapshot = None
+        self._xmld_fit_experiment = None
+        self._xmld_fit_source_record = None
         self._xmld_fit_settings = {}
 
     def open_interactive_xmcd(self) -> None:

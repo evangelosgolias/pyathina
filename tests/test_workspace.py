@@ -3825,7 +3825,7 @@ class WorkspaceTests(unittest.TestCase):
             ImageStack(data, name="angular-series", source_path="/data/xmld.h5")
         )
         result = fit_xmld_map(data, angles, num_workers=2)
-        self.window._xmld_fit_source_id = source_id
+        self.window._capture_xmld_fit_source(self.window.experiment.get(source_id))
         self.window._xmld_fit_settings = {
             "fit_function": "K0 + K1*cos(2*(x + K2))",
             "constraints": "K1>1e-3\nK2>-pi/2\nK2<=pi/2",
@@ -11130,6 +11130,88 @@ class WorkspaceTests(unittest.TestCase):
         popup.close()
         self.app.processEvents()
         self.assertEqual(self.window.spectral_pca_windows, [])
+
+    def test_experiment_replacement_retains_cancelling_analysis_windows(self) -> None:
+        from threading import Event
+        import time
+        from tests.test_spectral_pca import mixture
+        from pyAthina.spectral_pca_window import SpectralPCAWindow
+
+        gate = Event()
+        popup = SpectralPCAWindow("source", mixture(), parent=self.window)
+        popup.closed.connect(self.window._remove_spectral_pca_window)
+        self.window.spectral_pca_windows.append(popup)
+        popup._start_task(lambda cancelled: gate.wait(5), lambda value: None, "Working")
+        try:
+            with patch.object(self.window, "_confirm_replace_experiment_with_unsaved_changes", return_value=True):
+                self.window.create_new_experiment()
+            self.assertIn(popup, self.window.spectral_pca_windows)
+            self.assertTrue(popup.is_running)
+            event = QCloseEvent()
+            with patch("pyAthina.app.QMessageBox.information"):
+                self.window.closeEvent(event)
+            self.assertFalse(event.isAccepted())
+        finally:
+            gate.set()
+            deadline = time.monotonic() + 6
+            while popup in self.window.spectral_pca_windows and time.monotonic() < deadline:
+                QTest.qWait(10)
+        self.assertNotIn(popup, self.window.spectral_pca_windows)
+
+    def test_xml_d_blocks_experiment_replacement_while_fitting(self) -> None:
+        original = self.window.experiment
+        self.window._xmld_fit_thread = object()
+        try:
+            with patch("pyAthina.app.QMessageBox.information") as information:
+                self.window.create_new_experiment()
+                self.assertFalse(self.window.open_experiment_file("/nonexistent.h5"))
+                self.assertFalse(self.window.open_igor_h5xp_file("/nonexistent.h5xp"))
+            self.assertEqual(information.call_count, 3)
+            self.assertIs(self.window.experiment, original)
+        finally:
+            self.window._xmld_fit_thread = None
+
+    def test_xmld_completion_uses_snapshot_after_source_changes(self) -> None:
+        from pyAthina.xmld import DEFAULT_XMLD_CONSTRAINTS, DEFAULT_XMLD_FIT_FUNCTION
+        angles = np.linspace(-np.pi / 2, np.pi / 2, 7)
+        data = np.array([np.full((2, 3), 5 + np.cos(2 * a)) for a in angles])
+        source_id = self.window.add_stack_to_experiment(ImageStack(data, name="original"))
+        source = self.window.experiment.get(source_id)
+        source.stack.data_array.attrs["acquisition"] = "captured"
+        self.window._capture_xmld_fit_source(source)
+        snapshot = self.window._xmld_fit_source_snapshot.stack
+        result = fit_xmld_map(snapshot.data, angles)
+        self.window._xmld_fit_settings = {
+            "fit_function": DEFAULT_XMLD_FIT_FUNCTION, "constraints": DEFAULT_XMLD_CONSTRAINTS,
+            "first_angle_degrees": -90., "angle_step_degrees": 30.,
+            "angles_degrees": np.rad2deg(angles).tolist(), "multiple_initial_values": False,
+            "initial_guesses": [0.], "initial_guesses_text": "0", "num_workers": 1, "fit_id": "snapshot-test",
+        }
+        source.name = "changed"
+        source.stack = ImageStack(np.zeros((3, 4, 5)), name="changed")
+        source.stack.data_array.attrs["acquisition"] = "changed"
+        self.window._on_xmld_fit_finished(result)
+        outputs = [item for item in self.window.experiment.items() if item.kind == "xmld fit map"]
+        self.assertEqual(len(outputs), 3)
+        for item in outputs:
+            np.testing.assert_array_equal(item.stack.x_coords, snapshot.x_coords)
+            np.testing.assert_array_equal(item.stack.y_coords, snapshot.y_coords)
+            self.assertEqual(item.stack.shape2d, (2, 3))
+            operation = item.metadata[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            self.assertEqual(operation["source"]["name"], "original")
+            self.assertEqual(operation["source"]["snapshot_attrs"]["acquisition"], "captured")
+        entry = self.window._available_xmld_fits()["snapshot-test"]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.window._open_saved_xmld_fit(entry)
+        # A different experiment must reject even a source with the same ID.
+        self.window._xmld_fit_experiment = Experiment()
+        with patch.object(self.window, "_on_xmld_fit_failed") as failed:
+            self.window._on_xmld_fit_finished(result)
+        failed.assert_called_once()
+        self.window._cleanup_xmld_fit()
+        for popup in list(self.window.xmld_inspection_windows):
+            popup.close()
+        self.app.processEvents()
 
     def test_main_close_waits_for_spectral_analysis_worker(self) -> None:
         busy = MagicMock()

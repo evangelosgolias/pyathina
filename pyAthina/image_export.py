@@ -16,14 +16,14 @@ def _normalized_uint8(data: np.ndarray) -> np.ndarray:
     finite = np.isfinite(array)
     if not finite.any():
         return np.zeros(array.shape, dtype=np.uint8)
-    low = float(np.nanmin(array))
-    high = float(np.nanmax(array))
+    low = float(array[finite].min())
+    high = float(array[finite].max())
     if high <= low:
         result = np.zeros(array.shape, dtype=np.uint8)
         result[finite] = 127
         return result
-    scaled = (array - low) * (255.0 / (high - low))
-    scaled[~finite] = 0.0
+    scaled = np.zeros(array.shape, dtype=np.float64)
+    scaled[finite] = (array[finite] - low) * (255.0 / (high - low))
     return np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
 
 

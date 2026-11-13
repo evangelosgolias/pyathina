@@ -96,11 +96,31 @@ def profile_curve_color_name(color: str) -> str:
     return PROFILE_CURVE_COLOR_NAMES.get(str(color).lower(), str(color))
 
 
+class _ProfileAxisItem(pg.AxisItem):
+    def getSIPrefixEnableRanges(self):
+        # setLabel() resets these ranges in recent pyqtgraph releases.
+        # Profile axes should always retain the dataset's displayed units.
+        return ()
+
+
 class ProfileDropPlotWidget(pg.PlotWidget):
     profile_ids_dropped = pyqtSignal(object)
 
     def __init__(self, *args, **kwargs) -> None:
+        axes = dict(kwargs.pop("axisItems", {}) or {})
+        explicit_axes = set(axes)
+        for name in ("bottom", "left", "top", "right"):
+            axes.setdefault(name, _ProfileAxisItem(orientation=name))
+        kwargs["axisItems"] = axes
         super().__init__(*args, **kwargs)
+        for name in ("top", "right"):
+            if name not in explicit_axes:
+                self.hideAxis(name)
+        # Keep calibrated values readable as decimals. Automatic SI scaling
+        # otherwise turns 0.5 into 500 with a separate "x0.001" label.
+        for name in ("bottom", "left", "top", "right"):
+            axis = self.getAxis(name)
+            axis.enableAutoSIPrefix(False)
         self._profile_drag_active = False
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)

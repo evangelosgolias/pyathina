@@ -43,6 +43,30 @@ class ProfileOperationTests(unittest.TestCase):
         result = evaluate_profile_expression("w1 + 2*log(w2)", w1, w2)
         np.testing.assert_allclose(result, [1.0, 4.0, 7.0])
 
+    def test_profile_axes_keep_decimal_values_when_range_changes(self) -> None:
+        plot = ProfileDropPlotWidget()
+        self.addCleanup(plot.close)
+        self.assertFalse(plot.getAxis("top").isVisible())
+        self.assertFalse(plot.getAxis("right").isVisible())
+        plot.show()
+        self.app.processEvents()
+        for name in ("bottom", "left", "right"):
+            axis = plot.getAxis(name)
+            axis.show()
+            axis.setLabel("distance" if name == "bottom" else "Signal")
+            for upper in (.75, 2., .075, .75):
+                axis.setRange(0, upper)
+                axis.updateAutoSIPrefix()
+                self.assertEqual(axis.autoSIPrefixScale, 1.)
+                self.assertNotIn("0.001", axis.label.toPlainText())
+            self.assertEqual(axis.tickStrings([0., .2, .5, .8], 1., .1),
+                             ["0", "0.2", "0.5", "0.8"])
+            axis.setLabel("distance", units="µm")
+            axis.setRange(0, .75)
+            axis.updateAutoSIPrefix()
+            self.assertEqual(axis.autoSIPrefixScale, 1.)
+            self.assertEqual(axis.labelUnits, "µm")
+
     def test_profile_style_native_picker_opens_at_full_brightness(self) -> None:
         panel = ProfileStylePanel()
         self.addCleanup(panel.close)
