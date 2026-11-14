@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from threading import Event
 from typing import Callable
@@ -26,6 +27,9 @@ from PyQt6.QtWidgets import (
 
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
+
+
+LOGGER = logging.getLogger(__name__)
 
 try:
     from sklearn.utils.extmath import randomized_svd
@@ -385,6 +389,7 @@ class RobustPCAWorker(QObject):
             self.cancelled.emit()
             return
         except Exception as exc:
+            LOGGER.exception("Robust PCA background extraction failed")
             self.failed.emit(str(exc))
             return
         self.finished.emit(background, corrected, model.last_diagnostics)

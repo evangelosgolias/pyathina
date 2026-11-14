@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import threading
 from typing import Optional, Sequence
 
 import numpy as np
@@ -10,7 +12,10 @@ from pyAthina.processing import (
     align_stack_multi_roi_translation,
     align_stack_to_reference,
 )
-from pyAthina.xmld import fit_xmld_map
+from pyAthina.xmld import XMLDFitCancelled, fit_xmld_map
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class AlignmentWorker(QObject):
@@ -91,6 +96,7 @@ class AlignmentWorker(QObject):
                     )
                 )
         except Exception as exc:
+            LOGGER.exception("Drift alignment failed")
             self.failed.emit(str(exc))
             return
 
@@ -113,6 +119,7 @@ class XMLDFitWorker(QObject):
     progress = pyqtSignal(int, int)
     finished = pyqtSignal(object)
     failed = pyqtSignal(str)
+    cancelled = pyqtSignal()
 
     def __init__(
         self,
@@ -127,6 +134,15 @@ class XMLDFitWorker(QObject):
             dtype=np.float64,
         )
         self.settings = dict(settings)
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Request the fit to stop; safe to call from the GUI thread."""
+        self._cancel_event.set()
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self) -> None:
         try:
@@ -141,11 +157,20 @@ class XMLDFitWorker(QObject):
                 initial_guesses=tuple(self.settings["initial_guesses"]),
                 num_workers=int(self.settings["num_workers"]),
                 progress_callback=self.progress.emit,
+                cancelled=self._cancel_event.is_set,
             )
+        except XMLDFitCancelled:
+            self.data = None
+            self.cancelled.emit()
+            return
         except Exception as exc:
+            LOGGER.exception("XMLD fit failed")
             self.failed.emit(str(exc))
             return
         self.data = None
+        if self._cancel_event.is_set():
+            self.cancelled.emit()
+            return
         self.finished.emit(result)
 
 

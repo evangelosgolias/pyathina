@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from threading import Event
 
@@ -14,6 +15,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class AnalysisWorker(QObject):
@@ -38,6 +42,7 @@ class AnalysisWorker(QObject):
         except InterruptedError:
             self.stopped.emit()
         except Exception as exc:
+            LOGGER.exception("Spectral PCA analysis failed")
             self.failed.emit(str(exc))
         finally:
             self.done.emit()

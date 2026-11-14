@@ -55,7 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--workers",
         type=int,
         default=available_worker_count(),
-        help="Worker processes to use. Defaults to all available CPUs; use 1 for serial execution.",
+        help="Worker threads to use. Defaults to all available CPUs; use 1 for serial execution.",
     )
     parser.add_argument(
         "--roi",

@@ -22,6 +22,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyAthina.settings import app_settings
+
 
 PROFILE_CURVE_STYLE_SETTINGS_KEY = "profiles/curve_style_default"
 
@@ -153,7 +155,7 @@ def load_profile_curve_style(
     default_color: str = "#000000",
     settings: QSettings | None = None,
 ) -> ProfileCurveStyle:
-    target = settings or QSettings("pyAthina", "pyAthina")
+    target = settings or app_settings()
     raw = target.value(PROFILE_CURVE_STYLE_SETTINGS_KEY, "")
     if isinstance(raw, dict):
         payload = raw
@@ -170,7 +172,7 @@ def save_profile_curve_style(
     *,
     settings: QSettings | None = None,
 ) -> None:
-    target = settings or QSettings("pyAthina", "pyAthina")
+    target = settings or app_settings()
     target.setValue(
         PROFILE_CURVE_STYLE_SETTINGS_KEY,
         json.dumps(style.to_dict(), sort_keys=True),

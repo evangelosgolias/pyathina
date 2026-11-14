@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,9 @@ from pyAthina.viewer import (
 from pyAthina.profile_measurement import (
     TwoTargetDistanceMeasurement,
 )
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -985,6 +989,7 @@ class LineSliceWindow(QMainWindow):
                     f"Qt could not write the selected {format_name} format."
                 )
         except Exception as exc:
+            LOGGER.exception("Plane profile image export failed")
             QMessageBox.critical(self, "Image export error", str(exc))
             return False
         self.statusBar().showMessage(f"Saved plane profile image to {destination}")
@@ -999,6 +1004,7 @@ class LineSliceWindow(QMainWindow):
             )
             QApplication.clipboard().setImage(image)
         except Exception as exc:
+            LOGGER.exception("Plane profile clipboard copy failed")
             QMessageBox.critical(self, "Clipboard error", str(exc))
             return False
         self.statusBar().showMessage(

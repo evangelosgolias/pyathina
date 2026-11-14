@@ -15,6 +15,7 @@ if str(project_root) not in sys.path:
 from PyQt6.QtWidgets import QApplication
 
 from pyAthina.app import MainWindow
+from pyAthina.diagnostics import configure_logging, install_exception_hooks
 from pyAthina.theme import configure_plot_theme
 
 
@@ -72,6 +73,8 @@ def _install_macos_tsm_stderr_filter() -> None:
 
 def main() -> None:
     _install_macos_tsm_stderr_filter()
+    configure_logging()
+    install_exception_hooks()
     configure_plot_theme()
     app = QApplication(sys.argv)
     win = MainWindow()

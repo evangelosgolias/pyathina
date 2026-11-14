@@ -5,6 +5,10 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pyAthina.settings import use_isolated_settings
+
+use_isolated_settings()
+
 import numpy as np
 from PyQt6.QtWidgets import QApplication
 

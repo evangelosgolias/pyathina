@@ -18,7 +18,6 @@ from PyQt6.QtCore import (
     QEvent,
     QPointF,
     QRect,
-    QSettings,
     QSize,
     QTimer,
     Qt,
@@ -104,6 +103,8 @@ from pyAthina.image_operations import (
 from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
+from pyAthina.figure_clipboard import install_figure_copy_shortcut
+from pyAthina.settings import app_settings
 from pyAthina.spectral_pca_window import SpectralPCAWindow
 from pyAthina.baseline import BaselineSubtractionWindow
 from pyAthina.xps_background import XPSBackgroundSubtractionWindow
@@ -318,7 +319,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("pyAthina Data Browser")
         self.resize(580, 820)
 
-        self.settings = QSettings("pyAthina", "pyAthina")
+        self.settings = app_settings()
+        # Cmd/Ctrl+C copies the frontmost graph or image (idempotent).
+        install_figure_copy_shortcut()
         self.experiment = Experiment()
         self._suppress_close_save_prompt = False
         self._saved_experiment_fingerprint = ""
@@ -3751,6 +3754,7 @@ class MainWindow(QMainWindow):
         try:
             experiment = load_h5xp_packed_data_experiment(source_path)
         except Exception as exc:
+            logger.exception("Open Igor Pro H5XP failed")
             QMessageBox.critical(self, "Open Igor Pro H5XP error", str(exc))
             return False
         self._close_data_windows()
@@ -3807,6 +3811,7 @@ class MainWindow(QMainWindow):
             try:
                 imported = load_browsable_experiment(path)
             except Exception as exc:
+                logger.exception("Browse experiment failed")
                 QMessageBox.critical(
                     self,
                     "Browse experiment error",
@@ -3857,6 +3862,7 @@ class MainWindow(QMainWindow):
                 nodes=nodes,
             )
         except Exception as exc:
+            logger.exception("Import experiment failed")
             QMessageBox.critical(
                 self,
                 "Import experiment error",
@@ -4078,6 +4084,7 @@ class MainWindow(QMainWindow):
         try:
             experiment = load_experiment_hdf5(path)
         except Exception as exc:
+            logger.exception("Open experiment failed")
             QMessageBox.critical(self, "Open experiment error", str(exc))
             return False
         self._close_data_windows()
@@ -4215,6 +4222,7 @@ class MainWindow(QMainWindow):
                 destination_path,
             )
         except Exception as exc:
+            logger.exception("Save experiment failed")
             QMessageBox.critical(self, "Save experiment error", str(exc))
             return False
         self.project_path = destination.resolve()
@@ -4355,6 +4363,7 @@ class MainWindow(QMainWindow):
                 dpi=dpi,
             )
         except Exception as exc:
+            logger.exception("Image export failed")
             QMessageBox.critical(self, "Image export error", str(exc))
             return False
         self.settings.setValue(
@@ -4389,6 +4398,7 @@ class MainWindow(QMainWindow):
         try:
             export_profile_item_txt(item, destination)
         except Exception as exc:
+            logger.exception("Profile export failed")
             QMessageBox.critical(self, "Profile export error", str(exc))
             return False
         self.settings.setValue(
@@ -4587,6 +4597,7 @@ class MainWindow(QMainWindow):
                         )
                     )
         except Exception as exc:
+            logger.exception("Load failed")
             QMessageBox.critical(
                 self,
                 "Load error",
@@ -4625,6 +4636,7 @@ class MainWindow(QMainWindow):
         try:
             files = self._expand_loader_paths(paths)
         except Exception as exc:
+            logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
         self._load_files(files)
@@ -4680,6 +4692,7 @@ class MainWindow(QMainWindow):
                 name=f"w{identifier}",
             )
         except Exception as exc:
+            logger.exception("Load ID to stack failed")
             QMessageBox.critical(self, "Load ID to stack", str(exc))
             return
         stack.data_array.attrs["load_id"] = identifier
@@ -4763,6 +4776,7 @@ class MainWindow(QMainWindow):
                 h5_import_profile=profile,
             )
         except Exception as exc:
+            logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
         self.add_stack_to_experiment(stack)
@@ -4801,6 +4815,7 @@ class MainWindow(QMainWindow):
                     stack.name = file_path.name
                     imported.append(stack)
         except Exception as exc:
+            logger.exception("Full HDF5 import failed")
             QMessageBox.critical(self, "Full HDF5 import", str(exc))
             return
         last_item_id = None
@@ -4816,6 +4831,7 @@ class MainWindow(QMainWindow):
         try:
             stack = load_dat_folder(folder)
         except Exception as exc:
+            logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
         self.add_stack_to_experiment(stack)
@@ -8230,8 +8246,10 @@ class MainWindow(QMainWindow):
         self._xmld_fit_worker.progress.connect(self._on_xmld_fit_progress)
         self._xmld_fit_worker.finished.connect(self._on_xmld_fit_finished)
         self._xmld_fit_worker.failed.connect(self._on_xmld_fit_failed)
+        self._xmld_fit_worker.cancelled.connect(self._on_xmld_fit_cancelled)
         self._xmld_fit_worker.finished.connect(self._cleanup_xmld_fit)
         self._xmld_fit_worker.failed.connect(self._cleanup_xmld_fit)
+        self._xmld_fit_worker.cancelled.connect(self._cleanup_xmld_fit)
         self._xmld_fit_thread.finished.connect(
             self._xmld_fit_thread.deleteLater
         )
@@ -8243,7 +8261,11 @@ class MainWindow(QMainWindow):
             self,
         )
         self._xmld_fit_progress.setWindowTitle("Fit XMLD Map")
-        self._xmld_fit_progress.setCancelButton(None)
+        self._xmld_fit_progress.setCancelButtonText("Abort")
+        # Reaching the maximum must not hide the dialog before results arrive.
+        self._xmld_fit_progress.setAutoReset(False)
+        self._xmld_fit_progress.setAutoClose(False)
+        self._xmld_fit_progress.canceled.connect(self.abort_xmld_fit)
         self._xmld_fit_progress.setMinimumDuration(0)
         self.processing.btn_fit_xmld.setEnabled(False)
         self._xmld_fit_thread.start()
@@ -8266,6 +8288,9 @@ class MainWindow(QMainWindow):
             done,
             total,
         )
+        worker = self._xmld_fit_worker
+        if worker is not None and worker.cancel_requested:
+            return
         if self._xmld_fit_progress is not None:
             self._xmld_fit_progress.setMaximum(int(total))
             self._xmld_fit_progress.setValue(int(done))
@@ -8454,12 +8479,18 @@ class MainWindow(QMainWindow):
             raise ValueError(
                 "The saved angle axis does not match the source stack."
             )
+        phase_item = output_by_quantity.get("XMLD phase")
         inspection = XMLDFitInspectionWindow(
             source.stack,
             result,
             angles,
             str(operation.get("fit_function", "")),
             source_name=source.name,
+            phase_stack=(
+                phase_item.stack
+                if phase_item is not None and phase_item.stack is not None
+                else None
+            ),
             parent=self,
         )
         inspection.destroyed.connect(
@@ -8508,9 +8539,6 @@ class MainWindow(QMainWindow):
             )
             return
         settings = dict(self._xmld_fit_settings)
-        angles_radians = np.deg2rad(
-            np.asarray(settings["angles_degrees"], dtype=np.float64)
-        )
         output_items = []
         for index, parameter_name in enumerate(result.parameter_names):
             values = np.asarray(result.coefficients[index])
@@ -8560,24 +8588,6 @@ class MainWindow(QMainWindow):
                 settings=settings,
             )
         )
-        inspection = XMLDFitInspectionWindow(
-            source.stack,
-            result,
-            angles_radians,
-            settings["fit_function"],
-            source_name=source.name,
-            parent=self,
-        )
-        inspection.destroyed.connect(
-            lambda *_args, window=inspection: (
-                self.xmld_inspection_windows.remove(window)
-                if window in self.xmld_inspection_windows
-                else None
-            )
-        )
-        self.xmld_inspection_windows.append(inspection)
-        inspection.show()
-        inspection.raise_()
         self._refresh_browser(select_id=output_items[0].item_id)
         self.task_center.update_task(
             "xmld_fit",
@@ -8588,7 +8598,8 @@ class MainWindow(QMainWindow):
         )
         self.notify(
             f"XMLD fit finished for {source.name}: "
-            f"{result.error_count} pixel fit error(s)."
+            f"{result.error_count} pixel fit error(s). "
+            "Use Inspect XMLD fit to explore it."
         )
 
     def _save_xmld_fit_map(
@@ -8648,6 +8659,7 @@ class MainWindow(QMainWindow):
             output_quantity=quantity,
             output_units=units,
             fit_error_count=result.error_count,
+            closed_form_pixel_count=result.closed_form_pixels,
             source_shape=list(source.stack.data.shape),
             source_record=self._xmld_fit_source_record,
         )
@@ -8664,8 +8676,36 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "XMLD fit error", str(message))
         self.statusBar().showMessage("XMLD map fitting failed.")
 
+    def abort_xmld_fit(self) -> None:
+        """Ask a running XMLD map fit to stop; no maps are saved."""
+        worker = self._xmld_fit_worker
+        if worker is None or worker.cancel_requested:
+            return
+        worker.cancel()
+        if self._xmld_fit_progress is not None:
+            # QProgressDialog hides itself on cancel; keep it visible while
+            # the worker winds down.
+            self._xmld_fit_progress.show()
+            self._xmld_fit_progress.setLabelText("Aborting XMLD fit...")
+        self.statusBar().showMessage("Aborting XMLD map fitting...")
+
+    def _on_xmld_fit_cancelled(self) -> None:
+        self.task_center.update_task(
+            "xmld_fit",
+            "XMLD fit aborted",
+            0,
+            1,
+            state="cancelled",
+        )
+        self.statusBar().showMessage(
+            "XMLD map fitting aborted; no maps were created."
+        )
+
     def _cleanup_xmld_fit(self, *_args) -> None:
         if self._xmld_fit_progress is not None:
+            # Closing a QProgressDialog emits canceled(); that must not be
+            # mistaken for the user pressing Abort.
+            self._xmld_fit_progress.canceled.disconnect(self.abort_xmld_fit)
             self._xmld_fit_progress.close()
             self._xmld_fit_progress = None
         self.processing.btn_fit_xmld.setEnabled(True)
@@ -10091,6 +10131,7 @@ class MainWindow(QMainWindow):
         try:
             connection_file = self.jupyter_kernel.start()
         except Exception as exc:
+            logger.exception("Jupyter kernel start failed")
             QMessageBox.information(
                 self,
                 "Jupyter support",
@@ -11886,6 +11927,7 @@ class MainWindow(QMainWindow):
                     },
                 }
         except Exception as exc:
+            logger.log(logging.ERROR if show_errors else logging.DEBUG, "Z profile failed", exc_info=True)
             if show_errors:
                 QMessageBox.critical(self, "Z profile error", str(exc))
             return
@@ -12130,6 +12172,7 @@ class MainWindow(QMainWindow):
                 width_px=width,
             )
         except Exception as exc:
+            logger.log(logging.ERROR if show_errors else logging.DEBUG, "Line profile failed", exc_info=True)
             if show_errors:
                 QMessageBox.critical(self, "Line profile error", str(exc))
             return
@@ -12290,6 +12333,7 @@ class MainWindow(QMainWindow):
                 width_px=width,
             )
         except Exception as exc:
+            logger.log(logging.ERROR if show_errors else logging.DEBUG, "Line profile failed", exc_info=True)
             if show_errors:
                 QMessageBox.critical(self, "Line profile error", str(exc))
             return
@@ -12407,6 +12451,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("Low KE and High KE markers must be separated.")
             scale = window.set_xps_scale(low_ke_xy, high_ke_xy)
         except Exception as exc:
+            logger.exception("XPS scale failed")
             window.set_scale_markers_visible(True)
             QMessageBox.warning(self, "XPS scale error", str(exc))
             return
@@ -12534,6 +12579,7 @@ class MainWindow(QMainWindow):
                 sample.kinetic_energy,
             )
         except Exception as exc:
+            logger.log(logging.ERROR if show_errors else logging.DEBUG, "XPS profile failed", exc_info=True)
             if show_errors:
                 QMessageBox.critical(self, "XPS profile error", str(exc))
             return
@@ -12659,6 +12705,7 @@ class MainWindow(QMainWindow):
                 slice_image.shape[1],
             )
         except Exception as exc:
+            logger.log(logging.ERROR if show_errors else logging.DEBUG, "Z-slice failed", exc_info=True)
             if show_errors:
                 QMessageBox.critical(self, "Z-slice error", str(exc))
             return

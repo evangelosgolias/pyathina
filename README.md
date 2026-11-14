@@ -203,6 +203,15 @@ available. Copying
 places the same high-resolution rendered view on the system clipboard for
 direct pasting into applications such as PowerPoint.
 
+**Cmd+C** (macOS) or **Ctrl+C** (Windows/Linux) copies a figure from the
+front window, axes included, in every pyAthina graph or image window:
+image displays, line/Z/XPS/saved profiles, the plane profile, XMLD
+inspection, spectral PCA, and the analysis tools. In windows with several
+graphs it copies the one under the mouse pointer (or, failing that, the
+focused or largest one). Figures are rendered at least 1600 px wide so they
+stay sharp when enlarged on a slide. In text fields the shortcut keeps its
+usual meaning of copying the selected text.
+
 The main **Export > Image/stack...** command exports dataset values rather
 than the annotated display. For an entire stack it offers multi-image TIFF,
 multi-page PDF, animated GIF, and animated WebP. For a single image it also
@@ -212,14 +221,29 @@ common grayscale normalization and receive a JSON metadata sidecar.
 
 **XMC(L)D > Fit XMLD map** fits every pixel of an angular image stack in a
 background job using multiple worker threads. The default model is
-`K0 + K1*cos(2*(x + K2))`; both the expression and Igor-style
+`K0 + K1*sin(2*(x + K2))` with default constraints `K1 > 1e-3`,
+`-pi/2 < K2 <= pi/2`: the XMLD signal repeats every 180 degrees, so `K2`
+covers every orientation within -90 to 90 degrees. Both the expression and Igor-style
 `ATH_Constraints` are editable. Fitting uses one standard data-derived
 initial vector with `K2=0` by default. **Multiple initial values** enables a
 comma-separated list of alternate K2 starts and keeps the lowest chi-square.
+For the sine default, its cosine form `K0 + K1*cos(2*(x + K2))`, the
+`sin(2*x + K2)`/`cos(2*x + K2)` forms, or any equivalent spelling,
+every pixel is solved exactly by linear least
+squares, since each equals `K0 + A*cos(2x) + B*sin(2x)`. Pixels with missing
+samples use their finite samples, and when the amplitude would violate the
+`K1` bounds the fit is solved exactly on that bound. This returns the global
+constrained chi-square minimum and fits a 1024 x 1024 map in under a second.
+Pixels with fewer than three usable samples, and any other fit expression,
+use the iterative fitter. The number of exactly solved pixels is recorded in
+the output metadata, and a summary line is written to the pyAthina log. Press
+**Abort** in the progress dialog to stop a running fit; no maps are created.
 The operation creates linked offset,
 amplitude, phase, chi-square, and success maps, records the source dataset and
-complete fit configuration in each output, and opens an inspection window.
-Click or drag the crosshair on the phase map to compare the measured angular
+complete fit configuration in each output. Open the inspection window with
+**Inspect XMLD fit**; it shows the saved `<name>_xmld_phase` map, named in
+its header, with the cyclic `twilight_shifted` colormap over -90 to 90 deg
+(adjustable with **Hist**). Click or drag the crosshair on it to compare the measured angular
 profile with its fitted curve and coefficients. **Inspect XMLD fit**, beside
 the fitting button, reopens this view independently from either the selected
 source stack or any selected linked fit map. With no unambiguous selection,
@@ -305,9 +329,9 @@ after opening remain in memory until the experiment is saved again.
 
 ## Multi-core alignment and headless cluster use
 
-The alignment backend can now use multiple worker processes.
+The alignment backend runs frames in parallel on multiple worker threads (NumPy, SciPy and OpenCV release the GIL for the heavy work).
 
-- The GUI defaults **Worker processes** to all CPUs available to pyAthina. Set it to `1` for serial alignment.
+- The GUI defaults **Worker threads** to all CPUs available to pyAthina. Set it to `1` for serial alignment.
 - For headless cluster jobs, use:
 
 ```bash

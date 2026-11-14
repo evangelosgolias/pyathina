@@ -3,11 +3,16 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyAthina.settings import use_isolated_settings
+
+use_isolated_settings()
 
 import numpy as np
 import h5py
@@ -21,7 +26,6 @@ from PyQt6.QtCore import (
     QPoint,
     QPointF,
     QRect,
-    QSettings,
     QSize,
     Qt,
 )
@@ -35,6 +39,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QPushButton,
     QScrollArea,
 )
 
@@ -50,6 +55,7 @@ from pyAthina.app import (
     WORKPLACE_SPACES_METADATA_KEY,
     MainWindow,
 )
+from pyAthina.settings import app_settings
 from pyAthina.ui_features import UserCommand
 from pyAthina.experiment import (
     COPY_METADATA_KEY,
@@ -106,7 +112,7 @@ class WorkspaceTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         self._saved_image_defaults = settings.value(
             IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
             None,
@@ -166,7 +172,7 @@ class WorkspaceTests(unittest.TestCase):
             viewer.close()
         self.window.close()
         self.app.processEvents()
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         if self._saved_image_defaults is None:
             settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
         else:
@@ -363,7 +369,7 @@ class WorkspaceTests(unittest.TestCase):
         }
         self.window._save_command_shortcuts()
 
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         stored = json.loads(
             str(settings.value(COMMAND_SHORTCUTS_SETTINGS_KEY))
         )
@@ -2434,7 +2440,7 @@ class WorkspaceTests(unittest.TestCase):
             )
 
     def test_load_selected_hdf5_uses_active_profile(self) -> None:
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         profile = {
             "name": "Only nested",
             "data_path": "/nested/second",
@@ -2466,7 +2472,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(items[0].stack.data.shape, (1, 3, 4))
 
     def test_full_hdf5_import_folder_ignores_active_profile(self) -> None:
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         profile = {
             "name": "Only first",
             "data_path": "/first",
@@ -3813,11 +3819,112 @@ class WorkspaceTests(unittest.TestCase):
             )
         )
 
+    def test_xmld_fit_can_be_aborted_without_creating_maps(self) -> None:
+        rng = np.random.default_rng(2)
+        data = 3.0 + rng.normal(0.0, 0.1, (13, 60, 60))
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="slow-angular-series")
+        )
+        before = len(self.window.experiment.items())
+        settings = {
+            "first_angle_degrees": -90.0,
+            "angle_step_degrees": 15.0,
+            "fit_function": "K0 + K1*cos(x + K2)",  # iterative path
+            "constraints": "K1>1e-3",
+            "multiple_initial_values": False,
+            "initial_guesses_text": "0",
+            "num_workers": 2,
+        }
+        with (
+            patch.object(
+                self.window.workspace,
+                "selected_item_ids",
+                return_value=[source_id],
+            ),
+            patch(
+                "pyAthina.app.XMLDFitDialog.exec",
+                return_value=QDialog.DialogCode.Accepted,
+            ),
+            patch(
+                "pyAthina.app.XMLDFitDialog.settings",
+                return_value=settings,
+            ),
+        ):
+            self.window.fit_selected_xmld_map()
+        progress = self.window._xmld_fit_progress
+        self.assertIsNotNone(progress)
+        abort_button = progress.findChild(QPushButton)
+        self.assertEqual(abort_button.text(), "Abort")
+        abort_button.click()
+        self.assertTrue(self.window._xmld_fit_worker.cancel_requested)
+        deadline = time.monotonic() + 30.0
+        while (
+            self.window._xmld_fit_thread is not None
+            and time.monotonic() < deadline
+        ):
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(self.window._xmld_fit_thread)
+        self.assertEqual(len(self.window.experiment.items()), before)
+        self.assertTrue(self.window.processing.btn_fit_xmld.isEnabled())
+        self.assertIn("aborted", self.window.statusBar().currentMessage())
+
+    def test_closing_progress_after_success_is_not_an_abort(self) -> None:
+        angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
+        data = np.stack(
+            [np.full((4, 4), 2.0 + np.sin(2.0 * (a + 0.1))) for a in angles]
+        )
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="quick-angular-series")
+        )
+        settings = {
+            "first_angle_degrees": -90.0,
+            "angle_step_degrees": 30.0,
+            "fit_function": "K0 + K1*sin(2*(x + K2))",
+            "constraints": "K1>1e-3\nK2>-pi/2\nK2<=pi/2",
+            "multiple_initial_values": False,
+            "initial_guesses_text": "0",
+            "num_workers": 1,
+        }
+        with (
+            patch.object(
+                self.window.workspace,
+                "selected_item_ids",
+                return_value=[source_id],
+            ),
+            patch(
+                "pyAthina.app.XMLDFitDialog.exec",
+                return_value=QDialog.DialogCode.Accepted,
+            ),
+            patch(
+                "pyAthina.app.XMLDFitDialog.settings",
+                return_value=settings,
+            ),
+        ):
+            self.window.fit_selected_xmld_map()
+        deadline = time.monotonic() + 30.0
+        while (
+            self.window._xmld_fit_thread is not None
+            and time.monotonic() < deadline
+        ):
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(self.window._xmld_fit_thread)
+        self.assertNotIn("Abort", self.window.statusBar().currentMessage())
+        self.assertTrue(
+            any(
+                item.name == "quick-angular-series_xmld_phase"
+                for item in self.window.experiment.items()
+            )
+        )
+        for window in list(self.window.xmld_inspection_windows):
+            window.close()
+
     def test_xmld_fit_saves_linked_maps_and_provenance(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
         data = np.stack(
             [
-                np.full((2, 3), 5.0 + 1.5 * np.cos(2.0 * (angle + 0.25)))
+                np.full((2, 3), 5.0 + 1.5 * np.sin(2.0 * (angle + 0.25)))
                 for angle in angles
             ]
         )
@@ -3827,7 +3934,7 @@ class WorkspaceTests(unittest.TestCase):
         result = fit_xmld_map(data, angles, num_workers=2)
         self.window._capture_xmld_fit_source(self.window.experiment.get(source_id))
         self.window._xmld_fit_settings = {
-            "fit_function": "K0 + K1*cos(2*(x + K2))",
+            "fit_function": "K0 + K1*sin(2*(x + K2))",
             "constraints": "K1>1e-3\nK2>-pi/2\nK2<=pi/2",
             "first_angle_degrees": -90.0,
             "angle_step_degrees": 30.0,
@@ -3877,15 +3984,16 @@ class WorkspaceTests(unittest.TestCase):
         )
         np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-5)
         self.assertEqual(phase.stack.data_array.attrs["units"], "deg")
-        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
-        self.window.xmld_inspection_windows[0].close()
-        self.app.processEvents()
+        # Inspection opens only on request, via "Inspect XMLD fit".
+        self.assertEqual(len(self.window.xmld_inspection_windows), 0)
         self.window.workspace.data_tree.setCurrentItem(
             self.window.workspace._browser_items[phase.item_id]
         )
         self.window.processing.btn_inspect_xmld.click()
         self.assertEqual(len(self.window.xmld_inspection_windows), 1)
         reopened = self.window.xmld_inspection_windows[0]
+        self.assertEqual(reopened.lbl_map.text(), f"{phase.name} (deg)")
+        np.testing.assert_allclose(reopened.phase_map, phase.stack.data[0])
         self.assertIn("Inspect XMLD fit", reopened.windowTitle())
         self.assertIn("K2=", reopened.lbl_pixel.text())
         reopened.close()
@@ -3896,14 +4004,18 @@ class WorkspaceTests(unittest.TestCase):
             "pyAthina.app.QInputDialog.getItem",
             return_value=(
                 "angular-series | fit fit-123 | "
-                "K0 + K1*cos(2*(x + K2))",
+                "K0 + K1*sin(2*(x + K2))",
                 True,
             ),
         ) as chooser:
             self.window.processing.btn_inspect_xmld.click()
         chooser.assert_called_once()
         self.assertEqual(len(self.window.xmld_inspection_windows), 1)
-        self.window.xmld_inspection_windows[0].close()
+        reopened_from_browser = self.window.xmld_inspection_windows[0]
+        self.assertEqual(
+            reopened_from_browser.lbl_map.text(), f"{phase.name} (deg)"
+        )
+        reopened_from_browser.close()
         self.app.processEvents()
 
         with tempfile.TemporaryDirectory() as directory:
@@ -3921,7 +4033,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(restored_operation["fit_id"], "fit-123")
         self.assertEqual(
             restored_operation["fit_function"],
-            "K0 + K1*cos(2*(x + K2))",
+            "K0 + K1*sin(2*(x + K2))",
         )
         self.assertTrue(restored_operation["multiple_initial_values"])
         np.testing.assert_allclose(
@@ -9979,7 +10091,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
     def test_alignment_defaults_to_correlation_for_new_experiment(self) -> None:
-        settings = QSettings("pyAthina", "pyAthina")
+        settings = app_settings()
         settings.setValue(
             ALIGNMENT_SETTINGS_KEY,
             json.dumps(

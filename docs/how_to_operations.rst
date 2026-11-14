@@ -180,8 +180,8 @@ Drift correction
 ``Phase upsample``
    Controls sub-pixel precision for phase-correlation alignment.
 
-``Worker processes``
-   Sets the number of worker processes used by automatic correction.
+``Worker threads``
+   Sets the number of worker threads used by automatic correction.
 
 ``Auto ROI count``
    Sets how many automatically selected ROIs are used by auto drift.
@@ -406,7 +406,12 @@ Magnetism and ferroelectric tools
    Builds a domain polar profile from angle and radius datasets.
 
 ``Fit XMLD map``
-   Fits an angular XMLD model independently at each pixel.
+   Fits an angular XMLD model independently at each pixel. The default
+   model is ``K0 + K1*sin(2*(x + K2))`` with ``-pi/2 < K2 <= pi/2`` (the
+   signal has a 180 degree period); it and the
+   related two-fold sine and cosine forms are solved
+   exactly by linear least squares, while other models use iterative
+   fitting. Press ``Abort`` in the progress dialog to stop a running fit.
 
 ``Inspect XMLD fit``
    Opens the XMLD fit inspection window for a saved fit result.

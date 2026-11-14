@@ -61,6 +61,15 @@ For figure-only output, keep the ``image with axes only`` option checked. This
 exports the plot area and axes without auxiliary interface panels such as the
 histogram.
 
+Copying figures to other applications
+-------------------------------------
+
+Press ``Cmd+C`` (macOS) or ``Ctrl+C`` (Windows/Linux) in any graph or image
+window to copy the figure, with its axes, to the clipboard, ready to paste
+into PowerPoint or another application. When a window shows several graphs,
+the one under the mouse pointer is copied. Figures are rendered at least
+1600 px wide. In text fields the shortcut copies selected text as usual.
+
 Saving dataset values
 ---------------------
 

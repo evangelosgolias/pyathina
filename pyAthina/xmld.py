@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import re
@@ -19,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 from scipy.optimize import least_squares
 
+from pyAthina.colormaps import twilight_shifted
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
@@ -28,9 +31,20 @@ from pyAthina.viewer import (
 )
 
 
-DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*cos(2*(x + K2))"
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*sin(2*(x + K2))"
+# The XMLD signal has a 180 degree period in x. In sin(2*(x + K2)) that is
+# also K2's period, so -pi/2 < K2 <= pi/2 covers every orientation with K1 > 0.
 DEFAULT_XMLD_CONSTRAINTS = "K1 > 1e-3\nK2 > -pi/2\nK2 <= pi/2"
 DEFAULT_XMLD_INITIAL_GUESSES = (-np.pi / 4.0, 0.0, np.pi / 4.0)
+
+# Inspection window display defaults.
+XMLD_PHASE_DISPLAY_LEVELS = (-90.0, 90.0)  # degrees
+XMLD_DATA_SYMBOL_SIZE = 9
+XMLD_DATA_SYMBOL_COLOR = "#d62728"
+XMLD_FIT_CURVE_COLOR = "#1565c0"
+XMLD_FIT_CURVE_WIDTH = 4
 
 _FUNCTIONS = {
     "sin": np.sin,
@@ -60,6 +74,15 @@ _ALLOWED_AST = (
 )
 
 
+class XMLDFitCancelled(Exception):
+    """Raised when an XMLD map fit is aborted by the user."""
+
+
+def _raise_if_cancelled(cancelled: Callable[[], bool] | None) -> None:
+    if cancelled is not None and cancelled():
+        raise XMLDFitCancelled("XMLD fit aborted.")
+
+
 @dataclass(frozen=True)
 class XMLDFitResult:
     coefficients: np.ndarray
@@ -67,6 +90,7 @@ class XMLDFitResult:
     success: np.ndarray
     parameter_names: tuple[str, ...]
     error_count: int
+    closed_form_pixels: int = 0
 
 
 class XMLDFitInspectionWindow(QMainWindow):
@@ -78,8 +102,15 @@ class XMLDFitInspectionWindow(QMainWindow):
         fit_function: str,
         *,
         source_name: str,
+        phase_stack: ImageStack | None = None,
         parent=None,
     ) -> None:
+        """Inspect per-pixel fits next to the phase map.
+
+        ``phase_stack`` is the saved ``<source>_xmld_phase`` dataset. When
+        given, it is the image shown and named in the window; otherwise the
+        phase is derived from the fit coefficients.
+        """
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(f"Inspect XMLD fit - {source_name}")
@@ -97,6 +128,9 @@ class XMLDFitInspectionWindow(QMainWindow):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         header = QHBoxLayout()
+        self.lbl_map = QLabel()
+        self.lbl_map.setStyleSheet("font-weight: 600;")
+        header.addWidget(self.lbl_map)
         header.addWidget(self.lbl_pixel, stretch=1)
         self.btn_hist = QPushButton("Hist")
         header.addWidget(self.btn_hist)
@@ -116,14 +150,26 @@ class XMLDFitInspectionWindow(QMainWindow):
         for widget in self.hist_levels.widgets():
             header.addWidget(widget)
         self.btn_hist.toggled.connect(self.hist_levels.set_visible)
-        phase_index = (
-            result.parameter_names.index("K2")
-            if "K2" in result.parameter_names
-            else 0
+        if phase_stack is not None:
+            phase_map = np.asarray(phase_stack.data[0], dtype=np.float64)
+            units = phase_stack.data_array.attrs.get("units", "deg")
+            self.map_name = phase_stack.name
+        else:
+            phase_index = (
+                result.parameter_names.index("K2")
+                if "K2" in result.parameter_names
+                else 0
+            )
+            phase_map = np.asarray(result.coefficients[phase_index])
+            units = ""
+            if result.parameter_names[phase_index] == "K2":
+                phase_map = np.rad2deg(phase_map)
+                units = "deg"
+            self.map_name = f"{source_name}_xmld_phase"
+        self.phase_map = phase_map
+        self.lbl_map.setText(
+            f"{self.map_name} ({units})" if units else self.map_name
         )
-        phase_map = np.asarray(result.coefficients[phase_index])
-        if result.parameter_names[phase_index] == "K2":
-            phase_map = np.rad2deg(phase_map)
         self.viewer.set_image(
             phase_map,
             x_coords=source.x_coords,
@@ -133,6 +179,10 @@ class XMLDFitInspectionWindow(QMainWindow):
                 "y": source.axis_label("y"),
             },
         )
+        # Cyclic colormap for the phase angle, over a fixed symmetric range.
+        self.viewer.hist.gradient.setColorMap(twilight_shifted())
+        self.viewer.hist.gradient.showTicks(False)
+        self.viewer.hist.setLevels(*XMLD_PHASE_DISPLAY_LEVELS)
         self.viewer.show_crosshair(True, reset_position=True)
         content.addWidget(self.viewer, stretch=1)
         self.plot = pg.PlotWidget()
@@ -143,12 +193,13 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.data_curve = self.plot.plot(
             pen=None,
             symbol="o",
-            symbolSize=6,
-            symbolBrush="#222222",
+            symbolSize=XMLD_DATA_SYMBOL_SIZE,
+            symbolBrush=XMLD_DATA_SYMBOL_COLOR,
+            symbolPen=pg.mkPen(XMLD_DATA_SYMBOL_COLOR),
             name="data",
         )
         self.fit_curve = self.plot.plot(
-            pen=pg.mkPen("#1565c0", width=2),
+            pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=XMLD_FIT_CURVE_WIDTH),
             name="fit",
         )
         content.addWidget(self.plot, stretch=1)
@@ -351,6 +402,240 @@ def parse_initial_guesses(text: str) -> tuple[float, ...]:
     return values
 
 
+
+# Pixels solved per closed-form block; bounds temporary memory on big maps.
+_CLOSED_FORM_BLOCK_PIXELS = 65536
+
+
+# Two-fold models the exact solver recognises, written as
+# ``K0 + K1*cos(2*x + scale*K2 + phi)`` and stored as ``(scale, phi)``.
+_TWO_FOLD_MODEL_FORMS = (
+    (2.0, -0.5 * np.pi),  # K0 + K1*sin(2*(x + K2))  (default)
+    (2.0, 0.0),  # K0 + K1*cos(2*(x + K2))
+    (1.0, -0.5 * np.pi),  # K0 + K1*sin(2*x + K2)
+    (1.0, 0.0),  # K0 + K1*cos(2*x + K2)
+)
+
+
+def _two_fold_model_form(
+    model: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    parameter_names: tuple[str, ...],
+) -> tuple[float, float] | None:
+    """Return ``(scale, phi)`` if ``model`` is ``K0 + K1*cos(2x + scale*K2 + phi)``.
+
+    Recognises sine and cosine forms with ``K2`` either added to ``2x`` or
+    to ``x`` inside ``2*(...)``. The check is numerical, so equivalent
+    spellings also qualify for the closed-form solver. Returns ``None`` for
+    any other model.
+    """
+    if len(parameter_names) != 3:
+        return None
+    rng = np.random.default_rng(20261113)
+    x = rng.uniform(-np.pi, np.pi, 17)
+    samples = [rng.uniform(-2.0, 2.0, 3) for _ in range(5)]
+    try:
+        with np.errstate(all="raise"):
+            actual = [
+                np.asarray(model(x, coefficients), dtype=np.float64)
+                for coefficients in samples
+            ]
+    except (FloatingPointError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    for scale, phi in _TWO_FOLD_MODEL_FORMS:
+        if all(
+            values.shape == x.shape
+            and np.allclose(
+                values,
+                c[0] + c[1] * np.cos(2.0 * x + scale * c[2] + phi),
+                rtol=1e-10,
+                atol=1e-12,
+            )
+            for values, c in zip(actual, samples)
+        ):
+            return scale, phi
+    return None
+
+
+def _amplitude_range(lower: float, upper: float) -> tuple[float, float]:
+    """Return the attainable ``|K1|`` interval for ``lower <= K1 <= upper``."""
+    if lower <= 0.0 <= upper:
+        return 0.0, max(-lower, upper)
+    if lower > 0.0:
+        return lower, upper
+    return -upper, -lower
+
+
+def _min_on_circle(
+    radius: np.ndarray,
+    m_cc: np.ndarray,
+    m_ss: np.ndarray,
+    m_cs: np.ndarray,
+    g_c: np.ndarray,
+    g_s: np.ndarray,
+) -> np.ndarray:
+    """Minimize ``v.M.v - 2 g.v`` over ``|v| = radius``; return the angle.
+
+    ``f(theta)`` is a degree-two trigonometric polynomial, so a coarse grid
+    locates the global basin and a few guarded Newton steps polish it.
+    """
+    grid = np.linspace(0.0, 2.0 * np.pi, 128, endpoint=False)
+    r = radius[:, None]
+    half_sum = 0.5 * (m_cc + m_ss)[:, None]
+    half_diff = 0.5 * (m_cc - m_ss)[:, None]
+
+    def objective(theta):
+        return r**2 * (
+            half_sum + half_diff * np.cos(2 * theta) + m_cs[:, None] * np.sin(2 * theta)
+        ) - 2 * r * (g_c[:, None] * np.cos(theta) + g_s[:, None] * np.sin(theta))
+
+    theta = grid[np.argmin(objective(grid[None, :]), axis=1)]
+    rr, hd, cs, gc, gs = radius, 0.5 * (m_cc - m_ss), m_cs, g_c, g_s
+    for _ in range(8):
+        first = rr**2 * (-2 * hd * np.sin(2 * theta) + 2 * cs * np.cos(2 * theta)) + 2 * rr * (
+            gc * np.sin(theta) - gs * np.cos(theta)
+        )
+        second = rr**2 * (-4 * hd * np.cos(2 * theta) - 4 * cs * np.sin(2 * theta)) + 2 * rr * (
+            gc * np.cos(theta) + gs * np.sin(theta)
+        )
+        step = np.where(second > 0, first / np.where(second > 0, second, 1.0), 0.0)
+        candidate = theta - step
+        better = objective(candidate[:, None])[:, 0] <= objective(theta[:, None])[:, 0]
+        theta = np.where(better, candidate, theta)
+    return theta
+
+
+def _closed_form_xmld_fit(
+    values: np.ndarray,
+    angles: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    coefficient_maps: np.ndarray,
+    chi_square: np.ndarray,
+    success: np.ndarray,
+    progress: Callable[[int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    model_form: tuple[float, float] = (2.0, -0.5 * np.pi),
+) -> np.ndarray:
+    """Solve ``K0 + K1*cos(2*x + scale*K2 + phi)`` exactly for every pixel.
+
+    ``model_form`` is ``(scale, phi)``; the default ``(2, -pi/2)`` is
+    ``K0 + K1*sin(2*(x + K2))``. The model equals
+    ``K0 + A*cos(2x) + B*sin(2x)`` with ``A = K1*cos(scale*K2 + phi)`` and
+    ``B = -K1*sin(scale*K2 + phi)``: a linear least-squares
+    problem per pixel, solved here in batch over each pixel's finite
+    samples. When the unconstrained amplitude violates the ``K1`` bounds,
+    the convex objective's constrained minimum lies on the circle
+    ``|(A, B)| = bound``, which is solved directly. ``K1``/``K2`` are then
+    expressed in an equivalent form inside the bounds.
+
+    Results are written in place. Returns a boolean ``(rows, columns)`` mask
+    of solved pixels; the rest (fewer than three usable samples, degenerate
+    angle coverage, or no representation inside the ``K0``/``K2`` bounds)
+    are left for the iterative fitter.
+    """
+    rows, columns = values.shape[1:]
+    solved = np.zeros((rows, columns), dtype=bool)
+    angle_ok = np.isfinite(angles)
+    safe_angles = np.where(angle_ok, angles, 0.0)
+    cos2 = np.cos(2.0 * safe_angles)
+    sin2 = np.sin(2.0 * safe_angles)
+    amplitude_min, amplitude_max = _amplitude_range(float(lower[1]), float(upper[1]))
+    flat_values = values.reshape(values.shape[0], -1)
+    flat_coefficients = coefficient_maps.reshape(3, -1)
+    flat_chi_square = chi_square.reshape(-1)
+    flat_success = success.reshape(-1)
+    flat_solved = solved.reshape(-1)
+    scale, phi = model_form
+    # Equivalent (K1, K2) representations: K2 has period 2*pi/scale, and a
+    # sign flip of K1 is a shift of half that period.
+    period = 2.0 * np.pi / scale
+    representations = [
+        (sign, shift + turns * period)
+        for sign, shift in ((1.0, 0.0), (-1.0, 0.5 * period))
+        for turns in (0, -1, 1, -2, 2)
+    ]
+    total = flat_values.shape[1]
+    for start in range(0, total, _CLOSED_FORM_BLOCK_PIXELS):
+        _raise_if_cancelled(cancelled)
+        stop = min(start + _CLOSED_FORM_BLOCK_PIXELS, total)
+        block = flat_values[:, start:stop]
+        weights = (np.isfinite(block) & angle_ok[:, None]).astype(np.float64)
+        observed = np.where(weights > 0, block, 0.0)
+        count = weights.sum(axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mean_c = (cos2 @ weights) / count
+            mean_s = (sin2 @ weights) / count
+            mean_y = observed.sum(axis=0) / count
+            m_cc = (cos2**2) @ weights - count * mean_c**2
+            m_ss = (sin2**2) @ weights - count * mean_s**2
+            m_cs = (cos2 * sin2) @ weights - count * mean_c * mean_s
+            g_c = cos2 @ observed - count * mean_c * mean_y
+            g_s = sin2 @ observed - count * mean_s * mean_y
+            determinant = m_cc * m_ss - m_cs**2
+            usable = (
+                (count >= 3)
+                & np.isfinite(determinant)
+                & (determinant > 1e-10 * (m_cc + m_ss) ** 2)
+            )
+            a = np.where(usable, (m_ss * g_c - m_cs * g_s) / determinant, np.nan)
+            b = np.where(usable, (m_cc * g_s - m_cs * g_c) / determinant, np.nan)
+        amplitude = np.hypot(a, b)
+        clamp_radius = np.where(
+            amplitude < amplitude_min,
+            amplitude_min,
+            np.where(amplitude > amplitude_max, amplitude_max, np.nan),
+        )
+        clamped = usable & np.isfinite(clamp_radius)
+        if clamped.any():
+            theta = _min_on_circle(
+                clamp_radius[clamped],
+                m_cc[clamped],
+                m_ss[clamped],
+                m_cs[clamped],
+                g_c[clamped],
+                g_s[clamped],
+            )
+            a[clamped] = clamp_radius[clamped] * np.cos(theta)
+            b[clamped] = clamp_radius[clamped] * np.sin(theta)
+            # Use the bound itself, not hypot(), to stay exactly feasible.
+            amplitude[clamped] = clamp_radius[clamped]
+        offset = mean_y - a * mean_c - b * mean_s
+        predicted = (
+            offset[None, :] + a[None, :] * cos2[:, None] + b[None, :] * sin2[:, None]
+        )
+        residual = np.where(weights > 0, block - predicted, 0.0)
+        chisq = np.einsum("ij,ij->j", residual, residual)
+        phase = (np.arctan2(-b, a) - phi) / scale
+        chosen = np.zeros(offset.shape, dtype=bool)
+        k1 = np.full(offset.shape, np.nan)
+        k2 = np.full(offset.shape, np.nan)
+        offset_ok = usable & (offset >= lower[0]) & (offset <= upper[0])
+        for sign, shift in representations:
+            candidate_k1 = sign * amplitude
+            candidate_k2 = phase + shift
+            feasible = (
+                ~chosen
+                & offset_ok
+                & (candidate_k1 >= lower[1])
+                & (candidate_k1 <= upper[1])
+                & (candidate_k2 >= lower[2])
+                & (candidate_k2 <= upper[2])
+            )
+            k1[feasible] = candidate_k1[feasible]
+            k2[feasible] = candidate_k2[feasible]
+            chosen |= feasible
+        indices = np.flatnonzero(chosen) + start
+        flat_coefficients[0, indices] = offset[chosen]
+        flat_coefficients[1, indices] = k1[chosen]
+        flat_coefficients[2, indices] = k2[chosen]
+        flat_chi_square[indices] = chisq[chosen]
+        flat_success[indices] = True
+        flat_solved[indices] = True
+        if progress is not None:
+            progress(int(np.count_nonzero(chosen)))
+    return solved
+
+
 def fit_xmld_map(
     data: np.ndarray,
     angles_radians: np.ndarray,
@@ -361,7 +646,24 @@ def fit_xmld_map(
     initial_guesses: tuple[float, ...] = DEFAULT_XMLD_INITIAL_GUESSES,
     num_workers: int = 1,
     progress_callback: Callable[[int, int], None] | None = None,
+    closed_form: bool = True,
+    cancelled: Callable[[], bool] | None = None,
 ) -> XMLDFitResult:
+    """Fit ``fit_function`` to every pixel's angle dependence.
+
+    For ``K0 + K1*sin(2*(x + K2))`` (the default), the related two-fold
+    forms ``cos(2*(x + K2))``, ``sin(2*x + K2)`` and ``cos(2*x + K2)``, or a
+    numerically equivalent spelling of any of them, every pixel with at least
+    three usable samples is solved exactly (including the ``K1`` bounds),
+    which is orders of magnitude faster than per-pixel iterative fitting and
+    always returns the global constrained minimum. Remaining pixels, and
+    every pixel of other models, use bounded ``scipy.optimize.least_squares``. Set
+    ``closed_form=False`` to force the iterative fitter everywhere.
+
+    ``cancelled`` is polled between pixels and blocks; when it returns true
+    the fit stops promptly and :class:`XMLDFitCancelled` is raised.
+    """
+    started = time.perf_counter()
     values = np.asarray(data, dtype=np.float64)
     angles = np.asarray(angles_radians, dtype=np.float64)
     if values.ndim != 3:
@@ -422,30 +724,87 @@ def fit_xmld_map(
             return row, column, None, np.nan, False
         return row, column, *best
 
-    def fit_row(row: int):
-        return [fit_pixel(row, column) for column in range(columns)]
-
-    workers = max(1, min(int(num_workers), rows))
     done = 0
+
+    def report(count: int) -> None:
+        nonlocal done
+        done += count
+        if progress_callback is not None and count:
+            progress_callback(done, total)
+
+    solved = np.zeros((rows, columns), dtype=bool)
+    _raise_if_cancelled(cancelled)
+    model_form = (
+        _two_fold_model_form(model, parameter_names) if closed_form else None
+    )
+    if model_form is not None:
+        solved = _closed_form_xmld_fit(
+            values,
+            angles,
+            lower,
+            upper,
+            coefficient_maps,
+            chi_square,
+            success,
+            progress=report,
+            cancelled=cancelled,
+            model_form=model_form,
+        )
+    closed_form_pixels = int(np.count_nonzero(solved))
+    closed_form_seconds = time.perf_counter() - started
+
+    def fit_row(row: int):
+        results = []
+        for column in np.flatnonzero(~solved[row]):
+            if cancelled is not None and cancelled():
+                break
+            results.append(fit_pixel(row, column))
+        return results
+
+    remaining_rows = [row for row in range(rows) if not solved[row].all()]
+    workers = max(1, min(int(num_workers), max(1, len(remaining_rows))))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
             executor.submit(fit_row, row)
-            for row in range(rows)
+            for row in remaining_rows
         ]
         for future in as_completed(futures):
+            if cancelled is not None and cancelled():
+                # Queued rows return immediately once cancelled.
+                executor.shutdown(wait=True, cancel_futures=True)
+                break
             row_results = future.result()
             for row, column, coefficients, chisq, fitted in row_results:
                 if coefficients is not None:
                     coefficient_maps[:, row, column] = coefficients
                     chi_square[row, column] = chisq
                     success[row, column] = fitted
-            done += len(row_results)
-            if progress_callback is not None:
-                progress_callback(done, total)
+            report(len(row_results))
+    if cancelled is not None and cancelled():
+        LOGGER.info(
+            "XMLD fit aborted after %.2fs (%d of %d pixels done)",
+            time.perf_counter() - started,
+            done,
+            total,
+        )
+        raise XMLDFitCancelled("XMLD fit aborted.")
+    LOGGER.info(
+        "XMLD fit %dx%d, %d angles: %d pixels exact (%.2fs), %d iterative, "
+        "%d failed; %.2fs total",
+        rows,
+        columns,
+        angles.size,
+        closed_form_pixels,
+        closed_form_seconds,
+        total - closed_form_pixels,
+        int(total - np.count_nonzero(success)),
+        time.perf_counter() - started,
+    )
     return XMLDFitResult(
         coefficients=coefficient_maps,
         chi_square=chi_square,
         success=success,
         parameter_names=parameter_names,
         error_count=int(total - np.count_nonzero(success)),
+        closed_form_pixels=closed_form_pixels,
     )

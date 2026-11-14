@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
@@ -108,6 +109,7 @@ from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
 )
+from pyAthina.settings import app_settings
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
@@ -120,6 +122,9 @@ from pyAthina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
 )
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 SUPPORTED_FILE_PATTERNS = (
@@ -262,7 +267,7 @@ class HDF5ImportProfileDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.h5_path = Path(h5_path) if h5_path else None
-        self.settings = QSettings("pyAthina", "pyAthina")
+        self.settings = app_settings()
         self._profiles = self._load_profiles()
         self.setWindowTitle(
             f"HDF5 import profile - {self.h5_path.name}"
@@ -390,7 +395,7 @@ class HDF5ImportProfileDialog(QDialog):
 
     @classmethod
     def active_profile_name(cls, settings: QSettings | None = None) -> str:
-        target = settings or QSettings("pyAthina", "pyAthina")
+        target = settings or app_settings()
         return str(target.value(cls.ACTIVE_PROFILE_KEY, "") or "").strip()
 
     @classmethod
@@ -398,7 +403,7 @@ class HDF5ImportProfileDialog(QDialog):
         cls,
         settings: QSettings | None = None,
     ) -> dict[str, object] | None:
-        target = settings or QSettings("pyAthina", "pyAthina")
+        target = settings or app_settings()
         active_name = cls.active_profile_name(target)
         if not active_name:
             return None
@@ -4629,7 +4634,7 @@ class ProcessingPanel(QWidget):
         )
         options_form.addRow("Reference frame", self.spin_reference)
         options_form.addRow("Phase upsample", self.spin_upsample)
-        options_form.addRow("Worker processes", self.spin_workers)
+        options_form.addRow("Worker threads", self.spin_workers)
         options_form.addRow("Auto ROI count", self.spin_auto_roi_count)
 
         self.btn_align = QPushButton("Drift correction")
@@ -7948,6 +7953,7 @@ class StackDisplayWindow(QMainWindow):
                 encoding="utf-8",
             )
         except Exception as exc:
+            LOGGER.exception("Image export failed")
             QMessageBox.critical(
                 self,
                 "Image export error",
@@ -7971,6 +7977,7 @@ class StackDisplayWindow(QMainWindow):
             image = self._render_displayed_image(width)
             QApplication.clipboard().setImage(image)
         except Exception as exc:
+            LOGGER.exception("Clipboard copy failed")
             QMessageBox.critical(
                 self,
                 "Clipboard error",
