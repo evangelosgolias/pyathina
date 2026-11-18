@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
+import weakref
 
+from PyQt6 import sip
 from PyQt6.QtCore import QLocale, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
@@ -28,6 +30,18 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.formatting import compact_number
+
+
+def defer_call(parent, callback, milliseconds: int = 0):
+    """Run later only while the owning QObject is alive."""
+    owner = weakref.ref(parent)
+
+    def run():
+        target = owner()
+        if target is not None and not sip.isdeleted(target):
+            callback()
+
+    QTimer.singleShot(milliseconds, run)
 
 
 class CompactDoubleSpinBox(QDoubleSpinBox):

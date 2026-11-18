@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (
     QLabel, QMainWindow, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from pyAthina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs
+from pyAthina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
+from pyAthina.preferences import Preferences
 
 
 LOGGER = logging.getLogger(__name__)
@@ -200,6 +201,9 @@ class SpectralPCAWindow(QMainWindow):
         self.status = QLabel("Ready. PCA uses the supplied signal without mean subtraction by default.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.memory_note = QLabel()
+        self.memory_note.setWordWrap(True)
+        layout.addWidget(self.memory_note)
         self.component.valueChanged.connect(self._show_component)
         self.retained.valueChanged.connect(self._retained_changed)
         self.cluster_index.valueChanged.connect(self._show_cluster)
@@ -245,6 +249,11 @@ class SpectralPCAWindow(QMainWindow):
         od = self.preprocessing.currentData() == "od"
         self.i0_source.setEnabled(od)
         self.load_i0.setEnabled(od)
+        layers = max(1, self.last_layer.value() - self.first_layer.value() + 1)
+        self.memory_note.setText(
+            f"Estimated additional PCA memory: {estimate_pca_memory(self.source, layers) / 1024**3:.2f} GiB. "
+            f"Budget: up to {Preferences.load().memory_percent}% of total RAM, limited by available memory."
+        )
 
     def _invalidate_pca(self, *_):
         self._stale = True
@@ -352,12 +361,21 @@ class SpectralPCAWindow(QMainWindow):
     def calculate_pca(self):
         try:
             parameters = self.pca_parameters()
+            import psutil
+            memory = psutil.virtual_memory()
+            budget = min(memory.available, memory.total * Preferences.load().memory_percent / 100)
+            estimate = estimate_pca_memory(self.source, len(parameters["layers"]))
+            if estimate > budget:
+                raise ValueError(
+                    f"PCA needs approximately {estimate / 1024**3:.2f} GiB additional memory; "
+                    "reduce the layer range or bin/crop the source, or adjust the memory budget in Preferences."
+                )
         except ValueError as exc:
             self._failed(str(exc))
             return
         self._stale = True
         self._invalidate_clusters()
-        self._start_task(lambda cancelled: fit_spectral_pca(self.source, cancelled=cancelled, **parameters),
+        self._start_task(lambda cancelled: fit_spectral_pca(self.source, cancelled=cancelled, copy_source=False, **parameters),
                          self._pca_finished, "Calculating spectral PCA…")
 
     def _pca_finished(self, result):

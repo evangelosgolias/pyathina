@@ -109,6 +109,8 @@ from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
 )
+from pyAthina.ui_features import defer_call
+from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
 from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
@@ -1394,7 +1396,7 @@ class ResamplingDialog(QDialog):
         self.cmb_method.addItem("Linear", "linear")
         self.cmb_method.addItem("Cubic spline", "cubic")
         self.cmb_method.setCurrentIndex(
-            self.cmb_method.findData("linear")
+            self.cmb_method.findData(Preferences.load().interpolation)
         )
         form.addRow("Interpolation", self.cmb_method)
         layout.addLayout(form)
@@ -2554,13 +2556,10 @@ class DataBrowserTree(QTreeWidget):
                 return
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
-            QTimer.singleShot(
-                0,
-                lambda: self.experiment_nodes_dropped.emit(
+            defer_call(self, lambda: self.experiment_nodes_dropped.emit(
                     payload,
                     folder_id,
-                ),
-            )
+                ), 0)
             return
         if target is None:
             event.ignore()
@@ -2668,26 +2667,20 @@ class DataBrowserTree(QTreeWidget):
             if isinstance(item_ids, str)
             else [str(item_id) for item_id in item_ids]
         )
-        QTimer.singleShot(
-            0,
-            lambda: self.dataset_dropped.emit(
+        defer_call(self, lambda: self.dataset_dropped.emit(
                 normalized,
                 str(folder_id),
-            ),
-        )
+            ), 0)
 
     def _schedule_folder_drop(
         self,
         folder_id: str,
         parent_id: str,
     ) -> None:
-        QTimer.singleShot(
-            0,
-            lambda: self.folder_dropped.emit(
+        defer_call(self, lambda: self.folder_dropped.emit(
                 str(folder_id),
                 str(parent_id),
-            ),
-        )
+            ), 0)
 
 
 class WorkspaceDock(QWidget):
@@ -6154,14 +6147,11 @@ class _MonitorAwarePanelWindow(QMainWindow):
             handle.screenChanged.connect(self._screen_changed)
             self._screen_signal_connected = True
         generation = self._fit_generation
-        QTimer.singleShot(
-            0,
-            lambda generation=generation: (
+        defer_call(self, lambda generation=generation: (
                 self.fit_to_current_screen()
                 if generation == self._fit_generation
                 else None
-            ),
-        )
+            ), 0)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -6169,7 +6159,7 @@ class _MonitorAwarePanelWindow(QMainWindow):
             self._preferred_panel_size = QSize(event.size())
 
     def _screen_changed(self, screen) -> None:
-        QTimer.singleShot(0, lambda: self.fit_to_current_screen(screen))
+        defer_call(self, lambda: self.fit_to_current_screen(screen), 0)
 
     def fit_to_current_screen(self, screen=None) -> None:
         target_screen = screen or self.screen() or QApplication.primaryScreen()
@@ -6239,18 +6229,17 @@ class _MonitorAwarePanelWindow(QMainWindow):
                 )
                 else old_minimum
             )
-            QTimer.singleShot(
-                0,
-                lambda: (
+            defer_call(self, lambda: (
                     self.setMinimumSize(restored_minimum),
                     self.setMaximumSize(old_maximum),
-                ),
-            )
+                ), 0)
         finally:
             self._fitting_to_screen = False
 
 
 class ProcessingWindow(_MonitorAwarePanelWindow):
+    user_hidden = pyqtSignal()
+
     def __init__(self, panel: ProcessingPanel, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
@@ -6264,6 +6253,7 @@ class ProcessingWindow(_MonitorAwarePanelWindow):
             super().closeEvent(event)
             return
         self.hide()
+        self.user_hidden.emit()
         event.ignore()
 
     def shutdown(self) -> None:
@@ -7186,6 +7176,56 @@ class StackDisplayWindow(QMainWindow):
             "contrast_mode": str(self._contrast_mode),
         }
 
+    def display_state(self) -> dict:
+        """Capture the image appearance separately from numerical data."""
+        levels = self.viewer.hist.getLevels()
+        return {
+            "levels": list(levels) if levels is not None else None,
+            "gradient": self.viewer.hist.gradient.saveState(),
+            "contrast_mode": self._contrast_mode,
+            "lock_contrast": self.chk_lock_levels.isChecked(),
+            "hist_visible": self.btn_hist.isChecked(),
+            "aspect_locked": self.chk_lock_aspect.isChecked(),
+            "tight_display": self.chk_tight_area.isChecked(),
+        }
+
+    def restore_display_state(self, state: dict) -> None:
+        if not isinstance(state, dict) or not state:
+            return
+        self._suspend_contrast_updates = True
+        self._contrast_update_timer.stop()
+        self._tight_contrast_timer.stop()
+        try:
+            self._contrast_mode = state.get("contrast_mode", self._contrast_mode)
+            self.chk_lock_levels.setChecked(bool(state.get("lock_contrast", False)))
+            self.btn_hist.setChecked(bool(state.get("hist_visible", False)))
+            self.chk_lock_aspect.setChecked(bool(state.get("aspect_locked", False)))
+            self.chk_tight_area.setChecked(bool(state.get("tight_display", False)))
+            if isinstance(state.get("gradient"), dict):
+                self.viewer.hist.gradient.restoreState(state["gradient"])
+                self.viewer.hist.gradient.showTicks(False)
+            levels = state.get("levels")
+            self._pending_restored_levels = None
+            if levels is not None and len(levels) == 2:
+                low, high = map(float, levels)
+                if np.isfinite(low) and np.isfinite(high) and low < high:
+                    self._pending_restored_levels = (low, high)
+                    self.viewer.hist.setLevels(low, high)
+                    self._has_contrast_levels = True
+        finally:
+            # Apply again after queued geometry changes, before enabling the
+            # normal contrast updates for subsequent user navigation.
+            defer_call(self, self._finish_display_restore, 0)
+
+    def _finish_display_restore(self) -> None:
+        self._contrast_update_timer.stop()
+        self._tight_contrast_timer.stop()
+        levels = getattr(self, "_pending_restored_levels", None)
+        if levels is not None:
+            self.viewer.hist.setLevels(*levels)
+        self._pending_restored_levels = None
+        self._suspend_contrast_updates = False
+
     def apply_display_defaults(self, defaults: dict) -> None:
         """Apply validated user-level display preferences to this window."""
         if not isinstance(defaults, dict):
@@ -7200,7 +7240,7 @@ class StackDisplayWindow(QMainWindow):
             available = screen.availableGeometry()
             width = min(width, max(480, available.width()))
             height = min(height, max(420, available.height()))
-        aspect_locked = False
+        aspect_locked = bool(defaults.get("use_aspect_default") and defaults.get("aspect_1_to_1"))
         tight_area = False
         contrast_mode = str(
             defaults.get("contrast_mode", "mean_sigma")
@@ -7211,6 +7251,18 @@ class StackDisplayWindow(QMainWindow):
         self._tight_resize_timer.stop()
         self.resize(width, height)
         self._contrast_mode = contrast_mode
+        colormap = defaults.get("colormap")
+        if colormap:
+            if colormap == "twilight_shifted":
+                from pyAthina.colormaps import twilight_shifted
+                self.viewer.hist.gradient.setColorMap(twilight_shifted())
+            else:
+                try:
+                    self.viewer.hist.gradient.loadPreset(str(colormap))
+                except KeyError:
+                    LOGGER.warning("Unknown default colormap: %s", colormap)
+            self.viewer.hist.gradient.showTicks(False)
+        self.btn_hist.setChecked(bool(defaults.get("histogram_visible", False)))
         self.chk_lock_levels.setChecked(
             bool(defaults.get("lock_contrast", False))
         )
@@ -7233,13 +7285,10 @@ class StackDisplayWindow(QMainWindow):
             viewer_height = max(240, int(defaults["viewer_height"]))
         except (KeyError, TypeError, ValueError):
             return
-        QTimer.singleShot(
-            0,
-            lambda: self._resize_for_viewer_area(
+        defer_call(self, lambda: self._resize_for_viewer_area(
                 viewer_width,
                 viewer_height,
-            ),
-        )
+            ), 0)
 
     def _resize_for_viewer_area(
         self,
@@ -7298,7 +7347,7 @@ class StackDisplayWindow(QMainWindow):
         # The graphics layout updates after the toggle signal returns. Fit the
         # view on the next event-loop pass and let the existing delayed resize
         # use the histogram's settled width.
-        QTimer.singleShot(0, self.viewer.fit_image_tight)
+        defer_call(self, self.viewer.fit_image_tight, 0)
         self._schedule_tight_area_resize("width")
 
     def _schedule_tight_area_resize(self, axis: str | None = None) -> None:

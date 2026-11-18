@@ -475,33 +475,26 @@ def _min_on_circle(
 ) -> np.ndarray:
     """Minimize ``v.M.v - 2 g.v`` over ``|v| = radius``; return the angle.
 
-    ``f(theta)`` is a degree-two trigonometric polynomial, so a coarse grid
-    locates the global basin and a few guarded Newton steps polish it.
+    The stationary equation becomes a quartic in tan(theta/2). Evaluate
+    every real stationary point so narrow, competing minima are retained.
     """
-    grid = np.linspace(0.0, 2.0 * np.pi, 128, endpoint=False)
-    r = radius[:, None]
-    half_sum = 0.5 * (m_cc + m_ss)[:, None]
-    half_diff = 0.5 * (m_cc - m_ss)[:, None]
-
-    def objective(theta):
-        return r**2 * (
-            half_sum + half_diff * np.cos(2 * theta) + m_cs[:, None] * np.sin(2 * theta)
-        ) - 2 * r * (g_c[:, None] * np.cos(theta) + g_s[:, None] * np.sin(theta))
-
-    theta = grid[np.argmin(objective(grid[None, :]), axis=1)]
-    rr, hd, cs, gc, gs = radius, 0.5 * (m_cc - m_ss), m_cs, g_c, g_s
-    for _ in range(8):
-        first = rr**2 * (-2 * hd * np.sin(2 * theta) + 2 * cs * np.cos(2 * theta)) + 2 * rr * (
-            gc * np.sin(theta) - gs * np.cos(theta)
-        )
-        second = rr**2 * (-4 * hd * np.cos(2 * theta) - 4 * cs * np.sin(2 * theta)) + 2 * rr * (
-            gc * np.cos(theta) + gs * np.sin(theta)
-        )
-        step = np.where(second > 0, first / np.where(second > 0, second, 1.0), 0.0)
-        candidate = theta - step
-        better = objective(candidate[:, None])[:, 0] <= objective(theta[:, None])[:, 0]
-        theta = np.where(better, candidate, theta)
-    return theta
+    result = np.zeros(len(radius))
+    for index, (r, cc, ss, cs, gc, gs) in enumerate(zip(radius, m_cc, m_ss, m_cs, g_c, g_s)):
+        hd = 0.5 * (cc - ss)
+        polynomial = np.array([
+            r * cs + gs, 4 * r * hd + 2 * gc, -6 * r * cs,
+            -4 * r * hd + 2 * gc, r * cs - gs,
+        ])
+        magnitude = np.max(np.abs(polynomial))
+        if magnitude == 0 or r == 0:
+            continue
+        roots = np.roots(polynomial / magnitude)
+        real = roots.real[np.abs(roots.imag) <= 1e-8 * (1 + np.abs(roots.real))]
+        candidates = np.r_[0.0, np.pi, 2 * np.arctan(real)]
+        c, s = np.cos(candidates), np.sin(candidates)
+        objective = r**2 * (cc * c*c + ss * s*s + 2 * cs * c*s) - 2*r*(gc*c + gs*s)
+        result[index] = candidates[np.argmin(objective)]
+    return result
 
 
 def _closed_form_xmld_fit(
@@ -656,7 +649,8 @@ def fit_xmld_map(
     numerically equivalent spelling of any of them, every pixel with at least
     three usable samples is solved exactly (including the ``K1`` bounds),
     which is orders of magnitude faster than per-pixel iterative fitting and
-    always returns the global constrained minimum. Remaining pixels, and
+    returns the global minimum when the linear solution or amplitude-bound
+    solution satisfies the remaining parameter bounds. Remaining pixels, and
     every pixel of other models, use bounded ``scipy.optimize.least_squares``. Set
     ``closed_form=False`` to force the iterative fitter everywhere.
 

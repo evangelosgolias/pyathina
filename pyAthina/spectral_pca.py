@@ -74,6 +74,7 @@ def fit_spectral_pca(
     i0=None,
     i0_mask=None,
     cancelled: Callable[[], bool] | None = None,
+    copy_source: bool = True,
 ) -> SpectralPCAResult:
     """Fit on valid selected pixels and project every valid source pixel.
 
@@ -84,7 +85,9 @@ def fit_spectral_pca(
     _check_cancel(cancelled)
     if np.iscomplexobj(source.data):
         raise ValueError("Spectral PCA requires real-valued data.")
-    source = source.copy(deep=True)
+    # A GUI analysis window already owns an immutable source snapshot.
+    if copy_source:
+        source = source.copy(deep=True)
     indices = np.arange(source.n_images) if layers is None else np.asarray(layers)
     if (indices.ndim != 1 or indices.size < 2
             or not np.issubdtype(indices.dtype, np.integer)
@@ -92,9 +95,12 @@ def fit_spectral_pca(
             or np.any(indices < 0) or np.any(indices >= source.n_images)):
         raise ValueError("Choose at least two unique, valid layer indices.")
     indices = indices.astype(int)
-    matrix = np.asarray(source.data[indices], dtype=float).reshape(indices.size, -1).T.copy()
+    matrix = np.empty((int(np.prod(source.shape2d)), indices.size), dtype=float)
+    for column, layer in enumerate(indices):
+        _check_cancel(cancelled)
+        matrix[:, column] = source.data[layer].ravel()
     settings = {"preprocessing": preprocessing, "center": bool(center),
-                "layers": indices.tolist(), "solver": "numpy_svd",
+                "layers": indices.tolist(), "solver": "blocked_qr_svd",
                 "eigenvalue_definition": "squared_singular_values",
                 "invalid_pixels": "excluded_entire_spectrum"}
     if preprocessing == "mean":
@@ -136,12 +142,24 @@ def fit_spectral_pca(
         training = valid & mask.ravel()
     if training.sum() < 2:
         raise ValueError("PCA requires at least two valid fitting pixels.")
-    train = matrix[training].copy()
-    mean = train.mean(axis=0) if center else np.zeros(indices.size)
-    train -= mean
-    _check_cancel(cancelled)
-    _, singular, components = np.linalg.svd(train, full_matrices=False)
-    del _, train
+    block_size = max(1, min(65536, 1048576 // indices.size))
+    mean = np.zeros(indices.size)
+    if center:
+        for start in range(0, len(matrix), block_size):
+            _check_cancel(cancelled)
+            stop = start + block_size
+            mean += matrix[start:stop][training[start:stop]].sum(axis=0)
+        mean /= training.sum()
+    # Streaming QR followed by a small SVD preserves SVD accuracy without
+    # allocating the full fitting matrix or the discarded left singular vectors.
+    triangular = np.empty((0, indices.size))
+    for start in range(0, len(matrix), block_size):
+        _check_cancel(cancelled)
+        stop = start + block_size
+        block = matrix[start:stop][training[start:stop]] - mean
+        if len(block):
+            triangular = np.linalg.qr(np.vstack((triangular, block)), mode="r")
+    _, singular, components = np.linalg.svd(triangular, full_matrices=False)
     _check_cancel(cancelled)
     eigenvalues = singular ** 2
     if not np.isfinite(eigenvalues.sum()) or eigenvalues.sum() <= 0:
@@ -164,6 +182,14 @@ def fit_spectral_pca(
         eigenvalues, eigenvalues / eigenvalues.sum(), settings,
         uuid4().hex, datetime.now(timezone.utc).isoformat(),
     )
+
+
+def estimate_pca_memory(source: ImageStack, layer_count: int | None = None) -> int:
+    """Conservative additional bytes for PCA on an already owned snapshot."""
+    layers = source.n_images if layer_count is None else int(layer_count)
+    pixels = int(np.prod(source.shape2d))
+    # Signal matrix, scores, OD/reference temporaries and bounded QR workspace.
+    return 32 * pixels * layers + 64 * layers**2 + 64 * min(pixels, max(1, 1048576 // layers)) * layers
 
 
 def reconstruct_pca(result: SpectralPCAResult, count: int, *, cancelled=None):

@@ -44,7 +44,9 @@ image axes are pixel indices; saved images retain physical X/Y calibration.
 
 The default is an **uncentered decomposition**, matching MANTiS's second-moment
 approach: for pixels-by-layers data ``X``, eigenvectors diagonalize ``X.T @ X``.
-pyAthina uses a direct SVD for numerical stability. Eigenvalues are squared
+pyAthina uses QR reduction in bounded blocks followed by an SVD for numerical
+stability, avoiding a full copy of the fitting matrix and the unused left
+singular vectors. Eigenvalues are squared
 singular values; captured fractions divide these by their sum. In uncentered
 mode this measures captured signal energy, rather than variance about a
 subtracted mean. **Subtract fitted mean spectrum** enables conventional centered
@@ -90,7 +92,7 @@ Calculation and provenance
 --------------------------
 
 Computation and output preparation run in a background thread. Cancellation
-is checked between numerical steps; native SVD or k-means finishes its current
+is checked between blocks and numerical steps; native SVD or k-means finishes its current
 step first. Closing requests cancellation and defers destruction until the
 worker finishes. This is in-memory analysis: allow RAM for snapshots, spectral
 matrices, scores and working arrays.

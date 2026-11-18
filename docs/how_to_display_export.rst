@@ -42,8 +42,30 @@ Useful display controls:
    you want the window to behave more like a compact figure view.
 
 New display windows leave ``Aspect 1:1`` and ``Tight display`` off by default,
-so opening data does not unexpectedly resize or constrain the view. Enable
-them only when the figure geometry matters.
+so opening data does not unexpectedly resize or constrain the view. An aspect
+ratio default can be selected in Preferences.
+
+Application preferences
+-----------------------
+
+Open **Edit > Preferences...** (the application Preferences menu on macOS).
+The pane groups persistent defaults into three tabs:
+
+* **Display:** colormap, contrast range, automatic contrast updates, histogram
+  visibility and aspect ratio. These affect newly opened image windows.
+* **Processing:** worker threads, interpolation and a memory budget. These
+  affect the next calculation; current calculations retain their settings.
+* **Workspace:** show the Operations Panel on startup and restore saved
+  experiment windows when opening a project.
+
+**Apply** saves changes without closing the pane. **Restore Defaults** resets
+the controls; choose Apply or OK to save the reset. **Cancel** discards changes
+made since the last Apply.
+
+Native experiments and named workplace layouts retain each image window's
+colormap, contrast limits, contrast mode and display toggles. Saved project
+appearance takes precedence over application defaults. Numerical image values
+are unaffected by these settings.
 
 Saving rendered images
 ----------------------

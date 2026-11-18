@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 import xarray as xr
 from scipy import ndimage
+from scipy.interpolate import interp1d, make_interp_spline
 
 from pyAthina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
@@ -1421,32 +1422,22 @@ def resample_stack(
         raise ValueError("A single image cannot be resampled along z.")
 
     source_shape = tuple(int(value) for value in stack.data.shape)
-    zoom = tuple(
-        target_size / source_size
-        for target_size, source_size in zip(target, source_shape)
-    )
-    resampled = ndimage.zoom(
-        np.asarray(stack.data, dtype=np.float64),
-        zoom=zoom,
-        order=RESAMPLING_ORDERS[method_key],
-        mode="nearest",
-        prefilter=RESAMPLING_ORDERS[method_key] > 1,
-    )
-    if resampled.shape != target:
-        slices = tuple(slice(0, size) for size in target)
-        resampled = resampled[slices]
-        if resampled.shape != target:
-            raise RuntimeError(
-                "Interpolation did not produce the requested image size."
-            )
-
+    resampled = np.asarray(stack.data, dtype=np.float64).copy()
     da = stack.data_array
     assert da is not None
     coords = {}
-    for axis, size in zip(("z", "y", "x"), target):
+    for index, (axis, size) in enumerate(zip(("z", "y", "x"), target)):
         coord = da.coords[axis]
         values = np.asarray(coord.values, dtype=np.float64)
-        if size == 1:
+        if size == source_shape[index]:
+            new_values = values.copy()
+        elif values.size == 1:
+            raise ValueError(f"Cannot expand the singleton {axis} axis without a calibration range.")
+        elif not np.all(np.isfinite(values)) or not (
+            np.all(np.diff(values) > 0) or np.all(np.diff(values) < 0)
+        ):
+            raise ValueError(f"Resampling requires finite, strictly monotonic {axis} coordinates.")
+        elif size == 1:
             new_values = np.array([values[0]], dtype=np.float64)
         else:
             new_values = np.linspace(
@@ -1455,6 +1446,20 @@ def resample_stack(
                 size,
                 dtype=np.float64,
             )
+        if size != source_shape[index]:
+            ordered = values
+            if values[0] > values[-1]:
+                ordered = values[::-1]
+                resampled = np.flip(resampled, axis=index)
+            if method_key == "cubic":
+                resampled = make_interp_spline(
+                    ordered, resampled, k=min(3, values.size - 1), axis=index,
+                )(new_values)
+            else:
+                resampled = interp1d(
+                    ordered, resampled, kind=method_key, axis=index,
+                    assume_sorted=True,
+                )(new_values)
         coords[axis] = xr.DataArray(
             new_values,
             dims=(axis,),

@@ -20,6 +20,7 @@ import pyqtgraph as pg
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import (
+    QCoreApplication,
     QEvent,
     QItemSelectionModel,
     QMimeData,
@@ -171,6 +172,8 @@ class WorkspaceTests(unittest.TestCase):
         ):
             viewer.close()
         self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         settings = app_settings()
         if self._saved_image_defaults is None:
@@ -552,6 +555,84 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(panel.isVisible())
         self.assertTrue(self.window.processing.btn_manual_drift.isChecked())
         self.assertTrue(display.viewer.crosshair_target.isVisible())
+
+    def test_closing_manual_drift_panel_clears_overlays_and_keeps_corrections(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="manual-close"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.run_command("manual_drift")
+        display.viewer.set_crosshair_position(3., 4.)
+        self.window.set_manual_drift_anchor()
+        self.window.save_global_drift_reference()
+        reference = dict(self.window._global_drift_reference)
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(7., 8.)
+        self.window.drift_current_image_manually()
+        corrected = self.window.experiment.get(item_id).stack.data.copy()
+        self.assertEqual(np.unravel_index(np.argmax(corrected[1]), corrected[1].shape), (4, 3))
+        self.window.set_click_to_drift(True)
+        self.window.linear_manual_drift()
+        self.assertTrue(display.viewer.anchor_marker.isVisible())
+        self.assertTrue(display.viewer.global_reference_marker.isVisible())
+        self.assertTrue(display.viewer.linear_reference_vline.isVisible())
+
+        self.window.individual_processing_windows["drift"].close()
+
+        self.assertFalse(self.window.processing.btn_manual_drift.isChecked())
+        self.assertFalse(self.window.processing.chk_click_drift.isChecked())
+        for overlay in (
+            display.viewer.vline, display.viewer.hline, display.viewer.crosshair_target,
+            display.viewer.anchor_marker, display.viewer.global_reference_marker,
+            display.viewer.linear_reference_vline, display.viewer.linear_reference_hline,
+        ):
+            self.assertFalse(overlay.isVisible())
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, corrected)
+        self.assertEqual(self.window._global_drift_reference, reference)
+        display.set_frame(0)
+        self.window._set_active_window(item_id)
+        self.window._on_display_left_clicked(item_id, 6., 6.)
+        self.assertEqual(display.current_index, 0)
+        self.assertFalse(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, corrected)
+        self.window.run_command("manual_drift")
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+
+    def test_closing_operations_panel_stops_embedded_manual_drift(self) -> None:
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 6, 8))))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window._show_processing_window("drift")
+        self.window.set_manual_drift_enabled(True)
+        self.window.set_manual_drift_anchor()
+        display = self.window.stack_display_windows[item_id]
+        self.window.processing_window.close()
+        self.assertFalse(self.window.processing.btn_manual_drift.isChecked())
+        self.assertFalse(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+
+    def test_closing_drift_panel_clears_inactive_images_too(self) -> None:
+        displays = []
+        for name in ("first", "second"):
+            item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 6, 8)), name=name))
+            self.window.display_experiment_item(item_id)
+            self.window._set_active_window(item_id)
+            self.window.run_command("manual_drift")
+            self.window.set_manual_drift_anchor()
+            displays.append((item_id, self.window.stack_display_windows[item_id]))
+        self.window.processing_window.close()
+        self.assertTrue(self.window.processing.btn_manual_drift.isChecked())
+        self.window.individual_processing_windows["drift"].close()
+        for item_id, display in displays:
+            self.window._set_active_window(item_id)
+            self.assertFalse(display.viewer.crosshair_target.isVisible())
+            self.assertFalse(display.viewer.anchor_marker.isVisible())
+            self.assertFalse(self.window._manual_drift_state(item_id)["enabled"])
 
     def test_l_shortcut_opens_profile_window_and_starts_line_drawing(self) -> None:
         item_id = self.window.add_stack_to_experiment(

@@ -28,6 +28,18 @@ from pyAthina.xmld import (
 
 
 class XMLDFitTests(unittest.TestCase):
+    def test_amplitude_bound_competing_minima_choose_global_solution(self):
+        angles = np.deg2rad([0., 2., 4., 6., 8., 10.])
+        signal = 1e-3 * np.array([
+            4.4607422521033726e-05, 2.8653286187101796e-05,
+            6.776897328701455e-05, 9.335033004654709e-05,
+            3.0336167192550148e-05, 0.00010403936648158355,
+        ])
+        exact = fit_xmld_map(signal[:, None, None], angles)
+        iterative = fit_xmld_map(signal[:, None, None], angles, closed_form=False, multiple_initial_values=True)
+        self.assertAlmostEqual(np.rad2deg(exact.coefficients[2, 0, 0]), -49.996133, places=4)
+        self.assertLessEqual(exact.chi_square[0, 0], iterative.chi_square[0, 0] + 1e-18)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])

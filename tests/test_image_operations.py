@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import xarray as xr
 
 from pyAthina.image_operations import (
     AXIS_PERMUTATIONS,
@@ -30,6 +31,31 @@ from pyAthina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_resampling_uses_nonuniform_physical_coordinates(self):
+        coordinates = np.array([0., 1., 10.])
+        source = ImageStack.from_xarray(xr.DataArray(
+            np.broadcast_to(coordinates[:, None, None], (3, 2, 2)).copy(),
+            dims=("z", "y", "x"), coords={"z": coordinates},
+        ))
+        unchanged = resample_stack(source, (3, 4, 4), source_name="test")
+        np.testing.assert_array_equal(unchanged.z_coords, coordinates)
+        for method in ("nearest", "linear", "cubic"):
+            result = resample_stack(source, (5, 2, 2), method=method, source_name="test")
+            np.testing.assert_array_equal(result.z_coords, [0., 2.5, 5., 7.5, 10.])
+            if method != "nearest":
+                np.testing.assert_allclose(result.data[:, 0, 0], result.z_coords)
+
+    def test_resampling_descending_axes_and_rejecting_ambiguous_axes(self):
+        source = ImageStack.from_xarray(xr.DataArray(
+            np.array([10., 1., 0.])[:, None, None], dims=("z", "y", "x"),
+            coords={"z": [10., 1., 0.]},
+        ))
+        result = resample_stack(source, (5, 1, 1), source_name="test")
+        np.testing.assert_allclose(result.data[:, 0, 0], result.z_coords)
+        source.data_array = source.data_array.assign_coords(z=[0., 0., 10.])
+        with self.assertRaisesRegex(ValueError, "strictly monotonic"):
+            resample_stack(source, (5, 1, 1), source_name="test")
+
     def test_normalize_stack_by_image_broadcasts_reference_image(self) -> None:
         stack = ImageStack(
             np.array(

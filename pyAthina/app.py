@@ -104,7 +104,9 @@ from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
 from pyAthina.figure_clipboard import install_figure_copy_shortcut
+from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
+from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyAthina.spectral_pca_window import SpectralPCAWindow
 from pyAthina.baseline import BaselineSubtractionWindow
 from pyAthina.xps_background import XPSBackgroundSubtractionWindow
@@ -455,11 +457,17 @@ class MainWindow(QMainWindow):
             bool(self._image_display_defaults())
         )
         self.processing.set_worker_range(available_worker_count())
+        if self.settings.contains(PREFERENCES_KEY):
+            preferences = Preferences.load(self.settings)
+            self.processing.spin_workers.setValue(
+                min(preferences.worker_count or available_worker_count(), self.processing.spin_workers.maximum())
+            )
         self._connect_alignment_settings_persistence()
         self.processing.spin_reference.valueChanged.connect(
             self._mark_alignment_reference_user_set
         )
         self.processing_window = ProcessingWindow(self.processing, self)
+        self.processing_window.user_hidden.connect(self._processing_panel_closed)
         self.one_d_operations = OneDOperationsPanel()
         self.one_d_operations_window = OneDOperationsWindow(
             self.one_d_operations,
@@ -604,6 +612,10 @@ class MainWindow(QMainWindow):
             self.stop_jupyter_kernel
         )
         self.edit_menu = self.menuBar().addMenu("Edit")
+        self.action_preferences = self.edit_menu.addAction("Preferences...")
+        self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
+        self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
+        self.action_preferences.triggered.connect(self.show_preferences)
         self.action_undo_move = self.edit_menu.addAction("Undo last move")
         self.action_undo_move.setShortcut(QKeySequence.StandardKey.Undo)
         self.action_undo_move.setEnabled(False)
@@ -634,7 +646,48 @@ class MainWindow(QMainWindow):
             "Load data, display it, then use the last image window touched."
         )
         self._mark_experiment_clean()
-        QTimer.singleShot(0, self._show_processing_window)
+        if Preferences.load(self.settings).show_processing:
+            defer_call(self, self._show_processing_window, 0)
+
+    def show_preferences(self) -> None:
+        preferences = Preferences.load(self.settings)
+        if not self.settings.contains(PREFERENCES_KEY):
+            defaults = self._image_display_defaults()
+            preferences = replace(
+                preferences,
+                contrast_mode=defaults.get("contrast_mode", preferences.contrast_mode),
+                auto_contrast=not defaults.get("lock_contrast", False),
+                worker_count=self.processing.spin_workers.value(),
+            )
+        dialog = PreferencesDialog(preferences, self)
+        dialog.applied.connect(self._apply_preferences)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _apply_preferences(self, preferences: Preferences) -> None:
+        preferences.save(self.settings)
+        defaults = self._image_display_defaults()
+        defaults.update(
+            colormap=preferences.colormap, contrast_mode=preferences.contrast_mode,
+            lock_contrast=not preferences.auto_contrast,
+            histogram_visible=preferences.histogram_visible,
+            aspect_1_to_1=preferences.aspect_locked,
+            use_aspect_default=True,
+        )
+        defaults.pop("gradient", None)
+        self.settings.setValue(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY, json.dumps(defaults))
+        # Current jobs retain their captured parameters.
+        if not self._alignment_running:
+            self.processing.spin_workers.setValue(min(
+                preferences.worker_count or available_worker_count(),
+                self.processing.spin_workers.maximum(),
+            ))
+        else:
+            self._pending_preference_workers = preferences.worker_count
+        self.processing.set_image_display_defaults_available(True)
+        self.notify("Preferences saved. Display defaults apply to new image windows.")
 
     def _connect_workspace(self) -> None:
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
@@ -1310,10 +1363,7 @@ class MainWindow(QMainWindow):
                     self._spaces_last_window = watched
                     self.spaces_panel.set_top_window(watched.windowTitle())
         elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
-            QTimer.singleShot(
-                0,
-                lambda target=watched: self._register_space_window(target),
-            )
+            defer_call(watched, lambda target=watched: self._register_space_window(target), 0)
             self._mark_window_layout_dirty(watched)
         elif event.type() in {
             QEvent.Type.Hide,
@@ -2083,19 +2133,23 @@ class MainWindow(QMainWindow):
             return None
         self._place_window_beside_active_display(window)
         if focus_widget is not None:
-            QTimer.singleShot(
-                0,
-                lambda widget=focus_widget: widget.setFocus(
+            defer_call(focus_widget, lambda widget=focus_widget: widget.setFocus(
                     Qt.FocusReason.ShortcutFocusReason
-                ),
-            )
+                ), 0)
         return window
 
     def _reattach_processing_tab(self, panel_id: str) -> None:
+        if str(panel_id) == "drift":
+            self._stop_manual_drift_session()
         window = self.individual_processing_windows.get(str(panel_id))
         if window is not None and window.centralWidget() is not None:
             window.take_panel_widget()
         self.processing.attach_tab(panel_id)
+
+    def _processing_panel_closed(self) -> None:
+        drift_panel = self.individual_processing_windows.get("drift")
+        if drift_panel is None or not drift_panel.isVisible():
+            self._stop_manual_drift_session()
 
     def _reattach_all_processing_tabs(self) -> None:
         for panel_id, window in self.individual_processing_windows.items():
@@ -2977,6 +3031,7 @@ class MainWindow(QMainWindow):
                 "geometry": bytes(window.saveGeometry().toHex()).decode("ascii"),
                 "layer": int(window.current_index),
                 "view_range": window.viewer.plot.vb.viewRange(),
+                "display_state": window.display_state(),
             }
         profile_windows = {
             profile_id: {
@@ -3069,6 +3124,7 @@ class MainWindow(QMainWindow):
                 "lock_contrast": bool(window.chk_lock_levels.isChecked()),
                 "aspect_locked": bool(window.chk_lock_aspect.isChecked()),
                 "tight_display": bool(window.chk_tight_area.isChecked()),
+                "display_state": window.display_state(),
             }
         profile_windows = {
             profile_id: {
@@ -3147,6 +3203,7 @@ class MainWindow(QMainWindow):
                 bool(state.get("tight_display", False))
             )
             self._restore_plot_range(window.viewer.plot, state)
+            window.restore_display_state(state.get("display_state", {}))
 
     def _restore_current_workspace_layout(self) -> None:
         layout = self.experiment.metadata.get(
@@ -3368,6 +3425,7 @@ class MainWindow(QMainWindow):
                 ):
                     window.viewer.plot.setXRange(*view_range[0], padding=0)
                     window.viewer.plot.setYRange(*view_range[1], padding=0)
+                window.restore_display_state(state.get("display_state", {}))
         self._restore_saved_profile_layouts(layout)
         self._restore_live_profile_layouts(layout.get("live_profiles", {}))
         if layout.get("processing_visible", True):
@@ -3750,6 +3808,10 @@ class MainWindow(QMainWindow):
                 "Wait for drift correction or XMLD fitting to finish before opening a project.",
             )
             return False
+        if not self._confirm_replace_experiment_with_unsaved_changes(
+            "opening an Igor Pro experiment"
+        ):
+            return False
         source_path = Path(path).expanduser().resolve()
         try:
             experiment = load_h5xp_packed_data_experiment(source_path)
@@ -4124,7 +4186,8 @@ class MainWindow(QMainWindow):
         self.active_window_id = None
         self.processing.set_active_target(None, None)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
-        self._restore_current_workspace_layout()
+        if Preferences.load(self.settings).restore_layout:
+            self._restore_current_workspace_layout()
         self._mark_experiment_clean()
         self._update_project_title()
         self.workspace.tabs.setCurrentIndex(1)
@@ -12265,12 +12328,9 @@ class MainWindow(QMainWindow):
             display.graphics.viewport().setFocus()
         elif previous_geometry is not None:
             profile_window.setGeometry(previous_geometry)
-            QTimer.singleShot(
-                0,
-                lambda w=profile_window, g=QRect(previous_geometry): (
+            defer_call(profile_window, lambda w=profile_window, g=QRect(previous_geometry): (
                     w.setGeometry(g) if w.isVisible() else None
-                ),
-            )
+                ), 0)
         self._clear_profile_draw_selection_if_idle(display)
 
     def plot_line_profile(
@@ -12396,12 +12456,9 @@ class MainWindow(QMainWindow):
         )
         if previous_geometry is not None:
             profile_window.setGeometry(previous_geometry)
-            QTimer.singleShot(
-                0,
-                lambda w=profile_window, g=QRect(previous_geometry): (
+            defer_call(profile_window, lambda w=profile_window, g=QRect(previous_geometry): (
                     w.setGeometry(g) if w.isVisible() else None
-                ),
-            )
+                ), 0)
         self._clear_profile_draw_selection_if_idle(display)
 
     def set_xps_scale_from_markers(
@@ -12768,12 +12825,9 @@ class MainWindow(QMainWindow):
         )
         if previous_geometry is not None:
             slice_window.setGeometry(previous_geometry)
-            QTimer.singleShot(
-                0,
-                lambda w=slice_window, g=QRect(previous_geometry): (
+            defer_call(slice_window, lambda w=slice_window, g=QRect(previous_geometry): (
                     w.setGeometry(g) if w.isVisible() else None
-                ),
-            )
+                ), 0)
         self._last_measurement_surface = "plane"
         self._clear_profile_draw_selection_if_idle(display)
 
@@ -13533,6 +13587,24 @@ class MainWindow(QMainWindow):
                 "click_mode": False,
                 "linear_start": None,
             },
+        )
+
+    def _stop_manual_drift_session(self) -> None:
+        """End manual correction and remove its temporary image overlays."""
+        self._manual_drift_states.clear()
+        self._global_reference_visible = False
+        for _item_id, display in self._all_stack_display_entries():
+            display.viewer.show_crosshair(False, reset_position=False)
+            display.viewer.set_anchor_marker(None)
+            display.viewer.set_linear_reference(None)
+            display.viewer.set_global_reference_marker(None)
+        self.processing.set_manual_drift_state(
+            enabled=False,
+            anchor_set=False,
+            linear_pending=False,
+            click_mode=False,
+            global_reference_set=self._global_drift_reference is not None,
+            global_reference_visible=False,
         )
 
     def _sync_manual_drift_controls(
@@ -14356,6 +14428,7 @@ class MainWindow(QMainWindow):
             "allow_skew": self.processing.chk_allow_skew.isChecked(),
             "num_workers": num_workers,
             "requested_workers": requested_workers,
+            "interpolation_order": Preferences.load(self.settings).interpolation_order,
         }
         self.processing.set_alignment_running(True)
         self._alignment_worker = AlignmentWorker(
@@ -14369,6 +14442,7 @@ class MainWindow(QMainWindow):
             allow_scale=self.processing.chk_allow_scale.isChecked(),
             allow_skew=self.processing.chk_allow_skew.isChecked(),
             num_workers=num_workers,
+            interpolation_order=Preferences.load(self.settings).interpolation_order,
             reference_mode=self._current_alignment_reference_mode(),
         )
         self._alignment_thread = create_alignment_thread(
@@ -14412,7 +14486,7 @@ class MainWindow(QMainWindow):
         current_bytes = self._experiment_image_storage_bytes()
         output_bytes = int(item.stack.data.nbytes)
         frame_bytes = int(item.stack.data[0].nbytes)
-        memory_budget = int(total_memory * 0.75)
+        memory_budget = int(total_memory * Preferences.load(self.settings).memory_percent / 100)
         base_peak = current_bytes + output_bytes
         per_worker = max(1, 3 * frame_bytes)
         available_for_workers = memory_budget - base_peak
@@ -14616,6 +14690,10 @@ class MainWindow(QMainWindow):
             self._alignment_thread = None
         self._alignment_worker = None
         self._alignment_target_id = None
+        if hasattr(self, "_pending_preference_workers"):
+            workers = self._pending_preference_workers or available_worker_count()
+            self.processing.spin_workers.setValue(min(workers, self.processing.spin_workers.maximum()))
+            del self._pending_preference_workers
 
     def restore_original_stack(self) -> None:
         context = self._active_context()

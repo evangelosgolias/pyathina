@@ -31,13 +31,22 @@ _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
 
 def _json_value(value: Any) -> Any:
     if isinstance(value, np.ndarray):
-        array = np.ascontiguousarray(value)
-        return {
+        array = np.asarray(value)
+        if not array.flags.c_contiguous:
+            array = np.ascontiguousarray(array)
+        encoded = {
             "__type__": "ndarray",
             "dtype": array.dtype.str,
             "shape": list(array.shape),
-            "data": base64.b64encode(array.tobytes()).decode("ascii"),
         }
+        if array.dtype.fields is not None:
+            encoded["dtype_descr"] = _json_value(array.dtype.descr)
+        if array.dtype.hasobject:
+            # Raw object buffers contain process-local pointers, not values.
+            encoded["items"] = [_json_value(item) for item in array.ravel().tolist()]
+        else:
+            encoded["data"] = base64.b64encode(array.tobytes()).decode("ascii")
+        return encoded
     if isinstance(value, np.generic):
         return _json_value(value.item())
     if isinstance(value, bytes):
@@ -85,8 +94,18 @@ def _from_json_value(value: Any) -> Any:
         return value
     value_type = value.get("__type__")
     if value_type == "ndarray":
+        dtype = np.dtype(_from_json_value(value["dtype_descr"]) if "dtype_descr" in value else value["dtype"])
+        if dtype.hasobject:
+            if "items" not in value:
+                raise ValueError("This legacy project contains unsupported raw object-array metadata.")
+            array = np.empty(tuple(value["shape"]), dtype=dtype)
+            if len(value["items"]) != array.size:
+                raise ValueError("Invalid object-array metadata shape.")
+            for index, item in enumerate(value["items"]):
+                array.flat[index] = _from_json_value(item)
+            return array
         raw = base64.b64decode(value["data"])
-        array = np.frombuffer(raw, dtype=np.dtype(value["dtype"]))
+        array = np.frombuffer(raw, dtype=dtype)
         return array.reshape(tuple(value["shape"])).copy()
     if value_type == "bytes":
         return base64.b64decode(value["data"])

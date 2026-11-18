@@ -23,6 +23,28 @@ from pyAthina.project_io import (
 
 
 class ProjectIOTests(unittest.TestCase):
+    def test_object_and_structured_metadata_arrays_round_trip(self):
+        experiment = Experiment()
+        objects = np.empty((2, 2), dtype=object)
+        objects[0] = ["sample A", {"energy": np.array([1., 2.])}]
+        objects[1] = [None, (1, "value")]
+        structured = np.array([(1., 2)], dtype=[("energy", "f8"), ("layer", "i4")])
+        experiment.metadata.update(objects=objects, structured=structured)
+        item = experiment.add_stack(ImageStack(np.zeros((1, 2, 2))))
+        item.metadata["objects"] = objects
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "metadata.h5"
+            save_experiment_hdf5(experiment, path)
+            restored = load_experiment_hdf5(path)
+        actual = restored.metadata["objects"]
+        self.assertEqual(actual.shape, objects.shape)
+        self.assertEqual(actual[0, 0], "sample A")
+        np.testing.assert_array_equal(actual[0, 1]["energy"], [1., 2.])
+        self.assertEqual(actual[1, 1], (1, "value"))
+        np.testing.assert_array_equal(restored.metadata["structured"], structured)
+        self.assertEqual(restored.metadata["structured"].dtype, structured.dtype)
+        self.assertEqual(restored.get(item.item_id).metadata["objects"][0, 0], "sample A")
+
     def test_processing_experiment_copy_does_not_modify_source_file(self) -> None:
         original = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
         with tempfile.TemporaryDirectory() as directory:

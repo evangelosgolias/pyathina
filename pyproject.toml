@@ -18,6 +18,7 @@ dependencies = [
     "scipy",
     "scikit-image",
     "scikit-learn",
+    "psutil",
     "h5py",
     "igor2",
     "tifffile",
