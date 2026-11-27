@@ -580,6 +580,90 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
 
+    def test_shortcut_cheatsheet_opens_from_db_button_and_lists_shortcuts(self) -> None:
+        from pyAthina.shortcut_cheatsheet import native_shortcut_text
+
+        self.assertEqual(
+            self.window._command_default_shortcuts()["shortcut_cheatsheet"],
+            "Ctrl+Shift+H",
+        )
+        self.assertEqual(
+            self.window._shortcut_to_command.get("Ctrl+/"),
+            "shortcut_cheatsheet",
+        )
+        self.window.workspace.btn_shortcuts.click()
+        panel = self.window.shortcut_cheatsheet
+        self.assertTrue(panel.isVisible())
+        entries = {(entry.keys, entry.description) for entry in panel.entries()}
+        self.assertIn(
+            (native_shortcut_text("Ctrl+R"), "Rename selected item"),
+            entries,
+        )
+        self.assertIn(
+            (native_shortcut_text("Ctrl+K"), "Search and run any command"),
+            entries,
+        )
+        self.assertIn(("Scroll", "Step through the layers of a stack"), entries)
+        self.assertEqual(panel.tree.topLevelItem(0).text(0), "Data Browser")
+
+        panel.filter_edit.setText("drift")
+        shown = panel.visible_descriptions()
+        self.assertTrue(any("drift" in text.casefold() for text in shown))
+        self.assertNotIn("Rename selected item", shown)
+
+        self.window.toggle_shortcut_cheatsheet()
+        self.assertFalse(panel.isVisible())
+
+    def test_cmd_slash_works_however_the_layout_types_the_slash(self) -> None:
+        from PyQt6.QtGui import QKeyEvent
+
+        control = Qt.KeyboardModifier.ControlModifier
+        shift = Qt.KeyboardModifier.ShiftModifier
+        option = Qt.KeyboardModifier.AltModifier
+        cases = (
+            (Qt.Key.Key_Slash, control, "/"),  # US layout
+            (Qt.Key.Key_Slash, control | shift, "/"),  # Swedish: Shift+7
+            (Qt.Key.Key_7, control | shift, "/"),  # physical key reported
+            (Qt.Key.Key_Slash, control | option, "/"),  # Option layouts
+            (Qt.Key.Key_H, control | shift, "H"),  # letter fallback
+        )
+        for key, modifiers, text in cases:
+            event = QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text)
+            self.assertIn(
+                "shortcut_cheatsheet",
+                [
+                    self.window._shortcut_to_command.get(sequence)
+                    for sequence in self.window._shortcut_candidates_from_event(event)
+                ],
+                (key, modifiers, text),
+            )
+        # Letters keep their exact meaning: Shift+D is not D.
+        event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_D, shift, "D")
+        self.assertEqual(
+            self.window._shortcut_candidates_from_event(event),
+            ["Shift+D"],
+        )
+
+    def test_shortcut_cheatsheet_shows_customised_shortcuts(self) -> None:
+        from pyAthina.shortcut_cheatsheet import native_shortcut_text
+
+        self.window._command_shortcuts["browser_rename"] = "Ctrl+Shift+R"
+        self.window._install_command_shortcuts()
+        self.window.toggle_shortcut_cheatsheet()
+        panel = self.window.shortcut_cheatsheet
+        keys = {
+            entry.description: entry.keys for entry in panel.entries()
+        }
+        self.assertEqual(
+            keys["Rename selected item"],
+            native_shortcut_text("Ctrl+Shift+R"),
+        )
+        with patch.object(self.window, "show_shortcut_editor") as editor:
+            panel.edit_requested.disconnect()
+            panel.edit_requested.connect(editor)
+            panel.btn_edit.click()
+        editor.assert_called_once()
+
     def test_data_browser_shortcut_defaults(self) -> None:
         defaults = self.window._command_default_shortcuts()
         expected = {

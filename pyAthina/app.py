@@ -108,6 +108,12 @@ from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyAthina.theme import apply_appearance
+from pyAthina.shortcut_cheatsheet import (
+    ShortcutCheatsheet,
+    command_entries,
+    general_entries,
+    native_shortcut_text,
+)
 from pyAthina.spectral_pca_window import SpectralPCAWindow
 from pyAthina.baseline import BaselineSubtractionWindow
 from pyAthina.xps_background import XPSBackgroundSubtractionWindow
@@ -336,6 +342,9 @@ DATA_EDIT_COMMANDS = frozenset(
 COMMAND_SHORTCUT_ALIASES = {
     "browser_remove": ("Del",),
     "browser_display": ("Enter",),
+    # ⌘/ is the common "shortcuts" key on US-style layouts; the default
+    # ⇧⌘H uses a letter, so it works on every keyboard layout.
+    "shortcut_cheatsheet": ("Ctrl+/",),
 }
 
 
@@ -1002,6 +1011,9 @@ class MainWindow(QMainWindow):
         self.processing.remove_scale_bar_requested.connect(
             self.remove_active_scale_bar
         )
+        self.workspace.shortcuts_requested.connect(
+            self.toggle_shortcut_cheatsheet
+        )
         self.processing.command_palette_requested.connect(
             self.show_command_palette
         )
@@ -1439,6 +1451,42 @@ class MainWindow(QMainWindow):
             QKeySequence.SequenceFormat.PortableText
         )
 
+    @classmethod
+    def _shortcut_candidates_from_event(cls, event) -> list[str]:
+        """Key sequences an event may stand for, across keyboard layouts.
+
+        Symbols such as "/" need Shift (Swedish: Shift+7) or Option on many
+        layouts, and macOS may report the physical key instead of the
+        symbol. Besides the literal sequence, also try the typed character
+        with only Cmd/Ctrl, so "⌘/" matches however the "/" was produced.
+        """
+        candidates = [cls._shortcut_text_from_event(event)]
+        key = int(event.key())
+        modifiers = event.modifiers()
+        command_modifiers = modifiers & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        command_value = (
+            int(command_modifiers.value)
+            if hasattr(command_modifiers, "value")
+            else int(command_modifiers)
+        )
+        symbol_keys = []
+        text = event.text()
+        if len(text) == 1 and text.isprintable() and not text.isalnum():
+            symbol_keys.append(ord(text))
+        is_letter = int(Qt.Key.Key_A) <= key <= int(Qt.Key.Key_Z)
+        if not is_letter and 0x20 < key < 0x7F and not chr(key).isalnum():
+            symbol_keys.append(key)
+        for symbol in symbol_keys:
+            candidates.append(
+                QKeySequence(command_value | symbol).toString(
+                    QKeySequence.SequenceFormat.PortableText
+                )
+            )
+        return [value for value in dict.fromkeys(candidates) if value]
+
     @staticmethod
     def _shortcut_text_from_string(value: str) -> str:
         return QKeySequence(str(value)).toString(
@@ -1465,8 +1513,11 @@ class MainWindow(QMainWindow):
         focus = QApplication.focusWidget()
         if self._shortcut_focus_is_editing(focus):
             return False
-        sequence = self._shortcut_text_from_event(event)
-        command_id = self._shortcut_to_command.get(sequence)
+        command_id = None
+        for sequence in self._shortcut_candidates_from_event(event):
+            command_id = self._shortcut_to_command.get(sequence)
+            if command_id:
+                break
         if not command_id:
             return False
         command = self._commands.get(command_id)
@@ -2874,6 +2925,14 @@ class MainWindow(QMainWindow):
                 "Ctrl+F",
             ),
             UserCommand(
+                "shortcut_cheatsheet",
+                "Show keyboard shortcuts",
+                self.toggle_shortcut_cheatsheet,
+                "Workspace",
+                None,
+                "Ctrl+Shift+H",
+            ),
+            UserCommand(
                 "browser_display",
                 "Display selected datasets",
                 self.workspace.display_selected_items,
@@ -2994,6 +3053,39 @@ class MainWindow(QMainWindow):
             for command in commands
         ]
         self._commands = {command.command_id: command for command in commands}
+
+    def toggle_shortcut_cheatsheet(self) -> None:
+        """Show or hide the floating keyboard-shortcut cheatsheet."""
+        panel = getattr(self, "shortcut_cheatsheet", None)
+        if panel is not None and panel.isVisible():
+            panel.close()
+            return
+        if panel is None:
+            panel = ShortcutCheatsheet(self)
+            panel.edit_requested.connect(self.show_shortcut_editor)
+            self.shortcut_cheatsheet = panel
+        shortcuts = self._effective_command_shortcuts()
+        panel.set_entries(
+            command_entries(self._commands.values(), shortcuts)
+            + general_entries(),
+            toggle_keys=self._cheatsheet_keys_text(shortcuts),
+        )
+        if not panel.isVisible():
+            anchor = self.workspace.btn_shortcuts
+            if anchor.isVisible():
+                corner = anchor.mapToGlobal(anchor.rect().topRight())
+                panel.move(corner.x() + 12, max(0, corner.y() - panel.height()))
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        panel.filter_edit.setFocus()
+
+    def _cheatsheet_keys_text(self, shortcuts: dict[str, str]) -> str:
+        keys = [shortcuts.get("shortcut_cheatsheet", "")]
+        if keys[0] == self._command_default_shortcuts().get("shortcut_cheatsheet"):
+            keys.extend(COMMAND_SHORTCUT_ALIASES.get("shortcut_cheatsheet", ()))
+        shown = [native_shortcut_text(key) for key in keys if key]
+        return " or ".join(shown)
 
     def _active_item_is_aligning(self) -> bool:
         if not self._alignment_running:
@@ -13132,11 +13224,26 @@ class MainWindow(QMainWindow):
         ):
             return
         metadata = window._analysis_metadata
+        distance = np.asarray(window._x, dtype=np.float64)
+        distance_attrs = dict(metadata["result"]["distance_axis_attrs"])
+        if window.is_calibrated():
+            # Save what the user sees: distances in calibrated units.
+            distance = distance * float(window.x_scale())
+            distance_attrs.update(
+                {
+                    "units": window.calibration_unit(),
+                    "long_name": "calibrated distance",
+                    "calibration_scale": float(window.x_scale()),
+                    "calibration_reference": float(
+                        window._calibration_reference[0]
+                    ),
+                }
+            )
         profile = line_profile_data_array(
-            window._x,
+            distance,
             window._y,
             metadata=metadata,
-            distance_attrs=metadata["result"]["distance_axis_attrs"],
+            distance_attrs=distance_attrs,
         )
         item = self._save_line_analysis(
             profile,

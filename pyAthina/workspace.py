@@ -2712,6 +2712,7 @@ class DataBrowserTree(QTreeWidget):
 
 
 class WorkspaceDock(QWidget):
+    shortcuts_requested = pyqtSignal()
     load_paths_requested = pyqtSignal(object)
     load_stack_paths_requested = pyqtSignal(object)
     load_id_stack_requested = pyqtSignal()
@@ -3098,6 +3099,23 @@ class WorkspaceDock(QWidget):
         compact_action_row.addWidget(self.btn_actions_menu)
         compact_action_row.addWidget(self.btn_details)
         compact_action_row.addStretch()
+        self.btn_shortcuts = QPushButton()
+        self.btn_shortcuts.setAccessibleName("Keyboard shortcuts")
+        self.btn_shortcuts.setToolTip(
+            "Keyboard shortcuts ("
+            + " or ".join(
+                QKeySequence(key).toString(
+                    QKeySequence.SequenceFormat.NativeText
+                )
+                for key in ("Ctrl+Shift+H", "Ctrl+/")
+            )
+            + ")"
+        )
+        self.btn_shortcuts.setFlat(True)
+        self.btn_shortcuts.setFixedWidth(34)
+        set_icon(self.btn_shortcuts, "keyboard", size=18)
+        self.btn_shortcuts.clicked.connect(self.shortcuts_requested)
+        compact_action_row.addWidget(self.btn_shortcuts)
 
         layout.addLayout(status_row)
         layout.addLayout(sort_row)
