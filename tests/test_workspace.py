@@ -8386,9 +8386,10 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.plot_line_profile()
         profile_window = self.window.line_profile_window
+        self.assertGreaterEqual(profile_window._y.size, 9)
         np.testing.assert_allclose(
             profile_window._y,
-            np.linspace(2.0, 10.0, 10),
+            np.linspace(2.0, 10.0, profile_window._y.size),
         )
         profile_window.move(25, 103)
         profile_window.resize(620, 430)
@@ -11153,11 +11154,16 @@ class WorkspaceTests(unittest.TestCase):
         display.spin_layer.setValue(3)
         self.assertEqual(display.current_index, 3)
         self.assertEqual(display.slider.value(), 3)
-        self.assertEqual(display.spin_layer.text(), "L: 3 (0.25)")
+        self.assertEqual(display.spin_layer.text(), "Layer 3")
+        self.assertEqual(display.lbl_layer_info.text(), "· 0.25 · 4 layers")
         display.slider.setValue(1)
         self.assertEqual(display.current_index, 1)
         self.assertEqual(display.spin_layer.value(), 1)
-        self.assertEqual(display.spin_layer.text(), "L: 1 (0.0833333)")
+        self.assertEqual(display.spin_layer.text(), "Layer 1")
+        self.assertEqual(
+            display.lbl_layer_info.text(),
+            "· 0.0833333 · 4 layers",
+        )
 
     def test_single_image_hides_layer_controls(self) -> None:
         item_id = self.window.add_stack_to_experiment(

@@ -109,7 +109,7 @@ from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
 )
-from pyAthina.ui_features import defer_call
+from pyAthina.ui_features import FlowLayout, defer_call
 from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
 from pyAthina.signals import PEEMSignals
@@ -124,6 +124,7 @@ from pyAthina.theme import (
 from pyAthina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
+    HISTOGRAM_TOGGLE_METRICS,
     PEEMImageView,
     configure_histogram_toggle,
 )
@@ -6796,8 +6797,9 @@ class StackDisplayWindow(QMainWindow):
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        primary_controls = QHBoxLayout()
-        primary_controls.setSpacing(2)
+        toolbar_row = QHBoxLayout()
+        self.toolbar = QWidget()
+        primary_controls = FlowLayout(self.toolbar, spacing=3)
         secondary_controls = QHBoxLayout()
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
@@ -6825,12 +6827,14 @@ class StackDisplayWindow(QMainWindow):
             "Copy the displayed image with axes and annotations"
         )
         for button, width in (
-            (self.btn_auto_contrast, 48),
-            (self.btn_hist_mean_sigma, 52),
-            (self.btn_hist, 42),
-            (self.btn_copy_display, 48),
+            (self.btn_auto_contrast, 50),
+            (self.btn_hist_mean_sigma, 54),
+            (self.btn_hist, 46),
+            (self.btn_copy_display, 54),
         ):
             button.setFixedWidth(width)
+        for button in (self.btn_auto_contrast, self.btn_hist_mean_sigma, self.btn_copy_display):
+            set_button_role(button, "neutral", **HISTOGRAM_TOGGLE_METRICS)
         self.chk_lock_levels = QCheckBox("Lock")
         self.chk_lock_levels.setChecked(False)
         self.chk_lock_levels.setToolTip(
@@ -6894,16 +6898,30 @@ class StackDisplayWindow(QMainWindow):
         )
         set_label_role(self.lbl_active, "badge")
         self.lbl_active.hide()
+        # One toolbar row: contrast, histogram and copy, then the view
+        # options. The histogram level fields get their own row, shown only
+        # while the histogram is visible.
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
+        primary_controls.addSpacing(8)
         primary_controls.addWidget(self.btn_hist)
         primary_controls.addWidget(self.btn_copy_display)
+        primary_controls.addSpacing(12)
+        primary_controls.addWidget(self.chk_lock_aspect)
+        primary_controls.addSpacing(8)
+        primary_controls.addWidget(self.chk_tight_area)
+        primary_controls.addSpacing(8)
         primary_controls.addWidget(self.btn_show_acquisition)
         primary_controls.addWidget(self.btn_show_profiles)
-        primary_controls.addStretch()
-        primary_controls.addWidget(self.lbl_active)
-        secondary_controls.addWidget(self.chk_lock_aspect)
-        secondary_controls.addWidget(self.chk_tight_area)
+        self.toolbar.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        toolbar_row.addWidget(self.toolbar, stretch=1)
+        toolbar_row.addWidget(
+            self.lbl_active,
+            alignment=Qt.AlignmentFlag.AlignTop,
+        )
         secondary_controls.addStretch()
         secondary_controls.addWidget(self.chk_lock_levels)
         secondary_controls.addWidget(self.lbl_hist_low)
@@ -6970,19 +6988,24 @@ class StackDisplayWindow(QMainWindow):
         self.slider.setTracking(True)
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
-        self.spin_layer.setPrefix("L: ")
+        self.spin_layer.setPrefix("Layer ")
         self.spin_layer.setToolTip("Displayed layer number (0-based)")
-        self.spin_layer.setFixedWidth(140)
+        self.spin_layer.setFixedWidth(104)
+        self.lbl_layer_info = QLabel()
+        self.lbl_layer_info.setToolTip("Layer axis value and layer count")
+        set_label_role(self.lbl_layer_info, "hint")
         self.layer_controls = QWidget()
         slider_row = QHBoxLayout(self.layer_controls)
         slider_row.setContentsMargins(0, 0, 0, 0)
         slider_row.addWidget(self.slider, stretch=1)
+        slider_row.addSpacing(6)
         slider_row.addWidget(self.spin_layer)
+        slider_row.addWidget(self.lbl_layer_info)
         self.lbl_combination_pair = QLabel()
         set_label_role(self.lbl_combination_pair, "heading")
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
-        layout.addLayout(primary_controls)
+        layout.addLayout(toolbar_row)
         layout.addLayout(secondary_controls)
         layout.addWidget(self.viewer, stretch=1)
         layout.addWidget(self.layer_controls)
@@ -7924,6 +7947,17 @@ class StackDisplayWindow(QMainWindow):
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)
 
+    def _layer_info_text(self, z_value: float) -> str:
+        """Describe the layer as '· 706 eV · 5 layers' (value omitted for plain indices)."""
+        parts = []
+        units = str(self.stack.axis_units("z") or "").strip()
+        if units not in {"", "index"} or float(z_value) != float(self.current_index):
+            value = f"{z_value:.6g}"
+            parts.append(f"{value} {units}" if units not in {"", "index"} else value)
+        count = int(self.stack.n_images)
+        parts.append(f"{count} layer{'s' if count != 1 else ''}")
+        return "· " + " · ".join(parts)
+
     def set_frame(self, index: int) -> None:
         self.current_index = max(0, min(int(index), self.stack.n_images - 1))
         z_value = self.stack.z_value(self.current_index)
@@ -7931,7 +7965,7 @@ class StackDisplayWindow(QMainWindow):
             control.blockSignals(True)
             control.setValue(self.current_index)
             control.blockSignals(False)
-        self.spin_layer.setSuffix(f" ({z_value:.6g})")
+        self.lbl_layer_info.setText(self._layer_info_text(z_value))
         self.viewer.set_image(
             self.stack.data[self.current_index],
             x_coords=self.stack.x_coords,

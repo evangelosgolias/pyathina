@@ -5,7 +5,7 @@ from typing import Callable
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QLocale, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -25,12 +25,123 @@ from PyQt6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QKeySequenceEdit,
+    QLayout,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from pyAthina.formatting import compact_number
 from pyAthina.theme import set_label_role
+
+
+class FlowLayout(QLayout):
+    """Lay widgets out in a row that wraps onto new lines when narrow.
+
+    Toolbars stay on one line in normal windows and still let the window
+    shrink: the minimum width is that of the widest single item.
+    """
+
+    def __init__(self, parent=None, *, spacing: int = 4) -> None:
+        super().__init__(parent)
+        self._items = []
+        self._gaps: dict[int, int] = {}
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item) -> None:  # noqa: N802 (Qt API)
+        self._items.append(item)
+
+    def addSpacing(self, size: int) -> None:  # noqa: N802 (Qt API)
+        """Add extra space before the next widget, dropped at line starts."""
+        self._gaps[len(self._items)] = int(size)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802 (Qt API)
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802 (Qt API)
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802 (Qt API)
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt API)
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 (Qt API)
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect) -> None:  # noqa: N802 (Qt API)
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        width = 0
+        height = 0
+        for index, item in enumerate(self._visible_items()):
+            hint = item.sizeHint()
+            width += hint.width() + (self.spacing() if index else 0)
+            height = max(height, hint.height())
+        width += sum(self._gaps.values())
+        margins = self.contentsMargins()
+        return QSize(
+            width + margins.left() + margins.right(),
+            height + margins.top() + margins.bottom(),
+        )
+
+    def minimumSize(self) -> QSize:  # noqa: N802 (Qt API)
+        size = QSize()
+        for item in self._visible_items():
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        return size + QSize(
+            margins.left() + margins.right(),
+            margins.top() + margins.bottom(),
+        )
+
+    def _visible_items(self):
+        return [
+            item
+            for item in self._items
+            if item.widget() is None or not item.widget().isHidden()
+        ]
+
+    def _do_layout(self, rect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        area = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        lines: list[list[tuple[object, int]]] = [[]]
+        x = area.x()
+        for index, item in enumerate(self._items):
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            width = item.sizeHint().width()
+            gap = self._gaps.get(index, 0) if lines[-1] else 0
+            start = x + gap
+            if lines[-1] and start + width > area.right() + 1:
+                lines.append([])
+                start = area.x()
+            lines[-1].append((item, start))
+            x = start + width + self.spacing()
+        y = area.y()
+        for line in lines:
+            if not line:
+                continue
+            height = max(item.sizeHint().height() for item, _ in line)
+            if not test_only:
+                for item, start in line:
+                    hint = item.sizeHint()
+                    top = y + (height - hint.height()) // 2
+                    item.setGeometry(QRect(QPoint(start, top), hint))
+            y += height + self.spacing()
+        return max(0, y - self.spacing() - rect.y()) + margins.bottom()
 
 
 def defer_call(parent, callback, milliseconds: int = 0):
