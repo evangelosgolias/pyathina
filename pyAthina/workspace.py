@@ -98,6 +98,7 @@ from pyAthina.experiment import (
 )
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.data_browser_menu import (
+    show_shortcut_hint,
     DataBrowserMenuAction,
     populate_menu,
 )
@@ -2492,10 +2493,9 @@ class DataBrowserTree(QTreeWidget):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.setEditTriggers(
-            QAbstractItemView.EditTrigger.SelectedClicked
-            | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
+        # Rename starts with a slow second click or the Rename command
+        # (⌘R); Return is reserved for displaying datasets.
+        self.setEditTriggers(QAbstractItemView.EditTrigger.SelectedClicked)
 
     def startDrag(self, supported_actions) -> None:
         source = self.currentItem()
@@ -3101,6 +3101,21 @@ class WorkspaceDock(QWidget):
 
         layout.addLayout(status_row)
         layout.addLayout(sort_row)
+        self.edit_tree_filter = QLineEdit()
+        self.edit_tree_filter.setPlaceholderText("Filter by name…")
+        self.edit_tree_filter.setClearButtonEnabled(True)
+        self.edit_tree_filter.setToolTip(
+            "Show only datasets and folders whose names contain this text. "
+            "Press Esc to clear."
+        )
+        self.edit_tree_filter.textChanged.connect(self._apply_tree_filter)
+        clear_filter = QAction(self.edit_tree_filter)
+        clear_filter.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+        clear_filter.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        clear_filter.triggered.connect(self.hide_tree_filter)
+        self.edit_tree_filter.addAction(clear_filter)
+        self.edit_tree_filter.hide()
+        layout.addWidget(self.edit_tree_filter)
         layout.addWidget(self.data_tree, stretch=1)
         layout.addWidget(self.details_tabs)
         layout.addLayout(compact_action_row)
@@ -3333,8 +3348,137 @@ class WorkspaceDock(QWidget):
             finally:
                 self.data_tree.blockSignals(False)
             self._selected_dataset_order = retained_ids
+        self._apply_tree_filter()
         self._update_current_folder_status()
         self._update_preview()
+
+    # ----------------------------------------------- keyboard-driven actions
+
+    BROWSER_MENU_COMMANDS = {
+        "Display": "browser_display",
+        "New data folder": "browser_new_folder",
+        "Set as current folder": "current_data_folder",
+        "Set current folder": "current_data_folder",
+        "Rename": "browser_rename",
+        "Rename dataset": "browser_rename",
+        "Rename folder": "browser_rename",
+        "Show metadata": "browser_info",
+        "Make a copy": "browser_duplicate",
+        "Make stack": "browser_make_stack",
+        "Remove": "browser_remove",
+        "Remove folder": "browser_remove",
+        "Remove from experiment": "browser_remove",
+    }
+
+    def set_shortcut_hints(self, hints: dict[str, str]) -> None:
+        """Show command shortcuts (``command_id -> key sequence``) in menus."""
+        self._shortcut_hints = {
+            str(command_id): str(text) for command_id, text in hints.items()
+        }
+        for action, label in (
+            (self.action_new_folder, "New data folder"),
+            (self.action_set_current_folder, "Set current folder"),
+            (self.action_rename, "Rename"),
+            (self.action_make_stack, "Make stack"),
+            (self.action_metadata, "Show metadata"),
+            (self.action_remove, "Remove"),
+        ):
+            show_shortcut_hint(action, self._menu_shortcut_hints().get(label, ""))
+
+    def _menu_shortcut_hints(self) -> dict[str, str]:
+        hints = getattr(self, "_shortcut_hints", {})
+        return {
+            label: hints[command_id]
+            for label, command_id in self.BROWSER_MENU_COMMANDS.items()
+            if hints.get(command_id)
+        }
+
+    def data_tree_has_focus(self) -> bool:
+        focus = QApplication.focusWidget()
+        return focus is not None and (
+            focus is self.data_tree or focus is self.data_tree.viewport()
+        )
+
+    def data_browser_is_active(self) -> bool:
+        """Whether keyboard focus is inside the visible Data Browser tab."""
+        focus = QApplication.focusWidget()
+        tab = self.data_tree.parentWidget()
+        return (
+            focus is not None
+            and tab is not None
+            and tab.isVisible()
+            and (focus is tab or tab.isAncestorOf(focus))
+        )
+
+    def display_selected_items(self) -> None:
+        for item_id in self.selected_item_ids():
+            self.display_requested.emit(item_id)
+
+    def rename_selected(self) -> None:
+        self._emit_rename_selected()
+
+    def remove_selected(self) -> None:
+        self._emit_remove_selected()
+
+    def create_folder(self) -> None:
+        self._emit_create_folder()
+
+    def show_selected_metadata(self) -> None:
+        self._emit_metadata_selected()
+
+    def duplicate_selected(self) -> None:
+        self._emit_make_copy_selected()
+
+    def make_stack_from_selection(self) -> None:
+        self._emit_make_stack_selected()
+
+    def toggle_details(self) -> None:
+        self.btn_details.toggle()
+
+    def selected_parent_folder_id(self) -> str | None:
+        """The selected folder, or the folder that holds the selected item."""
+        selected = self.selected_node()
+        if selected is None or self._experiment is None:
+            return None
+        node_type, node_id = selected
+        if node_type == "folder":
+            return node_id
+        item = self._experiment.get(node_id)
+        return item.parent_id if item is not None else None
+
+    def show_tree_filter(self) -> None:
+        self.tabs.setCurrentIndex(1)
+        self.edit_tree_filter.show()
+        self.edit_tree_filter.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.edit_tree_filter.selectAll()
+
+    def hide_tree_filter(self) -> None:
+        self.edit_tree_filter.clear()
+        self.edit_tree_filter.hide()
+        self.data_tree.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _apply_tree_filter(self, *_args) -> None:
+        text = self.edit_tree_filter.text().strip().casefold()
+
+        def visit(tree_item: QTreeWidgetItem) -> bool:
+            node_type = tree_item.data(0, Qt.ItemDataRole.UserRole + 1)
+            name = str(
+                tree_item.data(0, Qt.ItemDataRole.UserRole + 2)
+                or tree_item.text(0)
+            ).casefold()
+            child_match = False
+            for index in range(tree_item.childCount()):
+                child_match = visit(tree_item.child(index)) or child_match
+            matches = not text or text in name
+            is_root = tree_item.parent() is None
+            visible = matches or child_match or is_root
+            tree_item.setHidden(not visible)
+            if text and child_match and node_type == "folder":
+                tree_item.setExpanded(True)
+            return matches or child_match
+
+        for index in range(self.data_tree.topLevelItemCount()):
+            visit(self.data_tree.topLevelItem(index))
 
     def set_active_item(self, active_item_id: str | None) -> None:
         """Update active-row styling without resetting the tree model."""
@@ -3936,6 +4080,7 @@ class WorkspaceDock(QWidget):
                         self._emit_create_folder,
                     ),
                 ],
+                self._menu_shortcut_hints(),
             )
             menu.exec(self.data_tree.viewport().mapToGlobal(position))
             return
@@ -3986,7 +4131,7 @@ class WorkspaceDock(QWidget):
                         self._emit_set_current_folder,
                     ),
                 ]
-            populate_menu(menu, folder_entries)
+            populate_menu(menu, folder_entries, self._menu_shortcut_hints())
         else:
             selected_item = (
                 self._experiment.get(node_id)
@@ -4167,6 +4312,7 @@ class WorkspaceDock(QWidget):
                         separator_before=True,
                     ),
                 ],
+                self._menu_shortcut_hints(),
             )
         menu.exec(self.data_tree.viewport().mapToGlobal(position))
 
@@ -7076,11 +7222,12 @@ class StackDisplayWindow(QMainWindow):
         self.slider.setTracking(True)
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
-        self.spin_layer.setPrefix("Layer ")
-        self.spin_layer.setToolTip("Displayed layer number (0-based)")
-        self.spin_layer.setFixedWidth(104)
+        self.spin_layer.setToolTip(
+            "Displayed layer (0-based) / number of layers"
+        )
+        self.spin_layer.setFixedWidth(96)
         self.lbl_layer_info = QLabel()
-        self.lbl_layer_info.setToolTip("Layer axis value and layer count")
+        self.lbl_layer_info.setToolTip("Layer axis value")
         set_label_role(self.lbl_layer_info, "hint")
         tabular_digits(self.lbl_layer_info)
         tabular_digits(self.spin_layer)
@@ -8038,15 +8185,13 @@ class StackDisplayWindow(QMainWindow):
         self.layer_controls.setVisible(self.stack.n_images > 1)
 
     def _layer_info_text(self, z_value: float) -> str:
-        """Describe the layer as '· 706 eV · 5 layers' (value omitted for plain indices)."""
-        parts = []
+        """Layer axis value such as '706 eV'; empty for plain layer indices."""
         units = str(self.stack.axis_units("z") or "").strip()
-        if units not in {"", "index"} or float(z_value) != float(self.current_index):
-            value = f"{z_value:.6g}"
-            parts.append(f"{value} {units}" if units not in {"", "index"} else value)
-        count = int(self.stack.n_images)
-        parts.append(f"{count} layer{'s' if count != 1 else ''}")
-        return "· " + " · ".join(parts)
+        plain_units = units in {"", "index"}
+        if plain_units and float(z_value) == float(self.current_index):
+            return ""
+        value = f"{z_value:.6g}"
+        return value if plain_units else f"{value} {units}"
 
     def set_frame(self, index: int) -> None:
         self.current_index = max(0, min(int(index), self.stack.n_images - 1))
@@ -8055,7 +8200,10 @@ class StackDisplayWindow(QMainWindow):
             control.blockSignals(True)
             control.setValue(self.current_index)
             control.blockSignals(False)
-        self.lbl_layer_info.setText(self._layer_info_text(z_value))
+        self.spin_layer.setSuffix(f"/{self.stack.n_images}")
+        info = self._layer_info_text(z_value)
+        self.lbl_layer_info.setText(info)
+        self.lbl_layer_info.setVisible(bool(info))
         self.viewer.set_image(
             self.stack.data[self.current_index],
             x_coords=self.stack.x_coords,

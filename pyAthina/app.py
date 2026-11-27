@@ -332,6 +332,13 @@ DATA_EDIT_COMMANDS = frozenset(
 )
 
 
+# Additional keys for commands that keep their default shortcut.
+COMMAND_SHORTCUT_ALIASES = {
+    "browser_remove": ("Del",),
+    "browser_display": ("Enter",),
+}
+
+
 class MainWindow(QMainWindow):
     """Compact experiment controller for independent image windows."""
 
@@ -2440,16 +2447,15 @@ class MainWindow(QMainWindow):
             self.display_experiment_item(copied)
 
     def set_shortcut_current_data_folder(self) -> None:
-        folder_id = self.workspace.selected_folder_id()
+        """Make the selected folder, or the selected item's folder, current."""
+        folder_id = self.workspace.selected_parent_folder_id()
         if folder_id is None:
-            folders = [
-                folder
-                for folder in self.experiment.folders(
-                    self.experiment.root_folder_id
-                )
-                if folder.folder_id != self.experiment.root_folder_id
-            ]
-            folder_id = folders[0].folder_id if folders else self.experiment.root_folder_id
+            self.statusBar().showMessage(
+                "Select a folder or dataset in the Data Browser to set the "
+                "current data folder.",
+                4000,
+            )
+            return
         self.set_current_data_folder(folder_id)
 
     def _alignment_method_buttons(self) -> dict[str, object]:
@@ -2592,6 +2598,11 @@ class MainWindow(QMainWindow):
             lambda: self._active_histogram_target() is not None
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
+        # Data Browser shortcuts act only while the browser has focus, so
+        # keys such as Return, Space and Delete keep their usual meaning
+        # everywhere else.
+        browser_focus = lambda: self.workspace.data_tree_has_focus()
+        browser_active = lambda: self.workspace.data_browser_is_active()
         commands = [
             UserCommand(
                 "display",
@@ -2856,11 +2867,83 @@ class MainWindow(QMainWindow):
             ),
             UserCommand(
                 "current_data_folder",
-                "Set selected/top folder current",
+                "Set current data folder",
                 self.set_shortcut_current_data_folder,
-                "Data",
+                "Data Browser",
                 None,
-                "F",
+                "Ctrl+F",
+            ),
+            UserCommand(
+                "browser_display",
+                "Display selected datasets",
+                self.workspace.display_selected_items,
+                "Data Browser",
+                browser_focus,
+                "Return",
+            ),
+            UserCommand(
+                "browser_rename",
+                "Rename selected item",
+                self.workspace.rename_selected,
+                "Data Browser",
+                browser_focus,
+                "Ctrl+R",
+            ),
+            UserCommand(
+                "browser_remove",
+                "Remove selected items",
+                self.workspace.remove_selected,
+                "Data Browser",
+                browser_focus,
+                "Ctrl+Backspace",
+            ),
+            UserCommand(
+                "browser_new_folder",
+                "New data folder",
+                self.workspace.create_folder,
+                "Data Browser",
+                browser_active,
+                "Ctrl+Shift+N",
+            ),
+            UserCommand(
+                "browser_info",
+                "Show metadata",
+                self.workspace.show_selected_metadata,
+                "Data Browser",
+                browser_focus,
+                "Ctrl+I",
+            ),
+            UserCommand(
+                "browser_details",
+                "Show or hide details",
+                self.workspace.toggle_details,
+                "Data Browser",
+                browser_focus,
+                "Space",
+            ),
+            UserCommand(
+                "browser_filter",
+                "Filter Data Browser by name",
+                self.workspace.show_tree_filter,
+                "Data Browser",
+                browser_active,
+                "Ctrl+Shift+F",
+            ),
+            UserCommand(
+                "browser_duplicate",
+                "Duplicate selected dataset",
+                self.workspace.duplicate_selected,
+                "Data Browser",
+                browser_focus,
+                "Ctrl+D",
+            ),
+            UserCommand(
+                "browser_make_stack",
+                "Make stack from selected images",
+                self.workspace.make_stack_from_selection,
+                "Data Browser",
+                browser_focus,
+                "Ctrl+Shift+M",
             ),
             UserCommand(
                 "save_layout",
@@ -3000,6 +3083,21 @@ class MainWindow(QMainWindow):
         for command_id, shortcut in shortcuts.items():
             if shortcut not in self._shortcut_to_command:
                 self._shortcut_to_command[shortcut] = command_id
+        # Extra keys that run a command when it keeps its default shortcut.
+        defaults = self._command_default_shortcuts()
+        for command_id, aliases in COMMAND_SHORTCUT_ALIASES.items():
+            if shortcuts.get(command_id) != defaults.get(command_id):
+                continue
+            for alias in aliases:
+                alias = self._shortcut_text_from_string(alias)
+                self._shortcut_to_command.setdefault(alias, command_id)
+        self.workspace.set_shortcut_hints(
+            {
+                command_id: shortcut
+                for command_id, shortcut in shortcuts.items()
+                if shortcut
+            }
+        )
         if getattr(self, "line_slice_window", None) is not None:
             self.line_slice_window.set_histogram_shortcut(
                 shortcuts.get("range_panel", "")

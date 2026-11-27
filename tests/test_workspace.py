@@ -580,6 +580,100 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
 
+    def test_data_browser_shortcut_defaults(self) -> None:
+        defaults = self.window._command_default_shortcuts()
+        expected = {
+            "browser_display": "Return",
+            "browser_rename": "Ctrl+R",
+            "browser_remove": "Ctrl+Backspace",
+            "browser_new_folder": "Ctrl+Shift+N",
+            "browser_info": "Ctrl+I",
+            "browser_details": "Space",
+            "current_data_folder": "Ctrl+F",
+            "browser_filter": "Ctrl+Shift+F",
+            "browser_duplicate": "Ctrl+D",
+            "browser_make_stack": "Ctrl+Shift+M",
+        }
+        for command_id, shortcut in expected.items():
+            self.assertEqual(defaults[command_id], shortcut, command_id)
+        self.assertEqual(
+            self.window._shortcut_to_command.get("Del"),
+            "browser_remove",
+        )
+        self.assertNotIn("F", self.window._shortcut_to_command)
+        self.assertEqual(
+            self.window.workspace.action_rename.shortcut().toString(),
+            "Ctrl+R",
+        )
+
+    def test_data_browser_keys_only_act_while_browser_has_focus(self) -> None:
+        first = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="first")
+        )
+        second = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="second")
+        )
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first])
+        self.window.workspace._browser_items[second].setSelected(True)
+        shown = []
+        self.window.workspace.display_requested.connect(shown.append)
+
+        with patch.object(
+            self.window.workspace, "data_tree_has_focus", return_value=False
+        ):
+            self.assertFalse(self.window._commands["browser_display"].is_enabled())
+        with patch.object(
+            self.window.workspace, "data_tree_has_focus", return_value=True
+        ):
+            self.window.run_command("browser_display")
+        self.assertEqual(sorted(shown), sorted([first, second]))
+
+    def test_cmd_f_sets_selected_folder_or_parent_of_selected_item(self) -> None:
+        folder = self.window.experiment.create_folder("scans")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="inside")
+        )
+        self.window.experiment.move_item(item_id, folder.folder_id)
+        self.window._refresh_browser(select_id=item_id)
+        self.window.workspace.reveal_node("dataset", item_id)
+
+        self.window.run_command("current_data_folder")
+
+        self.assertEqual(self.window.experiment.current_folder_id, folder.folder_id)
+        self.window.workspace.data_tree.clearSelection()
+        self.window.workspace.data_tree.setCurrentItem(None)
+        with patch.object(self.window, "set_current_data_folder") as set_folder:
+            self.window.run_command("current_data_folder")
+        set_folder.assert_not_called()
+
+    def test_data_browser_filter_narrows_tree_by_name(self) -> None:
+        folder = self.window.experiment.create_folder("Fe edge")
+        keep = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="Fe_L3")
+        )
+        self.window.experiment.move_item(keep, folder.folder_id)
+        hide = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="Ni_L3")
+        )
+        self.window._refresh_browser()
+        workspace = self.window.workspace
+
+        workspace.show_tree_filter()
+        self.assertFalse(workspace.edit_tree_filter.isHidden())
+        workspace.edit_tree_filter.setText("fe_")
+        self.assertFalse(workspace._browser_items[keep].isHidden())
+        self.assertTrue(workspace._browser_items[hide].isHidden())
+        self.assertFalse(
+            workspace._browser_nodes[("folder", folder.folder_id)].isHidden()
+        )
+        # The filter survives a browser refresh.
+        self.window._refresh_browser()
+        self.assertTrue(workspace._browser_items[hide].isHidden())
+        workspace.hide_tree_filter()
+        self.assertTrue(workspace.edit_tree_filter.isHidden())
+        self.assertFalse(workspace._browser_items[hide].isHidden())
+
     def _start_fake_alignment(self, item_id: str) -> None:
         item = self.window.experiment.get(item_id)
         self.window._alignment_running = True
@@ -11282,16 +11376,13 @@ class WorkspaceTests(unittest.TestCase):
         display.spin_layer.setValue(3)
         self.assertEqual(display.current_index, 3)
         self.assertEqual(display.slider.value(), 3)
-        self.assertEqual(display.spin_layer.text(), "Layer 3")
-        self.assertEqual(display.lbl_layer_info.text(), "· 0.25 · 4 layers")
+        self.assertEqual(display.spin_layer.text(), "3/4")
+        self.assertEqual(display.lbl_layer_info.text(), "0.25")
         display.slider.setValue(1)
         self.assertEqual(display.current_index, 1)
         self.assertEqual(display.spin_layer.value(), 1)
-        self.assertEqual(display.spin_layer.text(), "Layer 1")
-        self.assertEqual(
-            display.lbl_layer_info.text(),
-            "· 0.0833333 · 4 layers",
-        )
+        self.assertEqual(display.spin_layer.text(), "1/4")
+        self.assertEqual(display.lbl_layer_info.text(), "0.0833333")
 
     def test_single_image_hides_layer_controls(self) -> None:
         item_id = self.window.add_stack_to_experiment(

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from PyQt6.QtGui import QAction
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QMenu
 
 
@@ -19,8 +20,15 @@ class DataBrowserMenuAction:
 def populate_menu(
     menu: QMenu,
     entries: Sequence[DataBrowserMenuAction],
+    shortcut_hints: Mapping[str, str] | None = None,
 ) -> list[QAction]:
-    """Create a QMenu from declarative action entries."""
+    """Create a QMenu from declarative action entries.
+
+    ``shortcut_hints`` maps an entry label to a key sequence shown at the right
+    of the menu item. It is display-only (limited to the menu itself); the
+    shortcut is handled by pyAthina's command system.
+    """
+    hints = dict(shortcut_hints or {})
     actions: list[QAction] = []
     for entry in entries:
         if entry.separator_before:
@@ -29,10 +37,18 @@ def populate_menu(
             entry.submenu.menuAction().setEnabled(bool(entry.enabled))
             action = menu.addMenu(entry.submenu)
         else:
-            action = QAction(str(entry.label), menu)
+            label = str(entry.label)
+            action = QAction(label, menu)
+            show_shortcut_hint(action, hints.get(label, ""))
             if entry.callback is not None:
                 action.triggered.connect(entry.callback)
             action.setEnabled(bool(entry.enabled))
             menu.addAction(action)
         actions.append(action)
     return actions
+
+
+def show_shortcut_hint(action: QAction, sequence: str) -> None:
+    """Display a shortcut next to a menu action without making it global."""
+    action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+    action.setShortcut(QKeySequence(sequence) if sequence else QKeySequence())
