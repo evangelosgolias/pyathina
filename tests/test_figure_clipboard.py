@@ -153,3 +153,49 @@ class StackDisplayCopyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CopyButtonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        QApplication.clipboard().clear()
+
+    def test_corner_copy_button_sits_top_right_and_copies_its_graph(self):
+        from pyAthina.figure_clipboard import add_corner_copy_button
+
+        plot = pg.PlotWidget()
+        self.addCleanup(plot.deleteLater)
+        plot.plot([0, 1, 2], [1, 3, 2])
+        button = add_corner_copy_button(plot)
+        plot.resize(400, 300)
+        plot.show()
+        QTest.qWait(20)
+
+        self.assertGreater(button.x(), 300)
+        self.assertLess(button.y(), 20)
+        self.assertFalse(button.icon().isNull())
+        button.click()
+        self.assertFalse(QApplication.clipboard().image().isNull())
+
+    def test_profile_windows_have_a_copy_button(self):
+        from pyAthina.lineprofile import LineProfileWindow
+        from pyAthina.zprofile import ZProfileWindow
+
+        for window_class in (LineProfileWindow, ZProfileWindow):
+            QApplication.clipboard().clear()
+            window = window_class()
+            self.addCleanup(window.close)
+            window.show()
+            QTest.qWait(20)
+            self.assertEqual(
+                window.btn_copy_figure.accessibleName(),
+                "Copy figure",
+            )
+            window.btn_copy_figure.click()
+            self.assertFalse(
+                QApplication.clipboard().image().isNull(),
+                window_class.__name__,
+            )

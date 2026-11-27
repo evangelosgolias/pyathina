@@ -341,6 +341,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
 
         controls.addWidget(self.btn_measure)
         controls.addWidget(self.btn_style)
+        controls.addWidget(self.btn_copy_figure)
         controls.addWidget(self.btn_curve_menu)
         controls.addWidget(self.chk_compare_profile)
         controls.addWidget(self.edit_compare_path, stretch=1)

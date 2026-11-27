@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
 
 
@@ -316,6 +317,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         self.plot_widget = pg.PlotWidget()
+        add_corner_copy_button(self.plot_widget)
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
@@ -337,6 +339,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         self.plot_widget.addLegend(offset=(8, 8))
 
         self.corrected_plot = pg.PlotWidget()
+        add_corner_copy_button(self.corrected_plot)
         apply_plot_theme(self.corrected_plot)
         self.corrected_plot.setLabel("bottom", self._x_label)
         self.corrected_plot.setLabel("left", "Data - background")

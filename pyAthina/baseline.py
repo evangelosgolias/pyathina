@@ -27,6 +27,7 @@ from scipy.interpolate import PchipInterpolator, UnivariateSpline
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import curve_fit
 from scipy.special import wofz
+from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
 
 
@@ -694,6 +695,7 @@ class BaselineSubtractionWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         self.plot_widget = pg.PlotWidget()
+        add_corner_copy_button(self.plot_widget)
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
@@ -715,6 +717,7 @@ class BaselineSubtractionWindow(QMainWindow):
         self.plot_widget.addLegend(offset=(8, 8))
 
         self.residual_plot = pg.PlotWidget()
+        add_corner_copy_button(self.residual_plot)
         apply_plot_theme(self.residual_plot)
         self.residual_plot.setLabel("bottom", self._x_label)
         self.residual_plot.setLabel("left", "Data - baseline")

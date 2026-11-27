@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLabel, QMainWindow, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyAthina.preferences import Preferences
 
@@ -146,9 +147,12 @@ class SpectralPCAWindow(QMainWindow):
         grid = QGridLayout()
         self.eigenimage, self.image_item = self._image_plot("Eigenimage (pixel coordinates)")
         self.eigenspectrum = pg.PlotWidget(title="Eigenspectrum")
+        add_corner_copy_button(self.eigenspectrum)
         self.scree = pg.PlotWidget(title="Eigenvalues / scree (log scale)")
+        add_corner_copy_button(self.scree)
         self.scree.setLogMode(y=True)
         self.cumulative = pg.PlotWidget(title="Cumulative captured fraction")
+        add_corner_copy_button(self.cumulative)
         self.cumulative.setYRange(0, 1)
         for widget, r, c in ((self.eigenimage, 0, 0), (self.eigenspectrum, 0, 1),
                               (self.scree, 1, 0), (self.cumulative, 1, 1)):
@@ -182,6 +186,7 @@ class SpectralPCAWindow(QMainWindow):
         self.cluster_image, self.cluster_item = self._image_plot("Cluster labels; 0 = invalid")
         self.cluster_mask, self.mask_item = self._image_plot("Selected cluster")
         self.cluster_spectrum = pg.PlotWidget(title="Cluster mean ± population standard deviation")
+        add_corner_copy_button(self.cluster_spectrum)
         self.distance_image, self.distance_item = self._image_plot("Distance to assigned center")
         for widget, r, c in ((self.cluster_image, 0, 0), (self.cluster_mask, 0, 1),
                               (self.cluster_spectrum, 1, 0), (self.distance_image, 1, 1)):

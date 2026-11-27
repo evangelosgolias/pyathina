@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 import pyqtgraph as pg
-from PyQt6.QtCore import QEvent, QObject, QRectF
+from PyQt6.QtCore import QEvent, QObject, QRectF, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -21,7 +21,9 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPlainTextEdit,
+    QPushButton,
     QTextEdit,
+    QToolButton,
     QWidget,
 )
 
@@ -138,6 +140,89 @@ def copy_window_figure(
             4000,
         )
     return True
+
+
+def copy_view_figure(view: pg.GraphicsView) -> bool:
+    """Copy one graph (with axes) to the clipboard and report it."""
+    try:
+        image = render_view(view)
+        QApplication.clipboard().setImage(image)
+    except Exception:
+        LOGGER.exception("Copying figure to the clipboard failed")
+        return False
+    window = view.window()
+    if isinstance(window, QMainWindow):
+        window.statusBar().showMessage(
+            f"Copied figure to clipboard ({image.width()} x {image.height()} px).",
+            4000,
+        )
+    return True
+
+
+COPY_TOOLTIP = "Copy this graph to the clipboard, with axes, for slides"
+
+
+def make_copy_figure_button(view_getter) -> QPushButton:
+    """Toolbar button that copies the graph returned by ``view_getter``."""
+    from pyAthina.icons import set_icon
+    from pyAthina.theme import set_button_role
+
+    button = QPushButton()
+    button.setAccessibleName("Copy figure")
+    shortcut = QKeySequence(QKeySequence.StandardKey.Copy).toString(
+        QKeySequence.SequenceFormat.NativeText
+    )
+    button.setToolTip(f"{COPY_TOOLTIP} ({shortcut})")
+    set_button_role(button, "neutral", radius=9, padding="3px 8px")
+    set_icon(button, "copy", size=15)
+    button.clicked.connect(lambda: copy_view_figure(view_getter()))
+    return button
+
+
+class _CornerCopyButton(QObject):
+    """Keep a small copy button in the top-right corner of a graph."""
+
+    MARGIN = 6
+
+    def __init__(self, view: pg.GraphicsView) -> None:
+        super().__init__(view)
+        from pyAthina.icons import set_icon
+
+        self.view = view
+        self.button = QToolButton(view)
+        self.button.setAutoRaise(True)
+        self.button.setAccessibleName("Copy figure")
+        self.button.setToolTip(COPY_TOOLTIP)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_icon(self.button, "copy", size=14)
+        self.button.clicked.connect(lambda: copy_view_figure(self.view))
+        self.button.raise_()
+        view.installEventFilter(self)
+        self._place()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        if watched is self.view and event.type() in {
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+        }:
+            self._place()
+        return False
+
+    def _place(self) -> None:
+        hint = self.button.sizeHint()
+        self.button.resize(hint)
+        self.button.move(
+            max(0, self.view.width() - hint.width() - self.MARGIN),
+            self.MARGIN,
+        )
+        self.button.raise_()
+
+
+def add_corner_copy_button(view: pg.GraphicsView) -> QToolButton:
+    """Add a copy button to the corner of a graph; return the button."""
+    helper = _CornerCopyButton(view)
+    view.setProperty("_pyathina_corner_copy", True)
+    return helper.button
 
 
 def _is_text_target(widget: QWidget | None) -> bool:

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 from scipy.optimize import least_squares
 
+from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.colormaps import twilight_shifted
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
@@ -187,6 +188,7 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.viewer.show_crosshair(True, reset_position=True)
         content.addWidget(self.viewer, stretch=1)
         self.plot = pg.PlotWidget()
+        add_corner_copy_button(self.plot)
         apply_plot_theme(self.plot)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("bottom", "Angle", units="deg")

@@ -133,6 +133,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         controls.addWidget(self.btn_show_all)
         controls.addWidget(self.btn_measure)
         controls.addWidget(self.btn_style)
+        controls.addWidget(self.btn_copy_figure)
         controls.addWidget(self.btn_curve_menu)
         controls.addStretch()
 

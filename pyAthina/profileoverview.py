@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata
 from pyAthina.experiment import ExperimentItem
 from pyAthina.models import ImageStack
@@ -148,6 +149,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
 
             plot = pg.PlotWidget()
             apply_plot_theme(plot)
+            add_corner_copy_button(plot)
             plot.showGrid(x=True, y=True, alpha=0.25)
             plot.setMenuEnabled(True)
             legend = plot.addLegend()
