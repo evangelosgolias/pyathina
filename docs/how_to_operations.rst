@@ -9,7 +9,8 @@ drawing tool.
 Data Browser
 ------------
 
-``Loader`` tab
+``Import`` window
+   Opened with **Import** in the Data Browser or **Window > Import...**.
    Browse files and folders before importing. The root field chooses the file
    browser root; ``Back``, ``Forward``, and ``Up`` navigate the file tree.
    Hover over the tab or controls for import details.

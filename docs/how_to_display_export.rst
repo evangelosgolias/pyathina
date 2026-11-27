@@ -72,7 +72,7 @@ Saving rendered images
 
 For a publication-style figure, use ``Copy`` or Cmd+C/Ctrl+C in the image
 window. The rendered figure includes axes and visible annotations. This is
-different from the main ``Export > Image/stack...`` command, which exports
+different from the main ``File > Export > Image/stack...`` command, which exports
 dataset values.
 
 The displayed-image save dialog, where available, provides the following options.
@@ -98,7 +98,7 @@ the one under the mouse pointer is copied. Figures are rendered at least
 Saving dataset values
 ---------------------
 
-Use ``Export > Image/stack...`` when you need numerical dataset values instead
+Use ``File > Export > Image/stack...`` when you need numerical dataset values instead
 of a rendered figure. This route is better for data exchange or downstream
 processing:
 

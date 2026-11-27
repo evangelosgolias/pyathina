@@ -81,15 +81,16 @@ with tempfile.TemporaryDirectory(prefix='pyathina-guide-', dir='/private/tmp') a
     for i in range(3):
         np.save(Path(folder)/f'demo-{i+1:02}.npy', values[i])
     b.set_root_path(folder)
-    b.tabs.setCurrentIndex(0)
+    b.import_window.resize(620, 720)
+    b.show_import_window()
     settle()
-    capture('loader', window, '1 · Import images or build a stack', [
+    capture('loader', b.import_window, '1 · Import images or build a stack', [
         (b.btn_set_root, 'Choose a folder', 'Set the disk folder to browse. This is separate from your experiment folders.'),
         (b.file_tree, 'Select source files', 'Choose one file, or select several compatible files together.'),
         (b.btn_load_selected, 'Load separately', 'Load makes separate datasets. Load as stack combines the selected files into layers.'),
         (b.btn_browse_experiment, 'Reuse an experiment', 'Browse another experiment and drag its datasets into your current project.')])
 
-b.tabs.setCurrentIndex(1)
+b.import_window.close()
 b.btn_details.click()
 settle()
 capture('browser', window, '2 · Inspect and organise loaded data', [

@@ -23,8 +23,9 @@ For installation from source and documentation builds, see
 1. Create an experiment and load data
 -------------------------------------
 
-Choose **File > Create a new experiment**. In the **Loader** tab, use
-**Set root...** to browse to your data folder. Select a file and press **Load**.
+Choose **File > New Experiment**. Click **Import** at the bottom of the Data
+Browser (or **Window > Import...**), then use **Set root...** to browse to your
+data folder. Select a file and press **Load**.
 To combine compatible files into one stack, select them together and press
 **Load as stack** instead. Selected folders contribute their DAT files.
 

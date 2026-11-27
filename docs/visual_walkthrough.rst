@@ -9,12 +9,12 @@ can vary with your platform. Click any illustration to view it at full size.
 1. Import source files
 ----------------------
 
-Open Loader and choose a folder. Select files, then choose **Load** for
+Click **Import** in the Data Browser and choose a folder. Select files, then choose **Load** for
 separate datasets or **Load as stack** for one sequence. Here the example files are
 NumPy images; TIFF and DAT follow the same workflow.
 
 .. figure:: _static/guide/loader.svg
-   :alt: Loader interface with arrows identifying folder selection, source files, Load versus Stack, and experiment browsing.
+   :alt: Import window with arrows identifying folder selection, source files, Load versus Stack, and experiment browsing.
    :width: 100%
    :target: _static/guide/loader.svg
 
@@ -32,7 +32,7 @@ and photon energy in eV. Fast double-click the dataset to open it.
    :width: 100%
    :target: _static/guide/browser.svg
 
-   The experiment tree contains loaded data; Loader shows files on disk.
+   The experiment tree contains loaded data; the Import window shows files on disk.
 
 3. Explore and draw a sampling line
 -----------------------------------

@@ -9,15 +9,16 @@ with numbered arrows and a worked profile example. Links at the end of each topi
 Find your way around
 ---------------------
 
-**Loader** browses disk files; **Data Browser** contains the experiment's loaded
-data. Select a dataset to inspect it, fast double-click to display it, or slow
+The **Import** window (opened with **Import** in the Data Browser or
+**Window > Import...**) browses disk files; the **Data Browser** contains the
+experiment's loaded data. Select a dataset to inspect it, fast double-click to display it, or slow
 double-click to rename it. Use **Details** and the browser actions for metadata,
 scaling, folders, and removal. Drag datasets between experiment folders to
 organise them; **Edit > Undo last move** reverses the last browser move.
 
 **Window > Operations Panel** opens image tools; **Window > 1D Operations
-Panel** opens curve tools. Individual panels are available under **Window >
-Individual operations panels**. Select the intended browser dataset and
+Panel** opens curve tools. Each operations tab can also open as its own panel
+from the **Window** menu (e.g. **Window > Drift Panel**). Select the intended browser dataset and
 activate the intended display before running a tool. Check its target label
 and any source selectors, especially with several windows open.
 
@@ -28,7 +29,7 @@ favourites, and recent commands. Hover over unfamiliar controls for tooltips.
 Import and organise
 --------------------
 
-In **Loader**, **Load** imports files separately; **Load as stack** combines
+In **Import**, **Load** imports files separately; **Load as stack** combines
 compatible files into one stack. **Load ID…** searches the current root for ``*-ID-*`` filenames
 and builds ``wID``. In the Data Browser, **Make stack** combines already loaded
 images. Check the resulting layer order and Z coordinates in Inspector.
@@ -37,7 +38,7 @@ TIFF, Elmitec DAT, NumPy NPY, and numeric HDF5 images/stacks are supported.
 For HDF5, select the dataset and check axis mapping/calibration; **File > Set
 HDF Import Profile...** supplies reusable import rules. **Full HDF5 import...**
 imports a hierarchy. Use **File > Open Igor Pro .h5xp ...** for Igor HDF5
-experiments. Loader **Browse…** opens a separate experiment browser; drag wanted
+experiments. **Browse…** in the Import window opens a separate experiment browser; drag wanted
 datasets or folders into your experiment.
 
 Create folders with **New data folder**, then **Set current folder** before
@@ -182,7 +183,7 @@ before interpreting the plot. More: :doc:`how_to_xmcd_domains` and
 Experimental analysis
 ----------------------
 
-Open **Window > Individual operations panels > Experimental Panel**.
+Open **Window > Experimental Panel**.
 
 * **Spectral PCA / clusters**: start with an aligned stack, choose layer range
   and signal normalisation, then **Calculate PCA**. Inspect eigenimages,
@@ -211,15 +212,15 @@ confirmation because unsaved work will be discarded.
 
 For a figure, use **Copy** in the image window;
 Cmd+C/Ctrl+C in a graph/image window copies a figure with axes. For dataset
-interchange select the item and choose **Export > Image/stack...**; for curves
-choose **Export > Profile as TXT...**. Rendered figures reflect contrast and
+interchange select the item and choose **File > Export > Image/stack...**; for curves
+choose **File > Export > Profile as TXT...**. Rendered figures reflect contrast and
 annotations. Choose numerical TIFF output when you need image values rather
 than the displayed colours. More: :doc:`how_to_display_export`.
 
 Keep notes with the dataset and use **Utilities > Notebooks > New notebook...**
 for experiment-wide interpretation; save the note/notebook and then the
-experiment. **Window > Workplace layouts** saves/restores named window
-arrangements; **Window > Spaces** groups windows. **Edit > Preferences...**
+experiment. **Window > Spaces** (or the layout icon at the bottom of the Data
+Browser) groups windows into named Spaces. **Edit > Preferences...**
 (on macOS, the application Preferences menu) sets display, processing, and
 workspace defaults. Use **Window > Background Tasks** to inspect running work.
 

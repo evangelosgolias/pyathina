@@ -134,7 +134,7 @@ Press **Save** in a curve window to keep its values and sampling geometry.
 Moving the live ROI afterwards does not rewrite that saved measurement. Use
 **Show saved profiles** on the source image to redisplay recorded sampling
 locations. Save the **experiment** afterwards to persist the results, and use
-**Export > Profile as TXT...** for a selected saved curve when sharing values.
+**File > Export > Profile as TXT...** for a selected saved curve when sharing values.
 Copying a graph produces a figure, not a saved profile dataset.
 
 For cursor scaling, reciprocal measurements, annotations, and saved-profile

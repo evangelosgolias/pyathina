@@ -210,7 +210,7 @@ focused or largest one). Figures are rendered at least 1600 px wide so they
 stay sharp when enlarged on a slide. In text fields the shortcut keeps its
 usual meaning of copying the selected text.
 
-The main **Export > Image/stack...** command exports dataset values rather
+The main **File > Export > Image/stack...** command exports dataset values rather
 than the annotated display. For an entire stack it offers multi-image TIFF,
 multi-page PDF, animated GIF, and animated WebP. For a single image it also
 offers PNG, JPEG, and BMP. The dialog includes a DPI setting. TIFF retains the
@@ -288,8 +288,9 @@ field, it is used as the z coordinate. When readable FOV metadata is present,
 both spatial axes run linearly from `0` to FOV in micrometres. If FOV cannot be
 read, x runs from `0` to image width and y from `0` to image height in pixels.
 
-The Loader tab supports selecting multiple files or a folder of `.dat` files.
-Double-clicking a folder in the Loader immediately loads all `.dat` files in
+The Import window (**Import** in the Data Browser, or **Window > Import...**)
+supports selecting multiple files or a folder of `.dat` files.
+Double-clicking a folder in the Import window immediately loads all `.dat` files in
 that folder as one `(z, y, x)` stack. DAT folder stacks use the folder name;
 duplicate dataset names in the current data folder receive `_0`, `_1`, ...
 suffixes. DAT stacks also store a `LoadedData` xarray attribute containing the
@@ -299,7 +300,8 @@ ordered `(index, filepath)` list used to build the stack.
 
 pyAthina now uses two compact control windows:
 
-- The **Data Browser** window contains **Loader** and **Data Browser** tabs.
+- The **Data Browser** window holds the experiment tree; file loading opens
+  in a separate **Import** window.
 - The separate **Image Processing** window contains **Profilers** and
   **Drift** tabs.
 
