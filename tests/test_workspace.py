@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QScrollArea,
 )
 
@@ -246,10 +247,10 @@ class WorkspaceTests(unittest.TestCase):
             ],
             [
                 "Profilers",
-                "Drift Correction",
-                "Image processing",
-                "Explore images",
-                "Magnetism/FE",
+                "Drift",
+                "Processing",
+                "Explore",
+                "Magnetism",
             ],
         )
         self.assertEqual(
@@ -577,6 +578,34 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["operation"], "two_layer_xmcd")
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
+
+    def test_manual_drift_tools_appear_only_while_manual_drift_is_on(self) -> None:
+        processing = self.window.processing
+        processing.btn_manual_drift.setEnabled(True)
+        processing.set_manual_drift_state(enabled=False, anchor_set=False, linear_pending=False)
+        self.assertTrue(processing.manual_tools.isHidden())
+        self.assertFalse(processing.lbl_manual_hint.isHidden())
+        processing.set_manual_drift_state(enabled=True, anchor_set=False, linear_pending=False)
+        self.assertFalse(processing.manual_tools.isHidden())
+        self.assertTrue(processing.lbl_manual_hint.isHidden())
+
+    def test_transform_options_show_only_for_registration_methods(self) -> None:
+        processing = self.window.processing
+        processing.radio_feature_registration.setChecked(True)
+        self.assertFalse(processing.chk_allow_rotation.isHidden())
+        for radio in processing.findChildren(QRadioButton):
+            if radio.text() == "Correlation":
+                radio.setChecked(True)
+        self.assertTrue(processing.chk_allow_rotation.isHidden())
+        self.assertTrue(processing.chk_allow_skew.isHidden())
+
+    def test_search_commands_button_opens_command_palette(self) -> None:
+        self.assertIn("Search commands", self.window.processing.btn_search_commands.text())
+        with patch.object(self.window, "show_command_palette") as show:
+            self.window.processing.command_palette_requested.disconnect()
+            self.window.processing.command_palette_requested.connect(show)
+            self.window.processing.btn_search_commands.click()
+        show.assert_called_once()
 
     def test_xmcd_button_uses_two_layer_front_graph(self) -> None:
         data = np.array([[[3.0, 2.0]], [[1.0, 2.0]]])
@@ -910,10 +939,10 @@ class WorkspaceTests(unittest.TestCase):
             ],
             [
                 "Profilers",
-                "Drift Correction",
-                "Image processing",
-                "Explore images",
-                "Magnetism/FE",
+                "Drift",
+                "Processing",
+                "Explore",
+                "Magnetism",
             ],
         )
 
@@ -923,7 +952,7 @@ class WorkspaceTests(unittest.TestCase):
         page, title = self.window.processing.tab_pages["explore_images"]
         image_page = self.window.processing.tab_pages["image_processing"][0]
 
-        self.assertEqual(title, "Explore images")
+        self.assertEqual(title, "Explore")
         for button in (
             self.window.processing.btn_save_roi_view,
             self.window.processing.btn_apply_roi_view,
@@ -940,7 +969,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(individual.isVisible())
         self.assertEqual(
             individual.windowTitle(),
-            "pyAthina Explore images Panel",
+            "pyAthina Explore Panel",
         )
         self.assertIs(individual.centralWidget(), page)
 
@@ -10154,7 +10183,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing.btn_xmcd_combinations.text(),
-            "Comb 3D",
+            "Combinations",
         )
         self.assertEqual(
             self.window.processing.btn_image_calculation.text(),
@@ -10162,7 +10191,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing.btn_interactive_image_calculation.text(),
-            "iCalculate",
+            "Interactive",
         )
         self.assertEqual(
             self.window.processing.btn_domain_segmentation.text(),

@@ -977,6 +977,9 @@ class MainWindow(QMainWindow):
         self.processing.remove_scale_bar_requested.connect(
             self.remove_active_scale_bar
         )
+        self.processing.command_palette_requested.connect(
+            self.show_command_palette
+        )
         self.processing.calculate_xmcd_requested.connect(
             self.calculate_selected_xmcd
         )

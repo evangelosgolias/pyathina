@@ -31,6 +31,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QAction,
+    QKeySequence,
     QBrush,
     QColor,
     QDrag,
@@ -4160,6 +4161,7 @@ class WorkspaceDock(QWidget):
 
 
 class ProcessingPanel(QWidget):
+    command_palette_requested = pyqtSignal()
     show_roi_toggled = pyqtSignal(bool)
     line_roi_toggled = pyqtSignal(bool)
     draw_mode_requested = pyqtSignal(str)
@@ -4258,22 +4260,22 @@ class ProcessingPanel(QWidget):
             ),
             "drift": (
                 self._build_drift_tab(),
-                "Drift Correction",
+                "Drift",
                 "With Use ROI enabled, the transform is estimated from the rectangular ROI and then applied to the complete stack. An _undo backup is created automatically before correction. Manual mode: place the crosshair on a feature and set the anchor; a global reference can be reused on another image or compatible stack.",
             ),
             "image_processing": (
                 self._build_image_operations_tab(),
-                "Image processing",
+                "Processing",
                 "Layer lists use 0-based entries such as 0,3,5-8. For removal, a single number means how many layers to remove starting at the currently displayed image. Background operations modify the active dataset and retain an _undo backup.",
             ),
             "explore_images": (
                 self._build_explore_images_tab(),
-                "Explore images",
+                "Explore",
                 "Saved views and linked views use calibrated axis coordinates. Linked windows must use matching X and Y units. Press Linked view again while either linked window is active to unlink them.",
             ),
             "xmcd": (
                 self._build_xmcd_tab(),
-                "Magnetism/FE",
+                "Magnetism",
                 "Standard XMC(L)D uses two equally shaped image datasets selected in the Data Browser or, when none are selected, the front graph of a two-layer stack (w1 = layer 0, w2 = layer 1); interactive XMCD accepts two equally shaped single images. Combinations and XMLD fitting operate on one selected image stack. Domain segmentation uses the active displayed image. Domain polar plots pair equal-shaped angle and radius datasets pixel by pixel.",
             ),
         }
@@ -4293,6 +4295,23 @@ class ProcessingPanel(QWidget):
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.btn_search_commands = QPushButton(
+            "Search commands…   "
+            + QKeySequence("Ctrl+K").toString(
+                QKeySequence.SequenceFormat.NativeText
+            )
+        )
+        self.btn_search_commands.setToolTip(
+            "Find and run any pyAthina command by name"
+        )
+        set_button_role(self.btn_search_commands, "neutral", padding="3px 10px")
+        self.btn_search_commands.clicked.connect(
+            self.command_palette_requested
+        )
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(6, 6, 6, 2)
+        search_row.addWidget(self.btn_search_commands, stretch=1)
+        layout.addLayout(search_row)
         layout.addWidget(self.tabs)
         self.set_active_target(None, None)
         self.set_roi_view_saved(False)
@@ -4749,16 +4768,30 @@ class ProcessingPanel(QWidget):
         manual_mode_row.addWidget(self.btn_manual_drift)
         manual_mode_row.addWidget(self.btn_set_manual_anchor)
         manual_layout.addLayout(manual_mode_row)
+        manual_layout.addWidget(self.chk_manual_subpixel)
+        self.lbl_manual_hint = QLabel(
+            "Turn on Manual drift and click matching features. Drift, "
+            "cascade, linear-drift and reference tools appear here."
+        )
+        self.lbl_manual_hint.setWordWrap(True)
+        set_label_role(self.lbl_manual_hint, "hint")
+        manual_layout.addWidget(self.lbl_manual_hint)
+        # Tools that only work while manual drift is on stay hidden until
+        # then, so the panel shows what can be done now.
+        self.manual_tools = QWidget()
+        manual_tools_layout = QVBoxLayout(self.manual_tools)
+        manual_tools_layout.setContentsMargins(0, 0, 0, 0)
         manual_apply_row = QHBoxLayout()
         manual_apply_row.setSpacing(6)
         manual_apply_row.addWidget(self.btn_drift_image)
         manual_apply_row.addWidget(self.btn_cascade_drift)
-        manual_layout.addLayout(manual_apply_row)
-        manual_layout.addWidget(self.chk_manual_subpixel)
-        manual_layout.addWidget(self.chk_click_drift)
-        manual_layout.addWidget(self.btn_linear_drift)
-        manual_layout.addLayout(global_reference_row)
-        manual_layout.addLayout(global_drift_row)
+        manual_tools_layout.addLayout(manual_apply_row)
+        manual_tools_layout.addWidget(self.chk_click_drift)
+        manual_tools_layout.addWidget(self.btn_linear_drift)
+        manual_tools_layout.addLayout(global_reference_row)
+        manual_tools_layout.addLayout(global_drift_row)
+        manual_layout.addWidget(self.manual_tools)
+        self.manual_tools.hide()
 
         recovery_group = QGroupBox("Backup recovery")
         recovery_layout = QVBoxLayout(recovery_group)
@@ -4892,13 +4925,13 @@ class ProcessingPanel(QWidget):
         self.btn_normalize_by_image = QPushButton("Normalise by image")
         self._compact_action_button(
             self.btn_normalize_by_image,
-            text="By image",
+            text="Normalise by image",
             tooltip="Normalise by image",
         )
         self.btn_normalize_by_line = QPushButton("Normalise by line")
         self._compact_action_button(
             self.btn_normalize_by_line,
-            text="By line",
+            text="Normalise by line",
             tooltip="Normalise by line",
         )
         self.btn_interactive_image_calculation = QPushButton(
@@ -4906,7 +4939,7 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_interactive_image_calculation,
-            text="iCalculate",
+            text="Interactive",
             tooltip="Interactive calculation",
         )
         self.btn_image_calculation = QPushButton("Calculate")
@@ -5427,8 +5460,8 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_xmcd_combinations,
-            text="Comb 3D",
-            tooltip="XMC(L)D Combinations",
+            text="Combinations",
+            tooltip="XMC(L)D of all layer pairs (3D result)",
         )
         self.btn_split_stack_xmcd = QPushButton("Split stack XMCD")
         self._compact_action_button(
@@ -5463,10 +5496,11 @@ class ProcessingPanel(QWidget):
         )
         self._compact_action_button(
             self.btn_toggle_comb_metadata,
-            text="Comb meta",
-            tooltip="Toggle comb meta display",
+            text="Pair labels",
+            tooltip="Show which layer pair each combination image came from",
         )
         self.btn_toggle_comb_metadata.setCheckable(True)
+        self._button_role(self.btn_toggle_comb_metadata, "toggle")
 
         def compact_button_grid(
             title_text: str,
@@ -5903,6 +5937,8 @@ class ProcessingPanel(QWidget):
         )
         self.chk_click_drift.blockSignals(False)
         self.btn_set_manual_anchor.setEnabled(self._manual_enabled)
+        self.manual_tools.setVisible(self._manual_enabled)
+        self.lbl_manual_hint.setVisible(not self._manual_enabled)
         self.btn_drift_image.setEnabled(
             self._manual_enabled and self._manual_anchor_set
         )
@@ -6028,9 +6064,17 @@ class ProcessingPanel(QWidget):
                 or self.radio_feature_registration.isEnabled()
             )
         )
-        self.chk_allow_rotation.setEnabled(enabled)
-        self.chk_allow_scale.setEnabled(enabled)
-        self.chk_allow_skew.setEnabled(enabled)
+        for checkbox in (
+            self.chk_allow_rotation,
+            self.chk_allow_scale,
+            self.chk_allow_skew,
+        ):
+            checkbox.setEnabled(enabled)
+            # Only the image/feature methods use these options.
+            checkbox.setVisible(
+                self.radio_registration.isChecked()
+                or self.radio_feature_registration.isChecked()
+            )
 
 
 class _MonitorAwarePanelWindow(QMainWindow):
