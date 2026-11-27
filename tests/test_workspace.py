@@ -580,6 +580,104 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
 
+    def _start_fake_alignment(self, item_id: str) -> None:
+        item = self.window.experiment.get(item_id)
+        self.window._alignment_running = True
+        self.window._alignment_target_id = item_id
+        self.window._alignment_source_stack = item.stack
+        self.window._alignment_operation_details = {}
+        self.window.processing.set_alignment_running(True)
+
+    def _stop_fake_alignment(self) -> None:
+        self.window._alignment_running = False
+        self.window._alignment_source_stack = None
+
+    def test_data_edit_commands_are_unavailable_for_the_drift_target(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(4, 8, 10), name="aligning")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.assertTrue(self.window._commands["rotate"].is_enabled())
+        self._start_fake_alignment(item_id)
+
+        self.assertFalse(self.window._commands["rotate"].is_enabled())
+        self.assertFalse(self.window._commands["background"].is_enabled())
+        self.assertTrue(self.window._commands["z_profile"].is_enabled())
+        before = self.window.experiment.get(item_id).stack
+        try:
+            self.window.run_command("rotate")
+            self.assertIs(self.window.experiment.get(item_id).stack, before)
+        finally:
+            self._stop_fake_alignment()
+
+    def test_drift_result_never_overwrites_a_dataset_changed_meanwhile(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(4, 8, 10), name="edited")
+        )
+        self.window.display_experiment_item(item_id)
+        start = self.window.experiment.get(item_id).stack.data.copy()
+        self._start_fake_alignment(item_id)
+        # An edit that changes the shape arrives while drift is running.
+        rotated = ImageStack(np.random.rand(8, 4, 10), name="edited")
+        self.window.experiment.update_stack(item_id, rotated, update_name=False)
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window._on_alignment_finished(
+                start,
+                np.zeros((4, 2)),
+                np.tile(np.eye(3), (4, 1, 1)),
+                ["translation"] * 4,
+            )
+
+        information.assert_called_once()
+        self.assertFalse(self.window._alignment_running)
+        self.assertEqual(
+            self.window.experiment.get(item_id).stack.data.shape,
+            (8, 4, 10),
+        )
+        drift = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "edited_drift"
+        )
+        np.testing.assert_allclose(drift.stack.data, start)
+
+    def test_drift_reports_layers_that_could_not_be_aligned(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(3, 6, 6), name="partly")
+        )
+        data = self.window.experiment.get(item_id).stack.data.copy()
+        self._start_fake_alignment(item_id)
+        with patch.object(self.window, "notify") as notify:
+            self.window._on_alignment_finished(
+                data,
+                np.zeros((3, 2)),
+                np.tile(np.eye(3), (3, 1, 1)),
+                ["translation", "translation [fallback]", "translation"],
+            )
+        message = notify.call_args.args[0]
+        self.assertIn("1 layer(s) could not be aligned", message)
+        self.assertIn(": 1.", message)
+        history = self.window.experiment.get(item_id).stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ]
+        self.assertEqual(history[-1]["unaligned_layers"], [1])
+
+    def test_drift_finish_always_clears_running_state(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(2, 4, 4), name="boom")
+        )
+        self._start_fake_alignment(item_id)
+        with patch.object(
+            self.window,
+            "_apply_alignment_result",
+            side_effect=RuntimeError("boom"),
+        ), patch.object(QMessageBox, "critical") as critical:
+            self.window._on_alignment_finished(None, None, None, [])
+        critical.assert_called_once()
+        self.assertFalse(self.window._alignment_running)
+
     def test_manual_drift_tools_appear_only_while_manual_drift_is_on(self) -> None:
         processing = self.window.processing
         processing.btn_manual_drift.setEnabled(True)

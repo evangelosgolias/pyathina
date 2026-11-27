@@ -314,6 +314,24 @@ class ImageCalculationDialog(QDialog):
         return self.expression_edit.text().strip()
 
 
+# Commands that replace or rewrite the active dataset's data.
+DATA_EDIT_COMMANDS = frozenset(
+    {
+        "scaling",
+        "rotate",
+        "bin",
+        "resample",
+        "background",
+        "filter",
+        "threshold",
+        "edges",
+        "fft_filter",
+        "unpack_to_sources",
+        "restore_drift_backup",
+    }
+)
+
+
 class MainWindow(QMainWindow):
     """Compact experiment controller for independent image windows."""
 
@@ -2881,7 +2899,27 @@ class MainWindow(QMainWindow):
                 "Workspace",
             ),
         ]
+        # Commands that change the active dataset's data are unavailable for
+        # the dataset that drift correction is still working on.
+        editable = lambda: (
+            has_active() and not self._active_item_is_aligning()
+        )
+        commands = [
+            replace(command, enabled=editable)
+            if command.command_id in DATA_EDIT_COMMANDS
+            else command
+            for command in commands
+        ]
         self._commands = {command.command_id: command for command in commands}
+
+    def _active_item_is_aligning(self) -> bool:
+        if not self._alignment_running:
+            return False
+        context = self._active_context(show_message=False)
+        return (
+            context is not None
+            and context[0].item_id == self._alignment_target_id
+        )
 
     def show_command_palette(self) -> None:
         dialog = CommandPaletteDialog(
@@ -14506,6 +14544,8 @@ class MainWindow(QMainWindow):
             "interpolation_order": Preferences.load(self.settings).interpolation_order,
         }
         self.processing.set_alignment_running(True)
+        # The result is only applied if the dataset is still this exact stack.
+        self._alignment_source_stack = item.stack
         self._alignment_worker = AlignmentWorker(
             stack=item.stack.data,
             reference_index=reference_index,
@@ -14644,10 +14684,50 @@ class MainWindow(QMainWindow):
         transforms,
         transform_models,
     ) -> None:
+        try:
+            self._apply_alignment_result(
+                aligned_data,
+                shifts,
+                transforms,
+                transform_models,
+            )
+        except Exception:
+            logger.exception("Applying the drift correction result failed")
+            QMessageBox.critical(
+                self,
+                "Drift correction",
+                "The drift correction result could not be applied. "
+                "The dataset was left unchanged.",
+            )
+        finally:
+            self._alignment_source_stack = None
+            self._alignment_running = False
+            self._sync_processing_target()
+            self.processing.set_alignment_running(False)
+
+    def _apply_alignment_result(
+        self,
+        aligned_data,
+        shifts,
+        transforms,
+        transform_models,
+    ) -> None:
         item_id = self._alignment_target_id
         item = self.experiment.get(item_id or "")
-        if item is not None:
-            attrs = dict(item.stack.data_array.attrs)
+        source = getattr(self, "_alignment_source_stack", None)
+        changed_meanwhile = (
+            item is not None
+            and source is not None
+            and item.stack is not source
+        )
+        if changed_meanwhile:
+            # The dataset was edited while drift ran: keep the edit and
+            # store the drift result separately instead of overwriting it.
+            base_stack = source
+        else:
+            base_stack = item.stack if item is not None else None
+        if item is not None and base_stack is not None:
+            attrs = dict(base_stack.data_array.attrs)
             if self.processing.chk_save_drift_metadata.isChecked():
                 attrs["alignment_shifts"] = np.asarray(shifts)
                 attrs["alignment_transforms"] = np.asarray(transforms)
@@ -14693,23 +14773,44 @@ class MainWindow(QMainWindow):
                     attrs.pop(key, None)
             aligned_da = xr.DataArray(
                 np.asarray(aligned_data),
-                dims=item.stack.data_array.dims,
-                coords=item.stack.data_array.coords,
+                dims=base_stack.data_array.dims,
+                coords=base_stack.data_array.coords,
                 attrs=attrs,
-                name=item.stack.data_array.name,
+                name=base_stack.data_array.name,
             )
             aligned_stack = ImageStack.from_xarray(
                 aligned_da,
                 name=item.name,
-                source_path=item.stack.source_path,
+                source_path=base_stack.source_path,
             )
+            fallback_layers = [
+                index
+                for index, model in enumerate(transform_models)
+                if "fallback" in str(model)
+            ]
             self._record_image_operation(
                 aligned_stack,
                 item,
                 "drift_correction",
                 function_name="align_stack_to_reference",
+                unaligned_layers=fallback_layers,
                 **self._alignment_operation_details,
             )
+            if changed_meanwhile:
+                saved = self._save_derived_image(
+                    aligned_stack,
+                    name=f"{item.name}_drift",
+                    kind="processed",
+                )
+                QMessageBox.information(
+                    self,
+                    "Drift correction",
+                    f"{item.name} was changed while drift correction was "
+                    f"running, so it was left as it is. The drift-corrected "
+                    f"result was saved as {saved.name}.",
+                )
+                self._finish_alignment_feedback(fallback_layers)
+                return
             item = self.experiment.update_stack(
                 item.item_id,
                 aligned_stack,
@@ -14729,9 +14830,11 @@ class MainWindow(QMainWindow):
                         self.experiment.backup_for(item.item_id) is not None
                     ),
                 )
-        self._alignment_running = False
-        self._sync_processing_target()
-        self.processing.set_alignment_running(False)
+            self._finish_alignment_feedback(fallback_layers)
+            return
+        self._finish_alignment_feedback([])
+
+    def _finish_alignment_feedback(self, fallback_layers: list[int]) -> None:
         self.processing.progress_align.setValue(100)
         self.processing.progress_align.setFormat("Done")
         self.task_center.update_task(
@@ -14741,6 +14844,16 @@ class MainWindow(QMainWindow):
             1,
             state="finished",
         )
+        if fallback_layers:
+            shown = ", ".join(str(index) for index in fallback_layers[:12])
+            more = "…" if len(fallback_layers) > 12 else ""
+            self.notify(
+                f"Drift correction finished, but {len(fallback_layers)} "
+                f"layer(s) could not be aligned and were left unshifted: "
+                f"{shown}{more}.",
+                timeout_ms=12000,
+            )
+            return
         self.notify("Drift correction finished.")
 
     def _on_alignment_failed(self, message: str) -> None:
