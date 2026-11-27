@@ -1,0 +1,47 @@
+Program reference
+=================
+
+Use these pages when you need individual control descriptions, calculation
+conventions, metadata fields, or file-format details. For the everyday workflow,
+start with :doc:`getting_started` and :doc:`user_guide`.
+
+.. toctree::
+   :maxdepth: 2
+
+   how_to_operations
+   how_to_display_export
+   how_to_profiles
+   how_to_xmcd_domains
+   how_to_spectral_pca
+   data_model
+   provenance
+   xps_reference
+   scripting
+   file_formats
+   ELMITEC_DAT_FORMAT
+
+Install from source
+--------------------
+
+From the source checkout:
+
+.. code-block:: console
+
+   python -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   .venv/bin/python -m pyAthina
+
+On Windows, use the executables under ``.venv\Scripts`` instead of
+``.venv/bin``.
+
+Build this manual
+------------------
+
+.. code-block:: console
+
+   .venv/bin/pip install -r requirements-docs.txt
+   .venv/bin/sphinx-build -W -b html docs docs/_build/html
+
+Open ``docs/_build/html/index.html`` to read the result. GitLab Pages builds
+the same Sphinx sources into ``public``; Read the Docs uses
+``.readthedocs.yaml``.

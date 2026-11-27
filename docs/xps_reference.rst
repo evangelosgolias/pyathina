@@ -4,7 +4,7 @@ XPS reference data
 Interface
 ---------
 
-Launch the XPS reference database from ``References`` ->
+Launch the XPS reference database from ``Utilities > References`` ->
 ``XPS periodic table...``. The window uses the bundled online LG4X Python
 dataset directly, not the legacy ATH ``.ibw`` files. The periodic table supports
 multiple selected elements, BE/KE display conversion, photon-energy and

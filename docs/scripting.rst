@@ -24,7 +24,7 @@ Available surfaces
 ------------------
 
 Embedded console
-   Opened from the Scripting menu and connected to the live experiment.
+   Opened from Utilities > Scripting and connected to the live experiment.
 
 Jupyter kernel
    Exposes the same live session when the optional Jupyter dependencies are

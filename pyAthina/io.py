@@ -25,10 +25,24 @@ _SUPPORTED_STACK_EXTENSIONS = {
     ".h5",
     ".hdf5",
     ".hdf",
+    ".ptyr",
     ".tif",
     ".tiff",
     ".dat",
     ".ibw",
+}
+
+# HDF5 file extensions, including PtyPy reconstruction files (``.ptyr``).
+HDF5_FILE_EXTENSIONS = frozenset({".h5", ".hdf5", ".hdf", ".ptyr"})
+
+# Real-valued images derived from complex datasets. The first entry is the
+# default when a single image is requested.
+COMPLEX_IMAGE_COMPONENTS = ("amplitude", "phase")
+_COMPLEX_COMPONENT_FUNCTIONS = {
+    "amplitude": np.abs,
+    "phase": np.angle,
+    "real": np.real,
+    "imag": np.imag,
 }
 
 # Preferred TVIPS stack dataset paths.
@@ -52,17 +66,61 @@ def _is_numeric_image_dataset(obj) -> bool:
     return isinstance(obj, h5py.Dataset) and obj.ndim in {2, 3} and np.issubdtype(obj.dtype, np.number)
 
 
+def _is_complex_dataset(obj) -> bool:
+    """Return whether an HDF5 dataset holds complex values.
+
+    h5py maps HDF5 compounds of real and imaginary parts (``r``/``i``) to
+    NumPy complex dtypes, which is how PtyPy stores object and probe arrays.
+    """
+    return isinstance(obj, h5py.Dataset) and np.issubdtype(obj.dtype, np.complexfloating)
+
+
+def _complex_to_real(data: np.ndarray, component: str) -> np.ndarray:
+    try:
+        function = _COMPLEX_COMPONENT_FUNCTIONS[component]
+    except KeyError:
+        raise ValueError(
+            f"Unknown complex component {component!r}; expected one of "
+            f"{', '.join(_COMPLEX_COMPONENT_FUNCTIONS)}."
+        ) from None
+    return function(data)
+
+
+def _read_h5_image_data(
+    ds: h5py.Dataset,
+    dtype,
+    complex_component: str | None = None,
+) -> tuple[np.ndarray, str | None]:
+    """Read an HDF5 dataset as a real array, converting complex values.
+
+    HDF5 can not convert complex compounds to floats while reading, so complex
+    data are read natively and reduced to one real component in NumPy.
+    """
+    if np.issubdtype(ds.dtype, np.complexfloating):
+        component = complex_component or COMPLEX_IMAGE_COMPONENTS[0]
+        return np.asarray(_complex_to_real(ds[()], component), dtype=dtype), component
+    return np.asarray(ds, dtype=dtype), None
+
+
 def _decode_h5_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
+    if isinstance(value, np.void) and value.dtype.names:
+        return {
+            str(field): _decode_h5_value(value[field])
+            for field in value.dtype.names
+        }
     if isinstance(value, np.ndarray):
         if value.ndim == 0:
-            return _decode_h5_value(value.item())
-        if value.dtype.kind in {"S", "O", "U"}:
+            return _decode_h5_value(value[()])
+        if value.dtype.kind in {"S", "O", "U", "V", "c"}:
             return [_decode_h5_value(v) for v in value.tolist()]
         return value.tolist()
+    if isinstance(value, (complex, np.complexfloating)):
+        # Keep metadata JSON-friendly: complex scalars become [real, imag].
+        return [float(value.real), float(value.imag)]
     if isinstance(value, np.generic):
-        return value.item()
+        return _decode_h5_value(value.item())
     return value
 
 
@@ -349,7 +407,54 @@ def _extract_h5_axis_info_for_user_tags(
     # axis_info['y']['label'] = str(ds.attrs.get('y_name', axis_info['y']['label']))
     # axis_info['z']['label'] = str(ds.attrs.get('z_name', axis_info['z']['label']))
 
+    _apply_ptypy_axis_info(parent, dataset_path, shape, axis_info)
+
     return axis_info
+
+
+def is_ptypy_h5(h5: h5py.File) -> bool:
+    """Return whether an open HDF5 file looks like a PtyPy reconstruction."""
+    description = _decode_h5_value(_read_optional_h5_value(h5, "/header/description"))
+    if isinstance(description, str) and "ptypy" in description.casefold():
+        return True
+    return "/content/obj" in h5 and "/content/probe" in h5
+
+
+def _apply_ptypy_axis_info(
+    parent: h5py.Group,
+    dataset_path: str,
+    shape: tuple[int, int, int],
+    axis_info: dict[str, dict[str, Any]],
+) -> None:
+    """Calibrate x/y from PtyPy storage ``_psize`` and ``_origin`` (metres).
+
+    PtyPy storages keep pixel size and origin as (y, x) pairs next to their
+    ``data`` array. Coordinates are converted to micrometres.
+    """
+    if not isinstance(parent, h5py.Group) or "_psize" not in parent:
+        return
+    psize = _as_float_1d_array(_read_optional_h5_value(parent, "_psize"))
+    if psize is None or psize.size not in {1, 2} or not np.all(np.isfinite(psize)):
+        return
+    if np.any(psize <= 0):
+        return
+    psize = np.broadcast_to(psize, (2,))
+    origin = _as_float_1d_array(_read_optional_h5_value(parent, "_origin"), 2)
+    if origin is None or not np.all(np.isfinite(origin)):
+        origin = np.zeros(2, dtype=np.float64)
+    metres_to_um = 1e6
+    for index, axis in enumerate(("y", "x")):
+        size = shape[1 + index]
+        axis_info[axis]["values"] = (
+            origin[index] + np.arange(size, dtype=np.float64) * psize[index]
+        ) * metres_to_um
+        axis_info[axis]["label"] = axis
+        axis_info[axis]["units"] = "µm"
+    parts = [part for part in dataset_path.split("/") if part]
+    if "probe" in parts[:-1]:
+        axis_info["z"]["label"] = "mode"
+    elif "obj" in parts[:-1]:
+        axis_info["z"]["label"] = "layer"
 
 
 def _build_coords_from_axis_info(shape: tuple[int, int, int], axis_info: dict[str, dict[str, Any]]) -> dict[str, xr.DataArray]:
@@ -498,6 +603,13 @@ def choose_h5_dataset(path: str | Path) -> str:
 
         h5.visititems(visitor)
 
+        if is_ptypy_h5(h5):
+            # A PtyPy reconstruction's sample image is the object, even when
+            # the (multi-mode) probe array is larger.
+            objects = [name for name in candidates if name.startswith("/content/obj/")]
+            if objects:
+                return objects[0]
+
         if not candidates:
             raise ValueError(
                 "No numeric 2D or 3D image datasets were found in this HDF5 file. "
@@ -521,7 +633,7 @@ def _read_h5_metadata_template(
     with h5py.File(path, "r") as h5:
         ds = h5[dataset_path]
         parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
-        shape = _normalize_image_array(np.asarray(ds)).shape
+        shape = (1, *ds.shape) if ds.ndim == 2 else tuple(ds.shape)
         axis_info = (
             _h5_axis_info_from_import_profile(h5, shape, import_profile)
             or _extract_h5_axis_info_for_user_tags(h5, dataset_path, shape)
@@ -553,8 +665,14 @@ def load_stack_from_h5(
     dataset_path: str | None = None,
     dtype=np.float32,
     import_profile: dict[str, Any] | None = None,
+    complex_component: str | None = None,
 ) -> ImageStack:
-    """Load a numeric HDF5 dataset as a calibrated image stack."""
+    """Load a numeric HDF5 dataset as a calibrated image stack.
+
+    Complex datasets (such as PtyPy object and probe arrays) are reduced to one
+    real ``complex_component``: ``"amplitude"`` (default), ``"phase"``,
+    ``"real"`` or ``"imag"``.
+    """
     path = Path(path)
     chosen_dataset = (
         _h5_import_profile_data_path(import_profile)
@@ -567,7 +685,7 @@ def load_stack_from_h5(
                 "Expected TVIPS data at /root/entry/instrument/tvips/data."
             )
         ds = h5[chosen_dataset]
-        data = np.asarray(ds, dtype=dtype)
+        data, component = _read_h5_image_data(ds, dtype, complex_component)
         arr = _normalize_image_array(data)
         axis_info = (
             _h5_axis_info_from_import_profile(h5, arr.shape, import_profile)
@@ -575,22 +693,60 @@ def load_stack_from_h5(
         )
         coords = _build_coords_from_axis_info(arr.shape, axis_info)
     metadata = _read_h5_metadata_template(path, chosen_dataset, import_profile)
-    data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata, coords=coords)
-    return ImageStack.from_xarray(data_array, name=f"{path.name}:{chosen_dataset}", source_path=str(path))
+    stack_name = f"{path.name}:{chosen_dataset}"
+    if component is not None:
+        metadata["complex_component"] = component
+        stack_name = f"{stack_name} [{component}]"
+    data_array = _build_xarray_from_numpy(
+        data,
+        name=component or "intensity",
+        metadata=metadata,
+        coords=coords,
+    )
+    return ImageStack.from_xarray(data_array, name=stack_name, source_path=str(path))
+
+
+def h5_dataset_is_complex(path: str | Path, dataset_path: str) -> bool:
+    """Return whether one HDF5 dataset holds complex values."""
+    with h5py.File(Path(path), "r") as h5:
+        return _is_complex_dataset(h5.get(_normalize_h5_path(dataset_path)))
+
+
+def load_h5_dataset_stacks(
+    path: str | Path,
+    dataset_path: str,
+    dtype=np.float32,
+) -> list[ImageStack]:
+    """Load one HDF5 image dataset; complex data give amplitude and phase."""
+    if h5_dataset_is_complex(path, dataset_path):
+        return [
+            load_stack_from_h5(
+                path,
+                dataset_path=dataset_path,
+                dtype=dtype,
+                complex_component=component,
+            )
+            for component in COMPLEX_IMAGE_COMPONENTS
+        ]
+    return [load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)]
 
 
 def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageStack]:
-    """Load every compatible numeric image dataset from an HDF5 file."""
+    """Load every compatible numeric image dataset from an HDF5 file.
+
+    Complex datasets, such as PtyPy object and probe arrays, each give an
+    amplitude and a phase stack.
+    """
     path = Path(path)
     dataset_paths = list_h5_image_datasets(path)
     if not dataset_paths:
         raise ValueError(
             "No numeric 2D or 3D image datasets were found in this HDF5 file."
         )
-    return [
-        load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)
-        for dataset_path in dataset_paths
-    ]
+    stacks: list[ImageStack] = []
+    for dataset_path in dataset_paths:
+        stacks.extend(load_h5_dataset_stacks(path, dataset_path, dtype=dtype))
+    return stacks
 
 
 def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:

@@ -540,6 +540,65 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(panel.isVisible())
         self.assertFalse(self.window._alignment_running)
 
+    def test_x_shortcut_calculates_xmcd_from_two_layer_top_graph(self) -> None:
+        data = np.array(
+            [
+                [[3.0, 0.0], [2.0, 4.0]],
+                [[1.0, 0.0], [2.0, 2.0]],
+            ]
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="pair")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.assertEqual(
+            self.window._shortcut_to_command.get("X"),
+            "xmcd",
+        )
+        before = {item.item_id for item in self.window.experiment.items()}
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window.run_command("xmcd")
+
+        information.assert_not_called()
+        created = [
+            item
+            for item in self.window.experiment.items()
+            if item.item_id not in before
+        ]
+        self.assertEqual(len(created), 1)
+        result = created[0]
+        self.assertEqual(result.name, "pair_xmcd")
+        assert result.stack is not None
+        np.testing.assert_allclose(
+            result.stack.data[0],
+            [[0.5, np.nan], [0.0, 1.0 / 3.0]],
+        )
+        history = result.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY]
+        self.assertEqual(history[-1]["operation"], "two_layer_xmcd")
+        self.assertEqual(history[-1]["w1"]["indices"], [0])
+        self.assertEqual(history[-1]["w2"]["indices"], [1])
+
+    def test_x_shortcut_keeps_selected_pair_xmcd_for_other_top_graphs(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 2, 2)), name="three-layers")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        before = len(self.window.experiment.items())
+
+        with patch.object(
+            self.window.workspace,
+            "selected_item_ids",
+            return_value=[item_id],
+        ), patch.object(QMessageBox, "information") as information:
+            self.window.run_command("xmcd")
+
+        information.assert_called_once()
+        self.assertIn("Select two datasets", information.call_args.args)
+        self.assertEqual(len(self.window.experiment.items()), before)
+
     def test_shift_d_opens_manual_drift_panel_and_enables_crosshair(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 12, 14)), name="shortcut-manual-drift")

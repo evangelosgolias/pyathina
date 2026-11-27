@@ -1,64 +1,80 @@
-Getting started
-===============
+Start here: your first experiment
+=================================
 
-Installation
-------------
+This walkthrough takes you from an image file to a saved experiment and a
+reusable profile. A TIFF image or an Elmitec DAT file is enough; use a stack
+if you also want to extract a spectrum through its layers.
 
-Create a virtual environment and install the application dependencies:
+For a tour with annotated interface screenshots, see :doc:`visual_walkthrough`.
 
-.. code-block:: console
-
-   python -m venv .venv
-   .venv/bin/pip install -r requirements.txt
-
-Launch the desktop application with:
-
-.. code-block:: console
-
-   .venv/bin/python -m pyAthina
-
-Documentation build
--------------------
-
-Install the documentation dependencies and build the HTML documentation:
-
-.. code-block:: console
-
-   .venv/bin/pip install -r requirements-docs.txt
-   .venv/bin/sphinx-build -W -b html docs docs/_build/html
-
-Read the Docs uses :file:`.readthedocs.yaml` and performs the same strict
-warning-checked Sphinx build.
-
-Primary workflow
-----------------
-
-1. Create or open an experiment.
-2. Load images, stacks, profiles, or browsable external experiment data.
-3. Display a dataset and apply operations through the Operations Panel.
-4. Inspect the generated dataset metadata and processing history.
-5. Save the experiment as pyAthina HDF5, preserving datasets, coordinates,
-   notebooks, notes, and provenance metadata.
-
-Common first tasks
+Install and launch
 ------------------
 
-The most-used desktop workflows are documented as short how-to guides:
+Install pyAthina in a Python environment, then launch it:
 
-* :doc:`how_to_display_export` covers contrast, histogram visibility,
-  rendered image export, value export, linked views, and RGB/grayscale
-  conversion.
-* :doc:`how_to_operations` explains the main UI elements and summarizes the
-  Operations Panel controls.
-* :doc:`how_to_profiles` covers rectangular and non-rectangular ROIs,
-  z-profiles, line profiles, plane profiles, and distance measurements.
-* :doc:`how_to_xmcd_domains` covers interactive XMCD, sum display, experimental
-  affine warping, and domain polar plots.
+.. code-block:: console
 
-Recent experiments
-------------------
+   pip install pyAthina
+   python -m pyAthina
 
-pyAthina remembers recently opened pyAthina ``.h5`` experiments. Use
-``File > Open Recent .h5 experiment`` to reopen one without browsing the file
-system. The list is limited to the most recent entries and is updated when an
-experiment is opened or saved.
+For installation from source and documentation builds, see
+:doc:`program_reference`.
+
+1. Create an experiment and load data
+-------------------------------------
+
+Choose **File > Create a new experiment**. In the **Loader** tab, use
+**Set root...** to browse to your data folder. Select a file and press **Load**.
+To combine compatible files into one stack, select them together and press
+**Stack** instead. Selected folders contribute their DAT files.
+
+Use **File > Open Experiment...** to resume a native pyAthina experiment.
+Opening a project and importing image files are different actions: importing
+adds datasets to your current experiment.
+
+2. Display and check calibration
+--------------------------------
+
+Switch to **Data Browser**, select the imported dataset, and press **Display**
+(or fast double-click it). **Inspector** shows dimensions, coordinates, units,
+and metadata. If calibration is missing, coordinates are pixel/layer indices;
+use **Set dataset scaling** in the browser actions to enter known calibration.
+
+For a stack, use the layer controls or scroll over the image to change layers.
+Hold Shift while scrolling to zoom. Drag the image to pan when no drawing tool
+is active. Press **Auto** to set contrast, or **Hist** to adjust its limits.
+Contrast changes how the image looks, without changing its numerical values.
+
+3. Extract a profile
+--------------------
+
+Open **Window > Operations Panel** and go to the Profiler controls. Activate
+your image window, press **Plot line profile**, then draw a line on the image.
+Drag its endpoints to adjust it and set **Profile width** in the profile
+window. Press **Save** there to keep the curve and its sampling geometry.
+
+For a stack spectrum, press **Plot z-profile**, draw an area, and choose mean
+or summed intensity. Each layer contributes one point at its Z coordinate.
+The saved profile appears in the Data Browser.
+
+4. Process, inspect, and save
+-----------------------------
+
+Select your source again before choosing another operation. For example,
+**Average stack** produces an image from a stack. Read the operation dialog
+and check the result and its **History** before continuing; some operations
+edit the selected dataset while others create a result.
+
+Choose **File > Save Experiment As...** and save a native ``.h5`` experiment.
+This keeps datasets, calibration, saved profiles, metadata, notes, and workspace
+information together. Use **Save Experiment** as you work. Saving a figure or
+exporting a TIFF is a separate step and does not save the whole experiment.
+
+Next steps
+----------
+
+* :doc:`user_guide`: short recipes for processing, drift correction,
+  measurements, magnetism, export, and workspace tools.
+* :doc:`data_essentials`: what images, stacks, profiles, coordinates, and
+  history mean in pyAthina.
+* :doc:`program_reference`: complete control descriptions and technical details.

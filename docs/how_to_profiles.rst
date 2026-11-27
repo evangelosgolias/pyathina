@@ -1,6 +1,9 @@
 Profiles, ROIs, and measurements how-to
 =======================================
 
+For a practical explanation of the four profiler types and their sampling
+behaviour, start with :doc:`profilers`. This page covers detailed controls.
+
 Drawing ROIs and profiles
 -------------------------
 

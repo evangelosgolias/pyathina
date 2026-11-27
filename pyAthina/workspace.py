@@ -136,6 +136,7 @@ SUPPORTED_FILE_PATTERNS = (
     "*.h5",
     "*.hdf5",
     "*.hdf",
+    "*.ptyr",
     "*.tif",
     "*.tiff",
     "*.ibw",

@@ -11,7 +11,7 @@ import numpy as np
 import xarray as xr
 
 from pyAthina.experiment import Experiment
-from pyAthina.io import load_stack_from_h5
+from pyAthina.io import load_h5_dataset_stacks
 from pyAthina.models import ImageStack
 
 
@@ -99,14 +99,16 @@ def _import_hdf5_dataset_group(
             continue
         if not _is_numeric_wave(obj):
             continue
-        stack = load_stack_from_h5(source, dataset_path=obj.name)
-        experiment.add_stack(
-            stack,
-            name=name,
-            kind="HDF5 dataset",
-            parent_id=parent_id,
-        )
-        imported += 1
+        stacks = load_h5_dataset_stacks(source, obj.name)
+        for stack in stacks:
+            component = stack.data_array.attrs.get("complex_component")
+            experiment.add_stack(
+                stack,
+                name=f"{name} {component}" if component else name,
+                kind="HDF5 dataset",
+                parent_id=parent_id,
+            )
+            imported += 1
     return imported
 
 

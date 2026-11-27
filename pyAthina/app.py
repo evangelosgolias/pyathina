@@ -121,6 +121,7 @@ from pyAthina.igor_io import (
 )
 from pyAthina.io import (
     list_dat_files_in_folder,
+    HDF5_FILE_EXTENSIONS,
     load_all_stacks_from_h5,
     load_dat_folder,
     load_stack_auto,
@@ -3864,8 +3865,9 @@ class MainWindow(QMainWindow):
             "Browse experiments",
             initial,
             "All files (*);;"
-            "Browsable experiments (*.h5 *.hdf5 *.h5xp);;"
+            "Browsable experiments (*.h5 *.hdf5 *.hdf *.ptyr *.h5xp);;"
             "pyAthina experiments (*.h5 *.hdf5);;"
+            "PtyPy reconstructions (*.ptyr);;"
             "Igor Pro experiments (*.h5xp)",
         )
         for value in paths:
@@ -4480,6 +4482,7 @@ class MainWindow(QMainWindow):
             ".h5",
             ".hdf5",
             ".hdf",
+            ".ptyr",
             ".h5xp",
             ".npy",
             ".tif",
@@ -4606,7 +4609,7 @@ class MainWindow(QMainWindow):
             self,
             "Select image files to load as one stack",
             "",
-            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.tif *.tiff *.dat *.ibw);;"
+            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.ptyr *.tif *.tiff *.dat *.ibw);;"
             "All files (*)",
         )
         if paths:
@@ -4626,7 +4629,7 @@ class MainWindow(QMainWindow):
             self,
             "Select HDF5 files for full import",
             "",
-            "All files (*);;HDF5 files (*.h5 *.hdf5 *.hdf)",
+            "All files (*);;HDF5 files (*.h5 *.hdf5 *.hdf *.ptyr)",
         )
         if paths:
             self._full_hdf5_import(paths)
@@ -4728,6 +4731,7 @@ class MainWindow(QMainWindow):
             ".h5",
             ".hdf5",
             ".hdf",
+            ".ptyr",
             ".tif",
             ".tiff",
         }
@@ -4790,7 +4794,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _is_hdf5_path(path: str | Path) -> bool:
-        return Path(path).suffix.lower() in {".h5", ".hdf5", ".hdf"}
+        return Path(path).suffix.lower() in HDF5_FILE_EXTENSIONS
 
     @staticmethod
     def _is_igor_binary_wave_path(path: str | Path) -> bool:
@@ -4814,7 +4818,7 @@ class MainWindow(QMainWindow):
         files = [
             child
             for child in path.iterdir()
-            if child.is_file() and child.suffix.lower() in {".h5", ".hdf5", ".hdf"}
+            if child.is_file() and child.suffix.lower() in HDF5_FILE_EXTENSIONS
         ]
         files.sort(key=lambda item: item.name.casefold())
         if not files:
@@ -4875,7 +4879,12 @@ class MainWindow(QMainWindow):
             for file_path in files:
                 stacks = load_all_stacks_from_h5(file_path)
                 for stack in stacks:
-                    stack.name = file_path.name
+                    component = stack.data_array.attrs.get("complex_component")
+                    stack.name = (
+                        f"{file_path.name} {component}"
+                        if component
+                        else file_path.name
+                    )
                     imported.append(stack)
         except Exception as exc:
             logger.exception("Full HDF5 import failed")
@@ -7861,6 +7870,8 @@ class MainWindow(QMainWindow):
         stack.data_array.attrs = attrs
 
     def calculate_selected_xmcd(self) -> None:
+        if self._calculate_active_two_layer_xmcd():
+            return
         sources = self._select_xmcd_sources(interactive=False)
         if sources is None:
             return
@@ -7894,6 +7905,47 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Calculated XMCD as {saved.name}."
         )
+
+    def _calculate_active_two_layer_xmcd(self) -> bool:
+        """Calculate XMCD from layers 0 (w1) and 1 (w2) of the top graph.
+
+        Returns False, without a message, when the top graph is not a
+        two-layer image stack, so the caller can fall back to the two
+        datasets selected in the Data Browser.
+        """
+        context = self._active_context(show_message=False)
+        if context is None:
+            return False
+        source, _window = context
+        if source.stack is None or source.stack.n_images != 2:
+            return False
+        result_name = f"{source.name}_xmcd"
+        result = calculate_averaged_xmcd(
+            source.stack,
+            [0],
+            [1],
+            name=result_name,
+        )
+        self._record_image_operation(
+            result,
+            source,
+            "two_layer_xmcd",
+            function_name="calculate_averaged_xmcd",
+            formula="(w1-w2)/(w1+w2)",
+            w1=self._xmcd_layer_details(source.stack, [0]),
+            w2=self._xmcd_layer_details(source.stack, [1]),
+            source_layer_count=source.stack.n_images,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=result_name,
+            kind="xmcd",
+        )
+        self.statusBar().showMessage(
+            f"Calculated XMCD of {source.name} (layer 0 - layer 1) "
+            f"as {saved.name}."
+        )
+        return True
 
     def segment_active_domains(self) -> None:
         context = self._active_context()

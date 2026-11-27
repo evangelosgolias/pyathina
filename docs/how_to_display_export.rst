@@ -70,9 +70,12 @@ are unaffected by these settings.
 Saving rendered images
 ----------------------
 
-Use ``Export > Image`` when you want a publication-style image of what you see
-on screen. The export includes axes, visible ROIs, profile geometry,
-measurement markings, and saved annotations.
+For a publication-style figure, use ``Copy`` or Cmd+C/Ctrl+C in the image
+window. The rendered figure includes axes and visible annotations. This is
+different from the main ``Export > Image/stack...`` command, which exports
+dataset values.
+
+The displayed-image save dialog, where available, provides the following options.
 
 The export dialog supports raster formats such as TIFF, PNG, JPEG, BMP, and
 WebP, and vector/page formats such as PDF and SVG where supported by the

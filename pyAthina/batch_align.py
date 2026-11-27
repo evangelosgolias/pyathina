@@ -28,7 +28,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "input_path",
-        help="Input stack file (.h5/.hdf5/.tif/.tiff/.npy/.dat)",
+        help="Input stack file (.h5/.hdf5/.ptyr/.tif/.tiff/.npy/.dat)",
     )
     parser.add_argument("output_path", help="Output aligned stack (.tif/.tiff or .npy)")
     parser.add_argument("--dataset-path", default=None, help="Optional HDF5 dataset path override")

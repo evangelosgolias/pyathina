@@ -35,20 +35,18 @@ python run_pyAthina.py
 
 See https://evangelosgolias.gitlab.io/pyathina/
 
-The manuals now include task-oriented guides for:
+See the [annotated interface walkthrough](docs/visual_walkthrough.rst) for real
+screenshots with arrows and a worked profile example.
 
-- display, histogram visibility, contrast, RGB/grayscale conversion, and image
-  export;
-- compact UI reference for the Data Browser, image displays, Operations Panel,
-  drift correction, image processing, Explore Images, and Magnetism/FE tools;
-- ROI drawing, z/line/plane profiles, saved profile geometry, and distance
-  measurements;
-- interactive XMCD, live sum images, experimental three-point affine warping,
-  and domain polar plots.
+Start with the [first-experiment walkthrough](docs/getting_started.rst), then use
+[Everyday tasks](docs/user_guide.rst) for concise recipes and
+[Understand your data](docs/data_essentials.rst) for calibration and data types.
+The [Program reference](docs/program_reference.rst) contains detailed controls,
+analysis conventions, metadata, file formats, and scripting information.
 
 ## Python scripting, Jupyter, and CLI
 
-The **Scripting > Python console** menu opens a live Python console with:
+The **Utilities > Scripting > Python console** menu opens a live Python console with:
 
 - `session`: the current `PyAthinaSession`
 - `data`: defensive xarray copies of experiment datasets
@@ -81,7 +79,7 @@ Optional Jupyter support is installed with:
 pip install -r requirements-jupyter.txt
 ```
 
-Then choose **Scripting > Start Jupyter kernel**. pyAthina copies a connection
+Then choose **Utilities > Scripting > Start Jupyter kernel**. pyAthina copies a connection
 command to the clipboard and exposes the same live namespace to the kernel.
 
 The standalone CLI works without launching Qt:
