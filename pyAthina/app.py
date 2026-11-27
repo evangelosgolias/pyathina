@@ -7870,7 +7870,22 @@ class MainWindow(QMainWindow):
         stack.data_array.attrs = attrs
 
     def calculate_selected_xmcd(self) -> None:
-        if self._calculate_active_two_layer_xmcd():
+        """Calculate XMC(L)D from a browser pair or the front two-layer stack.
+
+        Two datasets selected in the Data Browser take priority. Otherwise
+        the front graph is used when it is a two-layer stack (w1 = layer 0,
+        w2 = layer 1).
+        """
+        if len(self.workspace.selected_item_ids()) != 2:
+            if self._calculate_active_two_layer_xmcd():
+                return
+            QMessageBox.information(
+                self,
+                "Calculate XMC(L)D",
+                "Bring a graph of a two-layer stack to the front, or select "
+                "exactly two image datasets of the same size in the Data "
+                "Browser.",
+            )
             return
         sources = self._select_xmcd_sources(interactive=False)
         if sources is None:

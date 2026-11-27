@@ -4265,7 +4265,7 @@ class ProcessingPanel(QWidget):
             "xmcd": (
                 self._build_xmcd_tab(),
                 "Magnetism/FE",
-                "Select exactly two image datasets in the Data Browser. Standard XMC(L)D accepts equally shaped images or stacks; interactive XMCD accepts two equally shaped single images. Combinations and XMLD fitting operate on one selected image stack. Domain segmentation uses the active displayed image. Domain polar plots pair equal-shaped angle and radius datasets pixel by pixel.",
+                "Standard XMC(L)D uses two equally shaped image datasets selected in the Data Browser or, when none are selected, the front graph of a two-layer stack (w1 = layer 0, w2 = layer 1); interactive XMCD accepts two equally shaped single images. Combinations and XMLD fitting operate on one selected image stack. Domain segmentation uses the active displayed image. Domain polar plots pair equal-shaped angle and radius datasets pixel by pixel.",
             ),
         }
         self.tab_pages = {

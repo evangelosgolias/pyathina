@@ -580,7 +580,55 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
 
-    def test_x_shortcut_keeps_selected_pair_xmcd_for_other_top_graphs(self) -> None:
+    def test_xmcd_button_uses_two_layer_front_graph(self) -> None:
+        data = np.array([[[3.0, 2.0]], [[1.0, 2.0]]])
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="button-pair")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window.processing.btn_calculate_xmcd.click()
+
+        information.assert_not_called()
+        saved = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "button-pair_xmcd"
+        )
+        np.testing.assert_allclose(saved.stack.data[0], [[0.5, 0.0]])
+
+    def test_xmcd_button_prefers_two_selected_images_over_front_stack(self) -> None:
+        stack_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 2, 2)), name="front-pair")
+        )
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 2, 2), 3.0), name="first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 2, 2), 1.0), name="second")
+        )
+        self.window.display_experiment_item(stack_id)
+        self.window._set_active_window(stack_id)
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[first_id])
+        self.window.workspace._browser_items[second_id].setSelected(True)
+
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.source_ids.return_value = (first_id, second_id)
+        with patch("pyAthina.app.XMCDSourceDialog", return_value=dialog):
+            self.window.processing.btn_calculate_xmcd.click()
+
+        names = [item.name for item in self.window.experiment.items()]
+        self.assertNotIn("front-pair_xmcd", names)
+        saved = next(
+            item for item in self.window.experiment.items() if item.name == "xmcd"
+        )
+        np.testing.assert_allclose(saved.stack.data, 0.5)
+
+    def test_xmcd_button_explains_sources_for_other_front_graphs(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((3, 2, 2)), name="three-layers")
         )
@@ -593,10 +641,10 @@ class WorkspaceTests(unittest.TestCase):
             "selected_item_ids",
             return_value=[item_id],
         ), patch.object(QMessageBox, "information") as information:
-            self.window.run_command("xmcd")
+            self.window.processing.btn_calculate_xmcd.click()
 
         information.assert_called_once()
-        self.assertIn("Select two datasets", information.call_args.args)
+        self.assertIn("two-layer stack", information.call_args.args[2])
         self.assertEqual(len(self.window.experiment.items()), before)
 
     def test_shift_d_opens_manual_drift_panel_and_enables_crosshair(self) -> None:

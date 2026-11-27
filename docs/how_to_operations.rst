@@ -380,9 +380,10 @@ Magnetism and ferroelectric tools
 
 ``XMC(L)D``
    Calculates ``(w1-w2)/(w1+w2)`` from two selected images or stack layers.
-   When the front graph is a two-layer stack, ``X`` (or the command) uses its
-   first layer as ``w1`` and its second layer as ``w2`` instead, and saves the
-   result as ``<name>_xmcd``.
+   Two datasets selected in the Data Browser take priority. Otherwise, when the
+   front graph is a two-layer stack, the button or ``X`` uses its first layer as
+   ``w1`` and its second layer as ``w2``, and saves the result as
+   ``<name>_xmcd``.
 
 ``iXMC(L)D``
    Opens the interactive XMCD calculator with factor, drift, histogram, sum,
