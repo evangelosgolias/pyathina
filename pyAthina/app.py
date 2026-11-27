@@ -108,6 +108,11 @@ from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyAthina.theme import apply_appearance
+from pyAthina.window_placement import (
+    install_dialog_placement,
+    place_beside,
+    show_remembered,
+)
 from pyAthina.shortcut_cheatsheet import (
     ShortcutCheatsheet,
     command_entries,
@@ -360,6 +365,7 @@ class MainWindow(QMainWindow):
         self.settings = app_settings()
         # Cmd/Ctrl+C copies the frontmost graph or image (idempotent).
         install_figure_copy_shortcut()
+        install_dialog_placement()
         self.experiment = Experiment()
         self._suppress_close_save_prompt = False
         self._saved_experiment_fingerprint = ""
@@ -416,7 +422,7 @@ class MainWindow(QMainWindow):
         self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
         self.line_slice_window: LineSliceWindow | None = None
         self._last_measurement_surface = "image"
-        self.line_profile_width = 1
+        self._pending_line_profile_width = 1
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None
         self._saved_xps_profile_parameters: dict | None = None
@@ -527,8 +533,10 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         self._connect_spaces_panel()
         self._connect_workspace()
+        # Menu bar order: File, Edit, Window, Utilities.
         file_menu = self.menuBar().addMenu("File")
-        new_project = file_menu.addAction("Create a new experiment")
+        self.file_menu = file_menu
+        new_project = file_menu.addAction("New Experiment")
         open_project = file_menu.addAction("Open Experiment...")
         self.recent_experiments_menu = file_menu.addMenu(
             "Open Recent .h5 experiment..."
@@ -536,30 +544,21 @@ class MainWindow(QMainWindow):
         self.recent_experiments_menu.aboutToShow.connect(
             self._rebuild_recent_experiments_menu
         )
+        file_menu.addSeparator()
         open_igor_h5xp = file_menu.addAction("Open Igor Pro .h5xp ...")
+        load_hdf5_folder = file_menu.addAction("Full HDF5 import...")
         set_hdf_import_profile = file_menu.addAction(
             "Set HDF Import Profile..."
         )
-        load_hdf5_folder = file_menu.addAction("Full HDF5 import...")
+        file_menu.addSeparator()
         save_project = file_menu.addAction("Save Experiment")
         save_project_as = file_menu.addAction("Save Experiment As...")
         self.action_revert_experiment = file_menu.addAction(
             "Revert Changes..."
         )
         self.action_revert_experiment.setEnabled(False)
-        new_project.triggered.connect(self.create_new_experiment)
-        open_project.triggered.connect(self.open_experiment_dialog)
-        open_igor_h5xp.triggered.connect(self.open_igor_h5xp_dialog)
-        set_hdf_import_profile.triggered.connect(
-            self.set_hdf_import_profile_dialog
-        )
-        load_hdf5_folder.triggered.connect(self.load_hdf5_folder_dialog)
-        save_project.triggered.connect(self.save_experiment)
-        save_project_as.triggered.connect(self.save_experiment_as_dialog)
-        self.action_revert_experiment.triggered.connect(
-            self.revert_experiment_changes
-        )
-        self.export_menu = self.menuBar().addMenu("Export")
+        file_menu.addSeparator()
+        self.export_menu = file_menu.addMenu("Export")
         self.action_export_image = self.export_menu.addAction(
             "Image/stack..."
         )
@@ -574,38 +573,61 @@ class MainWindow(QMainWindow):
             self.export_profile_txt_dialog
         )
         self.export_menu.aboutToShow.connect(self._update_export_actions)
+        new_project.triggered.connect(self.create_new_experiment)
+        open_project.triggered.connect(self.open_experiment_dialog)
+        open_igor_h5xp.triggered.connect(self.open_igor_h5xp_dialog)
+        set_hdf_import_profile.triggered.connect(
+            self.set_hdf_import_profile_dialog
+        )
+        load_hdf5_folder.triggered.connect(self.load_hdf5_folder_dialog)
+        save_project.triggered.connect(self.save_experiment)
+        save_project_as.triggered.connect(self.save_experiment_as_dialog)
+        self.action_revert_experiment.triggered.connect(
+            self.revert_experiment_changes
+        )
+        self.edit_menu = self.menuBar().addMenu("Edit")
+        self.action_undo_move = self.edit_menu.addAction("Undo last move")
+        self.action_undo_move.setShortcut(QKeySequence.StandardKey.Undo)
+        self.action_undo_move.setEnabled(False)
+        self.action_undo_move.triggered.connect(self.undo_last_move)
+        self.edit_menu.addSeparator()
+        self.action_preferences = self.edit_menu.addAction("Preferences...")
+        self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
+        self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
+        self.action_preferences.triggered.connect(self.show_preferences)
         window_menu = self.menuBar().addMenu("Window")
+        self.window_menu = window_menu
+        self.action_show_import = window_menu.addAction("Import...")
+        self.action_show_import.triggered.connect(
+            self.workspace.show_import_window
+        )
+        window_menu.addSeparator()
         show_processing = window_menu.addAction("Operations Panel")
         show_processing.triggered.connect(self._show_processing_window)
         show_1d_operations = window_menu.addAction("1D Operations Panel")
         show_1d_operations.triggered.connect(self._show_1d_operations_window)
-        self.individual_panels_menu = window_menu.addMenu(
-            "Individual operations panels"
-        )
-        show_experimental = self.individual_panels_menu.addAction(
-            "Experimental Panel"
-        )
-        show_experimental.triggered.connect(self._show_experimental_window)
-        self.individual_panels_menu.addSeparator()
+        window_menu.addSeparator()
+        # Each operations tab can open as its own panel, listed directly.
+        self.individual_panel_actions = []
         for panel_id, (_page, title) in self.processing.tab_pages.items():
-            action = self.individual_panels_menu.addAction(f"{title} Panel")
+            action = window_menu.addAction(f"{title} Panel")
             action.triggered.connect(
                 lambda _checked=False, value=panel_id: (
                     self._show_individual_processing_window(value)
                 )
             )
+            self.individual_panel_actions.append(action)
+        show_experimental = window_menu.addAction("Experimental Panel")
+        show_experimental.triggered.connect(self._show_experimental_window)
+        self.individual_panel_actions.append(show_experimental)
+        self.individual_panels_menu = window_menu
+        window_menu.addSeparator()
         show_tasks = window_menu.addAction("Background Tasks")
         show_tasks.triggered.connect(self._show_task_center)
         self.action_workplace_spaces = window_menu.addAction("Spaces")
         self.action_workplace_spaces.triggered.connect(
             self.show_workplace_spaces
         )
-        self.layout_menu = window_menu.addMenu("Workplace layouts")
-        self.action_save_layout = self.layout_menu.addAction(
-            "Save current layout..."
-        )
-        self.action_save_layout.triggered.connect(self.save_workspace_layout)
-        self.layout_menu.aboutToShow.connect(self._rebuild_layout_menu)
         self.utilities_menu = self.menuBar().addMenu("Utilities")
         self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
@@ -647,15 +669,6 @@ class MainWindow(QMainWindow):
         self.action_stop_jupyter.triggered.connect(
             self.stop_jupyter_kernel
         )
-        self.edit_menu = self.menuBar().addMenu("Edit")
-        self.action_preferences = self.edit_menu.addAction("Preferences...")
-        self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
-        self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
-        self.action_preferences.triggered.connect(self.show_preferences)
-        self.action_undo_move = self.edit_menu.addAction("Undo last move")
-        self.action_undo_move.setShortcut(QKeySequence.StandardKey.Undo)
-        self.action_undo_move.setEnabled(False)
-        self.action_undo_move.triggered.connect(self.undo_last_move)
         self.commands_menu = self.utilities_menu.addMenu("Commands")
         self.action_command_palette = self.commands_menu.addAction(
             "Command palette..."
@@ -739,6 +752,9 @@ class MainWindow(QMainWindow):
         )
         self.workspace.browse_experiment_requested.connect(
             self.browse_experiment_dialog
+        )
+        self.workspace.browse_paths_requested.connect(
+            self.browse_experiment_paths
         )
         self.workspace.import_experiment_nodes_requested.connect(
             self.import_experiment_nodes
@@ -1014,6 +1030,7 @@ class MainWindow(QMainWindow):
         self.workspace.shortcuts_requested.connect(
             self.toggle_shortcut_cheatsheet
         )
+        self.workspace.spaces_requested.connect(self.toggle_workplace_spaces)
         self.processing.command_palette_requested.connect(
             self.show_command_palette
         )
@@ -1583,6 +1600,13 @@ class MainWindow(QMainWindow):
         if changed:
             self._apply_workplace_space_visibility()
 
+    def toggle_workplace_spaces(self) -> None:
+        """Show the Spaces panel, or close it when it is already open."""
+        if self.spaces_panel.isVisible():
+            self.spaces_panel.close()
+            return
+        self.show_workplace_spaces()
+
     def show_workplace_spaces(self) -> None:
         """Launch the independent Spaces panel."""
         state = self._workplace_spaces_state()
@@ -1590,9 +1614,7 @@ class MainWindow(QMainWindow):
             id(window) for _key, window in self._space_window_entries()
         }
         self._refresh_spaces_panel()
-        self.spaces_panel.show()
-        self.spaces_panel.raise_()
-        self.spaces_panel.activateWindow()
+        show_remembered(self.spaces_panel, "spaces", self, activate=True)
         self.processing_window.show()
         if state["mode"] != "all":
             self._apply_workplace_space_visibility()
@@ -1632,62 +1654,6 @@ class MainWindow(QMainWindow):
             for index, space in enumerate(spaces)
         )
 
-    def _layout_space_name(
-        self,
-        layout_name: str,
-        previous_name: str | None = None,
-    ) -> str:
-        """Return the Space name reserved for a saved workplace layout."""
-        state = self._workplace_spaces_state()
-        names = {
-            str(space.get("name", "")).casefold()
-            for space in state["spaces"]
-        }
-        previous = str(previous_name or "").strip()
-        if previous and previous.casefold() in names:
-            return previous
-        base = str(layout_name).strip() or "Layout"
-        candidate = base
-        if candidate.casefold() in names:
-            candidate = f"{base} (Layout)"
-        if candidate.casefold() not in names:
-            return candidate
-        index = 2
-        while True:
-            numbered = f"{base} (Layout {index})"
-            if numbered.casefold() not in names:
-                return numbered
-            index += 1
-
-    def _ensure_layout_space(
-        self,
-        layout_name: str,
-        previous_name: str | None = None,
-    ) -> str:
-        """Create or reuse the Space that represents a saved layout."""
-        state = self._workplace_spaces_state()
-        name = self._layout_space_name(layout_name, previous_name)
-        for index, space in enumerate(state["spaces"]):
-            if str(space.get("name", "")).casefold() == name.casefold():
-                state["active_index"] = index
-                state["mode"] = "space"
-                return str(space["name"])
-        state["spaces"].append({"name": name})
-        state["active_index"] = len(state["spaces"]) - 1
-        state["mode"] = "space"
-        return name
-
-    def _assign_layout_space_windows(
-        self,
-        space_name: str,
-        keys: set[str],
-    ) -> None:
-        """Assign the saved layout's windows to its matching Space."""
-        assignments = self._workplace_spaces_state()["assignments"]
-        for key in sorted(keys):
-            if key and key not in SPACE_UTILITY_WINDOW_KEYS:
-                assignments[key] = space_name
-
     def _current_layout_space_keys(self) -> set[str]:
         """Return visible window keys that should travel with a layout."""
         keys = set()
@@ -1700,10 +1666,6 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 continue
         return keys
-
-    @staticmethod
-    def _saved_layout_space_keys(layout: dict) -> set[str]:
-        return WorkspaceLayoutController.saved_layout_space_keys(layout)
 
     def create_workplace_space(self) -> None:
         state = self._workplace_spaces_state()
@@ -1877,12 +1839,10 @@ class MainWindow(QMainWindow):
             panel_id = None
         if panel_id is not None:
             self.processing.select_tab(panel_id)
-        self.processing_window.show()
-        self.processing_window.raise_()
+        show_remembered(self.processing_window, "operations_panel", self)
 
     def _show_experimental_window(self) -> None:
-        self.experimental_window.show()
-        self.experimental_window.raise_()
+        show_remembered(self.experimental_window, "experimental_panel", self)
 
     def _show_1d_operations_window(
         self,
@@ -1895,8 +1855,11 @@ class MainWindow(QMainWindow):
         elif self._one_d_operations_user_hidden:
             self.one_d_operations_window.hide()
             return
-        self.one_d_operations_window.show()
-        self.one_d_operations_window.raise_()
+        show_remembered(
+            self.one_d_operations_window,
+            "operations_1d_panel",
+            self,
+        )
 
     def _one_d_operations_window_user_hidden(self) -> None:
         self._one_d_operations_user_hidden = True
@@ -1989,6 +1952,8 @@ class MainWindow(QMainWindow):
         if window is None or page is None:
             return None
         window.set_panel_widget(page)
+        if not window.isVisible():
+            place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         return window
@@ -2183,6 +2148,18 @@ class MainWindow(QMainWindow):
         _item, display = context
         self._place_window_beside_display(window, display)
 
+    def _placement_anchor(self):
+        """Window new tools open beside: the active image, else this one."""
+        context = self._active_context(show_message=False)
+        if context is not None:
+            return context[1]
+        return self
+
+    def _browse_anchor(self):
+        """Experiment browsers open beside the Import window when it is open."""
+        import_window = self.workspace.import_window
+        return import_window if import_window.isVisible() else self
+
     def _show_graph_linked_window(
         self,
         window,
@@ -2244,15 +2221,17 @@ class MainWindow(QMainWindow):
             self.processing.attach_tab(panel_id)
 
     def _show_task_center(self) -> None:
-        self.task_center.show()
-        self.task_center.raise_()
+        show_remembered(self.task_center, "background_tasks", self)
 
     def show_xps_reference(self) -> None:
         if self.xps_reference_window is None:
             self.xps_reference_window = XPSPeriodicTableWindow(self)
-        self.xps_reference_window.show()
-        self.xps_reference_window.raise_()
-        self.xps_reference_window.activateWindow()
+        show_remembered(
+            self.xps_reference_window,
+            "xps_reference",
+            self,
+            activate=True,
+        )
 
     def _active_display(self) -> StackDisplayWindow | None:
         context = self._active_context(show_message=False)
@@ -2459,7 +2438,7 @@ class MainWindow(QMainWindow):
                 ),
             )
         self._show_graph_linked_window(window, display)
-        display.set_line_width(self.line_profile_width)
+        display.set_line_width(self._window_profile_width(window))
         display.viewer.set_line_endpoint_labels_visible(False)
         scale = window.xps_scale()
         if scale is None:
@@ -2470,7 +2449,7 @@ class MainWindow(QMainWindow):
             display.viewer.show_xps_scale_guides(
                 scale.low_ke_xy,
                 scale.high_ke_xy,
-                width_px=self.line_profile_width,
+                width_px=self._window_profile_width(window),
             )
         if display.viewer.has_line_profile_roi():
             self.plot_xps_profile(
@@ -3005,12 +2984,6 @@ class MainWindow(QMainWindow):
                 "Ctrl+Shift+M",
             ),
             UserCommand(
-                "save_layout",
-                "Save workplace layout",
-                self.save_workspace_layout,
-                "Workspace",
-            ),
-            UserCommand(
                 "workplace_spaces",
                 "Show Spaces",
                 self.show_workplace_spaces,
@@ -3070,14 +3043,7 @@ class MainWindow(QMainWindow):
             + general_entries(),
             toggle_keys=self._cheatsheet_keys_text(shortcuts),
         )
-        if not panel.isVisible():
-            anchor = self.workspace.btn_shortcuts
-            if anchor.isVisible():
-                corner = anchor.mapToGlobal(anchor.rect().topRight())
-                panel.move(corner.x() + 12, max(0, corner.y() - panel.height()))
-        panel.show()
-        panel.raise_()
-        panel.activateWindow()
+        show_remembered(panel, "shortcut_cheatsheet", self, activate=True)
         panel.filter_edit.setFocus()
 
     def _cheatsheet_keys_text(self, shortcuts: dict[str, str]) -> str:
@@ -3251,96 +3217,6 @@ class MainWindow(QMainWindow):
             if not menu.actions():
                 empty = menu.addAction("None")
                 empty.setEnabled(False)
-
-    def save_workspace_layout(self) -> None:
-        name, accepted = QInputDialog.getText(
-            self,
-            "Save workplace layout",
-            "Layout name:",
-            text="Analysis",
-        )
-        name = str(name).strip()
-        if not accepted or not name:
-            return
-        windows = {}
-        for item_id, window in self.stack_display_windows.items():
-            windows[item_id] = {
-                "geometry": bytes(window.saveGeometry().toHex()).decode("ascii"),
-                "layer": int(window.current_index),
-                "view_range": window.viewer.plot.vb.viewRange(),
-                "display_state": window.display_state(),
-            }
-        profile_windows = {
-            profile_id: {
-                "item_id": str(window.item_id),
-                "profile_display_id": str(profile_id),
-                "geometry": self._geometry_text(window),
-                "view_range": window.plot_widget.plotItem.vb.viewRange(),
-            }
-            for profile_id, window in self._all_saved_profile_entries()
-            if window.isVisible()
-        }
-        overview_windows = {
-            source_id: {
-                "geometry": self._geometry_text(window),
-                "layer": int(window.spin_layer.value()),
-                "tab": int(window.tabs.currentIndex()),
-            }
-            for source_id, window in self.saved_profile_overview_windows.items()
-            if window.isVisible()
-        }
-        layouts = self.experiment.metadata.setdefault(
-            "pyathina_workspace_layouts",
-            {},
-        )
-        previous_layout = layouts.get(name)
-        previous_space = (
-            previous_layout.get("space_name")
-            if isinstance(previous_layout, dict)
-            else None
-        )
-        space_name = self._ensure_layout_space(name, previous_space)
-        layout_data = {
-            "main_geometry": bytes(self.saveGeometry().toHex()).decode("ascii"),
-            "processing_geometry": bytes(
-                self.processing_window.saveGeometry().toHex()
-            ).decode("ascii"),
-            "processing_visible": self.processing_window.isVisible(),
-            "one_d_operations_geometry": self._geometry_text(
-                self.one_d_operations_window
-            ),
-            "one_d_operations_visible": (
-                self.one_d_operations_window.isVisible()
-            ),
-            "experimental_geometry": self._geometry_text(
-                self.experimental_window
-            ),
-            "experimental_visible": self.experimental_window.isVisible(),
-            "individual_processing_panels": {
-                panel_id: {
-                    "visible": window.isVisible(),
-                    "geometry": self._geometry_text(window),
-                }
-                for panel_id, window in self.individual_processing_windows.items()
-            },
-            "active_item_id": self.active_window_id,
-            "space_name": space_name,
-            "windows": windows,
-            "profile_windows": profile_windows,
-            "profile_overviews": overview_windows,
-            "live_profiles": self._live_profile_layout_state(),
-        }
-        layout_keys = (
-            self._current_layout_space_keys()
-            | self._saved_layout_space_keys(layout_data)
-        )
-        layout_data["space_window_keys"] = sorted(layout_keys)
-        layouts[name] = layout_data
-        self._assign_layout_space_windows(space_name, layout_keys)
-        self._refresh_spaces_panel()
-        if self.spaces_panel.isVisible():
-            self._apply_workplace_space_visibility()
-        self.notify(f"Saved workplace layout '{name}'.")
 
     @staticmethod
     def _view_range_state(view_range) -> list[list[float]]:
@@ -3605,119 +3481,6 @@ class MainWindow(QMainWindow):
             }
         return result
 
-    def _rebuild_layout_menu(self) -> None:
-        self.layout_menu.clear()
-        action = self.layout_menu.addAction("Save current layout...")
-        action.triggered.connect(self.save_workspace_layout)
-        layouts = self.experiment.metadata.get(
-            "pyathina_workspace_layouts",
-            {},
-        )
-        if isinstance(layouts, dict) and layouts:
-            self.layout_menu.addSeparator()
-            for name in sorted(layouts):
-                restore = self.layout_menu.addAction(f"Restore {name}")
-                restore.triggered.connect(
-                    lambda _checked=False, value=name: self.restore_workspace_layout(value)
-                )
-
-    def restore_workspace_layout(self, name: str) -> None:
-        layouts = self.experiment.metadata.get(
-            "pyathina_workspace_layouts",
-            {},
-        )
-        layout = layouts.get(name) if isinstance(layouts, dict) else None
-        if not isinstance(layout, dict):
-            return
-        space_name = self._ensure_layout_space(
-            name,
-            layout.get("space_name"),
-        )
-        layout["space_name"] = space_name
-        self._reattach_all_processing_tabs()
-        self.processing_window.hide()
-        self.restoreGeometry(
-            QByteArray.fromHex(str(layout.get("main_geometry", "")).encode())
-        )
-        window_states = layout.get("windows", {})
-        if isinstance(window_states, dict):
-            for item_id, state in window_states.items():
-                if self.experiment.get(item_id) is None:
-                    continue
-                if item_id not in self.stack_display_windows:
-                    self.display_experiment_item(item_id)
-                window = self.stack_display_windows.get(item_id)
-                if window is None or not isinstance(state, dict):
-                    continue
-                window.restoreGeometry(
-                    QByteArray.fromHex(
-                        str(state.get("geometry", "")).encode()
-                    )
-                )
-                window.set_frame(int(state.get("layer", 0)))
-                view_range = state.get("view_range")
-                if (
-                    isinstance(view_range, (list, tuple))
-                    and len(view_range) == 2
-                ):
-                    window.viewer.plot.setXRange(*view_range[0], padding=0)
-                    window.viewer.plot.setYRange(*view_range[1], padding=0)
-                window.restore_display_state(state.get("display_state", {}))
-        self._restore_saved_profile_layouts(layout)
-        self._restore_live_profile_layouts(layout.get("live_profiles", {}))
-        if layout.get("processing_visible", True):
-            self._show_processing_window()
-            self.processing_window.restoreGeometry(
-                QByteArray.fromHex(
-                    str(layout.get("processing_geometry", "")).encode()
-                )
-            )
-        else:
-            self.processing_window.hide()
-        if layout.get("one_d_operations_visible", False):
-            self._show_1d_operations_window(user_requested=True)
-            self._restore_geometry_text(
-                self.one_d_operations_window,
-                layout.get("one_d_operations_geometry"),
-            )
-        else:
-            self.one_d_operations_window.hide()
-        if layout.get("experimental_visible", False):
-            self._show_experimental_window()
-            self._restore_geometry_text(
-                self.experimental_window,
-                layout.get("experimental_geometry"),
-            )
-        else:
-            self.experimental_window.hide()
-        individual_states = layout.get(
-            "individual_processing_panels",
-            {},
-        )
-        if isinstance(individual_states, dict):
-            for panel_id, state in individual_states.items():
-                if not isinstance(state, dict) or not state.get("visible"):
-                    continue
-                self._show_individual_processing_window(panel_id)
-                window = self.individual_processing_windows.get(panel_id)
-                if window is not None:
-                    self._restore_geometry_text(
-                        window,
-                        state.get("geometry"),
-                    )
-        active_id = str(layout.get("active_item_id", ""))
-        if active_id in self.stack_display_windows:
-            self._set_active_window(active_id)
-        keys = self._saved_layout_space_keys(layout)
-        stored_keys = layout.get("space_window_keys", [])
-        if isinstance(stored_keys, list):
-            keys.update(str(key) for key in stored_keys if str(key))
-        self._assign_layout_space_windows(space_name, keys)
-        self._refresh_spaces_panel()
-        if self.spaces_panel.isVisible():
-            self._apply_workplace_space_visibility()
-        self.notify(f"Restored workplace layout '{name}'.")
-
     @staticmethod
     def _restore_plot_range(plot, state: dict) -> None:
         view_range = state.get("view_range")
@@ -3898,7 +3661,6 @@ class MainWindow(QMainWindow):
         )
         self._mark_experiment_clean()
         self._update_project_title()
-        self.workspace.tabs.setCurrentIndex(0)
         self.statusBar().showMessage("Created a new experiment.")
 
     def open_experiment_dialog(self) -> None:
@@ -4083,7 +3845,6 @@ class MainWindow(QMainWindow):
         self._saved_experiment_light_fingerprint = ""
         self._mark_experiment_dirty("imported_h5xp")
         self._update_project_title()
-        self.workspace.tabs.setCurrentIndex(1)
         self.statusBar().showMessage(
             f"Imported /Packed Data from {source_path.name}; save as .h5."
         )
@@ -4106,6 +3867,10 @@ class MainWindow(QMainWindow):
             "PtyPy reconstructions (*.ptyr);;"
             "Igor Pro experiments (*.h5xp)",
         )
+        self.browse_experiment_paths(paths)
+
+    def browse_experiment_paths(self, paths) -> None:
+        """Open experiment files in read-only experiment browsers."""
         for value in paths:
             path = Path(value).expanduser().resolve()
             try:
@@ -4125,6 +3890,7 @@ class MainWindow(QMainWindow):
                 else None
             )
             self.experiment_browser_windows.append(window)
+            place_beside(window, self._browse_anchor())
             window.show()
             window.raise_()
             self.settings.setValue(
@@ -4172,7 +3938,6 @@ class MainWindow(QMainWindow):
         self._refresh_browser(
             select_id=added_ids[-1] if added_ids else target_folder_id
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self.statusBar().showMessage(
             f"Imported {len(added_ids)} dataset(s) from {source_path.name}."
         )
@@ -4428,7 +4193,6 @@ class MainWindow(QMainWindow):
             self._restore_current_workspace_layout()
         self._mark_experiment_clean()
         self._update_project_title()
-        self.workspace.tabs.setCurrentIndex(1)
         self.statusBar().showMessage(
             f"Opened experiment {self.project_path.name}"
         )
@@ -5537,6 +5301,7 @@ class MainWindow(QMainWindow):
             window = NotebookWindow(notebook, self)
             window.save_requested.connect(self.save_notebook)
             self.notebook_windows[notebook.notebook_id] = window
+        place_beside(window, self)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -5962,7 +5727,6 @@ class MainWindow(QMainWindow):
         )
         if stacked is None:
             return
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=stacked.item_id)
         self.statusBar().showMessage(
             f"Created {stacked.name} with "
@@ -5981,7 +5745,6 @@ class MainWindow(QMainWindow):
         if stacked is None:
             return
         self._transient_auto_delete_pending.add(stacked.item_id)
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=stacked.item_id)
         self.display_experiment_item(stacked.item_id)
         self.statusBar().showMessage(
@@ -7073,6 +6836,7 @@ class MainWindow(QMainWindow):
         window.save_requested.connect(self._save_spectral_pca_results)
         window.closed.connect(self._remove_spectral_pca_window)
         self.spectral_pca_windows.append(window)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -7098,7 +6862,6 @@ class MainWindow(QMainWindow):
             else:
                 saved = self.experiment.add_stack(ImageStack.from_xarray(array, name=name),
                                                    name=name, kind="spectral_pca", parent_id=folder.folder_id)
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=saved.item_id)
         self._mark_experiment_dirty("spectral_pca")
         self.statusBar().showMessage(f"Saved {len(outputs)} PCA datasets in {folder.name}.")
@@ -7133,6 +6896,7 @@ class MainWindow(QMainWindow):
         window.save_requested.connect(self._save_pca_background_result)
         window.closed.connect(self._remove_pca_background_window)
         self.pca_background_windows.append(window)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -7182,7 +6946,6 @@ class MainWindow(QMainWindow):
             kind=kind,
             parent_id=source.parent_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=saved.item_id)
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
@@ -7211,6 +6974,7 @@ class MainWindow(QMainWindow):
         window.save_requested.connect(self._save_particle_analysis)
         window.closed.connect(self._remove_particle_analysis_window)
         self.particle_analysis_windows.append(window)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -7254,7 +7018,6 @@ class MainWindow(QMainWindow):
             kind="particle label map",
             parent_id=source.parent_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=saved.item_id)
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
@@ -7380,6 +7143,7 @@ class MainWindow(QMainWindow):
         window.save_requested.connect(self._save_fft_filtered_image)
         window.closed.connect(self._remove_fft_filter_window)
         self.fft_filter_windows.append(window)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -7417,7 +7181,6 @@ class MainWindow(QMainWindow):
             kind="FFT filtered image",
             parent_id=source.parent_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=saved.item_id)
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
@@ -7912,7 +7675,6 @@ class MainWindow(QMainWindow):
             kind="saved layer",
             parent_id=item.parent_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=saved.item_id)
         self._mark_experiment_dirty("save_layer")
         self.statusBar().showMessage(
@@ -7991,7 +7753,6 @@ class MainWindow(QMainWindow):
                 )
             )
         select_id = saved_items[0].item_id if saved_items else folder.folder_id
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=select_id)
         self._mark_experiment_dirty("extract_images_to_folder")
         self.statusBar().showMessage(
@@ -8867,6 +8628,7 @@ class MainWindow(QMainWindow):
             )
         )
         self.xmld_inspection_windows.append(inspection)
+        place_beside(inspection, self._placement_anchor())
         inspection.show()
         inspection.raise_()
         inspection.activateWindow()
@@ -9144,7 +8906,7 @@ class MainWindow(QMainWindow):
             self._on_interactive_xmcd_recalculated
         )
         self.interactive_xmcd_windows.append(window)
-        self._place_window_on_available_screen(window, force=True)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -9349,7 +9111,7 @@ class MainWindow(QMainWindow):
             self._on_interactive_xmcd_recalculated
         )
         self.interactive_xmcd_windows.append(window)
-        self._place_window_on_available_screen(window, force=True)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -9582,7 +9344,6 @@ class MainWindow(QMainWindow):
             kind=kind,
             parent_id=self.experiment.current_folder_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=item.item_id)
         return item
 
@@ -9705,7 +9466,8 @@ class MainWindow(QMainWindow):
             self.additional_stack_display_windows[display_id] = window
         if display_id == item.item_id:
             self._refresh_source_annotations(item_id)
-        self._place_window_on_available_screen(window, force=True)
+        # Beside the Data Browser, in the next free spot.
+        place_beside(window, self)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -9866,6 +9628,7 @@ class MainWindow(QMainWindow):
             lambda target=window: self._refresh_1d_operations_target(target)
         )
         self.saved_profile_overview_windows[source_id] = window
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -10489,9 +10252,12 @@ class MainWindow(QMainWindow):
                 self.script_session,
                 self,
             )
-        self.python_console_window.show()
-        self.python_console_window.raise_()
-        self.python_console_window.activateWindow()
+        show_remembered(
+            self.python_console_window,
+            "python_console",
+            self,
+            activate=True,
+        )
 
     def start_jupyter_kernel(self) -> None:
         try:
@@ -12116,8 +11882,6 @@ class MainWindow(QMainWindow):
         item, display = context
         if item.stack is None:
             return
-        self.line_profile_width = int(params.get("profile_width", 1))
-        display.set_line_width(self.line_profile_width)
         start_xy, end_xy = params["line_points"]
         display.viewer._set_line_roi_points(
             QPointF(float(start_xy[0]), float(start_xy[1])),
@@ -12126,6 +11890,11 @@ class MainWindow(QMainWindow):
         display.viewer.set_line_profile_defined(True)
         display.viewer.set_line_endpoint_labels_visible(False)
         window = self._ensure_xps_profile_window(item.item_id)
+        self._set_window_profile_width(
+            window,
+            int(params.get("profile_width", 1)),
+        )
+        display.set_line_width(self._window_profile_width(window))
         settings = params.get("settings", {})
         if isinstance(settings, dict):
             stv = self._xps_parameter_value_for_item(
@@ -12201,7 +11970,7 @@ class MainWindow(QMainWindow):
             display.viewer.show_xps_scale_guides(
                 low_ke_xy,
                 high_ke_xy,
-                width_px=self.line_profile_width,
+                width_px=self._window_profile_width(window),
             )
         self.plot_xps_profile(
             window=window,
@@ -12340,14 +12109,53 @@ class MainWindow(QMainWindow):
             self._show_graph_linked_window(profile_window, display)
         self._clear_profile_draw_selection_if_idle(display)
 
+    @staticmethod
+    def _window_profile_width(window) -> int:
+        """The profile width set in one profile window (1 px if none)."""
+        spin = getattr(window, "spin_profile_width", None) if window else None
+        try:
+            return max(1, int(spin.value())) if spin is not None else 1
+        except RuntimeError:  # window already deleted
+            return 1
+
+    @staticmethod
+    def _set_window_profile_width(window, width: int) -> None:
+        spin = getattr(window, "spin_profile_width", None) if window else None
+        if spin is None:
+            return
+        spin.blockSignals(True)
+        spin.setValue(max(1, int(width)))
+        spin.blockSignals(False)
+
+    @property
+    def line_profile_width(self) -> int:
+        """Width of the line-profile window; not shared with other windows."""
+        window = getattr(self, "line_profile_window", None)
+        if window is not None:
+            return self._window_profile_width(window)
+        return int(getattr(self, "_pending_line_profile_width", 1))
+
+    @line_profile_width.setter
+    def line_profile_width(self, width: int) -> None:
+        width = max(1, int(width))
+        window = getattr(self, "line_profile_window", None)
+        if window is not None:
+            self._set_window_profile_width(window, width)
+        else:
+            self._pending_line_profile_width = width
+
     def _on_line_profile_width_changed(
         self,
         width: int,
         *,
         profile_window=None,
     ) -> None:
+        """Apply a profile-width change to that profile window only.
+
+        Each profile window (line, XPS, plane) keeps its own width; it is
+        not shared with other windows or used as a default for new ones.
+        """
         width = max(1, int(width))
-        self.line_profile_width = width
         display = (
             self._display_for_profile_window(profile_window)
             if profile_window is not None
@@ -12359,10 +12167,33 @@ class MainWindow(QMainWindow):
                 return
             _, display = context
         display.set_line_width(width)
+        if not display.viewer.has_line_profile_roi():
+            return
+        if isinstance(profile_window, XPSProfileWindow):
+            if profile_window.isVisible():
+                self.plot_xps_profile(
+                    window=profile_window,
+                    show_errors=False,
+                    bring_to_front=False,
+                    source_display=display,
+                )
+            return
+        if (
+            profile_window is not None
+            and profile_window is self.line_slice_window
+        ):
+            if self.line_slice_window.isVisible():
+                slice_geometry = QRect(self.line_slice_window.geometry())
+                self.plot_line_slice(
+                    show_errors=False,
+                    bring_to_front=False,
+                    source_display=display,
+                    restore_geometry=slice_geometry,
+                )
+            return
         if (
             self.line_profile_window is not None
             and self.line_profile_window.isVisible()
-            and display.viewer.has_line_profile_roi()
         ):
             line_geometry = (
                 QRect(self.line_profile_window.geometry())
@@ -12376,36 +12207,7 @@ class MainWindow(QMainWindow):
                 source_display=display,
                 restore_geometry=line_geometry,
             )
-        if (
-            isinstance(profile_window, XPSProfileWindow)
-            and profile_window.isVisible()
-        ):
-            xps_display = self._display_for_profile_window(profile_window) or display
-            if xps_display.viewer.has_line_profile_roi():
-                xps_display.set_line_width(width)
-                self.plot_xps_profile(
-                    window=profile_window,
-                    show_errors=False,
-                    bring_to_front=False,
-                    source_display=xps_display,
-                )
-        if (
-            self.line_slice_window is not None
-            and self.line_slice_window.isVisible()
-            and display is not self.line_slice_window
-            and display.viewer.has_line_profile_roi()
-        ):
-            slice_geometry = (
-                QRect(self.line_slice_window.geometry())
-                if profile_window is self.line_slice_window
-                else None
-            )
-            self.plot_line_slice(
-                show_errors=False,
-                bring_to_front=False,
-                source_display=display,
-                restore_geometry=slice_geometry,
-            )
+
 
     def reverse_line_profile_direction(self, window=None) -> None:
         display = (
@@ -12818,7 +12620,7 @@ class MainWindow(QMainWindow):
         display.viewer.show_xps_scale_guides(
             scale.low_ke_xy,
             scale.high_ke_xy,
-            width_px=self.line_profile_width,
+            width_px=self._window_profile_width(window),
         )
         self.statusBar().showMessage("XPS energy scale set.")
         if display.viewer.has_line_profile_roi():
@@ -12829,9 +12631,9 @@ class MainWindow(QMainWindow):
                 source_display=display,
             )
         else:
-            display.set_line_width(self.line_profile_width)
+            display.set_line_width(self._window_profile_width(window))
             display.viewer.set_line_endpoint_labels_visible(False)
-            display.start_line_roi(self.line_profile_width)
+            display.start_line_roi(self._window_profile_width(window))
             self.processing.chk_line_roi.blockSignals(True)
             self.processing.chk_line_roi.setChecked(True)
             self.processing.chk_line_roi.blockSignals(False)
@@ -12917,7 +12719,7 @@ class MainWindow(QMainWindow):
                     "the XPS profile will be plotted.",
                 )
             return
-        width = int(self.line_profile_width)
+        width = int(self._window_profile_width(window))
         display.set_line_width(width)
         display.viewer.set_line_endpoint_labels_visible(False)
         if not display.viewer.xps_scale_markers_visible():
@@ -13045,7 +12847,7 @@ class MainWindow(QMainWindow):
                     "the plane profile will be plotted.",
                 )
             return
-        width = int(self.line_profile_width)
+        width = self._window_profile_width(self.line_slice_window)
         display.set_line_width(width)
         try:
             start_xy, end_xy = display.viewer.get_line_profile_points()
@@ -13146,7 +12948,6 @@ class MainWindow(QMainWindow):
             kind=kind,
             parent_id=self.experiment.current_folder_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=item.item_id)
         self._mark_experiment_dirty(f"save_{kind}")
         self.statusBar().showMessage(
@@ -13168,7 +12969,6 @@ class MainWindow(QMainWindow):
             kind=kind,
             parent_id=self.experiment.current_folder_id,
         )
-        self.workspace.tabs.setCurrentIndex(1)
         self._refresh_browser(select_id=item.item_id)
         self._mark_experiment_dirty(f"save_{kind}")
         self.statusBar().showMessage(
@@ -13582,7 +13382,7 @@ class MainWindow(QMainWindow):
         )
         window.closed.connect(self._remove_profile_baseline_window)
         self.profile_baseline_windows.append(window)
-        self._place_window_on_available_screen(window, force=True)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()
@@ -13643,7 +13443,7 @@ class MainWindow(QMainWindow):
         )
         window.closed.connect(self._remove_xps_background_window)
         self.xps_background_windows.append(window)
-        self._place_window_on_available_screen(window, force=True)
+        place_beside(window, self._placement_anchor())
         window.show()
         window.raise_()
         window.activateWindow()

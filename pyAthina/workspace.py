@@ -112,7 +112,9 @@ from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
 )
+from pyAthina.hdf5_profile_guess import guess_import_profile
 from pyAthina.icons import icon, set_icon
+from pyAthina.window_placement import show_remembered
 from pyAthina.ui_features import FlowLayout, defer_call
 from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
@@ -152,11 +154,18 @@ SUPPORTED_FILE_PATTERNS = (
     "*.hdf5",
     "*.hdf",
     "*.ptyr",
+    "*.h5xp",
     "*.tif",
     "*.tiff",
     "*.ibw",
     "*.IBW",
 )
+# Files the Import window can open in an experiment browser (Browse…).
+BROWSABLE_SUFFIXES = frozenset(
+    {".h5", ".hdf5", ".hdf", ".ptyr", ".h5xp", ".ibw"}
+)
+# Files that can only be browsed, not loaded as an image stack.
+BROWSE_ONLY_SUFFIXES = frozenset({".h5xp"})
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
 
@@ -302,10 +311,6 @@ class HDF5ImportProfileDialog(QDialog):
             if name:
                 self.profile_combo.addItem(name, profile)
         self.profile_combo.currentIndexChanged.connect(self._apply_selected_profile)
-        if active_profile:
-            active_index = self.profile_combo.findText(active_profile)
-            if active_index >= 0:
-                self.profile_combo.setCurrentIndex(active_index)
         self.active_label = QLabel()
         self._update_active_label()
 
@@ -365,12 +370,32 @@ class HDF5ImportProfileDialog(QDialog):
         set_active.clicked.connect(self._set_current_profile_active)
         clear_active = QPushButton("Clear active")
         clear_active.clicked.connect(self._clear_active_profile)
-        preview_button = QPushButton("Preview")
-        preview_button.clicked.connect(self._update_preview)
+        self.btn_delete_profile = QPushButton("Delete profile")
+        self.btn_delete_profile.setToolTip(
+            "Delete the selected saved profile (asks first)"
+        )
+        set_button_role(self.btn_delete_profile, "danger", padding="3px 10px")
+        self.btn_delete_profile.clicked.connect(self._delete_selected_profile)
+        # The preview follows every edit (debounced: it reads the file).
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(200)
+        self._preview_timer.timeout.connect(self._update_preview)
+
+        self.btn_open_sample = QPushButton("Open HDF5 file…")
+        self.btn_open_sample.setToolTip(
+            "Open a sample HDF5 file: show its structure and guess the data "
+            "path, axes and metadata for this profile"
+        )
+        self.btn_open_sample.clicked.connect(self._open_sample_file)
+        structure_row = QHBoxLayout()
+        structure_row.addWidget(QLabel("HDF5 file structure"))
+        structure_row.addStretch(1)
+        structure_row.addWidget(self.btn_open_sample)
 
         left = QVBoxLayout()
         left.addWidget(self.active_label)
-        left.addWidget(QLabel("HDF5 file structure"))
+        left.addLayout(structure_row)
         left.addWidget(self.tree)
 
         form = QFormLayout()
@@ -392,7 +417,7 @@ class HDF5ImportProfileDialog(QDialog):
         action_row.addWidget(save_profile)
         action_row.addWidget(set_active)
         action_row.addWidget(clear_active)
-        action_row.addWidget(preview_button)
+        action_row.addWidget(self.btn_delete_profile)
         action_row.addStretch(1)
         right.addLayout(action_row)
 
@@ -409,6 +434,19 @@ class HDF5ImportProfileDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(main)
         layout.addWidget(buttons)
+        for edit in (self.profile_name, self.data_path):
+            edit.textChanged.connect(self._schedule_preview)
+        for fields in self.axis_fields.values():
+            for edit in fields:
+                edit.textChanged.connect(self._schedule_preview)
+        self.metadata_table.itemChanged.connect(self._schedule_preview)
+        self.metadata_table.model().rowsRemoved.connect(self._schedule_preview)
+        # Select the active profile only now that the form exists, so its
+        # values fill the fields.
+        if active_profile:
+            active_index = self.profile_combo.findText(active_profile)
+            if active_index >= 0:
+                self.profile_combo.setCurrentIndex(active_index)
         self._update_preview()
 
     @classmethod
@@ -502,15 +540,7 @@ class HDF5ImportProfileDialog(QDialog):
         ]
         self._profiles.append(profile)
         self._write_profiles()
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItem("New profile")
-        for stored in self._profiles:
-            stored_name = str(stored.get("name", "")).strip()
-            if stored_name:
-                self.profile_combo.addItem(stored_name, stored)
-        self.profile_combo.setCurrentText(name)
-        self.profile_combo.blockSignals(False)
+        self._rebuild_profile_combo(name)
         self._update_preview()
 
     def _set_current_profile_active(self) -> None:
@@ -531,6 +561,65 @@ class HDF5ImportProfileDialog(QDialog):
         self.settings.setValue(self.ACTIVE_PROFILE_KEY, "")
         self.settings.sync()
         self._update_active_label()
+        # Show that no saved profile is in use; the form keeps its values.
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.setCurrentIndex(0)
+        self.profile_combo.blockSignals(False)
+
+    def _schedule_preview(self, *_args) -> None:
+        self._preview_timer.start()
+
+    def _rebuild_profile_combo(self, current: str = "") -> None:
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem("New profile")
+        for stored in self._profiles:
+            stored_name = str(stored.get("name", "")).strip()
+            if stored_name:
+                self.profile_combo.addItem(stored_name, stored)
+        index = self.profile_combo.findText(current) if current else 0
+        self.profile_combo.setCurrentIndex(max(0, index))
+        self.profile_combo.blockSignals(False)
+
+    def _delete_selected_profile(self) -> None:
+        """Delete the selected saved profile after confirmation."""
+        name = (
+            self.profile_combo.currentText().strip()
+            if self.profile_combo.currentIndex() > 0
+            else self.profile_name.text().strip()
+        )
+        saved = any(
+            str(profile.get("name", "")).strip() == name
+            for profile in self._profiles
+        )
+        if not name or not saved:
+            QMessageBox.information(
+                self,
+                "Delete profile",
+                "Select a saved profile in Preset to delete it.",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete profile",
+            f"Delete the saved HDF import profile \"{name}\"? "
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._profiles = [
+            profile
+            for profile in self._profiles
+            if str(profile.get("name", "")).strip() != name
+        ]
+        self._write_profiles()
+        if self.active_profile_name(self.settings) == name:
+            self.settings.setValue(self.ACTIVE_PROFILE_KEY, "")
+            self.settings.sync()
+            self._update_active_label()
+        self._rebuild_profile_combo()
 
     def _apply_selected_profile(self, index: int) -> None:
         profile = self.profile_combo.itemData(index)
@@ -655,6 +744,67 @@ class HDF5ImportProfileDialog(QDialog):
         self.profile_combo.blockSignals(False)
         self._apply_profile(profile)
 
+    SAMPLE_DIRECTORY_KEY = "hdf5/sample_directory"
+
+    def _open_sample_file(self) -> None:
+        start = str(
+            self.settings.value(
+                self.SAMPLE_DIRECTORY_KEY,
+                str(self.h5_path.parent) if self.h5_path else str(Path.home()),
+            )
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open sample HDF5 file",
+            start,
+            "HDF5 files (*.h5 *.hdf5 *.hdf *.nxs *.ptyr);;All files (*)",
+        )
+        if path:
+            self.load_sample_file(path)
+
+    def load_sample_file(self, path: str | Path, *, guess: bool = True) -> None:
+        """Show a sample file's structure and (optionally) guess the profile."""
+        self.h5_path = Path(path)
+        self.settings.setValue(
+            self.SAMPLE_DIRECTORY_KEY,
+            str(self.h5_path.parent),
+        )
+        self.setWindowTitle(f"HDF5 import profile - {self.h5_path.name}")
+        self._populate_tree()
+        if not guess:
+            self._update_preview()
+            return
+        try:
+            guessed = guess_import_profile(self.h5_path)
+        except Exception as exc:
+            LOGGER.warning("Could not guess an HDF5 profile: %s", exc)
+            self._update_preview()
+            return
+        self.apply_guessed_profile(guessed)
+
+    def apply_guessed_profile(self, guessed: dict) -> None:
+        """Fill the form from a guessed profile; every field stays editable."""
+        if not self.profile_name.text().strip():
+            self.profile_name.setText(str(guessed.get("name", "")))
+        self.data_path.setText(str(guessed.get("data_path", "")))
+        axes = guessed.get("axes", {})
+        for axis, (path_edit, label_edit, units_edit) in self.axis_fields.items():
+            values = axes.get(axis, {}) if isinstance(axes, dict) else {}
+            path_edit.setText(str(values.get("path", "")))
+            label_edit.setText(str(values.get("label", "")))
+            units_edit.setText(str(values.get("units", "")))
+        self.metadata_table.setRowCount(0)
+        for entry in guessed.get("metadata", []):
+            self._add_metadata_row(
+                str(entry.get("path", "")),
+                str(entry.get("label", "")),
+                str(entry.get("units", "")),
+            )
+        if self.metadata_table.rowCount() == 0:
+            self._add_metadata_row()
+        self.metadata_table.resizeColumnToContents(0)
+        self._update_preview()
+
     def _populate_tree(self) -> None:
         self.tree.clear()
         if self.h5_path is None:
@@ -757,7 +907,12 @@ class HDF5ImportProfileDialog(QDialog):
                     path = str(mapping.get("path", ""))
                     label = str(mapping.get("label", "")) or Path(path).name
                     if path in h5 and isinstance(h5[path], h5py.Dataset):
-                        lines.append(f"{label}: {h5[path][()]}")
+                        value = h5[path][()]
+                        if isinstance(value, bytes):
+                            value = value.decode("utf-8", errors="replace")
+                        units = str(mapping.get("units", "")).strip()
+                        suffix = f" {units}" if units else ""
+                        lines.append(f"{label}: {value}{suffix}")
                     elif path:
                         lines.append(f"{label}: path not found")
         except Exception as exc:
@@ -2713,10 +2868,12 @@ class DataBrowserTree(QTreeWidget):
 
 class WorkspaceDock(QWidget):
     shortcuts_requested = pyqtSignal()
+    spaces_requested = pyqtSignal()
     load_paths_requested = pyqtSignal(object)
     load_stack_paths_requested = pyqtSignal(object)
     load_id_stack_requested = pyqtSignal()
     browse_experiment_requested = pyqtSignal()
+    browse_paths_requested = pyqtSignal(object)
     import_experiment_nodes_requested = pyqtSignal(object, str)
     display_requested = pyqtSignal(str)
     remove_items_requested = pyqtSignal(list)
@@ -2769,15 +2926,31 @@ class WorkspaceDock(QWidget):
         self._loader_forward_stack: list[str] = []
         self.profile_graph_targets_provider = None
 
-        tabs = QTabWidget()
-        tabs.addTab(self._build_loader_tab(), "Loader")
-        tabs.addTab(self._build_data_browser_tab(), "Data Browser")
-        tabs.setTabToolTip(0, self._loader_help_text())
-        self.tabs = tabs
+        # The Data Browser fills this panel; file loading lives in a
+        # separate "Import" window opened from the browser or Window menu.
+        self.import_window = QWidget(self, Qt.WindowType.Window)
+        self.import_window.setObjectName("import_window")
+        self.import_window.setWindowTitle("Import")
+        self.import_window.resize(560, 660)
+        import_layout = QVBoxLayout(self.import_window)
+        import_layout.setContentsMargins(0, 0, 0, 0)
+        self.loader_page = self._build_loader_tab()
+        import_layout.addWidget(self.loader_page)
+        close_import = QAction(self.import_window)
+        close_import.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+        close_import.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        close_import.triggered.connect(self.import_window.close)
+        self.import_window.addAction(close_import)
+        self.data_browser_page = self._build_data_browser_tab()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(tabs)
+        layout.addWidget(self.data_browser_page)
         self.set_root_path(root_path)
+
+    def show_import_window(self) -> None:
+        """Open the Import window (file loading) beside the Data Browser."""
+        show_remembered(self.import_window, "import", self.window(), activate=True)
+        self.file_tree.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _build_loader_tab(self) -> QWidget:
         tab = QWidget()
@@ -2864,8 +3037,9 @@ class WorkspaceDock(QWidget):
         )
         self.btn_browse_experiment = QPushButton("Browse…")
         self.btn_browse_experiment.setToolTip(
-            "Open another experiment in a separate browser. Drag its "
-            "datasets or folders into this Data Browser."
+            "Browse the selected experiment file (.h5, .hdf5, .h5xp, .ptyr, "
+            ".ibw) in a separate browser. Drag its datasets or folders into "
+            "the Data Browser."
         )
         for button in (
             self.btn_load_selected,
@@ -2929,7 +3103,7 @@ class WorkspaceDock(QWidget):
             self.load_id_stack_requested
         )
         self.btn_browse_experiment.clicked.connect(
-            self.browse_experiment_requested
+            self._emit_selected_browse_paths
         )
         self.file_tree.doubleClicked.connect(self._load_double_clicked_file)
         self.file_tree.selectionModel().selectionChanged.connect(
@@ -2947,7 +3121,8 @@ class WorkspaceDock(QWidget):
             "contents into one stack.\n"
             "Load ID: search only the current root directory for files named "
             "*-ID-* and combine them as wID.\n"
-            "Browse: open another experiment in a separate window; drag its "
+            "Browse: open the selected experiment file (.h5, .hdf5, .h5xp, "
+            ".ptyr) in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
             "Double-click a single file to load it; double-click folders only "
             "to expand or collapse them."
@@ -3099,6 +3274,21 @@ class WorkspaceDock(QWidget):
         compact_action_row.addWidget(self.btn_actions_menu)
         compact_action_row.addWidget(self.btn_details)
         compact_action_row.addStretch()
+        self.btn_import = QPushButton("Import")
+        self.btn_import.setToolTip(
+            "Open the Import window to load files, stacks or experiments"
+        )
+        set_button_role(self.btn_import, "neutral", padding="3px 10px")
+        self.btn_import.clicked.connect(self.show_import_window)
+        compact_action_row.addWidget(self.btn_import)
+        self.btn_spaces = QPushButton()
+        self.btn_spaces.setAccessibleName("Spaces")
+        self.btn_spaces.setToolTip("Show or hide Spaces (window organiser)")
+        self.btn_spaces.setFlat(True)
+        self.btn_spaces.setFixedWidth(34)
+        set_icon(self.btn_spaces, "layout", size=18)
+        self.btn_spaces.clicked.connect(self.spaces_requested)
+        compact_action_row.addWidget(self.btn_spaces)
         self.btn_shortcuts = QPushButton()
         self.btn_shortcuts.setAccessibleName("Keyboard shortcuts")
         self.btn_shortcuts.setToolTip(
@@ -3281,6 +3471,23 @@ class WorkspaceDock(QWidget):
         self.btn_loader_set_root.setEnabled(
             len(paths) == 1 and Path(paths[0]).is_dir()
         )
+        self.btn_browse_experiment.setEnabled(
+            bool(self._selected_browse_paths())
+        )
+
+    def _selected_browse_paths(self) -> list[str]:
+        return [
+            path
+            for path in self._selected_paths()
+            if Path(path).is_file()
+            and Path(path).suffix.casefold() in BROWSABLE_SUFFIXES
+        ]
+
+    def _emit_selected_browse_paths(self) -> None:
+        """Browse the experiment files selected in the Import list."""
+        paths = self._selected_browse_paths()
+        if paths:
+            self.browse_paths_requested.emit(paths)
 
     def _set_selected_loader_root(self) -> None:
         paths = self._selected_paths()
@@ -3289,8 +3496,16 @@ class WorkspaceDock(QWidget):
 
     def _emit_selected_paths(self) -> None:
         paths = self._selected_paths()
-        if paths:
-            self.load_paths_requested.emit(paths)
+        browse_only = [
+            path
+            for path in paths
+            if Path(path).suffix.casefold() in BROWSE_ONLY_SUFFIXES
+        ]
+        loadable = [path for path in paths if path not in browse_only]
+        if browse_only:
+            self.browse_paths_requested.emit(browse_only)
+        if loadable:
+            self.load_paths_requested.emit(loadable)
 
     def _emit_selected_stack_paths(self) -> None:
         paths = self._selected_paths()
@@ -3299,8 +3514,12 @@ class WorkspaceDock(QWidget):
 
     def _load_double_clicked_file(self, index: QModelIndex) -> None:
         path = self.file_model.filePath(index)
-        if path and Path(path).is_file():
-            self.load_paths_requested.emit([path])
+        if not path or not Path(path).is_file():
+            return
+        if Path(path).suffix.casefold() in BROWSE_ONLY_SUFFIXES:
+            self.browse_paths_requested.emit([path])
+            return
+        self.load_paths_requested.emit([path])
 
     def refresh_experiment(
         self,
@@ -3465,7 +3684,6 @@ class WorkspaceDock(QWidget):
         return item.parent_id if item is not None else None
 
     def show_tree_filter(self) -> None:
-        self.tabs.setCurrentIndex(1)
         self.edit_tree_filter.show()
         self.edit_tree_filter.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.edit_tree_filter.selectAll()
@@ -4753,7 +4971,7 @@ class ProcessingPanel(QWidget):
         automatic_group = QGroupBox("Automatic drift correction")
         automatic_layout = QVBoxLayout(automatic_group)
         method_layout = QVBoxLayout()
-        self.radio_registration = QRadioButton("Image")
+        self.radio_registration = QRadioButton("Registration")
         self.radio_registration.setToolTip("Image registration")
         self.radio_feature_registration = QRadioButton("Feature")
         self.radio_feature_registration.setToolTip("Feature registration")

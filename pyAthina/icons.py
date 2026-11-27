@@ -38,6 +38,10 @@ _PATHS: dict[str, str] = {
         '<path d="M4 16l8 4 8-4"/>'
     ),
     "profile": '<path d="M3 17l5-6 4 3 5-8 4 5"/>',
+    "layout": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M3 10h18M10 10v10"/>'
+    ),
     "keyboard": (
         '<rect x="2.5" y="6" width="19" height="12" rx="2"/>'
         '<path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01"/>'

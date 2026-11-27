@@ -231,15 +231,13 @@ class WorkspaceTests(unittest.TestCase):
             )
 
     def test_browser_and_processing_are_separate_panels(self) -> None:
-        browser_tabs = self.window.workspace.tabs
+        workspace = self.window.workspace
         processing_tabs = self.window.processing.tabs
-        self.assertEqual(
-            [
-                browser_tabs.tabText(index)
-                for index in range(browser_tabs.count())
-            ],
-            ["Loader", "Data Browser"],
-        )
+        # The Data Browser stands alone; loading lives in the Import window.
+        self.assertFalse(hasattr(workspace, "tabs"))
+        self.assertTrue(workspace.data_browser_page.isAncestorOf(workspace.data_tree))
+        self.assertTrue(workspace.import_window.isAncestorOf(workspace.file_tree))
+        self.assertEqual(workspace.import_window.windowTitle(), "Import")
         self.assertEqual(
             [
                 processing_tabs.tabText(index)
@@ -310,7 +308,7 @@ class WorkspaceTests(unittest.TestCase):
         workspace = self.window.workspace
 
         self.assertFalse(workspace.loader_help_text.isVisible())
-        self.assertIn("Load:", workspace.tabs.tabToolTip(0))
+        self.assertIn("Load:", workspace.loader_page.toolTip())
         self.assertIn("Load as stack:", workspace.file_tree.toolTip())
         self.assertEqual(workspace.btn_load_selected.text(), "Load")
         self.assertEqual(workspace.btn_load_stack.text(), "Load as stack")
@@ -579,6 +577,99 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(history[-1]["operation"], "two_layer_xmcd")
         self.assertEqual(history[-1]["w1"]["indices"], [0])
         self.assertEqual(history[-1]["w2"]["indices"], [1])
+
+    def test_import_browse_uses_selected_file_without_file_dialog(self) -> None:
+        workspace = self.window.workspace
+        with tempfile.TemporaryDirectory() as directory:
+            experiment_file = Path(directory) / "other.h5"
+            experiment_file.write_bytes(b"")
+            igor_file = Path(directory) / "igor.h5xp"
+            igor_file.write_bytes(b"")
+            image_file = Path(directory) / "image.npy"
+            np.save(image_file, np.zeros((2, 2)))
+            browsed = []
+            workspace.browse_paths_requested.disconnect()
+            workspace.browse_paths_requested.connect(browsed.append)
+            loaded = []
+            workspace.load_paths_requested.disconnect()
+            workspace.load_paths_requested.connect(loaded.append)
+
+            with patch(
+                "pyAthina.app.QFileDialog.getOpenFileNames"
+            ) as file_dialog:
+                with patch.object(
+                    workspace, "_selected_paths", return_value=[str(image_file)]
+                ):
+                    workspace._update_loader_selection_actions()
+                    self.assertFalse(workspace.btn_browse_experiment.isEnabled())
+                with patch.object(
+                    workspace,
+                    "_selected_paths",
+                    return_value=[str(experiment_file)],
+                ):
+                    workspace._update_loader_selection_actions()
+                    self.assertTrue(workspace.btn_browse_experiment.isEnabled())
+                    workspace.btn_browse_experiment.click()
+                # Load with an Igor .h5xp selected browses it instead.
+                with patch.object(
+                    workspace,
+                    "_selected_paths",
+                    return_value=[str(igor_file), str(image_file)],
+                ):
+                    workspace.btn_load_selected.click()
+            file_dialog.assert_not_called()
+            self.assertEqual(
+                browsed,
+                [[str(experiment_file)], [str(igor_file)]],
+            )
+            self.assertEqual(loaded, [[str(image_file)]])
+            self.assertIn("*.h5xp", workspace.file_model.nameFilters())
+
+    def test_import_window_opens_from_db_button_and_window_menu(self) -> None:
+        workspace = self.window.workspace
+        self.assertFalse(workspace.import_window.isVisible())
+        workspace.btn_import.click()
+        self.assertTrue(workspace.import_window.isVisible())
+        workspace.import_window.close()
+        self.assertFalse(workspace.import_window.isVisible())
+        self.window.action_show_import.trigger()
+        self.assertTrue(workspace.import_window.isVisible())
+        workspace.import_window.close()
+        # Import sits beside the keyboard-shortcut icon in the DB.
+        from PyQt6.QtWidgets import QHBoxLayout
+
+        row = next(
+            layout
+            for layout in workspace.btn_shortcuts.parentWidget()
+            .layout()
+            .findChildren(QHBoxLayout)
+            if layout.indexOf(workspace.btn_shortcuts) >= 0
+        )
+        # Order: Import, Spaces (layout icon), keyboard shortcuts.
+        self.assertEqual(
+            [
+                row.indexOf(workspace.btn_import),
+                row.indexOf(workspace.btn_spaces),
+            ],
+            [
+                row.indexOf(workspace.btn_shortcuts) - 2,
+                row.indexOf(workspace.btn_shortcuts) - 1,
+            ],
+        )
+
+    def test_spaces_icon_toggles_spaces_panel(self) -> None:
+        workspace = self.window.workspace
+        self.assertFalse(workspace.btn_spaces.icon().isNull())
+        workspace.btn_spaces.click()
+        self.assertTrue(self.window.spaces_panel.isVisible())
+        workspace.btn_spaces.click()
+        self.assertFalse(self.window.spaces_panel.isVisible())
+
+    def test_drift_method_is_called_registration(self) -> None:
+        self.assertEqual(
+            self.window.processing.radio_registration.text(),
+            "Registration",
+        )
 
     def test_shortcut_cheatsheet_opens_from_db_button_and_lists_shortcuts(self) -> None:
         from pyAthina.shortcut_cheatsheet import native_shortcut_text
@@ -1828,7 +1919,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.processing_window.isVisible())
 
     def test_workplace_spaces_is_independent_window_menu_panel(self) -> None:
-        self.assertTrue(hasattr(self.window, "layout_menu"))
+        # Named workplace layouts were removed; Spaces manages windows.
+        self.assertFalse(hasattr(self.window, "layout_menu"))
+        self.assertNotIn("save_layout", self.window._commands)
         self.window.action_workplace_spaces.trigger()
         self.assertTrue(self.window.spaces_panel.isVisible())
         self.assertEqual(
@@ -2148,34 +2241,12 @@ class WorkspaceTests(unittest.TestCase):
         )
         top_level = [action.text() for action in window_menu.actions()]
         self.assertNotIn("Experimental", top_level)
-        individual_actions = [
-            action.text()
-            for action in self.window.individual_panels_menu.actions()
-            if action.text()
-        ]
-        self.assertEqual(individual_actions[0], "Experimental Panel")
-
-    def test_workplace_layout_menu_lists_saved_layouts(self) -> None:
-        layouts = self.window.experiment.metadata.setdefault(
-            "pyathina_workspace_layouts",
-            {},
-        )
-        layouts["Review"] = {}
-
-        self.window._rebuild_layout_menu()
-
-        self.assertEqual(
-            self.window.layout_menu.title(),
-            "Workplace layouts",
-        )
-        self.assertIn(
-            "Save current layout...",
-            [action.text() for action in self.window.layout_menu.actions()],
-        )
-        self.assertIn(
-            "Restore Review",
-            [action.text() for action in self.window.layout_menu.actions()],
-        )
+        self.assertNotIn("Individual operations panels", top_level)
+        # Every individual panel is listed directly under Window.
+        for title in ("Profilers", "Drift", "Processing", "Explore", "Magnetism"):
+            self.assertIn(f"{title} Panel", top_level)
+        self.assertIn("Experimental Panel", top_level)
+        self.assertEqual(top_level[0], "Import...")
 
     def test_space_double_click_requests_rename(self) -> None:
         self.window.show_workplace_spaces()
@@ -2280,169 +2351,7 @@ class WorkspaceTests(unittest.TestCase):
             first_tree_item,
         )
 
-    def test_workspace_layout_is_saved_in_experiment_metadata(self) -> None:
-        item_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((2, 3, 4)), name="layout-data")
-        )
-        self.window.display_experiment_item(item_id)
-        self.window.stack_display_windows[item_id].set_frame(1)
-        self.window._show_individual_processing_window("profilers")
-
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Review", True),
-        ):
-            self.window.save_workspace_layout()
-
-        layout = self.window.experiment.metadata[
-            "pyathina_workspace_layouts"
-        ]["Review"]
-        self.assertEqual(layout["active_item_id"], item_id)
-        self.assertEqual(layout["space_name"], "Review")
-        self.assertEqual(layout["windows"][item_id]["layer"], 1)
-        self.assertTrue(
-            layout["individual_processing_panels"]["profilers"][
-                "visible"
-            ]
-        )
-        space_state = self.window.experiment.metadata[
-            WORKPLACE_SPACES_METADATA_KEY
-        ]
-        self.assertIn(
-            "Review",
-            [space["name"] for space in space_state["spaces"]],
-        )
-        self.assertEqual(
-            space_state["assignments"][f"image:{item_id}"],
-            "Review",
-        )
-        self.assertEqual(
-            space_state["assignments"]["operation_panel:profilers"],
-            "Review",
-        )
-
-        self.window._show_processing_window()
-        self.window.restore_workspace_layout("Review")
-
-        self.assertTrue(
-            self.window.individual_processing_windows[
-                "profilers"
-            ].isVisible()
-        )
-        self.assertEqual(
-            self.window.processing.tabs.indexOf(
-                self.window.processing.tab_pages["profilers"][0]
-            ),
-            -1,
-        )
-
-    def test_restored_layout_windows_join_active_space(self) -> None:
-        item_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 3, 4)), name="space-layout-data")
-        )
-        self.window.display_experiment_item(item_id)
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Layout", True),
-        ):
-            self.window.save_workspace_layout()
-        for _item_id, display in list(
-            self.window._all_stack_display_entries()
-        ):
-            display.close()
-        self.app.processEvents()
-        self.window.show_workplace_spaces()
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Review", True),
-        ):
-            self.window.create_workplace_space()
-
-        self.window.restore_workspace_layout("Layout")
-        QTest.qWait(20)
-
-        state = self.window.experiment.metadata[
-            WORKPLACE_SPACES_METADATA_KEY
-        ]
-        self.assertEqual(state["spaces"][state["active_index"]]["name"], "Layout")
-        self.assertEqual(state["assignments"][f"image:{item_id}"], "Layout")
-
-    def test_workspace_layout_space_uses_layout_suffix_on_conflict(self) -> None:
-        item_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 3, 4)), name="layout-conflict-data")
-        )
-        self.window.display_experiment_item(item_id)
-        self.window.show_workplace_spaces()
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Analysis", True),
-        ):
-            self.window.create_workplace_space()
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Analysis", True),
-        ):
-            self.window.save_workspace_layout()
-
-        layout = self.window.experiment.metadata[
-            "pyathina_workspace_layouts"
-        ]["Analysis"]
-        state = self.window.experiment.metadata[
-            WORKPLACE_SPACES_METADATA_KEY
-        ]
-        names = [space["name"] for space in state["spaces"]]
-        self.assertIn("Analysis", names)
-        self.assertIn("Analysis (Layout)", names)
-        self.assertEqual(layout["space_name"], "Analysis (Layout)")
-        self.assertEqual(
-            state["assignments"][f"image:{item_id}"],
-            "Analysis (Layout)",
-        )
-
-    def test_workspace_layout_restores_live_line_graph(self) -> None:
-        item_id = self.window.add_stack_to_experiment(
-            ImageStack(
-                np.arange(2 * 12 * 14, dtype=np.float64).reshape(
-                    2,
-                    12,
-                    14,
-                ),
-                name="layout-profile",
-            )
-        )
-        self.window.display_experiment_item(item_id)
-        display = self.window.stack_display_windows[item_id]
-        display.viewer._set_line_roi_points(
-            QPointF(2.0, 3.0),
-            QPointF(10.0, 3.0),
-        )
-        display.viewer.set_line_profile_defined(True)
-        display.viewer.line_roi.show()
-        self.window.plot_line_profile()
-        expected = self.window.line_profile_window._y.copy()
-
-        with patch(
-            "pyAthina.app.QInputDialog.getText",
-            return_value=("Profiles", True),
-        ):
-            self.window.save_workspace_layout()
-
-        self.assertIn(
-            "line_profile",
-            self.window.experiment.metadata[
-                "pyathina_workspace_layouts"
-            ]["Profiles"]["live_profiles"],
-        )
-        self.window.line_profile_window.clear_profile()
-        self.window.line_profile_window.hide()
-
-        self.window.restore_workspace_layout("Profiles")
-
-        self.assertTrue(self.window.line_profile_window.isVisible())
-        np.testing.assert_allclose(
-            self.window.line_profile_window._y,
-            expected,
-        )
+    def test_control_labels_and_menu_structure(self) -> None:
         self.assertEqual(
             self.window.processing.chk_profile_roi.text(),
             "Set Rectangular ROI",
@@ -2496,20 +2405,21 @@ class WorkspaceTests(unittest.TestCase):
             for action in self.window.menuBar().actions()
             if action.menu() is not None
         ]
-        self.assertEqual(menu_names[:3], ["File", "Export", "Window"])
+        self.assertEqual(menu_names[:4], ["File", "Edit", "Window", "Utilities"])
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(
-            [action.text() for action in file_menu.actions()],
+            [action.text() for action in file_menu.actions() if action.text()],
             [
-                "Create a new experiment",
+                "New Experiment",
                 "Open Experiment...",
                 "Open Recent .h5 experiment...",
                 "Open Igor Pro .h5xp ...",
-                "Set HDF Import Profile...",
                 "Full HDF5 import...",
+                "Set HDF Import Profile...",
                 "Save Experiment",
                 "Save Experiment As...",
                 "Revert Changes...",
+                "Export",
             ],
         )
         self.assertEqual(
@@ -2896,7 +2806,7 @@ class WorkspaceTests(unittest.TestCase):
             second = Path(directory) / "second.npy"
             np.save(first, np.zeros((3, 4), dtype=np.float32))
             np.save(second, np.ones((3, 4), dtype=np.float32))
-            self.window.workspace.tabs.setCurrentIndex(0)
+            self.window.workspace.show_import_window()
 
             self.window.load_workspace_paths([str(first), str(second)])
 
@@ -2906,7 +2816,9 @@ class WorkspaceTests(unittest.TestCase):
                 [item.stack.n_images for item in items],
                 [1, 1],
             )
-            self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+            # The Import window stays open for further loading.
+            self.assertTrue(self.window.workspace.import_window.isVisible())
+            self.window.workspace.import_window.close()
 
     def test_load_selected_hdf5_without_active_profile_imports_whole_file(
         self,
@@ -3111,7 +3023,7 @@ class WorkspaceTests(unittest.TestCase):
             second = Path(directory) / "second.npy"
             np.save(first, np.zeros((3, 4), dtype=np.float32))
             np.save(second, np.ones((3, 4), dtype=np.float32))
-            self.window.workspace.tabs.setCurrentIndex(0)
+            self.window.workspace.show_import_window()
 
             self.window.load_workspace_stack_paths(
                 [str(first), str(second)]
@@ -3120,7 +3032,9 @@ class WorkspaceTests(unittest.TestCase):
             items = self.window.experiment.items()
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0].stack.n_images, 2)
-            self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
+            # The Import window stays open for further loading.
+            self.assertTrue(self.window.workspace.import_window.isVisible())
+            self.window.workspace.import_window.close()
 
     def test_load_id_to_stack_searches_only_current_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3186,13 +3100,12 @@ class WorkspaceTests(unittest.TestCase):
             )
             save_experiment_hdf5(source, path)
 
-            with patch(
-                "pyAthina.app.QFileDialog.getOpenFileNames",
-                return_value=(
-                    [str(path)],
-                    "pyAthina experiments (*.h5 *.hdf5)",
-                ),
+            with patch.object(
+                self.window.workspace,
+                "_selected_paths",
+                return_value=[str(path)],
             ):
+                self.window.workspace._update_loader_selection_actions()
                 self.window.workspace.btn_browse_experiment.click()
 
             self.assertEqual(self.window.experiment.items(), [])
@@ -3217,13 +3130,12 @@ class WorkspaceTests(unittest.TestCase):
                 wave.attrs["sfB"] = [10.0, -4.0]
                 wave.attrs["dimUnits"] = ["um", "um"]
 
-            with patch(
-                "pyAthina.app.QFileDialog.getOpenFileNames",
-                return_value=(
-                    [str(path)],
-                    "Igor Pro experiments (*.h5xp)",
-                ),
+            with patch.object(
+                self.window.workspace,
+                "_selected_paths",
+                return_value=[str(path)],
             ):
+                self.window.workspace._update_loader_selection_actions()
                 self.window.workspace.btn_browse_experiment.click()
 
             self.assertEqual(self.window.experiment.items(), [])
@@ -3261,10 +3173,12 @@ class WorkspaceTests(unittest.TestCase):
                 entry.create_dataset("data", data=source_data)
                 entry.create_dataset("temperature", data=83.5)
 
-            with patch(
-                "pyAthina.app.QFileDialog.getOpenFileNames",
-                return_value=([str(path)], "All files (*)"),
+            with patch.object(
+                self.window.workspace,
+                "_selected_paths",
+                return_value=[str(path)],
             ):
+                self.window.workspace._update_loader_selection_actions()
                 self.window.workspace.btn_browse_experiment.click()
 
             self.assertEqual(self.window.experiment.items(), [])
@@ -6867,7 +6781,6 @@ class WorkspaceTests(unittest.TestCase):
             self.window.windowTitle(),
             "pyAthina Data Browser",
         )
-        self.assertEqual(self.window.workspace.tabs.currentIndex(), 0)
         self.assertEqual(
             self.window.statusBar().currentMessage(),
             "Created a new experiment.",
@@ -8731,9 +8644,11 @@ class WorkspaceTests(unittest.TestCase):
         start, end = display.viewer.get_line_profile_points()
         np.testing.assert_allclose(start, (10.0, 3.0))
         np.testing.assert_allclose(end, (2.0, 3.0))
+        # Reversed profile runs 10 → 2 (sample count depends on view size).
+        self.assertGreaterEqual(profile_window._y.size, 9)
         np.testing.assert_allclose(
             profile_window._y,
-            np.arange(10.0, 1.0, -1.0),
+            np.linspace(10.0, 2.0, profile_window._y.size),
         )
         self.assertEqual(
             [
@@ -8839,11 +8754,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(profile_window.spin_epp.cleanText(), "0.5")
         self.window.set_xps_scale_from_markers()
 
-        expected_ke = np.linspace(98.0, 102.0, 9)
-        np.testing.assert_allclose(profile_window._x, expected_ke)
+        # Energy runs 98 → 102 eV over the line (sample count depends on
+        # the on-screen view size, so check the shape, not the count).
+        samples = profile_window._x.size
+        self.assertGreaterEqual(samples, 9)
+        np.testing.assert_allclose(
+            profile_window._x,
+            np.linspace(98.0, 102.0, samples),
+        )
         np.testing.assert_allclose(
             profile_window._y,
-            np.arange(2.0, 11.0),
+            np.linspace(2.0, 10.0, samples),
         )
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
@@ -9832,9 +9753,11 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer.set_line_profile_defined(True)
         display.viewer.line_roi.show()
         display.viewer._update_line_profile_band()
-        self.window.line_profile_width = 3
         self.window.plot_line_slice()
         plane_window = self.window.line_slice_window
+        # The plane profile uses its own width box.
+        plane_window.spin_profile_width.setValue(3)
+        self.app.processEvents()
         self.assertFalse(hasattr(plane_window, "btn_export_txt"))
         self.assertFalse(hasattr(plane_window, "btn_export_png"))
         plane_window.btn_save_profile.click()
@@ -9965,6 +9888,35 @@ class WorkspaceTests(unittest.TestCase):
             )
         )
 
+    def test_profile_widths_are_per_window_and_not_defaults(self) -> None:
+        data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="widths")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(QPointF(2.0, 3.0), QPointF(10.0, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+
+        self.window.plot_line_profile()
+        line_window = self.window.line_profile_window
+        line_window.spin_profile_width.setValue(6)
+        self.app.processEvents()
+        self.assertEqual(self.window.line_profile_width, 6)
+
+        # A new plane profile starts at 1 px, not at the line-profile width.
+        self.window.plot_line_slice()
+        plane_window = self.window.line_slice_window
+        self.assertEqual(plane_window.spin_profile_width.value(), 1)
+        plane_window.spin_profile_width.setValue(4)
+        self.app.processEvents()
+        # ...and changing it leaves the line profile alone.
+        self.assertEqual(line_window.spin_profile_width.value(), 6)
+        self.assertEqual(self.window.line_profile_width, 6)
+
     def test_line_slice_window_controls_averaging_width(self) -> None:
         data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
         item_id = self.window.add_stack_to_experiment(
@@ -10012,7 +9964,8 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(slice_window.spin_profile_width.value(), 5)
         self.assertEqual(slice_window._profile_width, 5)
-        self.assertEqual(self.window.line_profile_width, 5)
+        # The plane-profile width is not shared with the line profile.
+        self.assertEqual(self.window.line_profile_width, 1)
         self.assertEqual(display.viewer.line_profile_width_px, 5)
         np.testing.assert_allclose(slice_window._slice_image, expected)
 
