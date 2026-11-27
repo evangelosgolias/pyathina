@@ -76,7 +76,7 @@ def _full_brightness_picker_color(value: str) -> QColor:
 @dataclass(frozen=True)
 class ProfileCurveStyle:
     color: str = "#000000"
-    width: float = 2.0
+    width: float = 4.0
     line_style: str = "solid"
     opacity: float = 1.0
     symbol: str = "none"
@@ -140,7 +140,7 @@ class ProfileCurveStyle:
             return cls(color=_normalized_color(default_color, "#000000"))
         return cls(
             color=str(payload.get("color", default_color)),
-            width=float(payload.get("width", 2.0)),
+            width=float(payload.get("width", 4.0)),
             line_style=str(payload.get("line_style", "solid")),
             opacity=float(payload.get("opacity", 1.0)),
             symbol=str(payload.get("symbol", "none")),

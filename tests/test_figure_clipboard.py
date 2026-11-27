@@ -199,3 +199,15 @@ class CopyButtonTests(unittest.TestCase):
                 QApplication.clipboard().image().isNull(),
                 window_class.__name__,
             )
+
+
+class ProfileStylePanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_default_curve_stroke_is_four_pixels(self):
+        from pyAthina.profile_style import ProfileCurveStyle
+
+        self.assertEqual(ProfileCurveStyle().width, 4.0)
+        self.assertEqual(ProfileCurveStyle.from_dict({}).width, 4.0)

@@ -12,7 +12,7 @@ from pyAthina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyAthina.lineprofile import LineProfileWindow
 
@@ -41,6 +41,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(self.window.btn_parameter_menu.text(), "Presets")
         self.assertTrue(self.window.btn_measure_avg.isHidden())
         self.assertTrue(self.window.btn_set_scale.isHidden())
+        self.assertFalse(self.window.btn_scale_line.isHidden())
         self.assertTrue(self.window.measurement_label.isHidden())
         self.assertTrue(self.window.edit_compare_path.isHidden())
         self.window.chk_compare_profile.setChecked(True)
@@ -217,7 +218,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(len(self.window._measure_crosshairs), 2)
 
     def test_measurement_buttons_use_round_compact_labels(self) -> None:
-        self.assertEqual(self.window.btn_set_scale.text(), "Scale")
+        self.assertEqual(self.window.btn_set_scale.text(), "Calibrate")
         self.assertEqual(self.window.btn_reciprocal_mode.text(), "Direct")
         for button in (
             self.window.btn_measure,
@@ -300,6 +301,93 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(len(self.window._measure_crosshairs), 2)
         self.assertTrue(self.window.btn_mark_distance.isEnabled())
         self.assertIn("Cursor 1", self.window.measurement_label.text())
+
+
+class LineCalibrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = LineProfileWindow()
+        self.window.set_profile(
+            np.linspace(0.0, 10.0, 11),
+            np.linspace(0.0, 1.0, 11),
+            0.0,
+            "test",
+            ((0.0, 0.0), (10.0, 0.0)),
+            1,
+        )
+
+    def tearDown(self) -> None:
+        self.window.close()
+
+    def test_calibrate_uses_profile_cursors_and_second_press_resets(self) -> None:
+        window = self.window
+        bottom = window.plot_widget.getAxis("bottom")
+        window.btn_measure.setChecked(True)
+        self.assertFalse(window.btn_set_scale.isHidden())
+        window._measure_points_raw = [(2.0, 0.0), (6.0, 0.0)]
+
+        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.distance.return_value = 100.0
+            dialog.unit.return_value = "nm"
+            window.btn_set_scale.click()
+
+        self.assertTrue(window.is_calibrated())
+        self.assertEqual(window.x_scale(), 25.0)
+        self.assertEqual(bottom.scale, 25.0)
+        self.assertEqual(bottom.labelText, "calibrated distance (nm)")
+        self.assertEqual(widget_role(window.btn_set_scale), "on")
+        self.assertNotEqual(widget_role(window.btn_scale_line), "on")
+        self.assertIn("cursor distance = 100 nm", window.scale_status_label.text())
+        np.testing.assert_allclose(window.curve.xData, np.linspace(0, 10, 11))
+        self.assertIn("x=50", window.measurement_label.text())
+
+        window.btn_set_scale.click()
+        self.assertFalse(window.is_calibrated())
+        self.assertEqual(bottom.scale, 1.0)
+        self.assertEqual(bottom.labelText, "distance")
+        self.assertNotEqual(widget_role(window.btn_set_scale), "on")
+
+    def test_scale_uses_the_image_line_length(self) -> None:
+        window = self.window
+        bottom = window.plot_widget.getAxis("bottom")
+        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.distance.return_value = 2.0
+            dialog.unit.return_value = "µm"
+            window.btn_scale_line.click()
+            # Prefilled with the natural line length (10).
+            self.assertAlmostEqual(dialog_type.call_args.args[0], 10.0)
+
+        self.assertEqual(window.x_scale(), 0.2)
+        self.assertEqual(bottom.labelText, "calibrated distance (µm)")
+        self.assertEqual(widget_role(window.btn_scale_line), "on")
+        self.assertNotEqual(widget_role(window.btn_set_scale), "on")
+        self.assertIn("line length = 2 µm", window.scale_status_label.text())
+        # Survives a new profile from the same image.
+        window.set_profile(
+            np.linspace(0.0, 5.0, 6), np.zeros(6), 0.0, "test",
+            ((0.0, 0.0), (5.0, 0.0)), 1,
+        )
+        self.assertEqual(bottom.scale, 0.2)
+
+        window.btn_scale_line.click()
+        self.assertFalse(window.is_calibrated())
+        self.assertEqual(bottom.scale, 1.0)
+        self.assertNotEqual(widget_role(window.btn_scale_line), "on")
+
+    def test_cancelled_dialog_keeps_natural_scale(self) -> None:
+        window = self.window
+        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+            dialog_type.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            window.btn_scale_line.click()
+        self.assertFalse(window.is_calibrated())
+        self.assertEqual(window.x_scale(), 1.0)
 
 
 if __name__ == "__main__":

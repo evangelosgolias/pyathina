@@ -6,6 +6,7 @@ from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QMessageBox,
     QApplication,
     QDialog,
     QDialogButtonBox,
@@ -37,6 +38,51 @@ from pyAthina.profile_measurement import (
     style_measurement_toggle,
     measurement_readout_html,
 )
+
+
+class LineCalibrationDialog(QDialog):
+    """Ask for the real distance between the two measurement cursors."""
+
+    def __init__(
+        self,
+        current_distance: float,
+        unit: str = "",
+        parent=None,
+        *,
+        title: str = "Calibrate distances",
+        explanation: str = (
+            "Enter the real distance between the two cursors. The x-axis "
+            "and all measurements are then shown in calibrated units."
+        ),
+        distance_label: str = "Distance between cursors:",
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        layout = QFormLayout(self)
+        explanation_label = QLabel(explanation)
+        explanation_label.setWordWrap(True)
+        layout.addRow(explanation_label)
+        self.spin_distance = CompactDoubleSpinBox()
+        self.spin_distance.setRange(1e-9, 1e12)
+        self.spin_distance.setDecimals(6)
+        self.spin_distance.setValue(max(float(current_distance), 1e-9))
+        layout.addRow(distance_label, self.spin_distance)
+        self.edit_unit = QLineEdit(str(unit))
+        self.edit_unit.setPlaceholderText("optional, e.g. nm or µm")
+        layout.addRow("Unit:", self.edit_unit)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def distance(self) -> float:
+        return float(self.spin_distance.value())
+
+    def unit(self) -> str:
+        return self.edit_unit.text().strip()
 
 
 class DistanceCalibrationDialog(QDialog):
@@ -159,6 +205,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._y_scale = 1.0
         self._scale_kind: str | None = None
         self._calibration_reference: tuple[float, float] | None = None
+        self._calibration_unit = ""
+        self._calibration_source = ""  # "cursors" (Calibrate) or "line" (Scale)
         self._measure_points_raw: list[tuple[float, float]] = []
         self._measure_items: list[pg.GraphicsObject] = []
         self._measure_guides: list[pg.PlotDataItem] = []
@@ -240,8 +288,23 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         # into large blocks of warning colour.
         style_measurement_toggle(self.btn_measure)
         style_measurement_toggle(self.btn_measure_avg)
-        self.btn_set_scale = QPushButton("Scale")
+        # Calibrate (Measure row): real distance between the two cursors of
+        # this profile window. Press again for the natural scale.
+        self.btn_set_scale = QPushButton("Calibrate")
         self.btn_set_scale.setEnabled(False)
+        self.btn_set_scale.setToolTip(
+            "Calibrate distances from the two cursors in this profile "
+            "window. Press again to return to the natural scale."
+        )
+        self.btn_calibrate = self.btn_set_scale
+        # Scale (toolbar): real length of the line drawn on the image.
+        self.btn_scale_line = QPushButton("Scale")
+        self.btn_scale_line.setToolTip(
+            "Scale distances from the line drawn on the image: enter the "
+            "real length between its start and end points. Press again to "
+            "return to the natural scale."
+        )
+        style_measurement_action(self.btn_scale_line)
         self.btn_mark_distance = QPushButton("Mark Δ")
         self.btn_mark_distance.setEnabled(False)
         self.btn_mark_distance.setToolTip(
@@ -340,6 +403,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.operations_bar.hide()
 
         controls.addWidget(self.btn_measure)
+        controls.addWidget(self.btn_scale_line)
         controls.addWidget(self.btn_style)
         controls.addWidget(self.btn_copy_figure)
         controls.addWidget(self.btn_curve_menu)
@@ -391,7 +455,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self.btn_measure.toggled.connect(self._measure_toggled)
         self.btn_measure_avg.toggled.connect(self._measure_average_toggled)
-        self.btn_set_scale.clicked.connect(self._show_scale_dialog)
+        self.btn_set_scale.clicked.connect(self._calibrate_clicked)
+        self.btn_scale_line.clicked.connect(self._scale_line_clicked)
         self.btn_mark_distance.clicked.connect(self.mark_distance)
         self.btn_reciprocal_mode.toggled.connect(
             self._reciprocal_mode_toggled
@@ -575,8 +640,141 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         return self._y_scale
 
     def _update_axis_labels(self) -> None:
-        self.plot_widget.setLabel("bottom", self._x_label)
+        bottom = self.plot_widget.getAxis("bottom")
+        if self.is_calibrated():
+            unit = self._calibration_unit
+            label = (
+                f"calibrated {self._x_label} ({unit})"
+                if unit
+                else f"calibrated {self._x_label}"
+            )
+            # Curve data stays in natural units; only the axis numbers are
+            # shown scaled, matching the calibrated measurement read-outs.
+            bottom.setScale(self.x_scale())
+        else:
+            label = self._x_label
+            bottom.setScale(1.0)
+        self.plot_widget.setLabel("bottom", label)
         self.plot_widget.setLabel("left", "Signal")
+
+    def is_calibrated(self) -> bool:
+        return self._scale_kind is not None
+
+    def calibration_unit(self) -> str:
+        return self._calibration_unit
+
+    def _calibrate_clicked(self) -> None:
+        """Calibrate from this window's cursors, or reset if it was used."""
+        if self._calibration_source == "cursors":
+            self.reset_scale()
+            return
+        if not self._default_measurement_mode_active():
+            return
+        if len(self._measure_points_raw) != 2:
+            self.measurement_label.setText(
+                "Place the two cursors on features a known distance apart, "
+                "then press Calibrate."
+            )
+            return
+        (x1, _y1), (x2, _y2) = self._measure_points_raw
+        raw_dx = abs(x2 - x1)
+        if raw_dx <= 0.0:
+            QMessageBox.information(
+                self,
+                "Calibrate distances",
+                "Move the two cursors apart along the profile first.",
+            )
+            return
+        dialog = LineCalibrationDialog(
+            self._reported_distance(raw_dx, "x"),
+            self._calibration_unit,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.calibrate_distance(dialog.distance(), dialog.unit())
+
+    def _natural_line_length(self) -> float:
+        """Length of the image line that defines this profile (axis units)."""
+        if self._x.size >= 2:
+            return float(abs(self._x[-1] - self._x[0]))
+        return 0.0
+
+    def _scale_line_clicked(self) -> None:
+        """Scale from the image line length, or reset if Scale was used."""
+        if self._calibration_source == "line":
+            self.reset_scale()
+            return
+        length = self._natural_line_length()
+        if length <= 0.0:
+            QMessageBox.information(
+                self,
+                "Scale distances",
+                "Draw a line on an image and plot its profile first.",
+            )
+            return
+        dialog = LineCalibrationDialog(
+            length * (self.x_scale() if self.is_calibrated() else 1.0),
+            self._calibration_unit,
+            parent=self,
+            title="Scale distances",
+            explanation=(
+                "Enter the real length of the line drawn on the image "
+                "(from its start point to its end point). The x-axis and "
+                "all measurements are then shown in scaled units."
+            ),
+            distance_label="Length of the line:",
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.scale_to_line_length(dialog.distance(), dialog.unit())
+
+    def scale_to_line_length(self, known_length: float, unit: str = "") -> None:
+        """Scale distances so the whole image line equals ``known_length``."""
+        length = self._natural_line_length()
+        if length <= 0.0 or known_length <= 0.0:
+            raise ValueError("A profile line and a positive length are required.")
+        self._apply_distance_scale(
+            float(known_length) / length,
+            float(known_length),
+            unit,
+            source="line",
+        )
+
+    def calibrate_distance(self, known_distance: float, unit: str = "") -> None:
+        """Scale distances so the cursor separation equals ``known_distance``."""
+        if len(self._measure_points_raw) != 2:
+            raise ValueError("Two cursor positions are required.")
+        (x1, _y1), (x2, _y2) = self._measure_points_raw
+        raw_dx = abs(x2 - x1)
+        if raw_dx <= 0.0 or known_distance <= 0.0:
+            raise ValueError("The cursors and the known distance must be apart.")
+        self._apply_distance_scale(
+            float(known_distance) / raw_dx,
+            float(known_distance),
+            unit,
+            source="cursors",
+        )
+
+    def _apply_distance_scale(
+        self,
+        x_scale: float,
+        reference: float,
+        unit: str,
+        *,
+        source: str,
+    ) -> None:
+        self._calibration_source = source
+        self._x_scale = float(x_scale)
+        self._scale_kind = (
+            "reciprocal"
+            if self.btn_reciprocal_mode.isChecked()
+            else "real"
+        )
+        self._calibration_reference = (float(reference), 0.0)
+        self._calibration_unit = str(unit or "").strip()
+        self._update_scale_status()
+        self._refresh_measurement_outputs()
 
     def _show_scale_dialog(self) -> None:
         if not self._default_measurement_mode_active():
@@ -655,6 +853,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
     def reset_scale(self) -> None:
         self._scale_kind = None
         self._calibration_reference = None
+        self._calibration_unit = ""
+        self._calibration_source = ""
         self._x_scale = 1.0
         self._y_scale = 1.0
         self._scale_annotation_raw = None
@@ -662,20 +862,46 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._refresh_measurement_outputs()
 
     def _update_scale_status(self) -> None:
-        if self._scale_kind is None:
-            style_measurement_state(self.btn_set_scale, False)
+        update_axis = getattr(self, "_update_axis_labels", None)
+        if update_axis is not None and hasattr(self, "plot_widget"):
+            update_axis()
+        source = getattr(self, "_calibration_source", "")
+        scale_line_button = getattr(self, "btn_scale_line", None)
+        calibrated = self._scale_kind is not None
+        style_measurement_state(
+            self.btn_set_scale,
+            calibrated and source != "line",
+        )
+        if scale_line_button is not None:
+            style_measurement_state(
+                scale_line_button,
+                calibrated and source == "line",
+            )
+        if not calibrated:
             self.scale_status_label.setText(
                 "Scale not calibrated — using plot-axis distances."
             )
             return
-        style_measurement_state(self.btn_set_scale, True)
         domain = (
             "Reciprocal-space"
             if self._scale_kind == "reciprocal"
             else "Real-space"
         )
         reference = self._calibration_reference
-        if reference is None:
+        if reference is not None and reference[1] == 0.0:
+            unit_text = getattr(self, "_calibration_unit", "")
+            unit = f" {unit_text}" if unit_text else ""
+            if source == "line":
+                text = (
+                    f"{domain} distances scaled: line length = "
+                    f"{reference[0]:.6g}{unit}. Press Scale to reset."
+                )
+            else:
+                text = (
+                    f"{domain} distances calibrated: cursor distance = "
+                    f"{reference[0]:.6g}{unit}. Press Calibrate to reset."
+                )
+        elif reference is None:
             text = f"{domain} scale calibrated."
         else:
             text = (
@@ -947,13 +1173,21 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         (x1, y1), (x2, y2) = self._measure_points_raw
         self.measurement_label.setText(
             measurement_readout_html(
-                self._measure_points_raw,
+                LineProfileWindow._displayed_cursor_points(self),
                 delta_x=self._reported_distance(abs(x2 - x1), "x"),
                 delta_y=self._reported_distance(abs(y2 - y1), "y"),
                 delta_x_name=self._distance_name("x"),
                 delta_y_name=self._distance_name("y"),
             )
         )
+
+    def _displayed_cursor_points(self) -> list[tuple[float, float]]:
+        """Cursor positions as read on the axes (calibrated x when set)."""
+        is_calibrated = getattr(self, "is_calibrated", None)
+        if is_calibrated is None or not is_calibrated():
+            return list(self._measure_points_raw)
+        scale = self.x_scale()
+        return [(x * scale, y) for x, y in self._measure_points_raw]
 
     def _scaled_measurement_point(
         self,

@@ -208,6 +208,8 @@ class XPSProfileWindow(LineProfileWindow):
         super().__init__(parent)
         self.setWindowTitle("XPS profile")
         self.btn_reverse_line.hide()
+        # The XPS energy axis has its own scale tool.
+        self.btn_scale_line.hide()
         self._xps_scale: XPSScale | None = None
         self._scale_markers_visible = False
         self._syncing_layer = False
