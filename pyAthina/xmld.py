@@ -29,6 +29,7 @@ from pyAthina.viewer import (
     PEEMImageView,
     configure_histogram_toggle,
 )
+from pyAthina.theme import apply_plot_theme
 
 
 LOGGER = logging.getLogger(__name__)
@@ -186,7 +187,7 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.viewer.show_crosshair(True, reset_position=True)
         content.addWidget(self.viewer, stretch=1)
         self.plot = pg.PlotWidget()
-        self.plot.setBackground("w")
+        apply_plot_theme(self.plot)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("bottom", "Angle", units="deg")
         self.plot.setLabel("left", "Intensity")

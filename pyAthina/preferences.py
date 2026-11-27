@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.settings import app_settings
+from pyAthina.theme import APPEARANCES
 
 PREFERENCES_KEY = "application/preferences"
 COLORMAPS = ("grey", "thermal", "flame", "yellowy", "bipolar", "spectrum", "cyclic", "twilight_shifted")
@@ -29,6 +30,8 @@ class Preferences:
     memory_percent: int = 75
     restore_layout: bool = True
     show_processing: bool = True
+    appearance: str = "system"
+    plots_white: bool = False
 
     @classmethod
     def load(cls, settings=None):
@@ -42,7 +45,8 @@ class Preferences:
         defaults = asdict(cls())
         clean = {}
         choices = {"colormap": COLORMAPS, "contrast_mode": ("mean_sigma", "auto"),
-                   "interpolation": ("nearest", "linear", "cubic")}
+                   "interpolation": ("nearest", "linear", "cubic"),
+                   "appearance": APPEARANCES}
         for key, default in defaults.items():
             value = values.get(key, default)
             if key in choices:
@@ -91,6 +95,13 @@ class PreferencesDialog(QDialog):
             return form
 
         display = page("Display", "Defaults for newly opened image windows. Saved project display settings take precedence.")
+        self.appearance = QComboBox()
+        self.appearance.addItem("Follow system", "system")
+        self.appearance.addItem("Light", "light")
+        self.appearance.addItem("Dark", "dark")
+        display.addRow("Appearance", self.appearance)
+        self.plots_white = QCheckBox("Keep plot backgrounds white (for figures)")
+        display.addRow(self.plots_white)
         self.colormap = QComboBox()
         self.colormap.addItems(COLORMAPS)
         display.addRow("Colormap", self.colormap)
@@ -140,8 +151,8 @@ class PreferencesDialog(QDialog):
                 widget.setChecked(value)
             elif isinstance(widget, QSpinBox):
                 widget.setValue(value)
-            elif key == "contrast_mode":
-                widget.setCurrentIndex(widget.findData(value))
+            elif key in {"contrast_mode", "appearance"}:
+                widget.setCurrentIndex(max(0, widget.findData(value)))
             else:
                 widget.setCurrentText(value)
 
@@ -151,7 +162,8 @@ class PreferencesDialog(QDialog):
             widget = getattr(self, key)
             values[key] = (widget.isChecked() if isinstance(widget, QCheckBox) else
                            widget.value() if isinstance(widget, QSpinBox) else
-                           widget.currentData() if key == "contrast_mode" else widget.currentText())
+                           widget.currentData() if key in {"contrast_mode", "appearance"}
+                           else widget.currentText())
         return Preferences(**values)
 
     def apply(self):

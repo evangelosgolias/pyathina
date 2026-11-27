@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
 
 
 XPS_BACKGROUND_METHODS: tuple[tuple[str, str], ...] = (
@@ -316,7 +316,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         self.plot_widget = pg.PlotWidget()
-        self.plot_widget.setBackground("w")
+        apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
@@ -337,7 +337,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         self.plot_widget.addLegend(offset=(8, 8))
 
         self.corrected_plot = pg.PlotWidget()
-        self.corrected_plot.setBackground("w")
+        apply_plot_theme(self.corrected_plot)
         self.corrected_plot.setLabel("bottom", self._x_label)
         self.corrected_plot.setLabel("left", "Data - background")
         self.corrected_plot.showGrid(x=True, y=True, alpha=0.25)

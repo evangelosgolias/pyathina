@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.viewer import LinkedCrosshairLine
@@ -289,7 +289,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.info_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()
-        self.plot_widget.setBackground("w")
+        apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("left", "Signal")
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)

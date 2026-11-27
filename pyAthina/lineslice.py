@@ -36,6 +36,7 @@ from pyAthina.viewer import (
 from pyAthina.profile_measurement import (
     TwoTargetDistanceMeasurement,
 )
+from pyAthina.theme import apply_plot_theme
 
 
 LOGGER = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ class LineSliceWindow(QMainWindow):
         self.info_label.setWordWrap(True)
 
         self.graphics = pg.GraphicsLayoutWidget()
-        self.graphics.setBackground("w")
+        apply_plot_theme(self.graphics)
         self.plot = self.graphics.addPlot()
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)

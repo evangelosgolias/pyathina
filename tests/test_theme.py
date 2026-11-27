@@ -15,6 +15,12 @@ from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
 from pyAthina.models import ImageStack
 from pyAthina.theme import (
     BUTTON_ROLES,
+    DARK,
+    LIGHT,
+    apply_appearance,
+    apply_plot_theme,
+    display_color,
+    is_dark,
     LABEL_ROLES,
     button_style,
     label_style,
@@ -105,6 +111,70 @@ class ThemeAppliedTests(unittest.TestCase):
         self.assertEqual(widget_role(window.processing.btn_align), "primary")
         self.assertEqual(widget_role(display.btn_hist), "toggle")
         self.assertEqual(widget_role(display.lbl_active), "badge")
+
+
+class AppearanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def tearDown(self) -> None:
+        apply_appearance("system")
+
+    def test_dark_appearance_restyles_open_widgets_and_plots(self) -> None:
+        import pyqtgraph as pg
+
+        button = QPushButton("Drift")
+        set_button_role(button, "primary", padding="2px 8px")
+        hint = QLabel("hint")
+        set_label_role(hint, "hint")
+        plot = pg.PlotWidget()
+        apply_plot_theme(plot)
+        self.addCleanup(plot.deleteLater)
+
+        apply_appearance("dark")
+
+        self.assertTrue(is_dark())
+        self.assertEqual(tokens(), DARK)
+        self.assertIn(DARK.muted, hint.styleSheet())
+        self.assertIn("padding: 2px 8px", button.styleSheet())
+        self.assertEqual(widget_role(button), "primary")
+        self.assertEqual(
+            plot.backgroundBrush().color().name().casefold(),
+            DARK.plot_bg.casefold(),
+        )
+        self.assertEqual(display_color("#000000"), DARK.plot_fg)
+        self.assertEqual(display_color("#1976d2"), "#1976d2")
+
+        apply_appearance("light")
+        self.assertFalse(is_dark())
+        self.assertIn(LIGHT.muted, hint.styleSheet())
+        self.assertEqual(
+            plot.backgroundBrush().color().name().casefold(),
+            LIGHT.plot_bg.casefold(),
+        )
+
+    def test_white_plots_option_keeps_dark_widgets(self) -> None:
+        apply_appearance("dark", plots_white=True)
+        self.assertTrue(is_dark())
+        self.assertEqual(tokens().plot_bg, LIGHT.plot_bg)
+        self.assertEqual(display_color("#000000"), LIGHT.plot_fg)
+
+    def test_preferences_store_appearance(self) -> None:
+        from pyAthina.preferences import Preferences
+        from pyAthina.settings import app_settings
+
+        settings = app_settings()
+        Preferences(appearance="dark", plots_white=True).save(settings)
+        self.addCleanup(lambda: Preferences().save(settings))
+        loaded = Preferences.load(settings)
+        self.assertEqual(loaded.appearance, "dark")
+        self.assertTrue(loaded.plots_white)
+        settings.setValue(
+            "application/preferences",
+            '{"appearance": "purple"}',
+        )
+        self.assertEqual(Preferences.load(settings).appearance, "system")
 
 
 if __name__ == "__main__":

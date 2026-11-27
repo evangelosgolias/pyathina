@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import QApplication
 
 from pyAthina.app import MainWindow
 from pyAthina.diagnostics import configure_logging, install_exception_hooks
-from pyAthina.theme import configure_plot_theme
+from pyAthina.preferences import Preferences
+from pyAthina.theme import apply_appearance, configure_plot_theme
 
 
 _MACOS_TSM_WARNING = (
@@ -77,6 +78,12 @@ def main() -> None:
     install_exception_hooks()
     configure_plot_theme()
     app = QApplication(sys.argv)
+    preferences = Preferences.load()
+    apply_appearance(
+        preferences.appearance,
+        plots_white=preferences.plots_white,
+        app=app,
+    )
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

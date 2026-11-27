@@ -25,6 +25,7 @@ from pyAthina.viewer import (
     configure_histogram_toggle,
     style_histogram_gradient_ticks,
 )
+from pyAthina.theme import apply_plot_theme
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -146,7 +147,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
             panel_layout.addLayout(source_row)
 
             plot = pg.PlotWidget()
-            plot.setBackground("w")
+            apply_plot_theme(plot)
             plot.showGrid(x=True, y=True, alpha=0.25)
             plot.setMenuEnabled(True)
             legend = plot.addLegend()
@@ -316,7 +317,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         selector_row.addStretch()
         layout.addLayout(selector_row)
         self.plane_graphics = pg.GraphicsLayoutWidget()
-        self.plane_graphics.setBackground("w")
+        apply_plot_theme(self.plane_graphics)
         self.plane_plot = self.plane_graphics.addPlot()
         self.plane_image = pg.ImageItem()
         self.plane_plot.addItem(self.plane_image)

@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyAthina.theme import display_color
 from pyAthina.settings import app_settings
 
 
@@ -183,7 +184,7 @@ def save_profile_curve_style(
 def profile_curve_pen(style: ProfileCurveStyle):
     normalized = style.normalized(default_color=style.color)
     return pg.mkPen(
-        _color_with_opacity(normalized.color, normalized.opacity),
+        _color_with_opacity(display_color(normalized.color), normalized.opacity),
         width=float(normalized.width),
         style=LINE_STYLE_QT[normalized.line_style],
     )
@@ -197,7 +198,9 @@ def apply_profile_curve_style(curve, style: ProfileCurveStyle) -> None:
     curve.setSymbol(symbol)
     curve.setSymbolSize(float(normalized.symbol_size))
     curve.setSymbolPen(pen)
-    curve.setSymbolBrush(_color_with_opacity(normalized.color, normalized.opacity))
+    curve.setSymbolBrush(
+        _color_with_opacity(display_color(normalized.color), normalized.opacity)
+    )
     if normalized.fill_enabled:
         curve.setFillLevel(0.0)
         curve.setBrush(

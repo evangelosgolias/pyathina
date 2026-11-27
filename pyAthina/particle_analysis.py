@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.theme import set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
 
@@ -434,7 +434,7 @@ class ParticleAnalysisWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.graphics = pg.GraphicsLayoutWidget()
-        self.graphics.setBackground("w")
+        apply_plot_theme(self.graphics)
         self.image_plot = self.graphics.addPlot(
             row=0,
             col=0,

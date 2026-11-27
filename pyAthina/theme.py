@@ -14,16 +14,23 @@ Labels use ``hint`` (secondary text), ``title``, ``heading``, ``success``,
 
 Widgets keep the role in the ``pyathina_role`` property, so code and tests can
 ask what a widget means instead of parsing colours.
+
+Appearance follows the operating system by default, or can be forced to light
+or dark (``apply_appearance``). Switching re-styles every widget that has a
+role or themed style, and every pyqtgraph view, without restarting.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
 
 import pyqtgraph as pg
 
 
 ROLE_PROPERTY = "pyathina_role"
+ROLE_STYLE_PROPERTY = "pyathina_role_style"
+STYLE_PROPERTY = "pyathina_style"
 
 
 @dataclass(frozen=True)
@@ -53,10 +60,47 @@ class ThemeTokens:
     danger_hover: str = "#FDECEA"
     success: str = "#1F7A3A"
     warning: str = "#8A5A00"
+    plot_bg: str = "#FFFFFF"
+    plot_fg: str = "#000000"
+    row_active: str = "#DCE7FA"
 
 
 LIGHT = ThemeTokens()
+DARK = ThemeTokens(
+    text="#E7E9EC",
+    muted="#A1A9B3",
+    border="#3A3F45",
+    surface="#232629",
+    surface_alt="#2A2D31",
+    accent="#2563EB",
+    accent_hover="#3B74F0",
+    accent_pressed="#1D4ED8",
+    accent_text="#FFFFFF",
+    on_bg="#1E3A66",
+    on_border="#2F5596",
+    on_text="#C7DAFF",
+    on_hover="#24467A",
+    neutral_bg="#46494E",
+    neutral_border="#5A5E64",
+    neutral_text="#E7E9EC",
+    neutral_hover="#51555A",
+    disabled_bg="#38393C",
+    disabled_border="#424448",
+    disabled_text="#7A8088",
+    danger="#FF9A90",
+    danger_border="#A8473E",
+    danger_hover="#4A2C2A",
+    success="#6FCF8E",
+    warning="#F0B85A",
+    plot_bg="#1B1D20",
+    plot_fg="#C9CED5",
+    row_active="#1E3A66",
+)
+APPEARANCES = ("system", "light", "dark")
 _current = LIGHT
+_appearance = "system"
+_plots_white = False
+_scheme_signal_connected = False
 
 
 def tokens() -> ThemeTokens:
@@ -64,12 +108,148 @@ def tokens() -> ThemeTokens:
     return _current
 
 
+def is_dark() -> bool:
+    """Whether the dark widget colours are active."""
+    return _current.text == DARK.text
+
+
 def configure_plot_theme() -> None:
+    """Set pyqtgraph defaults for plots created from now on."""
     pg.setConfigOptions(
-        background="w",
-        foreground="k",
+        background=_current.plot_bg,
+        foreground=_current.plot_fg,
         imageAxisOrder="row-major",
     )
+
+
+def display_color(color: str) -> str:
+    """Map the default black data colour to the plot foreground.
+
+    Saved curve colours stay as stored; only the black default is drawn in
+    the theme's text colour so it stays visible on dark plots.
+    """
+    if str(color).strip().casefold() in {"#000000", "#000", "black", "k"}:
+        return _current.plot_fg
+    return color
+
+
+def _system_is_dark(app) -> bool:
+    from PyQt6.QtCore import Qt
+
+    try:
+        return app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except AttributeError:
+        return False
+
+
+def _select_tokens(app) -> None:
+    global _current
+    dark = _appearance == "dark" or (
+        _appearance == "system" and app is not None and _system_is_dark(app)
+    )
+    selected = DARK if dark else LIGHT
+    if _plots_white:
+        selected = replace(
+            selected,
+            plot_bg=LIGHT.plot_bg,
+            plot_fg=LIGHT.plot_fg,
+        )
+    _current = selected
+    configure_plot_theme()
+
+
+def current_appearance() -> str:
+    return _appearance
+
+
+def apply_appearance(
+    mode: str = "system",
+    *,
+    plots_white: bool = False,
+    app=None,
+) -> ThemeTokens:
+    """Use the system, light or dark appearance and restyle open widgets."""
+    global _appearance, _plots_white, _scheme_signal_connected
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+
+    _appearance = mode if mode in APPEARANCES else "system"
+    _plots_white = bool(plots_white)
+    app = app or QApplication.instance()
+    if app is not None:
+        hints = app.styleHints()
+        scheme = {
+            "light": Qt.ColorScheme.Light,
+            "dark": Qt.ColorScheme.Dark,
+        }.get(_appearance, Qt.ColorScheme.Unknown)
+        try:
+            hints.setColorScheme(scheme)
+        except AttributeError:  # Qt < 6.8 can only follow the system.
+            pass
+        if not _scheme_signal_connected:
+            try:
+                hints.colorSchemeChanged.connect(
+                    lambda _scheme: _system_scheme_changed(app)
+                )
+                _scheme_signal_connected = True
+            except AttributeError:
+                pass
+    _select_tokens(app)
+    if app is not None:
+        refresh_theme(app)
+    return _current
+
+
+def _system_scheme_changed(app) -> None:
+    previous = _current
+    _select_tokens(app)
+    if _current != previous:
+        refresh_theme(app)
+
+
+def refresh_theme(app=None) -> None:
+    """Re-apply themed styles to every open widget and plot."""
+    from PyQt6.QtWidgets import QApplication
+
+    app = app or QApplication.instance()
+    if app is None:
+        return
+    for widget in app.allWidgets():
+        try:
+            role = widget.property(ROLE_PROPERTY)
+            style_name = widget.property(STYLE_PROPERTY)
+        except RuntimeError:  # deleted C++ object
+            continue
+        if style_name:
+            set_themed_style(widget, str(style_name))
+        elif role:
+            if role in LABEL_ROLES:
+                set_label_role(widget, str(role))
+            elif role in BUTTON_ROLES:
+                raw = widget.property(ROLE_STYLE_PROPERTY)
+                try:
+                    style = json.loads(raw) if raw else {}
+                except (TypeError, ValueError):
+                    style = {}
+                set_button_role(widget, str(role), **style)
+        if isinstance(widget, pg.GraphicsView):
+            apply_plot_theme(widget)
+
+
+def apply_plot_theme(view) -> None:
+    """Give a pyqtgraph view the theme's plot background and axis colours."""
+    view.setBackground(_current.plot_bg)
+    scene = view.scene() if hasattr(view, "scene") else None
+    if scene is None:
+        return
+    pen = pg.mkPen(_current.plot_fg)
+    for item in scene.items():
+        if isinstance(item, pg.AxisItem):
+            item.setPen(pen)
+            item.setTextPen(pen)
+            label = getattr(item, "label", None)
+            if label is not None:
+                label.setDefaultTextColor(pg.mkColor(_current.plot_fg))
 
 
 # ---------------------------------------------------------------- buttons
@@ -160,12 +340,14 @@ def set_button_role(button, role: str | None, **style) -> None:
 
     button.setProperty(ROLE_PROPERTY, role or "")
     if role is None:
+        button.setProperty(ROLE_STYLE_PROPERTY, "")
         button.setStyleSheet("")
         return
     style.setdefault(
         "selector",
         "QToolButton" if isinstance(button, QToolButton) else "QPushButton",
     )
+    button.setProperty(ROLE_STYLE_PROPERTY, json.dumps(style))
     button.setStyleSheet(button_style(role, **style))
 
 
@@ -240,6 +422,23 @@ def group_box_style() -> str:
         " padding: 0 4px;"
         "}"
     )
+
+
+def small_hint_style() -> str:
+    return f"font-size: 11px; color: {tokens().muted};"
+
+
+THEMED_STYLES = {
+    "group_box": group_box_style,
+    "disabled_spinbox": disabled_spinbox_style,
+    "small_hint": small_hint_style,
+}
+
+
+def set_themed_style(widget, name: str) -> None:
+    """Apply a named theme style sheet that follows appearance changes."""
+    widget.setProperty(STYLE_PROPERTY, name)
+    widget.setStyleSheet(THEMED_STYLES[name]())
 
 
 def drop_target_style(state: str) -> str:

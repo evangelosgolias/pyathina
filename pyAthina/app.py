@@ -107,6 +107,7 @@ from pyAthina.figure_clipboard import install_figure_copy_shortcut
 from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
+from pyAthina.theme import apply_appearance
 from pyAthina.spectral_pca_window import SpectralPCAWindow
 from pyAthina.baseline import BaselineSubtractionWindow
 from pyAthina.xps_background import XPSBackgroundSubtractionWindow
@@ -669,6 +670,10 @@ class MainWindow(QMainWindow):
 
     def _apply_preferences(self, preferences: Preferences) -> None:
         preferences.save(self.settings)
+        apply_appearance(
+            preferences.appearance,
+            plots_white=preferences.plots_white,
+        )
         defaults = self._image_display_defaults()
         defaults.update(
             colormap=preferences.colormap, contrast_mode=preferences.contrast_mode,

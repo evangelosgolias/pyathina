@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.theme import set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_graph import ProfileGraphMixin
 from pyAthina.profile_measurement import (
@@ -153,7 +153,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.scale_status_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()
-        self.plot_widget.setBackground("w")
+        apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", str(x_label))
         self.plot_widget.setLabel("left", str(y_label))
         self.plot_widget.setTitle(self._profile_name)

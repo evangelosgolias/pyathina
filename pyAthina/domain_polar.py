@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.experiment import ExperimentItem
+from pyAthina.theme import apply_plot_theme
 
 
 @dataclass(frozen=True)
@@ -313,7 +314,7 @@ class DomainPolarPlotWindow(QMainWindow):
         self.info_label.setWordWrap(True)
         layout.addWidget(self.info_label)
         self.plot_widget = pg.PlotWidget()
-        self.plot_widget.setBackground("w")
+        apply_plot_theme(self.plot_widget)
         self.plot_widget.setAspectLocked(True)
         self.plot_widget.hideAxis("left")
         self.plot_widget.hideAxis("bottom")

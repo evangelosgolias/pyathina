@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
 )
 
-from pyAthina.theme import button_style, set_button_role
+from pyAthina.theme import apply_plot_theme, button_style, set_button_role
 from pyAthina.formatting import compact_number
 
 HISTOGRAM_LEVEL_DIGITS = 6
@@ -330,7 +330,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def __init__(self, signals, parent=None):
         super().__init__(parent)
         self.signals = signals
-        self.setBackground("w")
+        apply_plot_theme(self)
 
         self.plot = self.addPlot()
         self.plot.setAspectLocked(False)

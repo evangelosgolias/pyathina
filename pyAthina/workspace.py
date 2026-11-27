@@ -114,12 +114,11 @@ from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
 from pyAthina.signals import PEEMSignals
 from pyAthina.theme import (
-    disabled_spinbox_style,
     drop_target_style,
-    group_box_style,
     set_button_role,
     set_button_state,
     set_label_role,
+    set_themed_style,
     tokens as theme_tokens,
 )
 from pyAthina.viewer import (
@@ -3320,7 +3319,7 @@ class WorkspaceDock(QWidget):
                 f"{item.name}  [active]" if is_active else item.name,
             )
             background = (
-                QBrush(QColor("#dceeff")) if is_active else QBrush()
+                QBrush(QColor(theme_tokens().row_active)) if is_active else QBrush()
             )
             for column in range(tree_item.columnCount()):
                 tree_item.setBackground(column, background)
@@ -3493,7 +3492,7 @@ class WorkspaceDock(QWidget):
             _item_source_path(item) or "In-memory dataset",
         )
         if item.item_id == active_item_id:
-            active_color = QColor("#dceeff")
+            active_color = QColor(theme_tokens().row_active)
             for column in range(3):
                 tree_item.setBackground(column, active_color)
             font = tree_item.font(0)
@@ -4574,7 +4573,7 @@ class ProcessingPanel(QWidget):
         ):
             spin.setMinimumWidth(0)
             spin.setFixedWidth(86)
-            spin.setStyleSheet(disabled_spinbox_style())
+            set_themed_style(spin, "disabled_spinbox")
         self.chk_alignment_roi = QCheckBox("Use ROI")
         self.chk_alignment_roi.setToolTip(
             "Estimate drift from the active image window's rectangular ROI."
@@ -6372,7 +6371,7 @@ class OneDOperationsPanel(QWidget):
 
     @staticmethod
     def _style_group_box(group: QGroupBox) -> None:
-        group.setStyleSheet(group_box_style())
+        set_themed_style(group, "group_box")
 
     @staticmethod
     def _style_round_button(button: QPushButton, *, primary: bool = False) -> None:
@@ -6398,7 +6397,7 @@ class OneDOperationsPanel(QWidget):
         widget: QWidget,
     ) -> None:
         label = QLabel(label_text)
-        label.setStyleSheet(f"font-size: 11px; color: {theme_tokens().muted};")
+        set_themed_style(label, "small_hint")
         layout.addWidget(label, row, column)
         layout.addWidget(widget, row, column + 1)
         self._smoothing_labels[widget] = label
