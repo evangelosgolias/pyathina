@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import button_style, set_button_role, set_label_role
+from pyAthina.theme import button_style, set_button_role, set_label_role, style_menu_button
 
 
 _FUNCTIONS = {
@@ -848,6 +848,7 @@ class ProfileOperationsBar(QWidget):
             else Qt.AlignmentFlag.AlignVCenter
         )
         self.btn_operations = QToolButton()
+        style_menu_button(self.btn_operations)
         self.btn_operations.setText("Operations")
         self.btn_operations.setToolTip(
             "Calculate, normalize, or offset the selected line"

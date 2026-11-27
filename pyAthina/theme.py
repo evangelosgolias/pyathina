@@ -348,7 +348,21 @@ def set_button_role(button, role: str | None, **style) -> None:
         "QToolButton" if isinstance(button, QToolButton) else "QPushButton",
     )
     button.setProperty(ROLE_STYLE_PROPERTY, json.dumps(style))
-    button.setStyleSheet(button_style(role, **style))
+    sheet = button_style(role, **style)
+    if style["selector"] == "QToolButton":
+        sheet += (
+            "QToolButton::menu-indicator {"
+            " subcontrol-origin: padding;"
+            " subcontrol-position: center right;"
+            " width: 8px; height: 8px;"
+            " right: 6px; }"
+        )
+    button.setStyleSheet(sheet)
+
+
+def style_menu_button(button) -> None:
+    """Neutral styling for a tool button that opens a menu."""
+    set_button_role(button, "neutral", padding="2px 18px 2px 9px")
 
 
 def set_button_state(button, on: bool, *, off_role: str | None = "neutral", **style) -> None:
@@ -428,7 +442,16 @@ def small_hint_style() -> str:
     return f"font-size: 11px; color: {tokens().muted};"
 
 
+def thumbnail_style() -> str:
+    t = tokens()
+    return (
+        f"QLabel {{ background: {t.surface}; color: {t.muted};"
+        f" border: 1px solid {t.border}; border-radius: 4px; }}"
+    )
+
+
 THEMED_STYLES = {
+    "thumbnail": thumbnail_style,
     "group_box": group_box_style,
     "disabled_spinbox": disabled_spinbox_style,
     "small_hint": small_hint_style,

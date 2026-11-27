@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role, style_menu_button
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.profile_operations import (
@@ -238,6 +238,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_save_parameters = QPushButton("Save parameters")
         self.btn_restore_parameters = QPushButton("Restore parameters")
         self.btn_parameter_menu = QToolButton()
+        style_menu_button(self.btn_parameter_menu)
         self.btn_parameter_menu.setText("Presets")
         self.btn_parameter_menu.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
@@ -313,7 +314,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         measurement_controls.addWidget(self.btn_clear_measurements)
         measurement_controls.addStretch()
 
-        self.info_label = QLabel("No z profile computed")
+        self.info_label = QLabel("No z profile yet: draw a region on an image stack and plot its z-profile.")
         self.info_label.setWordWrap(True)
         self.z_scale_note = QLabel()
         self.z_scale_note.setWordWrap(True)
@@ -502,7 +503,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.current_index_line.hide()
         self.current_value_text.hide()
-        self.info_label.setText("No z profile computed")
+        self.info_label.setText("No z profile yet: draw a region on an image stack and plot its z-profile.")
         self._update_z_scale_note()
         self.plot_widget.setTitle("")
         self.plot_widget.setLabel("bottom", self._x_label)

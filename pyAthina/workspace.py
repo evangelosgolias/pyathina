@@ -63,6 +63,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -120,6 +121,7 @@ from pyAthina.theme import (
     set_button_state,
     set_label_role,
     set_themed_style,
+    style_menu_button,
     tokens as theme_tokens,
 )
 from pyAthina.viewer import (
@@ -780,7 +782,7 @@ def _item_shape_text(item: ExperimentItem) -> str:
         return f"{item.profile.size} points"
     assert item.stack is not None
     ny, nx = item.stack.shape2d
-    return f"{item.stack.n_images} x {ny} x {nx}"
+    return f"{item.stack.n_images}×{ny}×{nx}"
 
 
 def _item_type_text(item: ExperimentItem) -> str:
@@ -2734,10 +2736,10 @@ class WorkspaceDock(QWidget):
         self._experiment: Experiment | None = None
         self._current_folder_id: str | None = None
         self._folder_icons = {
-            "current": _circle_icon(QColor("#d22")),
+            "current": _circle_icon(QColor(theme_tokens().accent)),
         }
         self._status_dots = {
-            "visible": _circle_pixmap(QColor("#d22")),
+            "visible": _circle_pixmap(QColor(theme_tokens().accent)),
             "hidden": _circle_pixmap(QColor("#d7a900")),
         }
         self._browser_items: dict[str, QTreeWidgetItem] = {}
@@ -2782,24 +2784,23 @@ class WorkspaceDock(QWidget):
         self.btn_loader_forward.setToolTip("Go forward")
         self.btn_loader_up = QPushButton("Up")
         self.btn_loader_up.setToolTip("Go to parent folder")
-        self.btn_loader_set_root = QPushButton("Root")
+        self.btn_loader_set_root = QPushButton("Use as root")
         self.btn_loader_set_root.setToolTip(
             "Use the selected folder as the loader root"
         )
-        for button in (
-            self.btn_loader_back,
-            self.btn_loader_forward,
-            self.btn_loader_up,
-            self.btn_loader_set_root,
-        ):
+        for button in (self.btn_loader_back, self.btn_loader_forward):
+            button.setFixedWidth(36)
+            button.setAccessibleName(button.toolTip())
+        for button in (self.btn_loader_up, self.btn_loader_set_root):
             button.setMinimumWidth(0)
             button.setSizePolicy(
-                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Maximum,
                 QSizePolicy.Policy.Fixed,
             )
         navigation_row.addWidget(self.btn_loader_back)
         navigation_row.addWidget(self.btn_loader_forward)
         navigation_row.addWidget(self.btn_loader_up)
+        navigation_row.addStretch()
         navigation_row.addWidget(self.btn_loader_set_root)
 
         self.file_model = QFileSystemModel(self)
@@ -2830,16 +2831,16 @@ class WorkspaceDock(QWidget):
             "Load each selected file separately. "
             "Selected folders contribute their DAT files separately."
         )
-        self.btn_load_stack = QPushButton("Stack")
+        self.btn_load_stack = QPushButton("Load as stack")
         self.btn_load_stack.setToolTip(
             "Combine selected files and DAT-folder contents into one stack."
         )
-        self.btn_load_id_stack = QPushButton("ID")
+        self.btn_load_id_stack = QPushButton("Load ID…")
         self.btn_load_id_stack.setToolTip(
             "Search the current root directory for files named *-ID-* "
             "and combine them as wID."
         )
-        self.btn_browse_experiment = QPushButton("Browse")
+        self.btn_browse_experiment = QPushButton("Browse…")
         self.btn_browse_experiment.setToolTip(
             "Open another experiment in a separate browser. Drag its "
             "datasets or folders into this Data Browser."
@@ -2855,6 +2856,13 @@ class WorkspaceDock(QWidget):
                 QSizePolicy.Policy.Expanding,
                 QSizePolicy.Policy.Fixed,
             )
+        set_button_role(self.btn_load_selected, "primary", padding="3px 10px")
+        for button in (
+            self.btn_load_stack,
+            self.btn_load_id_stack,
+            self.btn_browse_experiment,
+        ):
+            set_button_role(button, "neutral", padding="3px 10px")
         button_row.addWidget(self.btn_load_selected)
         button_row.addWidget(self.btn_load_stack)
         button_row.addWidget(self.btn_load_id_stack)
@@ -2913,9 +2921,9 @@ class WorkspaceDock(QWidget):
         return (
             "Load: import each selected file separately; selected folders "
             "contribute their DAT files separately.\n"
-            "Stack: combine all selected files and DAT-folder contents into "
-            "one stack.\n"
-            "ID: search only the current root directory for files named "
+            "Load as stack: combine all selected files and DAT-folder "
+            "contents into one stack.\n"
+            "Load ID: search only the current root directory for files named "
             "*-ID-* and combine them as wID.\n"
             "Browse: open another experiment in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
@@ -2970,13 +2978,16 @@ class WorkspaceDock(QWidget):
         self.data_tree.setColumnWidth(0, 150)
         self.data_tree.setColumnWidth(1, 86)
         self.data_tree.setColumnWidth(2, 58)
+        # Keep the shape fully readable; the name column takes the rest.
+        header = self.data_tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
 
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
-        self.thumbnail.setStyleSheet(
-            "QLabel { background: white; color: #333; "
-            "border: 1px solid #aaa; }"
-        )
+        set_themed_style(self.thumbnail, "thumbnail")
         self.preview_details = QLabel("")
         self.preview_details.setWordWrap(True)
         preview_tab = QWidget()
@@ -3040,6 +3051,10 @@ class WorkspaceDock(QWidget):
         self.btn_actions_menu.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
         )
+        set_button_role(self.btn_display, "primary", padding="3px 12px")
+        set_button_role(self.btn_details, "toggle", padding="3px 10px")
+        style_menu_button(self.btn_folder_menu)
+        style_menu_button(self.btn_actions_menu)
 
         folder_menu = QMenu(self.btn_folder_menu)
         self.action_new_folder = folder_menu.addAction("New data folder")

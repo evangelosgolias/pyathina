@@ -311,14 +311,14 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertFalse(workspace.loader_help_text.isVisible())
         self.assertIn("Load:", workspace.tabs.tabToolTip(0))
-        self.assertIn("Stack:", workspace.file_tree.toolTip())
+        self.assertIn("Load as stack:", workspace.file_tree.toolTip())
         self.assertEqual(workspace.btn_load_selected.text(), "Load")
-        self.assertEqual(workspace.btn_load_stack.text(), "Stack")
-        self.assertEqual(workspace.btn_load_id_stack.text(), "ID")
-        self.assertEqual(workspace.btn_browse_experiment.text(), "Browse")
+        self.assertEqual(workspace.btn_load_stack.text(), "Load as stack")
+        self.assertEqual(workspace.btn_load_id_stack.text(), "Load ID…")
+        self.assertEqual(workspace.btn_browse_experiment.text(), "Browse…")
         self.assertEqual(workspace.btn_loader_back.text(), "‹")
         self.assertEqual(workspace.btn_loader_forward.text(), "›")
-        self.assertEqual(workspace.btn_loader_set_root.text(), "Root")
+        self.assertEqual(workspace.btn_loader_set_root.text(), "Use as root")
 
     def test_data_browser_inline_rename_dataset_and_folder(self) -> None:
         folder = self.window.experiment.create_folder("old folder")
@@ -2201,15 +2201,15 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.workspace.btn_browse_experiment.text(),
-            "Browse",
+            "Browse…",
         )
         self.assertEqual(
             self.window.workspace.btn_load_stack.text(),
-            "Stack",
+            "Load as stack",
         )
         self.assertEqual(
             self.window.workspace.btn_load_id_stack.text(),
-            "ID",
+            "Load ID…",
         )
         root_item = self.window.workspace.data_tree.topLevelItem(0)
         self.assertEqual(root_item.text(0), "root")

@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role, style_menu_button
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.viewer import LinkedCrosshairLine
@@ -199,6 +199,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             "Swap Start and End for the current line profile"
         )
         self.btn_parameter_menu = QToolButton()
+        style_menu_button(self.btn_parameter_menu)
         self.btn_parameter_menu.setText("Presets")
         self.btn_parameter_menu.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
@@ -285,7 +286,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.scale_status_label.setWordWrap(True)
         self._update_scale_status()
 
-        self.info_label = QLabel("No line profile computed")
+        self.info_label = QLabel("No line profile yet: draw a line on an image window and press L.")
         self.info_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()
@@ -426,7 +427,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.curve.setData([], [])
         self.clear_comparison_profile()
         self.plot_widget.enableAutoRange(x=False, y=False)
-        self.info_label.setText("No line profile computed")
+        self.info_label.setText("No line profile yet: draw a line on an image window and press L.")
         self.plot_widget.setTitle("")
         self._update_axis_labels()
         self.clear_measurements()

@@ -6,6 +6,7 @@ from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QToolButton
 
+from pyAthina.theme import style_menu_button
 from pyAthina.profile_measurement import style_measurement_action
 from pyAthina.profile_operations import profile_curve_color
 from pyAthina.profile_style import (
@@ -27,6 +28,7 @@ class ProfileGraphMixin:
 
     def _create_profile_graph_controls(self) -> None:
         self.btn_curve_menu = QToolButton()
+        style_menu_button(self.btn_curve_menu)
         self.btn_curve_menu.setText("Curves")
         self.btn_curve_menu.setFixedWidth(68)
         self.btn_curve_menu.setToolTip("Manage appended profile curves")
