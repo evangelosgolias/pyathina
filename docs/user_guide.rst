@@ -28,8 +28,8 @@ favourites, and recent commands. Hover over unfamiliar controls for tooltips.
 Import and organise
 --------------------
 
-In **Loader**, **Load** imports files separately; **Stack** combines compatible
-files into one stack. **ID** searches the current root for ``*-ID-*`` filenames
+In **Loader**, **Load** imports files separately; **Load as stack** combines
+compatible files into one stack. **Load ID…** searches the current root for ``*-ID-*`` filenames
 and builds ``wID``. In the Data Browser, **Make stack** combines already loaded
 images. Check the resulting layer order and Z coordinates in Inspector.
 
@@ -37,7 +37,7 @@ TIFF, Elmitec DAT, NumPy NPY, and numeric HDF5 images/stacks are supported.
 For HDF5, select the dataset and check axis mapping/calibration; **File > Set
 HDF Import Profile...** supplies reusable import rules. **Full HDF5 import...**
 imports a hierarchy. Use **File > Open Igor Pro .h5xp ...** for Igor HDF5
-experiments. Loader **Browse** opens a separate experiment browser; drag wanted
+experiments. Loader **Browse…** opens a separate experiment browser; drag wanted
 datasets or folders into your experiment.
 
 Create folders with **New data folder**, then **Set current folder** before
@@ -148,7 +148,7 @@ the output before the next step. Check **History** to confirm what was applied.
    * - Correct intensity
      - **Normalise by image / line** divides by a compatible reference.
        **Calculate** uses sources ``w1`` and ``w2`` in an expression;
-       **iCalculate** provides interactive comparison.
+       **Interactive** provides interactive comparison.
    * - Remove background or noise
      - **Remove background**, flattening, and **Filter** address different
        backgrounds/noise. Compare the result with the source to check features.

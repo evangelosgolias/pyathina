@@ -234,6 +234,9 @@ def refresh_theme(app=None) -> None:
                 set_button_role(widget, str(role), **style)
         if isinstance(widget, pg.GraphicsView):
             apply_plot_theme(widget)
+    from pyAthina.icons import refresh_icons
+
+    refresh_icons(app)
 
 
 def apply_plot_theme(view) -> None:
@@ -362,7 +365,24 @@ def set_button_role(button, role: str | None, **style) -> None:
 
 def style_menu_button(button) -> None:
     """Neutral styling for a tool button that opens a menu."""
+    from PyQt6.QtWidgets import QApplication
+
+    # macOS gives tool buttons a smaller font than push buttons; match them.
+    if QApplication.instance() is not None:
+        button.setFont(QApplication.font("QPushButton"))
     set_button_role(button, "neutral", padding="2px 18px 2px 9px")
+
+
+def tabular_digits(widget) -> None:
+    """Use equal-width digits so changing numbers do not jitter."""
+    from PyQt6.QtGui import QFont
+
+    font = widget.font()
+    try:
+        font.setFeature(QFont.Tag("tnum"), 1)
+    except (AttributeError, TypeError):  # Qt < 6.7
+        return
+    widget.setFont(font)
 
 
 def set_button_state(button, on: bool, *, off_role: str | None = "neutral", **style) -> None:

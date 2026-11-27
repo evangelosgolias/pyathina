@@ -26,7 +26,7 @@ For installation from source and documentation builds, see
 Choose **File > Create a new experiment**. In the **Loader** tab, use
 **Set root...** to browse to your data folder. Select a file and press **Load**.
 To combine compatible files into one stack, select them together and press
-**Stack** instead. Selected folders contribute their DAT files.
+**Load as stack** instead. Selected folders contribute their DAT files.
 
 Use **File > Open Experiment...** to resume a native pyAthina experiment.
 Opening a project and importing image files are different actions: importing

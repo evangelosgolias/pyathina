@@ -10,7 +10,7 @@ can vary with your platform. Click any illustration to view it at full size.
 ----------------------
 
 Open Loader and choose a folder. Select files, then choose **Load** for
-separate datasets or **Stack** for one sequence. Here the example files are
+separate datasets or **Load as stack** for one sequence. Here the example files are
 NumPy images; TIFF and DAT follow the same workflow.
 
 .. figure:: _static/guide/loader.svg
@@ -70,13 +70,13 @@ z-profile**. **Plot plane profile** makes a distance-versus-layer image.
 ---------------------------
 
 If features move through the stack, align it before comparing layers or
-extracting a Z profile. The Drift Correction tab offers automatic and manual
+extracting a Z profile. The Drift tab offers automatic and manual
 alignment. Choose a reference and method, run the correction, then inspect
 several layers. Start with Correlation for general alignment or Phase for
 translation-only shifts.
 
 .. figure:: _static/guide/drift.svg
-   :alt: Drift Correction panel showing registration methods, reference layer and ROI settings, with arrows to automatic drift, auto ROI drift, manual drift, and backup recovery.
+   :alt: Drift panel showing registration methods, reference layer and ROI settings, with arrows to automatic drift, auto ROI drift, manual drift, and backup recovery.
    :width: 100%
    :target: _static/guide/drift.svg
 

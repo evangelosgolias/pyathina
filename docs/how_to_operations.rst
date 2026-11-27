@@ -247,8 +247,8 @@ Manual drift correction
 ``Restore``
    Restores a dataset from its automatic ``_undo`` backup when available.
 
-Image processing operations
----------------------------
+Processing operations
+---------------------
 
 ``Insert``
    Inserts selected images before the current layer of a stack.
@@ -293,7 +293,7 @@ Image processing operations
    Calculates a new dataset from two selected datasets using an expression such
    as ``w1 + 2*log(w2)``.
 
-``iCalculate``
+``Interactive``
    Opens the interactive two-image calculation window.
 
 ``Background``
@@ -323,8 +323,8 @@ Image processing operations
 ``Image from ROI``
    Creates a cropped image from the current layer and rectangular ROI.
 
-Explore images
---------------
+Explore
+-------
 
 ``Save view``
    Stores the current pan/zoom view for the active image.
@@ -389,10 +389,10 @@ Magnetism and ferroelectric tools
    Opens the interactive XMCD calculator with factor, drift, histogram, sum,
    statistics, and warp controls.
 
-``Comb 3D``
+``Combinations``
    Calculates all pairwise XMC(L)D combinations in a stack.
 
-``Comb meta``
+``Pair labels``
    Shows or hides pair metadata for combination stacks.
 
 ``Split stack``

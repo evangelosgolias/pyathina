@@ -316,8 +316,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(workspace.btn_load_stack.text(), "Load as stack")
         self.assertEqual(workspace.btn_load_id_stack.text(), "Load ID…")
         self.assertEqual(workspace.btn_browse_experiment.text(), "Browse…")
-        self.assertEqual(workspace.btn_loader_back.text(), "‹")
-        self.assertEqual(workspace.btn_loader_forward.text(), "›")
+        self.assertFalse(workspace.btn_loader_back.icon().isNull())
+        self.assertFalse(workspace.btn_loader_forward.icon().isNull())
+        self.assertEqual(workspace.btn_loader_back.accessibleName(), "Go back")
         self.assertEqual(workspace.btn_loader_set_root.text(), "Use as root")
 
     def test_data_browser_inline_rename_dataset_and_folder(self) -> None:

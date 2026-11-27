@@ -158,7 +158,7 @@ layer Z axes, while coordinate values, labels, units, source information, and
 the axis-operation history are retained. Original per-layer metadata is
 archived in the operation record when the layer axis changes.
 
-The **Explore images** operations tab, also available as an individual panel,
+The **Explore** operations tab, also available as an individual panel,
 contains **Save view**, **Apply view**, **Apply view to all**, and
 **Linked view**. Linked view pairs the active image window with another
 displayed window using matching X/Y axis units. Zooming or panning either
@@ -301,7 +301,7 @@ pyAthina now uses two compact control windows:
 
 - The **Data Browser** window contains **Loader** and **Data Browser** tabs.
 - The separate **Image Processing** window contains **Profilers** and
-  **Drift Correction** tabs.
+  **Drift** tabs.
 
 Right-click a dataset to display it in an independent image window or remove it
 from the experiment. Display windows include stack navigation, histogram

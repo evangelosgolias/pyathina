@@ -177,5 +177,39 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(Preferences.load(settings).appearance, "system")
 
 
+class IconTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def tearDown(self) -> None:
+        apply_appearance("system")
+
+    def test_every_bundled_icon_renders(self) -> None:
+        from pyAthina.icons import ICON_NAMES, icon
+
+        for name in ICON_NAMES:
+            rendered = icon(name)
+            self.assertFalse(rendered.isNull(), name)
+            image = rendered.pixmap(16, 16).toImage()
+            self.assertTrue(
+                any(image.pixelColor(x, y).alpha() for x in range(16) for y in range(16)),
+                f"{name} drew nothing",
+            )
+        with self.assertRaises(ValueError):
+            icon("not-an-icon")
+
+    def test_icons_follow_appearance_changes(self) -> None:
+        from pyAthina.icons import ICON_PROPERTY, set_icon
+
+        button = QPushButton()
+        set_icon(button, "copy")
+        self.assertEqual(button.property(ICON_PROPERTY), "copy:16")
+        light = button.icon().pixmap(16, 16).toImage()
+        apply_appearance("dark")
+        dark = button.icon().pixmap(16, 16).toImage()
+        self.assertNotEqual(light, dark)
+
+
 if __name__ == "__main__":
     unittest.main()

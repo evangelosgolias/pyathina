@@ -111,6 +111,7 @@ from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
 )
+from pyAthina.icons import icon, set_icon
 from pyAthina.ui_features import FlowLayout, defer_call
 from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
@@ -122,6 +123,7 @@ from pyAthina.theme import (
     set_label_role,
     set_themed_style,
     style_menu_button,
+    tabular_digits,
     tokens as theme_tokens,
 )
 from pyAthina.viewer import (
@@ -783,6 +785,17 @@ def _item_shape_text(item: ExperimentItem) -> str:
     assert item.stack is not None
     ny, nx = item.stack.shape2d
     return f"{item.stack.n_images}×{ny}×{nx}"
+
+
+def _item_type_icon(item: ExperimentItem) -> str:
+    if item.profile is not None:
+        return "profile"
+    assert item.stack is not None
+    return "stack" if item.stack.n_images > 1 else "image"
+
+
+def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
+    tree_item.setIcon(2, icon(name, color=theme_tokens().muted, size=14))
 
 
 def _item_type_text(item: ExperimentItem) -> str:
@@ -2364,6 +2377,7 @@ class ExperimentSourceTree(QTreeWidget):
             tree_item = QTreeWidgetItem(
                 [item.name, _item_shape_text(item), _item_type_text(item)]
             )
+            _set_type_icon(tree_item, _item_type_icon(item))
             tree_item.setData(
                 0,
                 Qt.ItemDataRole.UserRole,
@@ -2377,6 +2391,7 @@ class ExperimentSourceTree(QTreeWidget):
 
     def _folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
         tree_item = QTreeWidgetItem([folder.name, "", "folder"])
+        _set_type_icon(tree_item, "folder")
         font = tree_item.font(0)
         font.setBold(True)
         tree_item.setFont(0, font)
@@ -2788,9 +2803,15 @@ class WorkspaceDock(QWidget):
         self.btn_loader_set_root.setToolTip(
             "Use the selected folder as the loader root"
         )
-        for button in (self.btn_loader_back, self.btn_loader_forward):
+        for button, name in (
+            (self.btn_loader_back, "chevron-left"),
+            (self.btn_loader_forward, "chevron-right"),
+        ):
+            button.setText("")
+            set_icon(button, name)
             button.setFixedWidth(36)
             button.setAccessibleName(button.toolTip())
+        set_icon(self.btn_loader_up, "arrow-up")
         for button in (self.btn_loader_up, self.btn_loader_set_root):
             button.setMinimumWidth(0)
             button.setSizePolicy(
@@ -3456,6 +3477,7 @@ class WorkspaceDock(QWidget):
 
     def _make_folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
         tree_item = QTreeWidgetItem([folder.name, "", "folder"])
+        _set_type_icon(tree_item, "folder")
         tree_item.setChildIndicatorPolicy(
             QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator
         )
@@ -3493,6 +3515,7 @@ class WorkspaceDock(QWidget):
         tree_item = QTreeWidgetItem(
             [label, _item_shape_text(item), _item_type_text(item)]
         )
+        _set_type_icon(tree_item, _item_type_icon(item))
         flags = tree_item.flags()
         if item.kind == "backup":
             flags &= ~Qt.ItemFlag.ItemIsDragEnabled
@@ -3547,6 +3570,7 @@ class WorkspaceDock(QWidget):
             _item_shape_text(item),
         )
         tree_item.setText(2, _item_type_text(item))
+        _set_type_icon(tree_item, _item_type_icon(item))
         tree_item.setToolTip(
             0,
             _item_source_path(item) or "In-memory dataset",
@@ -4320,6 +4344,7 @@ class ProcessingPanel(QWidget):
             "Find and run any pyAthina command by name"
         )
         set_button_role(self.btn_search_commands, "neutral", padding="3px 10px")
+        set_icon(self.btn_search_commands, "search", size=15)
         self.btn_search_commands.clicked.connect(
             self.command_palette_requested
         )
@@ -6250,7 +6275,7 @@ class OneDOperationsPanel(QWidget):
         layout.setSpacing(6)
 
         title = QLabel("1D operations")
-        title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        set_label_role(title, "title")
         self.lbl_target = QLabel(self._target_label_text)
         self.lbl_target.setWordWrap(True)
         set_label_role(self.lbl_target, "heading")
@@ -6888,10 +6913,14 @@ class StackDisplayWindow(QMainWindow):
         for button, width in (
             (self.btn_auto_contrast, 50),
             (self.btn_hist_mean_sigma, 54),
-            (self.btn_hist, 46),
-            (self.btn_copy_display, 54),
+            (self.btn_hist, 66),
+            (self.btn_copy_display, 34),
         ):
             button.setFixedWidth(width)
+        self.btn_copy_display.setText("")
+        self.btn_copy_display.setAccessibleName("Copy")
+        set_icon(self.btn_copy_display, "copy", size=15)
+        set_icon(self.btn_hist, "histogram", size=14)
         for button in (self.btn_auto_contrast, self.btn_hist_mean_sigma, self.btn_copy_display):
             set_button_role(button, "neutral", **HISTOGRAM_TOGGLE_METRICS)
         self.chk_lock_levels = QCheckBox("Lock")
@@ -7053,6 +7082,8 @@ class StackDisplayWindow(QMainWindow):
         self.lbl_layer_info = QLabel()
         self.lbl_layer_info.setToolTip("Layer axis value and layer count")
         set_label_role(self.lbl_layer_info, "hint")
+        tabular_digits(self.lbl_layer_info)
+        tabular_digits(self.spin_layer)
         self.layer_controls = QWidget()
         slider_row = QHBoxLayout(self.layer_controls)
         slider_row.setContentsMargins(0, 0, 0, 0)
