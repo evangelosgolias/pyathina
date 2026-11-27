@@ -5,6 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pyAthina.theme import widget_role
 from pyAthina.settings import use_isolated_settings
 
 use_isolated_settings()
@@ -399,11 +400,11 @@ class XMCDTests(unittest.TestCase):
         )
         try:
             self.assertFalse(window.chk_show_sum.isChecked())
-            self.assertIn("#c62828", window.chk_show_sum.styleSheet())
+            self.assertEqual(widget_role(window.chk_show_sum), "toggle")
             window.chk_show_sum.click()
             self.assertTrue(window.chk_show_sum.isChecked())
             self.assertFalse(window.sum_viewer.isHidden())
-            self.assertIn("#2e7d32", window.chk_show_sum.styleSheet())
+            self.assertEqual(widget_role(window.chk_show_sum), "toggle")
             np.testing.assert_array_equal(
                 window.sum_viewer.current_image,
                 first[0] + second[0],
@@ -420,18 +421,14 @@ class XMCDTests(unittest.TestCase):
             self.assertTrue(
                 all(target.isVisible() for target in window._warp_targets)
             )
-            self.assertIn(
-                "#c62828", window.btn_set_warp_reference.styleSheet()
-            )
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "neutral")
             window.btn_set_warp_reference.click()
             reference = window._warp_reference_points.copy()
             np.testing.assert_array_equal(
                 window._warp_window.viewer.current_image,
                 second[0],
             )
-            self.assertIn(
-                "#2e7d32", window.btn_set_warp_reference.styleSheet()
-            )
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "on")
 
             window.drift(0, 1)
             translated = nd_shift(
@@ -486,9 +483,7 @@ class XMCDTests(unittest.TestCase):
                 [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             )
             np.testing.assert_array_equal(window._w2_shifted, second)
-            self.assertIn(
-                "#2e7d32", window.btn_set_warp_reference.styleSheet()
-            )
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "on")
 
             window.chk_show_sum.click()
             self.assertTrue(window.sum_viewer.isHidden())

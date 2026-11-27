@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import set_button_role, set_label_role
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
 
@@ -422,14 +423,8 @@ class ParticleAnalysisWindow(QMainWindow):
         self.btn_update = QPushButton("Update analysis")
         self.btn_save = QPushButton("Save particle map")
         self.btn_export = QPushButton("Export measurements CSV...")
-        self.btn_update.setStyleSheet(
-            "QPushButton { background: #1976d2; color: white; "
-            "font-weight: 700; }"
-        )
-        self.btn_save.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 700; }"
-        )
+        set_button_role(self.btn_update, "neutral", padding="4px 12px")
+        set_button_role(self.btn_save, "primary", padding="4px 12px")
         options.addWidget(self.btn_update)
         options.addWidget(self.btn_save)
         options.addWidget(self.btn_export)
@@ -468,7 +463,7 @@ class ParticleAnalysisWindow(QMainWindow):
         splitter.setSizes([900, 500])
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #555;")
+        set_label_role(self.status, "hint")
         outer.addLayout(controls)
         outer.addWidget(splitter, stretch=1)
         outer.addWidget(self.status)

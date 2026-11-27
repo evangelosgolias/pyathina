@@ -14,6 +14,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import set_button_role, set_label_role
+
 
 class SpacesListWidget(QListWidget):
     """List widget that preserves click modifiers reliably on macOS."""
@@ -57,18 +59,10 @@ class SpacesPanel(QMainWindow):
         self.btn_delete = QPushButton("Delete")
         self.btn_all = QPushButton("All")
         self.btn_orphans = QPushButton("Orphans")
-        self.btn_new.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; }"
-        )
-        self.btn_delete.setStyleSheet(
-            "QPushButton { background: #c62828; color: white; }"
-        )
-        self.btn_all.setStyleSheet(
-            "QPushButton { background: #1976d2; color: white; }"
-        )
-        self.btn_orphans.setStyleSheet(
-            "QPushButton { background: #fbc02d; color: #222; }"
-        )
+        set_button_role(self.btn_new, "primary")
+        set_button_role(self.btn_delete, "danger")
+        set_button_role(self.btn_all, "neutral")
+        set_button_role(self.btn_orphans, "neutral")
         for button in (
             self.btn_new,
             self.btn_delete,
@@ -89,7 +83,7 @@ class SpacesPanel(QMainWindow):
             "Double-click: rename space"
         )
         help_text.setWordWrap(True)
-        help_text.setStyleSheet("color: #666;")
+        set_label_role(help_text, "hint")
         layout.addLayout(button_row)
         layout.addWidget(self.list_spaces, stretch=1)
         layout.addWidget(self.lbl_window)

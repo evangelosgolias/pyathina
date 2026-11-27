@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pyAthina.theme import widget_role
 from pyAthina.settings import use_isolated_settings
 
 use_isolated_settings()
@@ -104,7 +105,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(self.window.y_scale(), 1.0)
         self.assertEqual(len(self.window._scale_annotation_items), 0)
         self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
-        self.assertIn("#c62828", self.window.btn_set_scale.styleSheet())
+        self.assertEqual(widget_role(self.window.btn_set_scale), "neutral")
 
     def test_marked_distance_uses_four_significant_digits(self) -> None:
         self.window.btn_measure.setChecked(True)

@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.theme import button_style, set_button_role, set_button_state, set_label_role
 from pyAthina.ui_features import CompactDoubleSpinBox
 from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
@@ -34,13 +35,8 @@ from pyAthina.viewer import (
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
 DOMAIN_SEGMENTATION_METADATA_KEY = "DomainSegmentation"
 
-INTERACTIVE_TOGGLE_STYLE = (
-    "QPushButton { background-color: #f2f2f2; color: #c62828; "
-    "border: 1px solid #c62828; border-radius: 4px; "
-    "padding: 3px 9px; font-weight: 600; }"
-    "QPushButton:checked { background-color: #e8f5e9; "
-    "color: #2e7d32; border-color: #2e7d32; }"
-)
+INTERACTIVE_TOGGLE_METRICS = {"radius": 5, "padding": "3px 9px"}
+INTERACTIVE_TOGGLE_STYLE = button_style("toggle", **INTERACTIVE_TOGGLE_METRICS)
 
 
 def _affine_matrix_from_point_pairs(
@@ -835,14 +831,14 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_show_stats.setCheckable(True)
         self.chk_show_sum = QPushButton("Show Sum")
         self.chk_show_sum.setCheckable(True)
-        self.chk_show_sum.setStyleSheet(INTERACTIVE_TOGGLE_STYLE)
+        set_button_role(self.chk_show_sum, "toggle", **INTERACTIVE_TOGGLE_METRICS)
         self.chk_show_sum.setToolTip(
             "Show or hide the live w1+w2 image. The sum updates after "
             "translations, warping, and other interactive changes."
         )
         self.btn_warp_image = QPushButton("Warp Image")
         self.btn_warp_image.setCheckable(True)
-        self.btn_warp_image.setStyleSheet(INTERACTIVE_TOGGLE_STYLE)
+        set_button_role(self.btn_warp_image, "toggle", **INTERACTIVE_TOGGLE_METRICS)
         self.btn_warp_image.setToolTip(
             "Experimental: position three cursors, capture their reference "
             "positions, then move them to warp w2 interactively."
@@ -931,16 +927,13 @@ class InteractiveXMCDWindow(QMainWindow):
             "from the original. The Data Browser sources are never modified."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        set_label_role(note, "hint")
         self.lbl_stats = QLabel()
         self.lbl_stats.setWordWrap(True)
         self.lbl_stats.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.lbl_stats.setStyleSheet(
-            "background: #f4f4f4; border: 1px solid #bbb; "
-            "padding: 8px;"
-        )
+        set_label_role(self.lbl_stats, "panel")
         self.lbl_stats.setFont(
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
@@ -1063,13 +1056,10 @@ class InteractiveXMCDWindow(QMainWindow):
             )
 
     def _set_warp_reference_button_state(self, captured: bool) -> None:
-        color = "#2e7d32" if captured else "#c62828"
-        background = "#e8f5e9" if captured else "#f2f2f2"
-        self.btn_set_warp_reference.setStyleSheet(
-            "QPushButton { "
-            f"background-color: {background}; color: {color}; "
-            f"border: 1px solid {color}; border-radius: 4px; "
-            "padding: 3px 9px; font-weight: 600; }"
+        set_button_state(
+            self.btn_set_warp_reference,
+            captured,
+            **INTERACTIVE_TOGGLE_METRICS,
         )
 
     def _warp_mode_toggled(self, enabled: bool) -> None:

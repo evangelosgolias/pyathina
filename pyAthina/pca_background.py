@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import set_button_role, set_label_role
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
 
@@ -509,18 +510,9 @@ class PCABackgroundWindow(QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.btn_save_corrected = QPushButton("Save sparse foreground")
         self.btn_save_background = QPushButton("Save low-rank background")
-        self.btn_preview.setStyleSheet(
-            "QPushButton { background: #1976d2; color: white; "
-            "font-weight: 700; }"
-        )
-        self.btn_save_corrected.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 700; }"
-        )
-        self.btn_save_background.setStyleSheet(
-            "QPushButton { background: #6a1b9a; color: white; "
-            "font-weight: 700; }"
-        )
+        set_button_role(self.btn_preview, "neutral", padding="4px 12px")
+        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
+        set_button_role(self.btn_save_background, "neutral", padding="4px 12px")
         controls.addWidget(self.btn_preview)
         controls.addWidget(self.btn_cancel)
         controls.addWidget(self.btn_save_corrected)
@@ -563,14 +555,14 @@ class PCABackgroundWindow(QMainWindow):
         self.corrected_plot.setYLink(self.source_plot)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #555;")
+        set_label_role(self.status, "hint")
         explanation = QLabel(
             "Robust PCA solves data = low-rank background + sparse foreground "
             "using Principal Component Pursuit. Stacks use layers × pixels; "
             "single images use overlapping patches, so they are supported too."
         )
         explanation.setWordWrap(True)
-        explanation.setStyleSheet("color: #666;")
+        set_label_role(explanation, "hint")
         layout.addLayout(controls)
         layout.addWidget(self.graphics, stretch=1)
         layout.addWidget(self.status)

@@ -27,6 +27,7 @@ from scipy.interpolate import PchipInterpolator, UnivariateSpline
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import curve_fit
 from scipy.special import wofz
+from pyAthina.theme import set_button_role, set_label_role
 
 
 XAS_L23_BASELINE_TYPE = "XAS L2,3"
@@ -756,11 +757,11 @@ class BaselineSubtractionWindow(QMainWindow):
         layout.setSpacing(8)
 
         title = QLabel("Baseline Controls")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        set_label_role(title, "title")
         layout.addWidget(title)
         source = QLabel(self._source_name)
         source.setWordWrap(True)
-        source.setStyleSheet("color: #555;")
+        set_label_role(source, "hint")
         layout.addWidget(source)
 
         self.mode_tabs = QTabWidget()
@@ -830,17 +831,14 @@ class BaselineSubtractionWindow(QMainWindow):
         self.spin_manual_xas_ratio.setSingleStep(0.1)
         self.spin_manual_xas_ratio.setValue(2.0)
         self.btn_fit_manual = QPushButton("Fit baseline")
-        self.btn_fit_manual.setStyleSheet(
-            "QPushButton { background: #1565c0; color: white; "
-            "font-weight: 700; padding: 5px; }"
-        )
+        set_button_role(self.btn_fit_manual, "neutral", padding="4px 12px")
         self.btn_reset_manual = QPushButton("Reset Manual Nodes")
         manual_note = QLabel(
             "Drag yellow nodes to set the initial baseline. Fit baseline "
             "refines the current function from those nodes."
         )
         manual_note.setWordWrap(True)
-        manual_note.setStyleSheet("color: #666;")
+        set_label_role(manual_note, "hint")
         manual_layout.addRow("Baseline type", self.cmb_manual_type)
         manual_layout.addRow("Polynomial order", self.spin_manual_degree)
         manual_layout.addRow("Sine cycles", self.spin_manual_cycles)
@@ -906,7 +904,7 @@ class BaselineSubtractionWindow(QMainWindow):
             "node."
         )
         node_note.setWordWrap(True)
-        node_note.setStyleSheet("color: #666;")
+        set_label_role(node_note, "hint")
         node_layout.addWidget(node_note)
         nodes_layout.addWidget(node_group)
         self.mode_tabs.addTab(nodes_page, "Nodes")
@@ -939,17 +937,14 @@ class BaselineSubtractionWindow(QMainWindow):
         output_layout = QVBoxLayout(output_group)
         self.btn_save_corrected = QPushButton("Subtract Baseline")
         self.btn_save_baseline = QPushButton("Save Baseline")
-        self.btn_save_corrected.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 700; padding: 5px; }"
-        )
+        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
         output_layout.addWidget(self.btn_save_corrected)
         output_layout.addWidget(self.btn_save_baseline)
         layout.addWidget(output_group)
 
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("color: #555;")
+        set_label_role(self.status_label, "hint")
         layout.addWidget(self.status_label)
         layout.addStretch()
 

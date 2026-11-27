@@ -13,11 +13,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import set_label_role
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_graph import ProfileGraphMixin
 from pyAthina.profile_measurement import (
-    measurement_button_style,
-    rounded_measurement_action_style,
+    style_measurement_action,
+    style_measurement_state,
+    style_measurement_toggle,
 )
 from pyAthina.profile_operations import ProfileDropPlotWidget
 
@@ -97,10 +99,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_measure_avg.setToolTip(
             "Measure consecutive line spacings and report statistics"
         )
-        active_style = measurement_button_style()
-        self.btn_measure.setStyleSheet(active_style)
-        self.btn_measure_avg.setStyleSheet(active_style)
-        action_style = rounded_measurement_action_style()
+        style_measurement_toggle(self.btn_measure)
+        style_measurement_toggle(self.btn_measure_avg)
         self.btn_set_scale = QPushButton("Scale")
         self.btn_set_scale.setEnabled(False)
         self.btn_mark_distance = QPushButton("Mark Δ")
@@ -119,7 +119,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             self.btn_reciprocal_mode,
             self.btn_clear_measurements,
         ):
-            button.setStyleSheet(action_style)
+            style_measurement_action(button)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -149,7 +149,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.measurement_label.setWordWrap(True)
         self.measurement_label.hide()
         self.scale_status_label = QLabel()
-        self.scale_status_label.setStyleSheet("color: #00796b;")
+        set_label_role(self.scale_status_label, "hint")
         self.scale_status_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()

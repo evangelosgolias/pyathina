@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.theme import set_button_role, set_label_role
 
 
 XPS_BACKGROUND_METHODS: tuple[tuple[str, str], ...] = (
@@ -373,11 +374,11 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         layout.setSpacing(8)
 
         title = QLabel("XPS Background")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        set_label_role(title, "title")
         layout.addWidget(title)
         source = QLabel(self._source_name)
         source.setWordWrap(True)
-        source.setStyleSheet("color: #555;")
+        set_label_role(source, "hint")
         layout.addWidget(source)
 
         method_group = QGroupBox("Method")
@@ -444,17 +445,14 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         output_layout = QVBoxLayout(output_group)
         self.btn_save_corrected = QPushButton("Subtract Background")
         self.btn_save_background = QPushButton("Save Background")
-        self.btn_save_corrected.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 700; padding: 5px; }"
-        )
+        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
         output_layout.addWidget(self.btn_save_corrected)
         output_layout.addWidget(self.btn_save_background)
         layout.addWidget(output_group)
 
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("color: #555;")
+        set_label_role(self.status_label, "hint")
         layout.addWidget(self.status_label)
         layout.addStretch()
 

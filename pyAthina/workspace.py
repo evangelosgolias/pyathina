@@ -113,6 +113,15 @@ from pyAthina.ui_features import defer_call
 from pyAthina.preferences import Preferences
 from pyAthina.settings import app_settings
 from pyAthina.signals import PEEMSignals
+from pyAthina.theme import (
+    disabled_spinbox_style,
+    drop_target_style,
+    group_box_style,
+    set_button_role,
+    set_button_state,
+    set_label_role,
+    tokens as theme_tokens,
+)
 from pyAthina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
@@ -1975,7 +1984,7 @@ class XMLDFitDialog(QDialog):
             "entries such as K1>1e-3 and K2<=pi/2."
         )
         help_text.setWordWrap(True)
-        help_text.setStyleSheet("color: #666;")
+        set_label_role(help_text, "hint")
         layout.addWidget(help_text)
 
         buttons = QDialogButtonBox(
@@ -2076,7 +2085,7 @@ class DatasetImageExportDialog(QDialog):
         layout.addLayout(form)
         self.note = QLabel()
         self.note.setWordWrap(True)
-        self.note.setStyleSheet("color: #666;")
+        set_label_role(self.note, "hint")
         layout.addWidget(self.note)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -2213,7 +2222,7 @@ class DisplayImageExportDialog(QDialog):
             "line markings, and saved annotations."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        set_label_role(note, "hint")
         layout.addWidget(note)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -2504,12 +2513,12 @@ class DataBrowserTree(QTreeWidget):
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
-            self.viewport().setStyleSheet("border: 2px solid #1976d2;")
+            self.viewport().setStyleSheet(drop_target_style("accept"))
             return
         if self._has_browser_payload(event.mimeData()):
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
-            self.viewport().setStyleSheet("border: 2px solid #1976d2;")
+            self.viewport().setStyleSheet(drop_target_style("accept"))
             return
         event.ignore()
 
@@ -2524,7 +2533,7 @@ class DataBrowserTree(QTreeWidget):
         if external:
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
-            self.viewport().setStyleSheet("border: 2px solid #2e7d32;")
+            self.viewport().setStyleSheet(drop_target_style("copy"))
             return
         if self._has_browser_payload(event.mimeData()) and target_type == "folder":
             event.setDropAction(
@@ -2532,9 +2541,9 @@ class DataBrowserTree(QTreeWidget):
             )
             event.accept()
             self.setCurrentItem(target)
-            self.viewport().setStyleSheet("border: 2px solid #2e7d32;")
+            self.viewport().setStyleSheet(drop_target_style("copy"))
             return
-        self.viewport().setStyleSheet("border: 2px solid #c62828;")
+        self.viewport().setStyleSheet(drop_target_style("reject"))
         event.ignore()
 
     def dragLeaveEvent(self, event) -> None:
@@ -2851,7 +2860,7 @@ class WorkspaceDock(QWidget):
         button_row.addWidget(self.btn_browse_experiment)
 
         self.loader_help_text = QLabel("Hover over Loader or buttons for help.")
-        self.loader_help_text.setStyleSheet("color: #666;")
+        set_label_role(self.loader_help_text, "hint")
         self.loader_help_text.setToolTip(self._loader_help_text())
         self.loader_help_text.setWordWrap(True)
         self.loader_help_text.setMaximumHeight(
@@ -2924,7 +2933,7 @@ class WorkspaceDock(QWidget):
         self.current_folder_dot.setFixedWidth(18)
         self.current_folder_status = QLabel("Current data folder: root")
         self.current_folder_status.setWordWrap(True)
-        self.current_folder_status.setStyleSheet("font-weight: 600;")
+        set_label_role(self.current_folder_status, "heading")
         status_row.addWidget(self.current_folder_dot)
         status_row.addWidget(self.current_folder_status, stretch=1)
 
@@ -4335,35 +4344,19 @@ class ProcessingPanel(QWidget):
         return button
 
     @staticmethod
-    def _colored_button_style(
-        color: str,
+    def _button_role(button: QPushButton, role: str | None) -> None:
+        """Apply a semantic theme role with the panel's compact metrics."""
+        set_button_role(button, role, padding="2px 8px")
+
+    @staticmethod
+    def _button_state(
+        button: QPushButton,
+        on: bool,
         *,
-        foreground: str = "white",
-        border: str | None = None,
-        disabled_color: str | None = None,
-        disabled_foreground: str | None = None,
-    ) -> str:
-        border_color = border or color
-        disabled_background = disabled_color or color
-        disabled_text = disabled_foreground or foreground
-        return (
-            "QPushButton {"
-            f"background-color: {color};"
-            f"color: {foreground};"
-            f"border: 1px solid {border_color};"
-            "border-radius: 6px;"
-            "padding: 2px 8px;"
-            "font-weight: 600;"
-            "}"
-            "QPushButton:disabled {"
-            f"background-color: {disabled_background};"
-            f"color: {disabled_text};"
-            f"border: 1px solid {border_color};"
-            "border-radius: 6px;"
-            "padding: 2px 8px;"
-            "font-weight: 600;"
-            "}"
-        )
+        off_role: str | None = "neutral",
+    ) -> None:
+        """Accent tint when a state is set; neutral otherwise."""
+        set_button_state(button, on, off_role=off_role, padding="2px 8px")
 
     def detach_tab(self, panel_id: str) -> QWidget | None:
         entry = self.tab_pages.get(str(panel_id))
@@ -4414,7 +4407,7 @@ class ProcessingPanel(QWidget):
         layout = QVBoxLayout(tab)
         self.lbl_profile_target = QLabel("Target: no active image window")
         self.lbl_profile_target.setWordWrap(True)
-        self.lbl_profile_target.setStyleSheet("font-weight: 600;")
+        set_label_role(self.lbl_profile_target, "heading")
 
         self.chk_profile_roi = QCheckBox("Set Rectangular ROI")
         self.chk_line_roi = QCheckBox("Set Line ROI")
@@ -4428,14 +4421,6 @@ class ProcessingPanel(QWidget):
         self.draw_button_group = QButtonGroup(self)
         self.draw_button_group.setExclusive(True)
         self.draw_shape_buttons: dict[str, QPushButton] = {}
-        self._draw_button_default_style = ""
-        self._draw_button_selected_style = self._colored_button_style(
-            "#f6c945",
-            foreground="#202020",
-            border="#b68b00",
-            disabled_color="#efd98a",
-            disabled_foreground="#8a7a2a",
-        )
         for row, modes in enumerate(
             (
                 (
@@ -4523,11 +4508,7 @@ class ProcessingPanel(QWidget):
                 button.blockSignals(True)
                 button.setChecked(selected)
                 button.blockSignals(False)
-                button.setStyleSheet(
-                    self._draw_button_selected_style
-                    if selected
-                    else self._draw_button_default_style
-                )
+                self._button_state(button, selected, off_role=None)
         finally:
             self.draw_button_group.setExclusive(True)
 
@@ -4544,7 +4525,7 @@ class ProcessingPanel(QWidget):
         layout = QVBoxLayout(tab)
         self.lbl_drift_target = QLabel("Target: no active image window")
         self.lbl_drift_target.setWordWrap(True)
-        self.lbl_drift_target.setStyleSheet("font-weight: 600;")
+        set_label_role(self.lbl_drift_target, "heading")
 
         automatic_group = QGroupBox("Automatic drift correction")
         automatic_layout = QVBoxLayout(automatic_group)
@@ -4593,11 +4574,7 @@ class ProcessingPanel(QWidget):
         ):
             spin.setMinimumWidth(0)
             spin.setFixedWidth(86)
-            spin.setStyleSheet(
-                "QSpinBox:disabled {"
-                "color: #666; background-color: #f2f2f2;"
-                "}"
-            )
+            spin.setStyleSheet(disabled_spinbox_style())
         self.chk_alignment_roi = QCheckBox("Use ROI")
         self.chk_alignment_roi.setToolTip(
             "Estimate drift from the active image window's rectangular ROI."
@@ -4608,9 +4585,7 @@ class ProcessingPanel(QWidget):
             "the transforms back to the reference frame. This helps when "
             "contrast changes gradually across a stack."
         )
-        self.chk_cumulative_alignment.setStyleSheet(
-            "QCheckBox { color: #1565c0; font-weight: 600; }"
-        )
+        set_label_role(self.chk_cumulative_alignment, "heading")
         self.chk_allow_rotation = QCheckBox("Allow rotation")
         self.chk_allow_scale = QCheckBox("Allow scale")
         self.chk_allow_skew = QCheckBox("Allow skew")
@@ -4638,14 +4613,7 @@ class ProcessingPanel(QWidget):
             tooltip="Drift correction",
             expand=True,
         )
-        self.btn_align.setStyleSheet(
-            self._colored_button_style(
-                "#1976d2",
-                border="#1565c0",
-                disabled_color="#90caf9",
-                disabled_foreground="#f5f5f5",
-            )
-        )
+        self._button_role(self.btn_align, "primary")
         self.btn_auto_align = QPushButton("Auto drift correction")
         self._compact_action_button(
             self.btn_auto_align,
@@ -4658,14 +4626,7 @@ class ProcessingPanel(QWidget):
             "their drift estimates, and apply the correction to the complete "
             "stack."
         )
-        self.btn_auto_align.setStyleSheet(
-            self._colored_button_style(
-                "#2e7d32",
-                border="#1b5e20",
-                disabled_color="#a5d6a7",
-                disabled_foreground="#f5f5f5",
-            )
-        )
+        self._button_role(self.btn_auto_align, "neutral")
         self.progress_align = QProgressBar()
         self.progress_align.setRange(0, 100)
         self.progress_align.setValue(0)
@@ -4878,7 +4839,7 @@ class ProcessingPanel(QWidget):
             "Target: no active image window"
         )
         self.lbl_operations_target.setWordWrap(True)
-        self.lbl_operations_target.setStyleSheet("font-weight: 600;")
+        set_label_role(self.lbl_operations_target, "heading")
         self.btn_insert_images = QPushButton("Insert before layer")
         self._compact_action_button(
             self.btn_insert_images,
@@ -4900,9 +4861,7 @@ class ProcessingPanel(QWidget):
         )
         self.btn_average_stack = QPushButton("Average stack")
         self.btn_average_delete_stack = QPushButton("Avg+del stack")
-        self.btn_average_delete_stack.setStyleSheet(
-            self._colored_button_style("#c62828", border="#8e1b1b")
-        )
+        self._button_role(self.btn_average_delete_stack, "danger")
         self.btn_flip_stack = QPushButton("Flip stack")
         self.btn_rotate_axes = QPushButton("Rotate axes")
         self.btn_bin_image = QPushButton("Binning")
@@ -5152,7 +5111,7 @@ class ProcessingPanel(QWidget):
         layout = QVBoxLayout(tab)
         self.lbl_explore_target = QLabel("Target: no active image window")
         self.lbl_explore_target.setWordWrap(True)
-        self.lbl_explore_target.setStyleSheet("font-weight: 600;")
+        set_label_role(self.lbl_explore_target, "heading")
         self.btn_save_roi_view = QPushButton("Save view")
         self._compact_action_button(self.btn_save_roi_view, expand=True)
         self.btn_apply_roi_view = QPushButton("Apply view")
@@ -5174,13 +5133,7 @@ class ProcessingPanel(QWidget):
             "Remember this window size and its display checkboxes for "
             "current and future image windows."
         )
-        self.btn_save_image_display_defaults.setStyleSheet(
-            self._colored_button_style(
-                "#fbc02d",
-                foreground="#1f1f1f",
-                border="#8a6d00",
-            )
-        )
+        self._button_role(self.btn_save_image_display_defaults, "neutral")
         self.btn_apply_image_display_defaults = QPushButton(
             "Apply window settings"
         )
@@ -5226,24 +5179,9 @@ class ProcessingPanel(QWidget):
             tooltip="Measure angle",
             expand=True,
         )
-        measurement_mode_style = (
-            "QPushButton {"
-            "background-color: #f2f2f2;"
-            "color: #c62828;"
-            "border: 1px solid #c62828;"
-            "border-radius: 6px;"
-            "padding: 2px 8px;"
-            "font-weight: 600;"
-            "}"
-            "QPushButton:checked {"
-            "background-color: #e8f5e9;"
-            "color: #2e7d32;"
-            "border-color: #2e7d32;"
-            "}"
-        )
         for button in (self.btn_measure_distance, self.btn_measure_angle):
             button.setCheckable(True)
-            button.setStyleSheet(measurement_mode_style)
+            self._button_role(button, "toggle")
         measurement_mode_row.addWidget(self.btn_measure_distance)
         measurement_mode_row.addWidget(self.btn_measure_angle)
         mark_row = QHBoxLayout()
@@ -5272,20 +5210,7 @@ class ProcessingPanel(QWidget):
             expand=True,
         )
         self.btn_edit_measurement_markings.setCheckable(True)
-        self.btn_edit_measurement_markings.setStyleSheet(
-            "QPushButton {"
-            "background-color: #eeeeee;"
-            "color: #c62828;"
-            "border: 1px solid #b8bec7;"
-            "border-radius: 6px;"
-            "padding: 2px 8px;"
-            "font-weight: 600;"
-            "}"
-            "QPushButton:checked {"
-            "background-color: #eeeeee;"
-            "color: #2e7d32;"
-            "}"
-        )
+        self._button_role(self.btn_edit_measurement_markings, "toggle")
         self.btn_clear_measurement_markings = QPushButton("Clear markings")
         self._compact_action_button(
             self.btn_clear_measurement_markings,
@@ -5333,12 +5258,8 @@ class ProcessingPanel(QWidget):
             tooltip="Remove scale bar",
             expand=True,
         )
-        self.btn_add_scale_bar.setStyleSheet(
-            self._colored_button_style("#2e7d32", border="#1b5e20")
-        )
-        self.btn_remove_scale_bar.setStyleSheet(
-            self._colored_button_style("#c62828", border="#8e1b1b")
-        )
+        self._button_role(self.btn_add_scale_bar, "neutral")
+        self._button_role(self.btn_remove_scale_bar, "neutral")
         self.btn_add_scale_bar.setToolTip(
             "Add a bottom-right scale bar using calibrated X-axis units."
         )
@@ -5487,7 +5408,7 @@ class ProcessingPanel(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         title = QLabel("Magnetism and ferroelectric domain analysis")
-        title.setStyleSheet("font-weight: 600;")
+        set_label_role(title, "heading")
         title.setWordWrap(True)
         self.btn_calculate_xmcd = QPushButton("Calculate XMC(L)D")
         self._compact_action_button(
@@ -6026,39 +5947,29 @@ class ProcessingPanel(QWidget):
         self._update_manual_enable_style()
 
     def _update_manual_anchor_style(self) -> None:
-        color = "#2e7d32" if self._manual_anchor_set else "#c62828"
-        self.btn_set_manual_anchor.setStyleSheet(
-            self._colored_button_style(color)
-        )
+        self._button_state(self.btn_set_manual_anchor, self._manual_anchor_set)
 
     def _update_manual_enable_style(self) -> None:
-        color = "#2e7d32" if self._manual_enabled else "#c62828"
-        self.btn_manual_drift.setStyleSheet(
-            self._colored_button_style(color)
-        )
+        self._button_state(self.btn_manual_drift, self._manual_enabled)
 
     def _update_restore_button_style(self) -> None:
-        color = "#2e7d32" if self._backup_available else "#c62828"
-        style = self._colored_button_style(color)
-        self.btn_restore.setStyleSheet(style)
-        self.btn_operations_restore.setStyleSheet(style)
+        # Restoring overwrites the current data, so it is a danger action
+        # whenever a backup exists to restore from.
+        role = "danger" if self._backup_available else "neutral"
+        self._button_role(self.btn_restore, role)
+        self._button_role(self.btn_operations_restore, role)
 
     def set_roi_view_saved(self, saved: bool) -> None:
         self._roi_view_saved = bool(saved)
-        color = "#2e7d32" if self._roi_view_saved else "#c62828"
-        style = self._colored_button_style(color)
-        self.btn_save_roi_view.setStyleSheet(style)
+        self._button_state(self.btn_save_roi_view, self._roi_view_saved)
         self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
 
     def set_image_display_defaults_available(self, available: bool) -> None:
         self._image_display_defaults_available = bool(available)
-        color = (
-            "#2e7d32"
-            if self._image_display_defaults_available
-            else "#c62828"
+        self._button_state(
+            self.btn_apply_image_display_defaults,
+            self._image_display_defaults_available,
         )
-        style = self._colored_button_style(color)
-        self.btn_apply_image_display_defaults.setStyleSheet(style)
         self.btn_apply_image_display_defaults.setEnabled(
             self._image_display_defaults_available
         )
@@ -6068,10 +5979,7 @@ class ProcessingPanel(QWidget):
         self._update_linked_view_style()
 
     def _update_linked_view_style(self) -> None:
-        color = "#2e7d32" if self._linked_view_active else "#1976d2"
-        self.btn_linked_view.setStyleSheet(
-            self._colored_button_style(color)
-        )
+        self._button_state(self.btn_linked_view, self._linked_view_active)
         self.btn_linked_view.setText(
             "Unlink view" if self._linked_view_active else "Linked view"
         )
@@ -6079,19 +5987,13 @@ class ProcessingPanel(QWidget):
     def set_metadata_rotation_applied(self, applied: bool) -> None:
         if bool(applied):
             self.btn_rotate_image_from_metadata.setText("Undo rotation")
-            self.btn_rotate_image_from_metadata.setStyleSheet(
-                self._colored_button_style(
-                    "#81d4fa",
-                    foreground="#0d47a1",
-                    border="#4fc3f7",
-                )
-            )
+            self._button_state(self.btn_rotate_image_from_metadata, True)
             self.btn_rotate_image_from_metadata.setToolTip(
                 "Restore this dataset from the metadata-rotation backup"
             )
             return
         self.btn_rotate_image_from_metadata.setText("Rotate (meta)")
-        self.btn_rotate_image_from_metadata.setStyleSheet("")
+        self._button_role(self.btn_rotate_image_from_metadata, None)
         self.btn_rotate_image_from_metadata.setToolTip(
             str(
                 self.btn_rotate_image_from_metadata.property("base_tooltip")
@@ -6101,9 +6003,9 @@ class ProcessingPanel(QWidget):
 
     def set_saved_drift_available(self, available: bool) -> None:
         self._saved_drift_available = bool(available)
-        color = "#2e7d32" if self._saved_drift_available else "#c62828"
-        self.btn_apply_saved_drift.setStyleSheet(
-            self._colored_button_style(color)
+        self._button_state(
+            self.btn_apply_saved_drift,
+            self._saved_drift_available,
         )
         self.btn_apply_saved_drift.setEnabled(
             self._saved_drift_available and self.btn_align.isEnabled()
@@ -6292,7 +6194,7 @@ class OneDOperationsPanel(QWidget):
         title.setStyleSheet("font-size: 14px; font-weight: 700;")
         self.lbl_target = QLabel(self._target_label_text)
         self.lbl_target.setWordWrap(True)
-        self.lbl_target.setStyleSheet("font-weight: 600;")
+        set_label_role(self.lbl_target, "heading")
         layout.addWidget(title)
         layout.addWidget(self.lbl_target)
 
@@ -6431,7 +6333,7 @@ class OneDOperationsPanel(QWidget):
             "operation target."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        set_label_role(note, "hint")
         layout.addStretch()
         layout.addWidget(note)
 
@@ -6470,47 +6372,21 @@ class OneDOperationsPanel(QWidget):
 
     @staticmethod
     def _style_group_box(group: QGroupBox) -> None:
-        group.setStyleSheet(
-            "QGroupBox {"
-            " border: 1px solid #d1d5db;"
-            " border-radius: 8px;"
-            " margin-top: 7px;"
-            " padding-top: 7px;"
-            " font-weight: 600;"
-            "}"
-            "QGroupBox::title {"
-            " subcontrol-origin: margin;"
-            " left: 10px;"
-            " padding: 0 4px;"
-            "}"
-        )
+        group.setStyleSheet(group_box_style())
 
     @staticmethod
     def _style_round_button(button: QPushButton, *, primary: bool = False) -> None:
-        background = "#1f7a35" if primary else "#fbfbfc"
-        foreground = "#ffffff" if primary else "#20242a"
-        border = "#1f7a35" if primary else "#b8bec7"
-        hover = "#276f37" if primary else "#f2f6ff"
         button.setMinimumHeight(24)
         button.setSizePolicy(
             QSizePolicy.Policy.Maximum,
             QSizePolicy.Policy.Fixed,
         )
-        button.setStyleSheet(
-            "QPushButton {"
-            f" color: {foreground};"
-            f" background: {background};"
-            f" border: 1px solid {border};"
-            " border-radius: 11px;"
-            " padding: 2px 12px;"
-            " font-weight: 600;"
-            "}"
-            f"QPushButton:hover {{ background: {hover}; }}"
-            "QPushButton:disabled {"
-            " color: #9da3aa;"
-            " background: #f0f1f3;"
-            " border-color: #d0d3d8;"
-            "}"
+        set_button_role(
+            button,
+            "primary" if primary else "neutral",
+            radius=11,
+            padding="2px 12px",
+            bold=True,
         )
 
     def _add_smoothing_control(
@@ -6522,7 +6398,7 @@ class OneDOperationsPanel(QWidget):
         widget: QWidget,
     ) -> None:
         label = QLabel(label_text)
-        label.setStyleSheet("font-size: 11px; color: #4f5661;")
+        label.setStyleSheet(f"font-size: 11px; color: {theme_tokens().muted};")
         layout.addWidget(label, row, column)
         layout.addWidget(widget, row, column + 1)
         self._smoothing_labels[widget] = label
@@ -6703,13 +6579,13 @@ class ExperimentalPanel(QWidget):
         content = QWidget()
         layout = QVBoxLayout(content)
         title = QLabel("Experimental analysis")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        set_label_role(title, "title")
         note = QLabel(
             "These tools operate on the image dataset selected in the "
             "Data Browser. Their interfaces and algorithms may evolve."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        set_label_role(note, "hint")
         self.btn_pca_background = QPushButton("Robust PCA background")
         self.btn_spectral_pca = QPushButton("Spectral PCA / clusters")
         self.btn_spectral_pca.setToolTip(
@@ -6841,10 +6717,7 @@ class MeasurementReportWindow(QDialog):
         self.lbl_values.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.lbl_values.setStyleSheet(
-            "background: #f5f5f5; border: 1px solid #bbb; "
-            "padding: 10px;"
-        )
+        set_label_role(self.lbl_values, "panel")
         self.lbl_values.setFont(
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
@@ -6853,7 +6726,7 @@ class MeasurementReportWindow(QDialog):
             "mode, drag the larger magenta crosshair to set the corner."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666;")
+        set_label_role(note, "hint")
         layout.addWidget(self.lbl_mode)
         layout.addWidget(self.lbl_positions)
         layout.addWidget(self.lbl_values)
@@ -7016,11 +6889,11 @@ class StackDisplayWindow(QMainWindow):
             QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred,
         )
-        self.lbl_active = QLabel("ACTIVE")
-        self.lbl_active.setStyleSheet(
-            "background: #1976d2; color: white; font-weight: 700; "
-            "padding: 3px 7px; border-radius: 3px;"
+        self.lbl_active = QLabel("Active")
+        self.lbl_active.setToolTip(
+            "Operations and shortcuts act on this window."
         )
+        set_label_role(self.lbl_active, "badge")
         self.lbl_active.hide()
         primary_controls.addWidget(self.btn_auto_contrast)
         primary_controls.addWidget(self.btn_hist_mean_sigma)
@@ -7107,9 +6980,7 @@ class StackDisplayWindow(QMainWindow):
         slider_row.addWidget(self.slider, stretch=1)
         slider_row.addWidget(self.spin_layer)
         self.lbl_combination_pair = QLabel()
-        self.lbl_combination_pair.setStyleSheet(
-            "font-weight: 600; color: #444;"
-        )
+        set_label_role(self.lbl_combination_pair, "heading")
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
         layout.addLayout(primary_controls)

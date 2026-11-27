@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.theme import set_label_role
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.viewer import LinkedCrosshairLine
@@ -31,9 +32,10 @@ from pyAthina.profile_operations import (
 from pyAthina.profile_graph import ProfileGraphMixin
 from pyAthina.profile_measurement import (
     CURSOR_COLORS,
-    measurement_button_style,
+    style_measurement_action,
+    style_measurement_state,
+    style_measurement_toggle,
     measurement_readout_html,
-    rounded_measurement_action_style,
 )
 
 
@@ -235,10 +237,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_measure_avg.setCheckable(True)
         # Keep the state visible without turning these compact toolbar controls
         # into large blocks of warning colour.
-        active_style = measurement_button_style()
-        self.btn_measure.setStyleSheet(active_style)
-        self.btn_measure_avg.setStyleSheet(active_style)
-        action_style = rounded_measurement_action_style()
+        style_measurement_toggle(self.btn_measure)
+        style_measurement_toggle(self.btn_measure_avg)
         self.btn_set_scale = QPushButton("Scale")
         self.btn_set_scale.setEnabled(False)
         self.btn_mark_distance = QPushButton("Mark Δ")
@@ -257,7 +257,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.btn_reciprocal_mode,
             self.btn_clear_measurements,
         ):
-            button.setStyleSheet(action_style)
+            style_measurement_action(button)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -281,7 +281,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.measurement_label.setWordWrap(True)
         self.measurement_label.hide()
         self.scale_status_label = QLabel()
-        self.scale_status_label.setStyleSheet("color: #00796b;")
+        set_label_role(self.scale_status_label, "hint")
         self.scale_status_label.setWordWrap(True)
         self._update_scale_status()
 
@@ -661,22 +661,12 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _update_scale_status(self) -> None:
         if self._scale_kind is None:
-            self.btn_set_scale.setStyleSheet(
-                "QPushButton { background-color: #c62828; color: white; "
-                "border-radius: 9px; padding: 3px 10px; } "
-                "QPushButton:disabled { background-color: #c62828; "
-                "color: #eeeeee; border-radius: 9px; padding: 3px 10px; }"
-            )
+            style_measurement_state(self.btn_set_scale, False)
             self.scale_status_label.setText(
                 "Scale not calibrated — using plot-axis distances."
             )
             return
-        self.btn_set_scale.setStyleSheet(
-            "QPushButton { background-color: #2e7d32; color: white; "
-            "font-weight: bold; border-radius: 9px; padding: 3px 10px; } "
-            "QPushButton:disabled { "
-            "background-color: #2e7d32; color: #eeeeee; }"
-        )
+        style_measurement_state(self.btn_set_scale, True)
         domain = (
             "Reciprocal-space"
             if self._scale_kind == "reciprocal"

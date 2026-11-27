@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.theme import button_style, set_button_role, set_label_role
 
 
 _FUNCTIONS = {
@@ -78,12 +79,7 @@ PROFILE_CURVE_COLOR_NAMES = {
     "#3949ab": "Indigo",
     "#00897b": "Teal",
 }
-PROFILE_LEGEND_TOGGLE_STYLE = (
-    "QPushButton { background-color: #c62828; color: white; "
-    "border-radius: 4px; padding: 3px 8px; font-weight: 600; }"
-    "QPushButton:checked { background-color: #2e7d32; color: white; }"
-    "QPushButton:disabled { background-color: #bdbdbd; color: #f5f5f5; }"
-)
+PROFILE_LEGEND_TOGGLE_STYLE = button_style("toggle", radius=4, padding="3px 8px")
 
 
 def profile_curve_color(index: int, offset: int = 0) -> str:
@@ -660,7 +656,7 @@ class FormulaDialog(QDialog):
                 "Only w1 is loaded. Drag saved profiles from the Data Browser "
                 "onto the plot to add w2, w3, …"
             )
-            warning.setStyleSheet("color: #b26a00;")
+            set_label_role(warning, "warning")
             layout.addRow(warning)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -911,23 +907,10 @@ class ProfileOperationsBar(QWidget):
                 QSizePolicy.Policy.Maximum,
                 QSizePolicy.Policy.Fixed,
             )
-            button.setStyleSheet(
-                "QPushButton {"
-                " border: 1px solid #b8bec7;"
-                " border-radius: 10px;"
-                " padding: 3px 10px;"
-                " background: #fbfbfc;"
-                "}"
-                "QPushButton:hover { background: #f2f6ff; }"
-                "QPushButton:disabled {"
-                " color: #9da3aa;"
-                " background: #f0f1f3;"
-                " border-color: #d0d3d8;"
-                "}"
-            )
+            set_button_role(button, "neutral", radius=10, padding="3px 10px")
 
         self.region_label = QLabel()
-        self.region_label.setStyleSheet("color: #6a1b9a; font-weight: 600;")
+        set_label_role(self.region_label, "heading")
         self.btn_apply = QPushButton("Apply")
         self.btn_cancel = QPushButton("Cancel")
         self.extra_profiles = QComboBox()

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import set_button_role, set_label_role
 from pyAthina.image_operations import select_stack_layers
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
@@ -129,14 +130,8 @@ class FFTFilterWindow(QMainWindow):
         self.btn_clear = QPushButton("Clear mask")
         self.btn_apply = QPushButton("Apply filtering")
         self.btn_save = QPushButton("Save image")
-        self.btn_apply.setStyleSheet(
-            "QPushButton { background: #1976d2; color: white; "
-            "font-weight: 700; }"
-        )
-        self.btn_save.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; "
-            "font-weight: 700; }"
-        )
+        set_button_role(self.btn_apply, "neutral", padding="4px 12px")
+        set_button_role(self.btn_save, "primary", padding="4px 12px")
         self.btn_save.setEnabled(False)
         for widget in (
             QLabel("Mask:"),
@@ -181,7 +176,7 @@ class FFTFilterWindow(QMainWindow):
             "selections are mirrored automatically to preserve a real image."
         )
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #555;")
+        set_label_role(self.status, "hint")
         layout.addLayout(controls)
         layout.addWidget(self.graphics, stretch=1)
         layout.addWidget(self.status)

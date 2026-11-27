@@ -16,18 +16,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.theme import button_style, set_button_role
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.ui_features import CompactDoubleSpinBox
 
 
 DEFAULT_XPS_ENERGY_PER_PIXEL = 0.00558659
 DEFAULT_XPS_WORK_FUNCTION = 4.27
-XPS_TOGGLE_STYLE = (
-    "QPushButton { background-color: #c62828; color: white; "
-    "font-weight: bold; }"
-    "QPushButton:checked { background-color: #2e7d32; color: white; "
-    "font-weight: bold; }"
-)
+XPS_TOGGLE_STYLE = button_style("toggle")
 
 
 @dataclass(frozen=True)
@@ -254,7 +250,7 @@ class XPSProfileWindow(LineProfileWindow):
         self.btn_set_xps_scale.setCheckable(True)
         self.btn_trace_dispersion = QPushButton("Trace disp. plane")
         self.btn_trace_dispersion.setCheckable(True)
-        self.btn_trace_dispersion.setStyleSheet(XPS_TOGGLE_STYLE)
+        set_button_role(self.btn_trace_dispersion, "toggle")
         self.btn_trace_dispersion.setToolTip(
             "Show a movable energy marker linked to the sampled point in the image"
         )
@@ -426,18 +422,15 @@ class XPSProfileWindow(LineProfileWindow):
             self.btn_set_xps_scale.blockSignals(False)
         self.btn_set_xps_scale.setText("Set XPS scale")
         if self._scale_markers_visible:
-            color = "#c62828"
+            role = "primary"
             tooltip = "Commit the current Low KE and High KE marker positions"
         elif self._xps_scale is None:
-            color = "#c62828"
+            role = "neutral"
             tooltip = "Show movable Low KE and High KE markers"
         else:
-            color = "#2e7d32"
+            role = "on"
             tooltip = "XPS scale is set; click to adjust the markers"
-        self.btn_set_xps_scale.setStyleSheet(
-            f"QPushButton {{ background-color: {color}; color: white; "
-            "font-weight: bold; }"
-        )
+        set_button_role(self.btn_set_xps_scale, role)
         self.btn_set_xps_scale.setToolTip(tooltip)
 
     def trace_enabled(self) -> bool:

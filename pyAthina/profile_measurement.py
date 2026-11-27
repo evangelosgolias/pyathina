@@ -4,31 +4,36 @@ import pyqtgraph as pg
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
+from pyAthina.theme import button_style, set_button_role, set_button_state
 from pyAthina.viewer import LinkedCrosshairLine
 
 
 CURSOR_COLORS = ("#d32f2f", "#1976d2")
 
 
+MEASUREMENT_BUTTON_METRICS = {"radius": 9, "padding": "3px 10px"}
+
+
 def measurement_button_style() -> str:
-    return (
-        "QPushButton { background-color: #f2f2f2; color: #c62828; "
-        "border: 1px solid #c62828; border-radius: 9px; "
-        "padding: 3px 10px; font-weight: 600; }"
-        "QPushButton:checked { background-color: #e8f5e9; "
-        "color: #2e7d32; border-color: #2e7d32; }"
-    )
+    """Rounded toggle styling for measurement mode buttons."""
+    return button_style("toggle", **MEASUREMENT_BUTTON_METRICS)
 
 
 def rounded_measurement_action_style() -> str:
     """Neutral rounded styling for measurement action and mode buttons."""
-    return (
-        "QPushButton { background-color: #f2f2f2; color: #202020; "
-        "border: 1px solid #9e9e9e; border-radius: 9px; "
-        "padding: 3px 10px; }"
-        "QPushButton:disabled { background-color: #eeeeee; "
-        "color: #9e9e9e; border-color: #bdbdbd; }"
-    )
+    return button_style("neutral", **MEASUREMENT_BUTTON_METRICS)
+
+
+def style_measurement_toggle(button) -> None:
+    set_button_role(button, "toggle", **MEASUREMENT_BUTTON_METRICS)
+
+
+def style_measurement_action(button) -> None:
+    set_button_role(button, "neutral", **MEASUREMENT_BUTTON_METRICS)
+
+
+def style_measurement_state(button, on: bool) -> None:
+    set_button_state(button, on, **MEASUREMENT_BUTTON_METRICS)
 
 
 def measurement_readout_html(

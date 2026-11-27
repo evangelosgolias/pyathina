@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pyAthina.theme import tokens as theme_tokens, widget_role
 from pyAthina.settings import use_isolated_settings
 
 use_isolated_settings()
@@ -281,10 +282,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_auto_align.text(),
             "Auto drift",
         )
-        self.assertIn(
-            "#1976d2",
-            self.window.processing.btn_align.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_align), "primary")
         self.assertEqual(
             self.window.processing.btn_apply_saved_drift.text(),
             "Apply saved",
@@ -1000,7 +998,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.spin_workers,
         ):
             self.assertLessEqual(spin.width(), 86)
-            self.assertIn("color: #666", spin.styleSheet())
+            self.assertIn(theme_tokens().disabled_text, spin.styleSheet())
         self.assertEqual(
             self.window.processing.btn_manual_drift.text(),
             "Manual drift",
@@ -4840,14 +4838,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(
             self.window.processing.btn_operations_restore.isEnabled()
         )
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_restore.styleSheet(),
-        )
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_operations_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
+        self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "danger")
 
         with patch(
             "pyAthina.app.QMessageBox.question",
@@ -4857,10 +4849,7 @@ class WorkspaceTests(unittest.TestCase):
         question.assert_not_called()
         np.testing.assert_array_equal(source.stack.data, original)
         self.assertIsNone(self.window.experiment.get(backup.item_id))
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_operations_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "neutral")
 
     def test_remove_background_can_fit_only_active_roi(self) -> None:
         y_grid, x_grid = np.indices((9, 11), dtype=np.float64)
@@ -6623,14 +6612,8 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         source = self.window.experiment.get(item_id)
         self.assertFalse(self.window.processing.btn_restore.isEnabled())
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_restore.styleSheet(),
-        )
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_operations_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "neutral")
+        self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "neutral")
 
         self.window.workspace.backup_item_requested.emit(item_id)
 
@@ -6638,14 +6621,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNotNone(backup)
         self.assertEqual(backup.name, "scan_undo")
         self.assertTrue(self.window.processing.btn_restore.isEnabled())
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_restore.styleSheet(),
-        )
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_operations_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
+        self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "danger")
         backup_tree_item = self.window.workspace._browser_items[
             backup.item_id
         ]
@@ -6686,10 +6663,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.workspace._browser_items,
         )
         self.assertFalse(self.window.processing.btn_restore.isEnabled())
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "neutral")
         self.window.workspace.make_copy_requested.emit(item_id)
         self.window.workspace.make_copy_requested.emit(item_id)
         copies = [
@@ -7745,10 +7719,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertFalse(source_display.viewer.has_roi())
 
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_save_roi_view.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_save_roi_view), "neutral")
         self.window.processing.btn_save_roi_view.click()
 
         saved = self.window.experiment.metadata[
@@ -7757,10 +7728,7 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(saved["x_range"], [4.0, 13.0])
         np.testing.assert_allclose(saved["y_range"], [14.0, 21.0])
         self.assertEqual(saved["axis_units"], {"x": "um", "y": "um"})
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_save_roi_view.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_save_roi_view), "on")
 
         target_id = self.window.add_stack_to_experiment(
             ImageStack(
@@ -8190,10 +8158,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_linked_view.text(),
             "Unlink view",
         )
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_linked_view.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_linked_view), "on")
         second.slider.setValue(2)
         self.app.processEvents()
         self.assertEqual(first.current_index, 2)
@@ -8545,7 +8510,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(hasattr(display.viewer, "line_start_label"))
         self.assertFalse(hasattr(display.viewer, "line_end_label"))
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
-        self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "primary")
         self.assertAlmostEqual(profile_window.spin_stv.value(), 100.0)
         self.assertAlmostEqual(profile_window.spin_hv.value(), 150.0)
         self.assertEqual(profile_window.spin_hv.minimum(), 0.0)
@@ -8575,15 +8540,15 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
-        self.assertIn("#2e7d32", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "on")
         profile_window.btn_set_xps_scale.click()
         self.assertTrue(display.viewer.xps_scale_markers_visible())
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
-        self.assertIn("#c62828", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "primary")
         profile_window.btn_set_xps_scale.click()
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
-        self.assertIn("#2e7d32", profile_window.btn_set_xps_scale.styleSheet())
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "on")
         self.assertEqual(len(display.viewer._xps_guide_items), 6)
         guide = display.viewer._xps_guide_items[0]
         tick_length = np.hypot(
@@ -10228,11 +10193,10 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_operations_restore.text(),
             "Restore from backup",
         )
-        average_delete_style = (
-            self.window.processing.btn_average_delete_stack.styleSheet()
+        self.assertEqual(
+            widget_role(self.window.processing.btn_average_delete_stack),
+            "danger",
         )
-        self.assertIn("#c62828", average_delete_style)
-        self.assertIn("color: white", average_delete_style)
         self.assertEqual(
             self.window.processing.btn_bin_image.text(),
             "Binning",
@@ -10241,10 +10205,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_resample_image.text(),
             "Resampling",
         )
-        self.assertIn(
-            "#1565c0",
-            self.window.processing.chk_cumulative_alignment.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.chk_cumulative_alignment), "heading")
         self.assertEqual(
             self.window.processing.btn_linear_drift.text(),
             "Linear drift",
@@ -10435,10 +10396,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.processing.btn_manual_drift.click()
         self.assertTrue(display.viewer.vline.isVisible())
         self.assertTrue(display.viewer.crosshair_target.isVisible())
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_manual_drift.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_manual_drift), "on")
         display.viewer.set_crosshair_position(3.0, 4.0)
         display.viewer.vline.setPos(4.0)
         self.assertEqual(display.viewer.crosshair_target.pos().x(), 4.0)
@@ -10453,10 +10411,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertGreater(display.viewer.vline.pen.widthF(), 1.0)
         self.window.processing.btn_set_manual_anchor.click()
         self.assertTrue(display.viewer.anchor_marker.isVisible())
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_set_manual_anchor.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_set_manual_anchor), "on")
 
         display.set_frame(1)
         display.viewer.set_crosshair_position(7.0, 8.0)
@@ -10761,10 +10716,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(saved_corrections["transforms"]), 2)
         self.assertEqual(len(saved_corrections["shifts_yx"]), 2)
         self.assertTrue(self.window.processing.btn_restore.isEnabled())
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
 
         with patch(
             "pyAthina.app.QMessageBox.question",
@@ -10776,10 +10728,7 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_array_equal(source.stack.data, original)
         self.assertIsNone(self.window.experiment.get(backup.item_id))
         self.assertFalse(self.window.processing.btn_restore.isEnabled())
-        self.assertIn(
-            "#c62828",
-            self.window.processing.btn_restore.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "neutral")
         self.window._cleanup_alignment_thread()
 
     def test_feature_cumulative_alignment_options_reach_worker(self) -> None:
@@ -10929,10 +10878,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(
             self.window.processing.btn_apply_saved_drift.isEnabled()
         )
-        self.assertIn(
-            "#2e7d32",
-            self.window.processing.btn_apply_saved_drift.styleSheet(),
-        )
+        self.assertEqual(widget_role(self.window.processing.btn_apply_saved_drift), "on")
         expected = np.stack(
             [
                 apply_warp(target_data[index], transforms[index])
@@ -11069,7 +11015,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(display.edit_hist_high.isVisible())
         self.assertIn("sub", display.lbl_hist_low.text())
         self.assertIn("low/high", display.btn_hist.toolTip())
-        self.assertIn("#c62828", display.btn_hist.styleSheet())
+        self.assertEqual(widget_role(display.btn_hist), "toggle")
         visible_texts = [
             label.text()
             for label in display.findChildren(QLabel)
@@ -11087,7 +11033,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(display.chk_lock_levels.isVisible())
         self.assertTrue(display.lbl_hist_high.isVisible())
         self.assertTrue(display.edit_hist_high.isVisible())
-        self.assertIn("#2e7d32", display.btn_hist.styleSheet())
+        self.assertEqual(widget_role(display.btn_hist), "toggle")
 
         display.btn_hist.click()
         self.assertFalse(display.viewer.hist.isVisible())

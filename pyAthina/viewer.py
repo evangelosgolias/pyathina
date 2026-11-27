@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
 )
 
+from pyAthina.theme import button_style, set_button_role
 from pyAthina.formatting import compact_number
 
 HISTOGRAM_LEVEL_DIGITS = 6
@@ -51,13 +52,8 @@ def style_histogram_gradient_ticks(histogram: pg.HistogramLUTItem) -> None:
     histogram.gradient.sigTicksChanged.connect(apply_outline)
 
 
-HISTOGRAM_TOGGLE_STYLE = (
-    "QPushButton { background-color: #f2f2f2; color: #c62828; "
-    "border: 1px solid #c62828; border-radius: 4px; "
-    "padding: 3px 9px; font-weight: 600; }"
-    "QPushButton:checked { background-color: #e8f5e9; "
-    "color: #2e7d32; border-color: #2e7d32; }"
-)
+HISTOGRAM_TOGGLE_METRICS = {"radius": 5, "padding": "3px 9px"}
+HISTOGRAM_TOGGLE_STYLE = button_style("toggle", **HISTOGRAM_TOGGLE_METRICS)
 
 
 def configure_histogram_toggle(
@@ -65,11 +61,11 @@ def configure_histogram_toggle(
     *histograms: pg.HistogramLUTItem,
     visible: bool = False,
 ) -> None:
-    """Bind a red/green Hist button to one or more histogram widgets."""
+    """Bind a Hist toggle button to one or more histogram widgets."""
     button.setText("Hist")
     button.setCheckable(True)
     button.setChecked(bool(visible))
-    button.setStyleSheet(HISTOGRAM_TOGGLE_STYLE)
+    set_button_role(button, "toggle", **HISTOGRAM_TOGGLE_METRICS)
     button.setToolTip(
         "Show or hide the image histogram, colour map, and low/high "
         "level fields when available."

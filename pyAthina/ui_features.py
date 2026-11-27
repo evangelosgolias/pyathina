@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.formatting import compact_number
+from pyAthina.theme import set_label_role
 
 
 def defer_call(parent, callback, milliseconds: int = 0):
@@ -121,7 +122,7 @@ class CommandPaletteDialog(QDialog):
         self.hint = QLabel(
             "Enter runs the selected command. Pin keeps it in Favorites."
         )
-        self.hint.setStyleSheet("color: #666;")
+        set_label_role(self.hint, "hint")
         button_row = QHBoxLayout()
         self.btn_pin = QPushButton("Pin")
         self.btn_run = QPushButton("Run")
@@ -241,7 +242,7 @@ class ShortcutEditorDialog(QDialog):
         hint = QLabel(
             "Click a shortcut cell, press the new key sequence, then Save."
         )
-        hint.setStyleSheet("color: #666;")
+        set_label_role(hint, "hint")
         self.table = QTableWidget(len(self._commands), 4)
         self.table.setHorizontalHeaderLabels(
             ["Command", "Category", "Shortcut", "Default"]

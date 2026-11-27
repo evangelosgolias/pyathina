@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.theme import set_label_role
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.profile_operations import (
@@ -30,8 +31,9 @@ from pyAthina.profile_operations import (
 )
 from pyAthina.profile_graph import ProfileGraphMixin
 from pyAthina.profile_measurement import (
-    measurement_button_style,
-    rounded_measurement_action_style,
+    style_measurement_action,
+    style_measurement_state,
+    style_measurement_toggle,
 )
 from pyAthina.lineprofile import LineProfileWindow
 
@@ -261,7 +263,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.chk_compare_profile = QCheckBox("Compare dataset")
         self.btn_measure = QPushButton("Measure")
         self.btn_measure.setCheckable(True)
-        self.btn_measure.setStyleSheet(measurement_button_style())
+        style_measurement_toggle(self.btn_measure)
         self._create_profile_graph_controls()
         self.edit_compare_path = QLineEdit()
         self.edit_compare_path.setPlaceholderText("root/folder/dataset")
@@ -274,8 +276,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_measure_avg.setToolTip(
             "Measure consecutive line spacings and report statistics"
         )
-        self.btn_measure_avg.setStyleSheet(measurement_button_style())
-        action_style = rounded_measurement_action_style()
+        style_measurement_toggle(self.btn_measure_avg)
         self.btn_set_scale = QPushButton("Scale")
         self.btn_set_scale.setEnabled(False)
         self.btn_mark_distance = QPushButton("Mark Δ")
@@ -294,7 +295,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
             self.btn_reciprocal_mode,
             self.btn_clear_measurements,
         ):
-            button.setStyleSheet(action_style)
+            style_measurement_action(button)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -316,12 +317,12 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.info_label.setWordWrap(True)
         self.z_scale_note = QLabel()
         self.z_scale_note.setWordWrap(True)
-        self.z_scale_note.setStyleSheet("color: #555;")
+        set_label_role(self.z_scale_note, "hint")
         self.measurement_label = QLabel()
         self.measurement_label.setWordWrap(True)
         self.measurement_label.hide()
         self.scale_status_label = QLabel()
-        self.scale_status_label.setStyleSheet("color: #00796b;")
+        set_label_role(self.scale_status_label, "hint")
         self.scale_status_label.setWordWrap(True)
         self._update_scale_status()
         self._update_z_scale_note()

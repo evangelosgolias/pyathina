@@ -6,7 +6,7 @@ from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QToolButton
 
-from pyAthina.profile_measurement import rounded_measurement_action_style
+from pyAthina.profile_measurement import style_measurement_action
 from pyAthina.profile_operations import profile_curve_color
 from pyAthina.profile_style import (
     ProfileCurveStyle,
@@ -41,7 +41,7 @@ class ProfileGraphMixin:
         self.btn_style.setText("Style")
         self.btn_style.setFixedWidth(62)
         self.btn_style.setToolTip("Edit curve color, stroke, markers, and fill")
-        self.btn_style.setStyleSheet(rounded_measurement_action_style())
+        style_measurement_action(self.btn_style)
 
     def _connect_profile_graph_controls(self) -> None:
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
