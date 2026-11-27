@@ -7,6 +7,7 @@ from copy import deepcopy
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -22,6 +23,38 @@ from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
 from pyAthina.image_operations import select_stack_layers
 from pyAthina.models import ImageStack
 from pyAthina.viewer import install_layer_wheel_control
+
+
+SHAPE_CHOICES = (
+    ("Navigate (pan/zoom)", "navigate"),
+    ("Circle", "circle"),
+    ("Ellipse", "ellipse"),
+    ("Rectangle", "rectangle"),
+    ("Freehand", "freehand"),
+)
+_MIRROR_NOTE = (
+    " Selections are mirrored through the centre automatically, so the "
+    "filtered image stays real."
+)
+SHAPE_HINTS = {
+    "navigate": "Choose a shape to draw on the FFT, or pan and zoom it here."
+    + _MIRROR_NOTE,
+    "circle": "Circle: press at the centre and drag outwards." + _MIRROR_NOTE,
+    "ellipse": "Ellipse: drag from one corner of its bounding box to the "
+    "opposite corner." + _MIRROR_NOTE,
+    "rectangle": "Rectangle: drag from one corner to the opposite corner."
+    + _MIRROR_NOTE,
+    "freehand": "Freehand: click to start, move the mouse to trace the "
+    "outline, click again to stop. The outline is closed from the last "
+    "point back to the first, selecting the whole enclosed area. Esc "
+    "cancels." + _MIRROR_NOTE,
+}
+
+
+def _shape_bounds(shape: dict) -> tuple[float, float, float, float]:
+    """Return (x0, y0, x1, y1) of an ellipse or rectangle shape."""
+    x0, y0, x1, y1 = (float(value) for value in shape["bounds"])
+    return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
 
 
 def _coordinate_edges(values: np.ndarray) -> np.ndarray:
@@ -118,9 +151,11 @@ class FFTFilterWindow(QMainWindow):
         self.cmb_effect.addItem("Remove selected frequencies", "remove")
         self.cmb_effect.addItem("Allow only selected frequencies", "allow")
         self.cmb_tool = QComboBox()
-        self.cmb_tool.addItem("Navigate", "navigate")
-        self.cmb_tool.addItem("Draw circle", "circle")
-        self.cmb_tool.addItem("Draw freehand shape", "freehand")
+        for label, value in SHAPE_CHOICES:
+            self.cmb_tool.addItem(label, value)
+        self.cmb_tool.setToolTip(
+            "Shape to draw on the FFT. Navigate pans and zooms instead."
+        )
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
         self.spin_layer.setValue(self.current_layer)
@@ -136,7 +171,7 @@ class FFTFilterWindow(QMainWindow):
         for widget in (
             QLabel("Mask:"),
             self.cmb_effect,
-            QLabel("Tool:"),
+            QLabel("Shape:"),
             self.cmb_tool,
             self.spin_layer,
             self.btn_undo,
@@ -171,10 +206,7 @@ class FFTFilterWindow(QMainWindow):
         self.drawing_curve.setZValue(20)
         self.fft_plot.addItem(self.drawing_curve)
         self.drawing_curve.hide()
-        self.status = QLabel(
-            "Choose Circle or Freehand, then drag on the FFT. Frequency "
-            "selections are mirrored automatically to preserve a real image."
-        )
+        self.status = QLabel(SHAPE_HINTS["navigate"])
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
         layout.addLayout(controls)
@@ -190,7 +222,19 @@ class FFTFilterWindow(QMainWindow):
             ),
             enabled=lambda: self.stack.n_images > 1,
         )
-        self.cmb_effect.currentIndexChanged.connect(self.clear_mask)
+        # Switching between remove/allow keeps the drawn shapes; only
+        # "Clear mask" removes them.
+        self.cmb_effect.currentIndexChanged.connect(self._mask_effect_changed)
+        self.cmb_tool.currentIndexChanged.connect(self._drawing_tool_changed)
+        # Freehand outlines follow the mouse without a pressed button.
+        self.graphics.viewport().setMouseTracking(True)
+        cancel_action = QAction(self)
+        cancel_action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+        cancel_action.setShortcutContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        cancel_action.triggered.connect(self.cancel_drawing)
+        self.addAction(cancel_action)
         self.spin_layer.valueChanged.connect(self.set_layer)
         self.btn_undo.clicked.connect(self.undo_shape)
         self.btn_clear.clicked.connect(self.clear_mask)
@@ -290,11 +334,36 @@ class FFTFilterWindow(QMainWindow):
     def drawing_tool(self) -> str:
         return str(self.cmb_tool.currentData())
 
+    def _drawing_tool_changed(self, *_args) -> None:
+        self.cancel_drawing()
+        self.status.setText(SHAPE_HINTS.get(self.drawing_tool(), ""))
+
+    def cancel_drawing(self) -> None:
+        """Discard a shape that is still being drawn."""
+        self._drawing = False
+        self._drawing_points = []
+        # Forget the old outline so it cannot flash up on the next start.
+        self.drawing_curve.setData([], [])
+        self.drawing_curve.hide()
+
+    def _start_drawing(self, point) -> None:
+        self._drawing = True
+        self._drawing_points = [point]
+        self.drawing_curve.setData([point[0]], [point[1]])
+        self.drawing_curve.show()
+
+    def _mask_effect_changed(self, *_args) -> None:
+        self._filtered_image = None
+        self.btn_save.setEnabled(False)
+        self._update_frequency_display()
+
+
     def set_layer(self, layer: int) -> None:
         self.current_layer = int(layer)
         self._load_layer()
 
     def clear_mask(self, *_args) -> None:
+        self.cancel_drawing()
         self._shapes.clear()
         self._clear_shape_items()
         self._filtered_image = None
@@ -336,6 +405,24 @@ class FFTFilterWindow(QMainWindow):
                 hoverPen=hover_pen,
                 movable=True,
             )
+        elif shape_type in {"ellipse", "rectangle"}:
+            x0, y0, x1, y1 = _shape_bounds(shape)
+            if x1 <= x0 or y1 <= y0:
+                return
+            roi_type = pg.EllipseROI if shape_type == "ellipse" else pg.RectROI
+            item = roi_type(
+                [x0, y0],
+                [x1 - x0, y1 - y0],
+                pen=pen,
+                hoverPen=hover_pen,
+                movable=True,
+            )
+            # Masks are axis-aligned: keep resizing, drop rotation.
+            for handle in list(item.getHandles()):
+                if handle.typ == "r":
+                    item.removeHandle(handle)
+            if not any(handle.typ == "s" for handle in item.getHandles()):
+                item.addScaleHandle([1, 1], [0, 0])
         else:
             points = np.asarray(shape.get("points", []), dtype=np.float64)
             if points.shape[0] < 3:
@@ -401,6 +488,18 @@ class FFTFilterWindow(QMainWindow):
                 "center": [float(center.x()), float(center.y())],
                 "radius": radius,
             }
+        if shape_type in {"ellipse", "rectangle"}:
+            pos = state["pos"]
+            size = state["size"]
+            return {
+                "type": shape_type,
+                "bounds": [
+                    float(pos.x()),
+                    float(pos.y()),
+                    float(pos.x()) + float(size.x()),
+                    float(pos.y()) + float(size.y()),
+                ],
+            }
         points = []
         for point in state.get("points", []):
             mapped = item.mapToParent(point)
@@ -433,6 +532,24 @@ class FFTFilterWindow(QMainWindow):
                     (grid_x - center_x) ** 2
                     + (grid_y - center_y) ** 2
                     <= radius**2
+                )
+            elif shape["type"] == "ellipse":
+                x0, y0, x1, y1 = _shape_bounds(shape)
+                center_x, center_y = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                radius_x, radius_y = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+                if radius_x > 0.0 and radius_y > 0.0:
+                    selected |= (
+                        ((grid_x - center_x) / radius_x) ** 2
+                        + ((grid_y - center_y) / radius_y) ** 2
+                        <= 1.0
+                    )
+            elif shape["type"] == "rectangle":
+                x0, y0, x1, y1 = _shape_bounds(shape)
+                selected |= (
+                    (grid_x >= x0)
+                    & (grid_x <= x1)
+                    & (grid_y >= y0)
+                    & (grid_y <= y1)
                 )
             else:
                 selected |= self._polygon_mask(shape["points"])
@@ -505,84 +622,158 @@ class FFTFilterWindow(QMainWindow):
             return super().eventFilter(watched, event)
         if event.type() not in {
             QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
             QEvent.Type.MouseMove,
             QEvent.Type.MouseButtonRelease,
         }:
             return super().eventFilter(watched, event)
         scene_point = self.graphics.mapToScene(event.position().toPoint())
-        if (
-            event.type() == QEvent.Type.MouseButtonPress
-            and event.button() == Qt.MouseButton.LeftButton
-        ):
-            if not self.fft_plot.sceneBoundingRect().contains(scene_point):
-                return super().eventFilter(watched, event)
-            if self._scene_point_hits_shape(scene_point):
-                return super().eventFilter(watched, event)
-            point = self.fft_plot.vb.mapSceneToView(scene_point)
-            self._drawing = True
-            self._drawing_points = [(float(point.x()), float(point.y()))]
-            self.drawing_curve.show()
+        point = self.fft_plot.vb.mapSceneToView(scene_point)
+        current = (float(point.x()), float(point.y()))
+        if tool == "freehand":
+            return self._freehand_event(event, scene_point, current) or (
+                super().eventFilter(watched, event)
+            )
+        return self._drag_shape_event(tool, event, scene_point, current) or (
+            super().eventFilter(watched, event)
+        )
+
+    def _starts_new_shape(self, event, scene_point) -> bool:
+        return (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.fft_plot.sceneBoundingRect().contains(scene_point)
+            and not self._scene_point_hits_shape(scene_point)
+        )
+
+    def _freehand_event(self, event, scene_point, current) -> bool:
+        """Click to start, move to trace, click again to stop.
+
+        Stopping joins the last point to the first, so the whole enclosed
+        area is selected.
+        """
+        kind = event.type()
+        if kind in {
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
+        }:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            if not self._drawing:
+                if not self._starts_new_shape(event, scene_point):
+                    return False
+                self._start_drawing(current)
+            else:
+                self._finish_freehand(current)
             event.accept()
             return True
         if not self._drawing:
-            return super().eventFilter(watched, event)
-        point = self.fft_plot.vb.mapSceneToView(scene_point)
-        current = (float(point.x()), float(point.y()))
-        if event.type() == QEvent.Type.MouseMove:
-            if tool == "freehand":
-                self._drawing_points.append(current)
-                preview = self._drawing_points
-            else:
-                preview = self._circle_preview(
-                    self._drawing_points[0],
-                    current,
-                )
-            self.drawing_curve.setData(
-                [value[0] for value in preview],
-                [value[1] for value in preview],
+            return False
+        if kind == QEvent.Type.MouseMove:
+            self._drawing_points.append(current)
+            # Preview the closed outline that will be selected.
+            self._show_drawing_preview(
+                self._drawing_points + [self._drawing_points[0]]
             )
             event.accept()
             return True
+        if kind == QEvent.Type.MouseButtonRelease:
+            event.accept()
+            return True
+        return False
+
+    def _finish_freehand(self, current) -> None:
+        points = self._drawing_points + [current]
+        self.cancel_drawing()
+        # Drop repeated points so tiny jitter does not create empty edges.
+        unique = [points[0]]
+        for point in points[1:]:
+            if point != unique[-1]:
+                unique.append(point)
+        if len(unique) >= 3:
+            self._finish_shape(
+                {
+                    "type": "freehand",
+                    "points": [[float(x), float(y)] for x, y in unique],
+                }
+            )
+
+    def _drag_shape_event(self, tool, event, scene_point, current) -> bool:
+        """Circle: drag from the centre. Ellipse/rectangle: corner to corner."""
+        kind = event.type()
+        if kind in {
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
+        }:
+            if not self._starts_new_shape(event, scene_point):
+                return False
+            self._start_drawing(current)
+            event.accept()
+            return True
+        if not self._drawing:
+            return False
+        start = self._drawing_points[0]
+        if kind == QEvent.Type.MouseMove:
+            self._show_drawing_preview(self._shape_outline(tool, start, current))
+            event.accept()
+            return True
         if (
-            event.type() == QEvent.Type.MouseButtonRelease
+            kind == QEvent.Type.MouseButtonRelease
             and event.button() == Qt.MouseButton.LeftButton
         ):
+            self.cancel_drawing()
             if tool == "circle":
-                start = self._drawing_points[0]
                 radius = float(
-                    np.hypot(
-                        current[0] - start[0],
-                        current[1] - start[1],
-                    )
+                    np.hypot(current[0] - start[0], current[1] - start[1])
                 )
                 if radius > 0.0:
-                    self._add_shape(
+                    self._finish_shape(
                         {
                             "type": "circle",
                             "center": [start[0], start[1]],
                             "radius": radius,
                         }
                     )
-            elif len(self._drawing_points) >= 3:
-                self._drawing_points.append(current)
-                self._add_shape(
-                    {
-                        "type": "freehand",
-                        "points": [
-                            [float(x), float(y)]
-                            for x, y in self._drawing_points
-                        ],
-                    }
-                )
-            self._drawing = False
-            self._drawing_points = []
-            self.drawing_curve.hide()
-            self._filtered_image = None
-            self.btn_save.setEnabled(False)
-            self._update_frequency_display()
+            else:
+                bounds = [
+                    min(start[0], current[0]),
+                    min(start[1], current[1]),
+                    max(start[0], current[0]),
+                    max(start[1], current[1]),
+                ]
+                if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                    self._finish_shape({"type": tool, "bounds": bounds})
             event.accept()
             return True
-        return super().eventFilter(watched, event)
+        return False
+
+    def _show_drawing_preview(self, points) -> None:
+        self.drawing_curve.setData(
+            [value[0] for value in points],
+            [value[1] for value in points],
+        )
+
+    def _finish_shape(self, shape: dict) -> None:
+        self._add_shape(shape)
+        self._filtered_image = None
+        self.btn_save.setEnabled(False)
+        self._update_frequency_display()
+
+    @classmethod
+    def _shape_outline(cls, tool, start, current):
+        if tool == "circle":
+            return cls._circle_preview(start, current)
+        x0, x1 = sorted((start[0], current[0]))
+        y0, y1 = sorted((start[1], current[1]))
+        if tool == "ellipse":
+            angles = np.linspace(0.0, 2.0 * np.pi, 65)
+            return [
+                (
+                    (x0 + x1) / 2.0 + (x1 - x0) / 2.0 * float(np.cos(angle)),
+                    (y0 + y1) / 2.0 + (y1 - y0) / 2.0 * float(np.sin(angle)),
+                )
+                for angle in angles
+            ]
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
 
     @staticmethod
     def _circle_preview(
