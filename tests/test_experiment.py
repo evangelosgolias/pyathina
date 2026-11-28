@@ -344,6 +344,25 @@ class ExperimentTests(unittest.TestCase):
             stacked.stack.data_array.coords["z"].values, [700.0, 705.0]
         )
 
+    def test_modified_time_is_saved_and_loaded(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
+
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(np.zeros((1, 4, 4)), name="a"))
+        self.assertEqual(item.last_modified_utc, item.added_utc)
+        experiment.touch(item.item_id)
+        self.assertTrue(item.modified_utc)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "e.h5"
+            save_experiment_hdf5(experiment, path)
+            loaded = load_experiment_hdf5(path).get(item.item_id)
+        self.assertEqual(loaded.modified_utc, item.modified_utc)
+        self.assertEqual(loaded.added_utc, item.added_utc)
+        self.assertEqual(experiment.snapshot().get(item.item_id).modified_utc, item.modified_utc)
+
     def test_backup_dataset_can_be_included_in_stack(self) -> None:
         experiment = Experiment()
         source = experiment.add_stack(self._stack("raw", 1.0))

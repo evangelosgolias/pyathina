@@ -57,6 +57,9 @@ Everyday actions
    * - Calibrate axes
      - **Actions > Set dataset scaling**
      -
+   * - Look at or change values
+     - Right-click > **Edit data...** (:ref:`below <edit-data>`)
+     -
    * - Remove
      - **Actions > Remove**
      - ⌘⌫
@@ -66,6 +69,35 @@ Everyday actions
    * - Find by name
      - Filter
      - ⇧⌘F
+
+.. _edit-data:
+
+Edit data
+---------
+
+See and change the numbers of a dataset in a table.
+
+.. figure:: ../_static/manual/data-editor.png
+   :alt: The Edit data table showing layer 8 of 20, with one changed value.
+   :width: 560px
+
+   Right-click a dataset > **Edit data...**
+
+1. **Layers** — an image shows one layer at a time: **◀ / ▶**, or type a
+   layer number. Layers count from 0, so a stack of 21 layers reads
+   **0/20** to **20/20**. The z value of the layer is shown next to it.
+2. **Values** — rows are y, columns are x; each title shows the index and,
+   in brackets, the calibrated position. Double-click a cell and type a
+   number, or ``NaN``. Profiles show one column of values.
+3. **Apply** writes the changes to the dataset (⌘↵), with an entry in
+   **History**; open windows update. **Revert** discards the changes not
+   applied yet.
+
+Good to know: whole-number data (for example ``uint16`` counts) become
+floating point if you type a fraction, a negative or too large a number, so
+nothing is cut off. Closing with unapplied changes asks first. If another
+tool changed the dataset while the table was open, **Apply** asks before
+overwriting.
 
 .. _cleanup-experiment:
 
@@ -101,9 +133,17 @@ Changes...** brings everything back (for an experiment saved before).
 Good to know
 ------------
 
-* **Sort by** name, acquisition time, date added, type, frame count,
-  dimensions, size or insertion order; **Asc / Desc** flips the order
-  (Size + Desc puts the largest first).
+* **Choose the columns:** right-click the column titles (Name, Shape, …) and
+  tick the ones to show: **Shape**, **Size**, **Type**, **Created** (when the
+  dataset was added to the experiment) and **Modified** (last change of its
+  data or metadata; viewing it is not a change). **Name** always shows;
+  Created and Modified are off at first. Your choice is remembered.
+* **Sort:** click a column title (Name, Shape, Size, Type, Created,
+  Modified) to sort by it; click it again to flip the order (the arrow in the
+  title shows which way). For example, click **Size** twice for the largest
+  first. **Sort by** offers the same plus acquisition time, frame count and
+  insertion order; choosing the same entry again flips it. ▲/▼ next to it
+  shows the direction.
 * **Save** often: **File > Save Experiment** keeps datasets, profiles,
   metadata, notes, Spaces and window layout in one ``.h5`` file. Autosave
   can keep a recovery copy: :doc:`saving`.

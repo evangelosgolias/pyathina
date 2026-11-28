@@ -301,6 +301,7 @@ def save_experiment_hdf5(
                 group.attrs["parent_id"] = item.parent_id
                 group.attrs["kind"] = item.kind
                 group.attrs["added_utc"] = item.added_utc
+                group.attrs["modified_utc"] = item.modified_utc
                 if item.profile is not None:
                     group.attrs["item_type"] = "line_profile"
                     _write_data_array(
@@ -378,6 +379,9 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                         added_utc=_attr_text(
                             group.attrs.get("added_utc", "")
                         ),
+                        modified_utc=_attr_text(
+                            group.attrs.get("modified_utc", "")
+                        ),
                     )
                 )
                 continue
@@ -394,6 +398,9 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                     kind=_attr_text(group.attrs.get("kind", "loaded")),
                     added_utc=_attr_text(
                         group.attrs.get("added_utc", "")
+                    ),
+                    modified_utc=_attr_text(
+                        group.attrs.get("modified_utc", "")
                     ),
                 )
             )

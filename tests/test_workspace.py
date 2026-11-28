@@ -301,7 +301,7 @@ class WorkspaceTests(unittest.TestCase):
         workspace.btn_details.setChecked(False)
         self.assertTrue(workspace.details_tabs.isHidden())
 
-        self.assertEqual(workspace.btn_sort_direction.text(), "Asc")
+        self.assertEqual(workspace.lbl_sort_direction.text(), "▲")
         self.assertFalse(workspace.btn_folder_menu.isHidden())
         self.assertFalse(workspace.btn_actions_menu.isHidden())
         self.assertTrue(workspace.btn_make_stack.isHidden())
@@ -6133,7 +6133,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_data_browser_lists_dataset_sizes_and_sorts_by_size(self) -> None:
         tree = self.window.workspace.data_tree
         self.assertEqual(
-            [tree.headerItem().text(i) for i in range(tree.columnCount())],
+            [tree.headerItem().text(i) for i in range(tree.columnCount())][:4],
             ["Name", "Shape", "Size", "Type"],
         )
         big = self.window.add_stack_to_experiment(
@@ -6149,16 +6149,113 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(items[small].text(2), "400 B")
         self.assertEqual(items[big].text(3), "stack")
         workspace = self.window.workspace
-        workspace.cmb_data_sort.setCurrentIndex(workspace.cmb_data_sort.findData("size"))
-        if workspace.btn_sort_direction.text() == "Asc":
-            workspace.btn_sort_direction.click()  # largest first
-        self.window._refresh_browser()
+        header = workspace.data_tree.header()
+        workspace._header_clicked(2)  # Size, ascending
+        workspace._header_clicked(2)  # again: descending, largest first
+        self.assertTrue(workspace._sort_descending)
+        self.assertEqual(header.sortIndicatorSection(), 2)
+        self.assertEqual(header.sortIndicatorOrder(), Qt.SortOrder.DescendingOrder)
+        self.assertEqual(workspace.cmb_data_sort.currentData(), "size")
         parent = workspace._browser_items[big].parent()
         order = [parent.child(i).text(0) for i in range(parent.childCount())]
         self.assertLess(order.index("big"), order.index("small"))
-        workspace.cmb_data_sort.setCurrentIndex(workspace.cmb_data_sort.findData("name"))
-        if workspace.btn_sort_direction.text() != "Asc":
-            workspace.btn_sort_direction.click()
+        workspace._header_clicked(0)  # back to Name, ascending
+        self.assertFalse(workspace._sort_descending)
+        self.assertEqual(header.sortIndicatorSection(), 0)
+
+    def test_data_browser_columns_can_be_chosen_from_the_header(self) -> None:
+        from pyAthina.workspace import DATA_BROWSER_COLUMNS
+
+        workspace = self.window.workspace
+        tree = workspace.data_tree
+        self.assertEqual(
+            [tree.headerItem().text(i) for i in range(tree.columnCount())],
+            list(DATA_BROWSER_COLUMNS),
+        )
+        self.assertEqual(
+            list(DATA_BROWSER_COLUMNS),
+            ["Name", "Shape", "Size", "Type", "Created", "Modified"],
+        )
+        menu = workspace.build_column_menu()
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertEqual(list(actions), list(DATA_BROWSER_COLUMNS))
+        self.assertFalse(actions["Name"].isEnabled())
+        self.assertTrue(actions["Name"].isChecked())
+
+        from pyAthina.workspace import DATA_BROWSER_HIDDEN_COLUMNS_KEY
+
+        settings = app_settings()
+        saved = settings.value(DATA_BROWSER_HIDDEN_COLUMNS_KEY, None)
+        self.addCleanup(
+            lambda: settings.remove(DATA_BROWSER_HIDDEN_COLUMNS_KEY)
+            if saved is None
+            else settings.setValue(DATA_BROWSER_HIDDEN_COLUMNS_KEY, saved)
+        )
+        actions["Modified"].setChecked(True)
+        actions["Shape"].setChecked(False)
+        self.assertFalse(tree.isColumnHidden(5))
+        self.assertTrue(tree.isColumnHidden(1))
+        # Remembered: a new menu (and a new session) shows the same choice.
+        self.assertEqual(workspace._load_hidden_columns(), workspace.hidden_columns())
+        again = {a.text(): a.isChecked() for a in workspace.build_column_menu().actions()}
+        self.assertTrue(again["Modified"])
+        self.assertFalse(again["Shape"])
+        workspace.set_column_visible("Name", False)  # ignored
+        self.assertFalse(tree.isColumnHidden(0))
+
+    def test_created_and_modified_columns(self) -> None:
+        from pyAthina.image_operations import bin_stack
+
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 8)), name="timed")
+        )
+        item = self.window.experiment.get(item_id)
+        row = self.window.workspace._browser_items[item_id]
+        self.assertTrue(row.text(4))
+        self.assertEqual(row.text(5), row.text(4))  # never changed yet
+        self.assertEqual(item.modified_utc, "")
+
+        self.window.display_experiment_item(item_id)
+        self.window._refresh_browser()
+        self.assertEqual(item.modified_utc, "")  # displaying is not a change
+
+        item.added_utc = "2020-01-01T00:00:00+00:00"
+        self.window.experiment.update_stack(
+            item_id, bin_stack(item.stack, (1, 2, 2), source_name="timed"),
+            update_name=False,
+        )
+        self.window._refresh_browser()
+        row = self.window.workspace._browser_items[item_id]
+        self.assertTrue(row.text(4).startswith("20"))
+        self.assertNotEqual(row.text(5), row.text(4))
+
+        # A metadata change made by replacing attrs is detected too.
+        stamp = item.modified_utc
+        item.modified_utc = "2021-01-01T00:00:00+00:00"
+        item.stack.data_array.attrs = dict(item.stack.data_array.attrs, note="x")
+        self.window._refresh_browser()
+        self.assertGreater(item.modified_utc, "2021-01-01T00:00:01")
+        self.assertGreaterEqual(item.modified_utc, stamp[:10])
+
+    def test_sort_by_list_flips_when_the_same_entry_is_chosen_again(self) -> None:
+        workspace = self.window.workspace
+        combo = workspace.cmb_data_sort
+        acquisition = combo.findData("acquisition")
+        combo.setCurrentIndex(acquisition)
+        combo.activated.emit(acquisition)
+        self.assertEqual(workspace._sort_mode, "acquisition")
+        self.assertFalse(workspace._sort_descending)
+        self.assertFalse(workspace.data_tree.header().isSortIndicatorShown())
+        combo.activated.emit(acquisition)  # same entry again: flip
+        self.assertTrue(workspace._sort_descending)
+        self.assertEqual(workspace.lbl_sort_direction.text(), "▼")
+        size = combo.findData("size")
+        combo.setCurrentIndex(size)
+        combo.activated.emit(size)  # another entry: ascending, header follows
+        self.assertFalse(workspace._sort_descending)
+        self.assertTrue(workspace.data_tree.header().isSortIndicatorShown())
+        self.assertEqual(workspace.data_tree.header().sortIndicatorSection(), 2)
+        workspace.set_sort("name")
 
     def test_data_browser_sort_controls_sort_each_folder(self) -> None:
         folder = self.window.experiment.create_folder("Sorted")
@@ -6208,32 +6305,33 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         sort = self.window.workspace.cmb_data_sort
-        sort.setCurrentIndex(sort.findData("acquisition"))
+        self.window.workspace.set_sort("acquisition")
         self.assertEqual(names(), ["alpha", "scan_10", "scan_2"])
         self.assertEqual(
             self.window.workspace.selected_item_ids(),
             [scan_10_id, alpha_id],
         )
 
-        sort.setCurrentIndex(sort.findData("added"))
+        self.window.workspace.set_sort("added")
         self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
 
-        sort.setCurrentIndex(sort.findData("type"))
+        self.window.workspace.set_sort("type")
         self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
 
-        sort.setCurrentIndex(sort.findData("frames"))
+        self.window.workspace.set_sort("frames")
         self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
 
-        sort.setCurrentIndex(sort.findData("dimensions"))
+        self.window.workspace.set_sort("shape")
         self.assertEqual(names(), ["scan_2", "alpha", "scan_10"])
 
-        sort.setCurrentIndex(sort.findData("insertion"))
+        self.window.workspace.set_sort("insertion")
         self.assertEqual(names(), ["scan_10", "scan_2", "alpha"])
-        self.window.workspace.btn_sort_direction.click()
+        self.window.workspace.set_sort("insertion", descending=True)
         self.assertEqual(names(), ["alpha", "scan_2", "scan_10"])
-        self.assertEqual(
-            self.window.workspace.btn_sort_direction.text(),
-            "Desc",
+        self.assertEqual(self.window.workspace.lbl_sort_direction.text(), "▼")
+        # No column for insertion order: no header arrow.
+        self.assertFalse(
+            self.window.workspace.data_tree.header().isSortIndicatorShown()
         )
 
     def test_deferred_drop_refreshes_destination_after_drop_event(self) -> None:
@@ -6584,11 +6682,13 @@ class WorkspaceTests(unittest.TestCase):
             child_types(),
             ["folder", "folder", "dataset", "dataset"],
         )
-        self.window.workspace.btn_sort_direction.click()
+        self.window.workspace._header_clicked(0)  # Name again: descending
+        self.assertTrue(self.window.workspace._sort_descending)
         self.assertEqual(
             child_types(),
             ["folder", "folder", "dataset", "dataset"],
         )
+        self.window.workspace._header_clicked(0)  # back to ascending
 
     def test_main_window_saves_and_reopens_experiment(self) -> None:
         folder = self.window.experiment.create_folder("Saved")
@@ -11785,12 +11885,12 @@ class WorkspaceTests(unittest.TestCase):
         display.spin_layer.setValue(3)
         self.assertEqual(display.current_index, 3)
         self.assertEqual(display.slider.value(), 3)
-        self.assertEqual(display.spin_layer.text(), "3/4")
+        self.assertEqual(display.spin_layer.text(), "3/3")  # last of 4 layers
         self.assertEqual(display.lbl_layer_info.text(), "0.25")
         display.slider.setValue(1)
         self.assertEqual(display.current_index, 1)
         self.assertEqual(display.spin_layer.value(), 1)
-        self.assertEqual(display.spin_layer.text(), "1/4")
+        self.assertEqual(display.spin_layer.text(), "1/3")
         self.assertEqual(display.lbl_layer_info.text(), "0.0833333")
 
     def test_single_image_hides_layer_controls(self) -> None:

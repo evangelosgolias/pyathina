@@ -53,6 +53,29 @@ class ExperimentItem:
     kind: str = "loaded"
     profile: xr.DataArray | None = None
     added_utc: str = field(default_factory=_utc_now_iso)
+    # Last change of the data or its metadata ("" = never since added).
+    modified_utc: str = ""
+
+    @property
+    def last_modified_utc(self) -> str:
+        return self.modified_utc or self.added_utc
+
+    def change_signature(self) -> tuple:
+        """Identity of the current data and metadata objects.
+
+        Processing replaces these objects (new stack, new attrs dict), so a
+        different signature means the dataset changed.
+        """
+        stack = self.stack
+        data_array = stack.data_array if stack is not None else None
+        profile = self.profile
+        return (
+            id(stack),
+            id(data_array),
+            id(data_array.attrs) if data_array is not None else 0,
+            id(profile),
+            id(profile.attrs) if profile is not None else 0,
+        )
 
     @property
     def metadata(self) -> dict:
@@ -139,6 +162,8 @@ class Experiment:
         self._items: OrderedDict[str, ExperimentItem] = OrderedDict()
         self._notebooks: OrderedDict[str, ExperimentNotebook] = OrderedDict()
         self.current_folder_id = ROOT_FOLDER_ID
+        # Last seen data/metadata identities, for update_modified_times().
+        self._signatures: dict[str, tuple] = {}
 
     def __len__(self) -> int:
         return len(self._items)
@@ -181,6 +206,7 @@ class Experiment:
                 kind=item.kind,
                 profile=item.profile.copy(deep=True) if item.profile is not None else None,
                 added_utc=item.added_utc,
+                modified_utc=item.modified_utc,
             )
         return copy
 
@@ -210,6 +236,26 @@ class Experiment:
             for folder in self._folders.values()
             if folder.parent_id == parent
         ]
+
+    def touch(self, item_id: str) -> None:
+        """Record that a dataset's data or metadata changed now."""
+        item = self.get(item_id)
+        if item is not None:
+            item.modified_utc = _utc_now_iso()
+            self._signatures[item.item_id] = item.change_signature()
+
+    def update_modified_times(self) -> list[str]:
+        """Stamp datasets whose data or metadata objects were replaced since
+        the last call (e.g. by any processing step). Returns their ids."""
+        changed = []
+        for item in self._items.values():
+            signature = item.change_signature()
+            previous = self._signatures.get(item.item_id)
+            if previous is not None and previous != signature:
+                item.modified_utc = _utc_now_iso()
+                changed.append(item.item_id)
+            self._signatures[item.item_id] = signature
+        return changed
 
     def item_nbytes(self, item_id: str) -> int:
         """Memory used by a dataset (see :func:`dataset_nbytes`)."""
@@ -612,6 +658,7 @@ class Experiment:
                 user_note
             )
         item.stack = stack
+        self.touch(item.item_id)
         if update_name:
             item.name = self._unique_name(
                 stack.name,

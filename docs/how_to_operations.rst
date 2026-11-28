@@ -19,9 +19,12 @@ Data Browser
    Shows the experiment tree. Single-click selects datasets, fast double-click
    displays a dataset, and slow double-click renames a dataset or folder.
 
-``Sort by`` and order
-   Choose how the browser tree is sorted and whether it is ascending or
-   descending.
+Sorting
+   Click a column title (Name, Shape, Size, Type, Created, Modified) to sort
+   by it; click again to flip the order. ``Sort by`` offers the same plus
+   acquisition time, frame count and insertion order; choosing the same entry
+   again flips it. Right-click the column titles to choose the visible
+   columns.
 
 ``Preview``
    Shows a small preview of the selected image, stack, or 1D profile.

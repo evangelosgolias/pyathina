@@ -14,6 +14,8 @@ from pyAthina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -22,6 +24,17 @@ from pyAthina.autosave import autosave_directory, find_recoverable
 from pyAthina.models import ImageStack
 from pyAthina.preferences import Preferences
 from pyAthina.project_io import load_experiment_hdf5
+
+
+def _dispose(window) -> None:
+    """Close and delete a MainWindow now, not whenever Python's garbage
+    collector gets to it (a late, random deletion can crash Qt)."""
+    if sip.isdeleted(window):
+        return
+    window.close()
+    window.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QApplication.processEvents()
 
 
 def choose(button_text: str):
@@ -49,7 +62,7 @@ class AutosaveTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.window = MainWindow()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(self.window.close)
+        self.addCleanup(_dispose, self.window)
         self.autosave = self.window.autosave
         QTest.qWait(100)  # let startup windows open (they change the layout)
 
@@ -151,7 +164,7 @@ class AutosaveTests(unittest.TestCase):
 
         fresh = MainWindow()
         fresh._suppress_close_save_prompt = True
-        self.addCleanup(fresh.close)
+        self.addCleanup(_dispose, fresh)
         exec_patch, click_patch = choose("Recover")
         with exec_patch, click_patch:
             self.assertTrue(fresh.offer_autosave_recovery())

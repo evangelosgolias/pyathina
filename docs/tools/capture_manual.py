@@ -492,6 +492,28 @@ capture(
 )
 cleanup.close()
 
+# ---------------------------------------------------------- 13b edit data
+window.show_data_editor(stack_id)
+editor = window._data_editors[stack_id]
+editor.resize(720, 460)
+editor.set_layer(8)
+editor.table.scrollTo(editor.model.index(0, 0))
+editor.model.setData(editor.model.index(2, 3), "0")
+editor._update_state()
+editor.show()
+capture(
+    "data-editor",
+    editor,
+    "Edit data: a table of the values",
+    [
+        (editor.btn_next, "Layers", "◀ / ▶ or type a layer number (0-based: k/N-1)."),
+        ((editor.table, QPoint(300, 80)), "Values", "Double-click a cell and type a number (or NaN)."),
+        (editor.btn_apply, "Apply / Revert", "Apply writes the changes to the dataset, with a History entry."),
+    ],
+)
+editor.revert()
+editor.close()
+
 # ----------------------------------------------------- 14 saving/autosave
 from pyAthina.preferences import Preferences, PreferencesDialog  # noqa: E402
 from PyQt6.QtWidgets import QTabWidget  # noqa: E402

@@ -953,9 +953,32 @@ def _item_type_icon(item: ExperimentItem) -> str:
     return "stack" if item.stack.n_images > 1 else "image"
 
 
-# Browser columns: Name, Shape, Size, Type.
+# Browser columns: Name, Shape, Size, Type (+ Created, Modified in the
+# Data Browser).
 _SIZE_COLUMN = 2
 _TYPE_COLUMN = 3
+_CREATED_COLUMN = 4
+_MODIFIED_COLUMN = 5
+DATA_BROWSER_COLUMNS = ("Name", "Shape", "Size", "Type", "Created", "Modified")
+DATA_BROWSER_DEFAULT_HIDDEN = ("Created", "Modified")
+DATA_BROWSER_HIDDEN_COLUMNS_KEY = "data_browser/hidden_columns"
+# Sort order used when a column title is clicked.
+DATA_BROWSER_COLUMN_SORT = ("name", "shape", "size", "type", "added", "modified")
+
+
+def _local_time_text(utc_text: str) -> str:
+    """``2026-11-28 21:25`` in local time, or "" when unknown."""
+    try:
+        return datetime.fromisoformat(str(utc_text)).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _set_time_cells(tree_item: QTreeWidgetItem, item: ExperimentItem) -> None:
+    tree_item.setText(_CREATED_COLUMN, _local_time_text(item.added_utc))
+    tree_item.setToolTip(_CREATED_COLUMN, "Added to the experiment")
+    tree_item.setText(_MODIFIED_COLUMN, _local_time_text(item.last_modified_utc))
+    tree_item.setToolTip(_MODIFIED_COLUMN, "Last change of the data or its metadata")
 
 
 def _item_size_text(item: ExperimentItem) -> str:
@@ -2919,6 +2942,7 @@ class WorkspaceDock(QWidget):
     create_folder_requested = pyqtSignal(str)
     set_current_folder_requested = pyqtSignal(str)
     show_metadata_requested = pyqtSignal(str)
+    edit_data_requested = pyqtSignal(str)
     show_analysis_geometry_requested = pyqtSignal(str)
     show_profile_overview_requested = pyqtSignal(str)
     set_scaling_requested = pyqtSignal(str)
@@ -3185,20 +3209,26 @@ class WorkspaceDock(QWidget):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.cmb_data_sort.addItem("Name (natural)", "name")
-        self.cmb_data_sort.addItem("Acquisition time", "acquisition")
-        self.cmb_data_sort.addItem("Added to experiment", "added")
-        self.cmb_data_sort.addItem("Type", "type")
-        self.cmb_data_sort.addItem("Frame count", "frames")
-        self.cmb_data_sort.addItem("Dimensions", "dimensions")
+        self.cmb_data_sort.addItem("Shape", "shape")
         self.cmb_data_sort.addItem("Size", "size")
+        self.cmb_data_sort.addItem("Type", "type")
+        self.cmb_data_sort.addItem("Created (added)", "added")
+        self.cmb_data_sort.addItem("Modified", "modified")
+        self.cmb_data_sort.addItem("Acquisition time", "acquisition")
+        self.cmb_data_sort.addItem("Frame count", "frames")
         self.cmb_data_sort.addItem("Insertion order", "insertion")
-        self.btn_sort_direction = QPushButton("Asc")
-        self.btn_sort_direction.setToolTip("Toggle sort direction")
+        self.cmb_data_sort.setToolTip(
+            "Choose the sort order. Choose the same entry again, or click a "
+            "column title twice, to flip the direction."
+        )
+        # Direction indicator (click a column title, or re-pick, to flip).
+        self.lbl_sort_direction = QLabel("▲")
+        self.lbl_sort_direction.setToolTip("Ascending")
         sort_row.addWidget(self.cmb_data_sort, stretch=1)
-        sort_row.addWidget(self.btn_sort_direction)
+        sort_row.addWidget(self.lbl_sort_direction)
 
         self.data_tree = DataBrowserTree()
-        self.data_tree.setHeaderLabels(["Name", "Shape", "Size", "Type"])
+        self.data_tree.setHeaderLabels(list(DATA_BROWSER_COLUMNS))
         self.data_tree.setRootIsDecorated(True)
         self.data_tree.setAlternatingRowColors(True)
         self.data_tree.setSelectionMode(
@@ -3218,6 +3248,17 @@ class WorkspaceDock(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        # Click a column title to sort by it; click again to flip.
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        header.sectionClicked.connect(self._header_clicked)
+        # Right-click the header to choose the visible columns.
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._show_column_menu)
+        self._apply_column_visibility(self._load_hidden_columns())
 
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
@@ -3396,12 +3437,8 @@ class WorkspaceDock(QWidget):
         self.data_tree.experiment_nodes_dropped.connect(
             self.import_experiment_nodes_requested
         )
-        self.cmb_data_sort.currentIndexChanged.connect(
-            self._change_data_sort
-        )
-        self.btn_sort_direction.clicked.connect(
-            self._toggle_sort_direction
-        )
+        # "activated" also fires when the same entry is chosen again.
+        self.cmb_data_sort.activated.connect(self._change_data_sort)
         self.btn_new_folder.clicked.connect(self._emit_create_folder)
         self.btn_set_current_folder.clicked.connect(
             self._emit_set_current_folder
@@ -3568,11 +3605,61 @@ class WorkspaceDock(QWidget):
             return
         self.load_paths_requested.emit([path])
 
+    # ------------------------------------------------------- column choice
+    def _load_hidden_columns(self) -> set[str]:
+        raw = app_settings().value(DATA_BROWSER_HIDDEN_COLUMNS_KEY, None)
+        if raw is None:
+            return set(DATA_BROWSER_DEFAULT_HIDDEN)
+        if isinstance(raw, str):
+            raw = [part for part in raw.split(",") if part]
+        return {str(name) for name in raw} & set(DATA_BROWSER_COLUMNS[1:])
+
+    def _apply_column_visibility(self, hidden: set[str]) -> None:
+        for index, name in enumerate(DATA_BROWSER_COLUMNS):
+            # The Name column always stays.
+            self.data_tree.setColumnHidden(index, index > 0 and name in hidden)
+
+    def hidden_columns(self) -> set[str]:
+        return {
+            name
+            for index, name in enumerate(DATA_BROWSER_COLUMNS)
+            if self.data_tree.isColumnHidden(index)
+        }
+
+    def set_column_visible(self, name: str, visible: bool) -> None:
+        if name not in DATA_BROWSER_COLUMNS or name == "Name":
+            return
+        self.data_tree.setColumnHidden(DATA_BROWSER_COLUMNS.index(name), not visible)
+        hidden = sorted(self.hidden_columns())
+        # Store as text: QSettings may read an empty list back as None.
+        app_settings().setValue(DATA_BROWSER_HIDDEN_COLUMNS_KEY, ",".join(hidden))
+
+    def build_column_menu(self) -> QMenu:
+        menu = QMenu(self)
+        hidden = self.hidden_columns()
+        for name in DATA_BROWSER_COLUMNS:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(name not in hidden)
+            if name == "Name":
+                action.setEnabled(False)
+            else:
+                action.toggled.connect(
+                    lambda checked, column=name: self.set_column_visible(column, checked)
+                )
+        return menu
+
+    def _show_column_menu(self, position) -> None:
+        header = self.data_tree.header()
+        self.build_column_menu().exec(header.mapToGlobal(position))
+
     def refresh_experiment(
         self,
         experiment: Experiment,
         active_item_id: str | None,
     ) -> None:
+        # Datasets whose data or metadata were replaced get a Modified time.
+        experiment.update_modified_times()
         selected = self.selected_node()
         selected_item_ids = self.selected_item_ids()
         expanded_ids = {
@@ -3873,25 +3960,56 @@ class WorkspaceDock(QWidget):
             return _natural_sort_key(_item_type_text(item))
         if self._sort_mode == "frames":
             return item.stack.n_images if item.stack is not None else None
+        if self._sort_mode == "shape":
+            if item.stack is not None:
+                return (item.stack.n_images, *item.stack.shape2d)
+            return (1, 1, item.profile.size) if item.profile is not None else None
         if self._sort_mode == "dimensions":
             return item.stack.shape2d if item.stack is not None else None
         if self._sort_mode == "size":
             return data_nbytes(item)
+        if self._sort_mode == "modified":
+            return _timestamp_sort_value(item.last_modified_utc)
         return None
 
-    def _change_data_sort(self) -> None:
-        self._sort_mode = str(self.cmb_data_sort.currentData() or "name")
+    def set_sort(self, mode: str, descending: bool = False) -> None:
+        """Sort the Data Browser; keeps the header arrow, the Sort by list
+        and the direction indicator in step."""
+        self._sort_mode = str(mode)
+        self._sort_descending = bool(descending)
+        index = self.cmb_data_sort.findData(self._sort_mode)
+        if index >= 0:
+            self.cmb_data_sort.setCurrentIndex(index)
+        header = self.data_tree.header()
+        if self._sort_mode in DATA_BROWSER_COLUMN_SORT:
+            header.setSortIndicatorShown(True)
+            header.setSortIndicator(
+                DATA_BROWSER_COLUMN_SORT.index(self._sort_mode),
+                Qt.SortOrder.DescendingOrder
+                if self._sort_descending
+                else Qt.SortOrder.AscendingOrder,
+            )
+        else:
+            header.setSortIndicatorShown(False)  # no column for this order
+        self.lbl_sort_direction.setText("▼" if self._sort_descending else "▲")
+        self.lbl_sort_direction.setToolTip(
+            "Descending" if self._sort_descending else "Ascending"
+        )
         self._refresh_for_sort()
 
-    def _toggle_sort_direction(self) -> None:
-        self._sort_descending = not self._sort_descending
-        self.btn_sort_direction.setText(
-            "Desc" if self._sort_descending else "Asc"
-        )
-        self.btn_sort_direction.setToolTip(
-            "Sort descending" if self._sort_descending else "Sort ascending"
-        )
-        self._refresh_for_sort()
+    def _sort_toggle_or_set(self, mode: str) -> None:
+        """Same order again: flip it; a new order: ascending."""
+        if mode == self._sort_mode:
+            self.set_sort(mode, not self._sort_descending)
+        else:
+            self.set_sort(mode, False)
+
+    def _header_clicked(self, column: int) -> None:
+        if 0 <= column < len(DATA_BROWSER_COLUMN_SORT):
+            self._sort_toggle_or_set(DATA_BROWSER_COLUMN_SORT[column])
+
+    def _change_data_sort(self, *_args) -> None:
+        self._sort_toggle_or_set(str(self.cmb_data_sort.currentData() or "name"))
 
     def _refresh_for_sort(self) -> None:
         if self._experiment is None:
@@ -3945,6 +4063,7 @@ class WorkspaceDock(QWidget):
             [label, _item_shape_text(item), _item_size_text(item), _item_type_text(item)]
         )
         _set_size_cell(tree_item, item)
+        _set_time_cells(tree_item, item)
         _set_type_icon(tree_item, _item_type_icon(item))
         flags = tree_item.flags()
         if item.kind == "backup":
@@ -4000,6 +4119,7 @@ class WorkspaceDock(QWidget):
             _item_shape_text(item),
         )
         _set_size_cell(tree_item, item)
+        _set_time_cells(tree_item, item)
         tree_item.setText(_TYPE_COLUMN, _item_type_text(item))
         _set_type_icon(tree_item, _item_type_icon(item))
         tree_item.setToolTip(
@@ -4538,6 +4658,11 @@ class WorkspaceDock(QWidget):
                     DataBrowserMenuAction(
                         "Show metadata",
                         self._emit_metadata_selected,
+                    ),
+                    DataBrowserMenuAction(
+                        "Edit data...",
+                        lambda: self.edit_data_requested.emit(node_id),
+                        enabled=selected_item is not None and not is_backup,
                     ),
                     DataBrowserMenuAction(
                         "Show acquisition geometry",
@@ -8709,7 +8834,8 @@ class StackDisplayWindow(QMainWindow):
             control.blockSignals(True)
             control.setValue(self.current_index)
             control.blockSignals(False)
-        self.spin_layer.setSuffix(f"/{self.stack.n_images}")
+        # 0-based on both sides: the last of N layers reads (N-1)/(N-1).
+        self.spin_layer.setSuffix(f"/{max(0, self.stack.n_images - 1)}")
         info = self._layer_info_text(z_value)
         self.lbl_layer_info.setText(info)
         self.lbl_layer_info.setVisible(bool(info))

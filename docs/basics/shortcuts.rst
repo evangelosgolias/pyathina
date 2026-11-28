@@ -73,7 +73,7 @@ Default keys
 
 Data Browser: ↵ display · ⌘R rename · ⇧⌘N new folder · ⌘F set current
 folder · ⌘I metadata · ⌘D duplicate · ⇧⌘M make stack · ⌘⌫ remove · Space
-details · ⇧⌘F filter.
+details · ⇧⌘F filter. In **Edit data**, ⌘↵ applies the changes.
 
 Images and graphs
 -----------------

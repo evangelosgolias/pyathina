@@ -18,7 +18,8 @@ menu.
    you change layers).
 3. **Marquee** — drag to draw. Click inside for its menu.
 4. **ROI** — the region used by profiles and ROI-based operations.
-5. **Layers** — drag, type a layer number, or scroll over the image.
+5. **Layers** — drag, type a layer number, or scroll over the image. Layers
+   count from 0: the last of 21 layers reads **20/20**.
 
 The mouse
 ---------

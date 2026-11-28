@@ -23,6 +23,7 @@ from PyQt6.QtCore import (
     QTimer,
     Qt,
 )
+from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
@@ -115,6 +116,7 @@ from pyAthina.figure_clipboard import install_figure_copy_shortcut
 from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.autosave import AutosaveManager, delete_recovery, find_recoverable
+from pyAthina.data_editor import DataEditorWindow
 from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyAthina.theme import apply_appearance
 from pyAthina.window_placement import (
@@ -386,6 +388,7 @@ class MainWindow(QMainWindow):
         self._experiment_layout_dirty = False
         # Bumped on every change; autosave compares it between runs.
         self._autosave_generation = 0
+        self._data_editors: dict = {}
         self.project_path: Path | None = None
         self._script_change_bridge = SessionChangeBridge(self)
         self._script_change_bridge.changed.connect(
@@ -908,6 +911,7 @@ class MainWindow(QMainWindow):
             self.set_current_data_folder
         )
         self.workspace.show_metadata_requested.connect(self.show_item_metadata)
+        self.workspace.edit_data_requested.connect(self.show_data_editor)
         self.workspace.selection_changed.connect(
             self._update_saved_drift_selection
         )
@@ -1528,6 +1532,10 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched, event) -> bool:
         """Track the last active pyAthina window and adopt new windows."""
+        if sip.isdeleted(watched):
+            # An object being torn down (e.g. a native QWindow) can still
+            # deliver events through the application-wide filter.
+            return False
         if event.type() == QEvent.Type.KeyPress:
             line_slice = getattr(self, "line_slice_window", None)
             if line_slice is not None and line_slice.isVisible():
@@ -1561,7 +1569,10 @@ class MainWindow(QMainWindow):
             QEvent.Type.WindowStateChange,
         }:
             self._mark_window_layout_dirty(watched)
-        return super().eventFilter(watched, event)
+        try:
+            return super().eventFilter(watched, event)
+        except RuntimeError:  # the watched object was deleted meanwhile
+            return False
 
     def _mark_window_layout_dirty(self, window) -> None:
         key = self._space_key_for_window(window)
@@ -10474,18 +10485,7 @@ class MainWindow(QMainWindow):
             for viewer in self._saved_profile_viewers_for_item(item.item_id):
                 viewer.close()
         elif item is not None:
-            # Changed in place: open windows show the new values.
-            if item.stack is not None:
-                for window in self._stack_displays_for_item(item.item_id):
-                    window.set_stack(item.stack, item.name)
-            elif item.profile is not None:
-                viewers = self._saved_profile_viewers_for_item(item.item_id)
-                for viewer in viewers:
-                    viewer.close()
-                if viewers:
-                    self.display_saved_profile(item)
-            if self.active_window_id == item.item_id:
-                self._sync_processing_target()
+            self._refresh_views_of_item(item)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None
         )
@@ -10493,6 +10493,141 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Console {'removed' if removed else 'updated'} {item.name}"
             )
+
+    def _refresh_views_of_item(self, item: ExperimentItem) -> None:
+        """A dataset changed in place: open windows show the new values."""
+        if item.stack is not None:
+            for window in self._stack_displays_for_item(item.item_id):
+                window.set_stack(item.stack, item.name)
+        elif item.profile is not None:
+            viewers = self._saved_profile_viewers_for_item(item.item_id)
+            for viewer in viewers:
+                viewer.close()
+            if viewers:
+                self.display_saved_profile(item)
+        if self.active_window_id == item.item_id:
+            self._sync_processing_target()
+
+    # -------------------------------------------------------------- edit data
+    def show_data_editor(self, item_id: str) -> None:
+        """Data Browser > Edit data...: a table of the dataset's values."""
+        item = self.experiment.get(str(item_id))
+        if item is None or (item.stack is None and item.profile is None):
+            return
+        existing = self._data_editors.get(item.item_id)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._data_editors.pop(item.item_id, None)
+        if item.stack is not None:
+            data_array = item.stack.data_array
+            values = np.asarray(item.stack.data)
+            coordinates = {
+                axis: np.asarray(data_array.coords[axis].values)
+                for axis in ("z", "y", "x")
+            }
+            displays = self._stack_displays_for_item(item.item_id)
+            start_layer = int(displays[0].current_index) if displays else 0
+        else:
+            profile = item.profile
+            values = np.asarray(profile.values)
+            coordinates = {"x": np.asarray(profile.coords[profile.dims[0]].values)}
+            start_layer = 0
+        signature_box = [item.change_signature()]
+        editor = DataEditorWindow(
+            item.name,
+            values,
+            coordinates,
+            lambda edited, key=item.item_id, box=signature_box: (
+                self._apply_data_edits(key, edited, box)
+            ),
+            start_layer=start_layer,
+            parent=self,
+        )
+        editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        editor.destroyed.connect(
+            lambda _obj=None, key=item.item_id: self._data_editors.pop(key, None)
+        )
+        self._data_editors[item.item_id] = editor
+        place_beside(editor, self)
+        editor.show()
+
+    def _apply_data_edits(
+        self,
+        item_id: str,
+        values: np.ndarray,
+        signature_box: list,
+    ) -> bool:
+        """Write the editor's values to the dataset (Apply)."""
+        item = self.experiment.get(item_id)
+        if item is None:
+            QMessageBox.warning(
+                self, "Edit data", "This dataset is no longer in the experiment."
+            )
+            return False
+        if self._alignment_running and self._alignment_target_id == item_id:
+            QMessageBox.information(
+                self, "Edit data", "Wait for drift correction to finish."
+            )
+            return False
+        if item.change_signature() != signature_box[0]:
+            answer = QMessageBox.question(
+                self,
+                "Edit data",
+                f"{item.name} was changed elsewhere since the editor opened. "
+                "Overwrite it with the values in the editor?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        current = (
+            np.asarray(item.stack.data)
+            if item.stack is not None
+            else np.asarray(item.profile.values)
+        )
+        if values.shape != current.shape:
+            return False
+        changed = int(
+            np.count_nonzero(
+                ~np.isclose(
+                    values.astype(np.float64),
+                    current.astype(np.float64),
+                    rtol=0.0,
+                    atol=0.0,
+                    equal_nan=True,
+                )
+            )
+        )
+        if item.stack is not None:
+            result = ImageStack.from_xarray(
+                item.stack.data_array.copy(deep=True, data=np.array(values)),
+                name=item.name,
+                source_path=item.stack.source_path,
+            )
+            self._record_image_operation(
+                result,
+                item,
+                "edit_data",
+                function_name="edit_data",
+                changed_values=changed,
+            )
+            self.experiment.update_stack(item.item_id, result, update_name=False)
+        else:
+            edited = item.profile.copy(deep=True, data=np.array(values))
+            edited.attrs = append_operation_name(dict(edited.attrs), "edit_data")
+            item.profile = edited
+            self.experiment.touch(item.item_id)
+        signature_box[0] = item.change_signature()
+        self._refresh_views_of_item(item)
+        self._refresh_browser(select_id=item.item_id)
+        self._mark_experiment_dirty("edit_data")
+        self.statusBar().showMessage(f"Edited {changed} value(s) in {item.name}.")
+        return True
 
     def toggle_python_console(self) -> None:
         """Show the Python console, or close it when it is already open."""
