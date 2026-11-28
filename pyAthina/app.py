@@ -6238,6 +6238,7 @@ class MainWindow(QMainWindow):
         display.measurement_report.set_report(
             "distance", "\n".join(lines), positions
         )
+        display.measurement_report.set_markings_available(False)
 
     def set_active_measurement_scale(self) -> None:
         if (
@@ -6327,7 +6328,18 @@ class MainWindow(QMainWindow):
 
     def clear_active_measurement_markings(self) -> None:
         display = self._active_measurement_window()
-        if display is not None:
+        if display is None:
+            return
+        if not display.viewer.measurement_annotation_records():
+            return
+        answer = QMessageBox.question(
+            self,
+            "Clear markings",
+            "Remove all saved measurement markings from this image?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
             display.clear_measurement_annotations()
 
     def _save_image_measurement(self, item_id: str, record) -> None:
@@ -9436,6 +9448,9 @@ class MainWindow(QMainWindow):
             self.show_saved_profiles_overview
         )
         window.measurement_saved.connect(self._save_image_measurement)
+        window.measurement_mode_changed.connect(
+            lambda _item_id, mode: self.processing.set_measurement_mode_active(mode)
+        )
         window.measurement_annotations_changed.connect(
             self._replace_image_measurements
         )

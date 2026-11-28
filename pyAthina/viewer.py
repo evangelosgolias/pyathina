@@ -79,6 +79,9 @@ def configure_histogram_toggle(
     update(bool(visible))
 
 
+
+ANGLE_CURSOR_COLOR = "#ffab00"
+
 class HistogramLevelControls(QObject):
     """Linked low/high text fields for one or more HistogramLUTItems."""
 
@@ -557,17 +560,21 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._measurement_raw_positions: list[tuple[float, float]] = []
         self._measurement_last_positions: list[tuple[float, float]] = []
         self.measurement_targets = []
-        for index, (color, size) in enumerate((
-            ("#d32f2f", 13),
-            ("#1976d2", 13),
-            ("#d81b60", 18),
+        for index, (color, size, width) in enumerate((
+            ("#d32f2f", 13, 2.5),
+            ("#1976d2", 13, 2.5),
+            # The angle corner stands out: larger, thicker and amber.
+            (ANGLE_CURSOR_COLOR, 26, 3.5),
         )):
             target = pg.TargetItem(
                 pos=(0.0, 0.0),
                 size=size,
                 symbol="crosshair",
-                pen=pg.mkPen(color, width=2.5),
-                hoverPen=pg.mkPen("#ffffff", width=3),
+                pen=pg.mkPen(color, width=width),
+                hoverPen=pg.mkPen("#ffffff", width=width + 0.5),
+                brush=(
+                    pg.mkBrush(255, 171, 0, 70) if index == 2 else None
+                ),
                 movable=True,
             )
             target.setZValue(55)
@@ -583,7 +590,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             pen=pg.mkPen("#6a1b9a", width=2.5)
         )
         self.measurement_angle_lines = pg.PlotCurveItem(
-            pen=pg.mkPen("#d81b60", width=2.5)
+            pen=pg.mkPen(ANGLE_CURSOR_COLOR, width=2.5)
         )
         self.measurement_line.setZValue(52)
         self.measurement_angle_lines.setZValue(52)
@@ -860,19 +867,20 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self,
             text=label,
             color=color,
-            anchor=(0.5, 1.2),
+            # Bottom-centre above the line, with a small gap.
+            anchor=(0.5, 1.1 if mode == "angle" else 1.45),
             fill=pg.mkBrush(255, 255, 255, 150),
         )
         font = QFont(QApplication.font())
         font.setPointSizeF(max(7.0, font.pointSizeF() - 2.0))
         text.setFont(font)
         if mode != "angle":
-            angle = float(
-                np.degrees(
-                    np.arctan2(second[1] - first[1], second[0] - first[0])
-                )
-            )
-            text.setAngle(-angle)
+            # Follow the line as drawn on screen (inverted Y, unequal
+            # scales), keeping the text upright, so the line sits just
+            # below the value.
+            text.setAngle(0)
+            text.rotateAxis = QPointF(*self._readable_direction(first, second))
+            text.updateTransform(force=True)
         text.setPos(*label_position)
         line.setClickable(True, width=10)
         line.sigClicked.connect(
@@ -886,6 +894,42 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.plot.addItem(item)
         self._measurement_annotations[annotation_id] = items
         self._measurement_annotation_records[annotation_id] = dict(record)
+
+    def _readable_direction(self, first, second) -> tuple[float, float]:
+        """Line direction in data units that reads left to right on screen."""
+        dx = float(second[0]) - float(first[0])
+        dy = float(second[1]) - float(first[1])
+        view = self.plot.vb
+        screen_dx = -dx if view.xInverted() else dx
+        # Scene y grows downwards; data y grows upwards unless inverted.
+        screen_dy = dy if view.yInverted() else -dy
+        if screen_dx < 0 or (screen_dx == 0 and screen_dy > 0):
+            dx, dy = -dx, -dy
+        if dx == 0 and dy == 0:
+            dx = 1.0
+        return dx, dy
+
+    def measurement_annotation_records(self) -> list[dict]:
+        return [
+            dict(record)
+            for record in self._measurement_annotation_records.values()
+        ]
+
+    def undo_last_measurement_annotation(self) -> dict | None:
+        """Remove the most recently saved marking; return its record."""
+        if not self._measurement_annotation_records:
+            return None
+        records = list(self._measurement_annotation_records.values())
+        latest = max(
+            range(len(records)),
+            key=lambda index: (str(records[index].get("created_utc", "")), index),
+        )
+        record = records[latest]
+        self.remove_measurement_annotation(str(record.get("id", "")))
+        if self._selected_measurement_annotation == record.get("id"):
+            self._selected_measurement_annotation = None
+        self._notify_measurement_annotations_changed()
+        return dict(record)
 
     def set_measurement_annotations_changed_callback(self, callback) -> None:
         self._measurement_annotations_changed_callback = callback

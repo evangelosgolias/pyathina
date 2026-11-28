@@ -7175,6 +7175,10 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
 
 class MeasurementReportWindow(QDialog):
     closed = pyqtSignal()
+    save_requested = pyqtSignal()
+    angle_toggled = pyqtSignal(bool)
+    undo_requested = pyqtSignal()
+    clear_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -7199,15 +7203,64 @@ class MeasurementReportWindow(QDialog):
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
         note = QLabel(
-            "Drag red cursor 1 and blue cursor 2 on the image. In angle "
-            "mode, drag the larger magenta crosshair to set the corner."
+            "Drag red cursor 1 and blue cursor 2 on the image. With Angle "
+            "on, drag the large amber crosshair to set the corner where "
+            "the angle is measured. Save marks the measurement on the "
+            "image."
         )
         note.setWordWrap(True)
         set_label_role(note, "hint")
+        button_row = QHBoxLayout()
+        self.btn_save = QPushButton("Save")
+        self.btn_save.setToolTip(
+            "Mark the current distance (or angle, with Angle on) on the image"
+        )
+        set_button_role(self.btn_save, "primary", padding="3px 12px")
+        self.btn_angle = QPushButton("Angle")
+        self.btn_angle.setCheckable(True)
+        self.btn_angle.setToolTip(
+            "Measure the angle at an extra cursor instead of the distance"
+        )
+        set_button_role(self.btn_angle, "toggle", padding="3px 12px")
+        self.btn_undo = QPushButton("Undo")
+        self.btn_undo.setToolTip("Remove the last saved marking")
+        set_button_role(self.btn_undo, "neutral", padding="3px 12px")
+        self.btn_clear = QPushButton("Clear")
+        self.btn_clear.setToolTip("Remove all saved markings from the image")
+        set_button_role(self.btn_clear, "danger", padding="3px 12px")
+        button_row.addWidget(self.btn_save)
+        button_row.addWidget(self.btn_angle)
+        button_row.addStretch(1)
+        button_row.addWidget(self.btn_undo)
+        button_row.addWidget(self.btn_clear)
+        self.btn_save.clicked.connect(self.save_requested)
+        self.btn_angle.toggled.connect(self.angle_toggled)
+        self.btn_undo.clicked.connect(self.undo_requested)
+        self.btn_clear.clicked.connect(self._confirm_clear)
         layout.addWidget(self.lbl_mode)
         layout.addWidget(self.lbl_positions)
         layout.addWidget(self.lbl_values)
+        layout.addLayout(button_row)
         layout.addWidget(note)
+
+    def _confirm_clear(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Clear markings",
+            "Remove all saved measurement markings from this image?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.clear_requested.emit()
+
+    def set_markings_available(self, available: bool, count: int = 0) -> None:
+        """Enable the buttons (not for plane measurements) and Undo/Clear
+        only when markings exist."""
+        for button in (self.btn_save, self.btn_angle):
+            button.setEnabled(bool(available))
+        for button in (self.btn_undo, self.btn_clear):
+            button.setEnabled(bool(available) and int(count) > 0)
 
     def set_report(
         self,
@@ -7220,6 +7273,9 @@ class MeasurementReportWindow(QDialog):
             if str(mode) == "angle"
             else "Distance measurement"
         )
+        self.btn_angle.blockSignals(True)
+        self.btn_angle.setChecked(str(mode) == "angle")
+        self.btn_angle.blockSignals(False)
         self.lbl_positions.setText(str(positions_html))
         self.lbl_values.setText(str(text))
 
@@ -7239,6 +7295,7 @@ class StackDisplayWindow(QMainWindow):
     profile_overview_requested = pyqtSignal(str)
     measurement_saved = pyqtSignal(str, object)
     measurement_annotations_changed = pyqtSignal(str, object)
+    measurement_mode_changed = pyqtSignal(str, str)
     scale_bar_changed = pyqtSignal(str, object)
 
     def __init__(
@@ -7268,6 +7325,18 @@ class StackDisplayWindow(QMainWindow):
         self._syncing_histogram_fields = False
         self.measurement_report = MeasurementReportWindow(self)
         self.measurement_report.closed.connect(self.stop_measurement)
+        self.measurement_report.save_requested.connect(
+            lambda: self.save_measurement_mark(self._measurement_mode)
+        )
+        self.measurement_report.angle_toggled.connect(
+            self._measurement_angle_toggled
+        )
+        self.measurement_report.undo_requested.connect(
+            self.undo_measurement_annotation
+        )
+        self.measurement_report.clear_requested.connect(
+            self.clear_measurement_annotations
+        )
         self.signals = PEEMSignals()
         self.setWindowTitle(title)
         self.resize(950, 720)
@@ -7433,9 +7502,7 @@ class StackDisplayWindow(QMainWindow):
             self._update_measurement_report
         )
         self.viewer.set_measurement_annotations_changed_callback(
-            lambda records: self.measurement_annotations_changed.emit(
-                self.item_id, records
-            )
+            self._on_measurement_annotations_changed
         )
         self._contrast_update_timer = QTimer(self)
         self._contrast_update_timer.setSingleShot(True)
@@ -7863,6 +7930,7 @@ class StackDisplayWindow(QMainWindow):
         )
         self.viewer.show_measurement(self._measurement_mode)
         self._update_measurement_report()
+        self._update_marking_buttons()
         if not self.measurement_report.isVisible():
             self.measurement_report.show()
             self.measurement_report.raise_()
@@ -8081,6 +8149,7 @@ class StackDisplayWindow(QMainWindow):
             "created_utc": datetime.now(timezone.utc).isoformat(),
         }
         self.viewer.add_measurement_annotation(record)
+        self._update_marking_buttons()
         self.measurement_saved.emit(self.item_id, record)
         return record
 
@@ -8089,6 +8158,24 @@ class StackDisplayWindow(QMainWindow):
 
     def clear_measurement_annotations(self) -> None:
         self.viewer.clear_measurement_annotations()
+
+    def undo_measurement_annotation(self) -> dict | None:
+        """Remove the last saved marking (from the image and metadata)."""
+        return self.viewer.undo_last_measurement_annotation()
+
+    def _measurement_angle_toggled(self, enabled: bool) -> None:
+        mode = "angle" if enabled else "distance"
+        self.start_measurement(mode)
+        self.measurement_mode_changed.emit(self.item_id, mode)
+
+    def _on_measurement_annotations_changed(self, records) -> None:
+        self._update_marking_buttons()
+        self.measurement_annotations_changed.emit(self.item_id, records)
+
+    def _update_marking_buttons(self) -> None:
+        self.measurement_report.set_markings_available(
+            True, len(self.viewer.measurement_annotation_records())
+        )
 
     def _load_measurement_annotations(self) -> None:
         records = self.stack.data_array.attrs.get(

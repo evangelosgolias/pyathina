@@ -1498,6 +1498,93 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("border-radius: 6px", button.styleSheet())
             self.assertIn("padding: 2px 8px", button.styleSheet())
 
+    def test_measurement_window_saves_angle_undo_and_clear(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        from pyAthina.workspace import MEASUREMENT_METADATA_KEY
+
+        stack = ImageStack(np.zeros((1, 11, 11)), name="marked").with_linear_axis_ranges(
+            x_range=(0.0, 10.0),
+            y_range=(0.0, 10.0),
+            axis_units={"x": "um", "y": "um"},
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.start_active_measurement("distance")
+        report = display.measurement_report
+        self.assertTrue(report.btn_save.isEnabled())
+        self.assertFalse(report.btn_undo.isEnabled())
+        first, second, corner = display.viewer.measurement_targets
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+
+        report.btn_save.click()
+        records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
+        self.assertEqual([record["type"] for record in records], ["distance"])
+        self.assertIn("5", records[0]["label"])
+        self.assertTrue(report.btn_undo.isEnabled())
+
+        # Angle: a toggle that adds the corner cursor; Save stores the angle.
+        report.btn_angle.click()
+        self.assertTrue(report.btn_angle.isChecked())
+        self.assertTrue(corner.isVisible())
+        self.assertTrue(self.window.processing.btn_measure_angle.isChecked())
+        corner.setPos(1.0, 6.0)
+        report.btn_save.click()
+        records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
+        self.assertEqual([record["type"] for record in records], ["distance", "angle"])
+        self.assertIn("90°", records[1]["label"])
+        report.btn_angle.click()
+        self.assertFalse(corner.isVisible())
+        self.assertTrue(self.window.processing.btn_measure_distance.isChecked())
+
+        report.btn_undo.click()
+        records = self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY]
+        self.assertEqual([record["type"] for record in records], ["distance"])
+
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
+        ):
+            report.btn_clear.click()
+        self.assertEqual(len(display.viewer.measurement_annotation_records()), 1)
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+        ):
+            report.btn_clear.click()
+        self.assertEqual(display.viewer.measurement_annotation_records(), [])
+        self.assertEqual(
+            self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY], []
+        )
+        self.assertFalse(report.btn_clear.isEnabled())
+        report.close()
+
+    def test_distance_label_follows_the_line_on_screen(self) -> None:
+        stack = ImageStack(np.zeros((1, 11, 21)), name="tilted").with_linear_axis_ranges(
+            x_range=(0.0, 20.0), y_range=(0.0, 10.0)
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer.add_measurement_annotation(
+            {"id": "a", "type": "distance", "points": [[2.0, 2.0], [12.0, 8.0]], "label": "D = 1"}
+        )
+        QApplication.processEvents()
+        line, _markers, text = display.viewer._measurement_annotations["a"]
+        view = display.viewer.plot.vb
+        start = view.mapViewToScene(QPointF(2.0, 2.0))
+        end = view.mapViewToScene(QPointF(12.0, 8.0))
+        import math
+
+        expected = math.degrees(math.atan2(end.y() - start.y(), end.x() - start.x()))
+        if abs(expected) > 90:
+            expected -= math.copysign(180, expected)
+        transform = text.sceneTransform()
+        actual = math.degrees(math.atan2(transform.m12(), transform.m11()))
+        self.assertAlmostEqual(actual, expected, delta=0.5)
+        self.assertLess(abs(actual), 90)  # upright text
+
     def test_image_measurements_scale_reciprocal_angle_and_persist(
         self,
     ) -> None:
