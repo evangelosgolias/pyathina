@@ -94,6 +94,7 @@ from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from pyAthina.workspace import (
+    RegionStatisticsDialog,
     BackgroundRemovalDialog,
     DatasetScalingDialog,
     DatasetImageExportDialog,
@@ -8119,6 +8120,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(view.stack.n_images, source.stack.n_images)
         self.assertLess(view.stack.data.shape[2], source.stack.data.shape[2])
         self.assertIsNotNone(marquee.marquee())  # the marquee stays
+
+    def test_roi_stats_works_again_after_closing_its_window(self) -> None:
+        item_id, display = self._marquee_test_display("stats-twice")
+        marquee = display.viewer.marquee
+        for _ in range(2):
+            marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+            self._trigger(marquee.build_menu(), "ROI stats")
+            dialogs = [
+                widget
+                for widget in display.findChildren(RegionStatisticsDialog)
+                if widget.isVisible()
+            ]
+            self.assertEqual(len(dialogs), 1)
+            dialogs[0].close()
+            QTest.qWait(30)
 
     def test_save_roi_and_apply_it_to_another_image(self) -> None:
         from pyAthina.experiment import SAVED_RECT_ROI_METADATA_KEY

@@ -12151,13 +12151,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "ROI stats", str(exc))
             return
         text = format_region_statistics(stats, item.name)
+        # Parented to the image window, which keeps it alive; it deletes
+        # itself when closed, so no Python list of open dialogs is kept.
         dialog = RegionStatisticsDialog(text, display)
         dialog.show()
-        self._region_statistics_dialogs = [
-            existing
-            for existing in getattr(self, "_region_statistics_dialogs", [])
-            if existing.isVisible()
-        ] + [dialog]
 
     def _partition_region(
         self,

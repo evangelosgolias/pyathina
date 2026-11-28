@@ -189,7 +189,14 @@ class Wave(NDArrayOperatorsMixin):
             return _wrap(np.asarray(self._da.values[key]), self.name)
 
     def __setitem__(self, key, value) -> None:
-        self._da.values[_unwrap(key)] = _unwrap(value)
+        value = _unwrap(value)
+        if np.issubdtype(self._da.dtype, np.integer) and (
+            np.result_type(self._da.dtype, np.asarray(value).dtype) != self._da.dtype
+        ):
+            # Igor waves are floating point: a fractional or negative value
+            # must not be truncated or wrap around in an integer image.
+            self._da = self._da.astype(np.float64)
+        self._da.values[_unwrap(key)] = value
 
     def __float__(self) -> float:
         return float(np.asarray(self._da.values))

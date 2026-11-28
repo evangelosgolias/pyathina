@@ -84,6 +84,29 @@ def _as_profile(data) -> xr.DataArray | None:
     return None
 
 
+def _keep_calibration(item: ExperimentItem, data):
+    """A bare array of the dataset's shape keeps its axes and metadata.
+
+    As in Igor, assigning values to an existing wave keeps its scaling; only
+    data that bring their own coordinates (xarray) or change the shape
+    replace them.
+    """
+    if not isinstance(data, np.ndarray):
+        return data
+    current = item.profile if item.profile is not None else item.stack.data_array
+    values = np.asarray(data)
+    if values.shape == current.shape:
+        return current.copy(deep=True, data=values.copy())
+    if (
+        item.stack is not None
+        and values.ndim == 2
+        and current.shape[0] == 1
+        and values.shape == current.shape[1:]
+    ):
+        return current.copy(deep=True, data=values[np.newaxis].copy())
+    return data
+
+
 class PyAthinaSession:
     """Controlled scripting facade for a live or file-backed experiment.
 
@@ -281,6 +304,7 @@ class PyAthinaSession:
         with self._lock:
             item = self.resolve(reference)
             source_items = [self.resolve(source) for source in (sources or [])]
+            data = _keep_calibration(item, data)
             if item.profile is not None:
                 profile = _as_profile(data)
                 if profile is None:

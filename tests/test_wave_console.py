@@ -154,6 +154,33 @@ class WaveConsoleTests(unittest.TestCase):
         self.assertEqual(self.console.locals["n"], 3)
         self.assertIsInstance(self.console.locals["w1"], Wave)
 
+    def test_bare_arrays_and_numbers_keep_the_wave_calibration(self) -> None:
+        stack = self.experiment.get(self.w1.item_id).stack
+        stack.data_array = stack.data_array.assign_coords(
+            x=("x", np.linspace(10.0, 13.0, 4), {"units": "um"}),
+            z=("z", [700.0, 705.0], {"units": "eV"}),
+        )
+        stack.data_array.attrs["source"] = "beamtime"
+        self.run_lines("w1 = 0", "w1 = w1.values + 1")
+        stored = self.experiment.get(self.w1.item_id).stack.data_array
+        np.testing.assert_array_equal(stored.values, 1)
+        np.testing.assert_allclose(stored.coords["x"].values, [10.0, 11.0, 12.0, 13.0])
+        np.testing.assert_allclose(stored.coords["z"].values, [700.0, 705.0])
+        self.assertEqual(stored.coords["z"].attrs.get("units"), "eV")
+        self.assertEqual(stored.attrs.get("source"), "beamtime")
+
+    def test_integer_waves_become_float_instead_of_wrapping(self) -> None:
+        item = self.experiment.add_stack(
+            ImageStack(np.full((1, 3, 3), 10, dtype=np.uint16), name="counts")
+        )
+        self.run_lines("counts[0, 0, 0] = -5", "counts[0, 1, 1] = 2.5")
+        stored = self.experiment.get(item.item_id).stack.data
+        self.assertEqual(stored[0, 0, 0], -5)
+        self.assertEqual(stored[0, 1, 1], 2.5)
+        float_item = self.experiment.get(self.w1.item_id)
+        self.run_lines("w1[0, 0, 0] = 3")
+        self.assertEqual(float_item.stack.data.dtype, np.float64)  # unchanged
+
     def test_display_asks_the_gui(self) -> None:
         shown = []
         self.session.display_requested = shown.append
