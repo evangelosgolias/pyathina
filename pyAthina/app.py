@@ -2628,6 +2628,8 @@ class MainWindow(QMainWindow):
             lambda: self._active_histogram_target() is not None
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
+        # Interactive XMCD needs exactly two datasets selected in the browser.
+        two_selected = lambda: len(self.workspace.selected_item_ids()) == 2
         # Data Browser shortcuts act only while the browser has focus, so
         # keys such as Return, Space and Delete keep their usual meaning
         # everywhere else.
@@ -2758,6 +2760,8 @@ class MainWindow(QMainWindow):
                 "Interactive XMCD",
                 self.open_interactive_xmcd,
                 "Magnetism/FE",
+                two_selected,
+                "Shift+X",
             ),
             UserCommand(
                 "xmld",

@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -537,6 +538,38 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNotNone(panel)
         self.assertTrue(panel.isVisible())
         self.assertFalse(self.window._alignment_running)
+
+    def test_shift_x_opens_interactive_xmcd_for_two_selected_datasets(self) -> None:
+        self.assertEqual(
+            self.window._command_default_shortcuts()["interactive_xmcd"],
+            "Shift+X",
+        )
+        self.assertEqual(
+            self.window._shortcut_to_command.get("Shift+X"),
+            "interactive_xmcd",
+        )
+        first = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 4, 4)), name="first")
+        )
+        second = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 4, 4)), name="second")
+        )
+        command = self.window._commands["interactive_xmcd"]
+        with patch.object(
+            self.window.workspace, "selected_item_ids", return_value=[first]
+        ):
+            self.assertFalse(command.is_enabled())
+        with patch.object(
+            self.window.workspace,
+            "selected_item_ids",
+            return_value=[first, second],
+        ), patch.object(self.window, "open_interactive_xmcd") as open_xmcd:
+            self.assertTrue(command.is_enabled())
+            self.window._commands["interactive_xmcd"] = replace(
+                command, callback=open_xmcd
+            )
+            self.window.run_command("interactive_xmcd")
+        open_xmcd.assert_called_once()
 
     def test_x_shortcut_calculates_xmcd_from_two_layer_top_graph(self) -> None:
         data = np.array(
