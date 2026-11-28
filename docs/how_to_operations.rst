@@ -102,8 +102,8 @@ Profilers
    selection immediately.
 
 ``Set Rectangular ROI`` / profile ROI check box
-   Shows or hides the rectangular ROI used by many image statistics and
-   operations.
+   Shows or hides the rectangular ROI used by many operations (not by
+   contrast).
 
 ``Set line ROI`` / line ROI check box
    Shows or hides the line ROI used by line, plane, and XPS profiles.

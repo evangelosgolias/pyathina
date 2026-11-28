@@ -54,7 +54,8 @@ Place and adjust the selection
    updates the open Z profile; moving a line updates its open profile.
    Changing layers updates the current-layer line/XPS curve.
 
-Shift-drag is a shortcut for a rectangle; Shift-click removes it. Areas work
+For a quick rectangle, drag a marquee, click inside it and choose **Z-profile**
+or **Set ROI**; click inside an ROI and choose **Remove ROI** to remove it. Areas work
 with the Z profiler; line and plane profilers need a line. Many other processing
 operations accept only a rectangular ROI even though Z profiling supports
 circles, ellipses, and polygons too.

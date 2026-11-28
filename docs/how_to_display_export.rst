@@ -12,12 +12,13 @@ available, and any active ROI or measurement annotations.
 Useful display controls:
 
 ``Auto``
-   Recalculate contrast from the currently visible image area. If a rectangular
-   ROI is visible, the ROI is used instead.
+   Recalculate contrast from the currently visible image area. With ``Hist``
+   on and a marquee drawn, the marquee area is used instead. The ROI is not
+   used for contrast.
 
 ``µ±3σ``
    Set contrast to mean plus/minus three standard deviations. As with
-   ``Auto``, a visible rectangular ROI limits the statistics.
+   ``Auto``, a marquee limits the statistics while ``Hist`` is on.
 
 ``Hist``
    Show or hide the histogram/color-scale panel and the precise ``H_low`` and

@@ -48,9 +48,34 @@ save deliberately after reviewing removals. Format details: :doc:`file_formats`.
 View, compare, and measure images
 ---------------------------------
 
-Scroll over a stack to move through layers; Shift-scroll zooms. **Auto** sets
-contrast from the visible image, or a visible rectangular ROI. **µ±3σ** uses
-mean ± three standard deviations. **Hist** reveals numerical limits and
+Scroll over a stack to move through layers; Shift-scroll zooms.
+
+Images and graphs use Igor-style mouse handling. The marquee is a temporary
+selection: nothing changes until you pick an item from its menu.
+
+* **Drag** draws a marquee (dashed rectangle). Drag inside it to move it;
+  click outside it to remove it.
+* **Click inside the marquee** for its menu: **Expand**, **Horiz Expand**,
+  **Vert Expand**, **Shrink** (also horizontal/vertical), **Autoscale** and
+  **Previous view**. On images it also offers **Z-profile** (the marquee
+  becomes the ROI and the z-profile opens), **Set ROI** and **Auto contrast
+  here** (levels from that area, held with Lock until you press **Auto**).
+* **Click inside the ROI** (rectangle, circle, ellipse or polygon) for its
+  menu: **Z-profile** and **Remove ROI**. Drag it to move it; an open
+  z-profile follows. Zooming never changes the ROI, and the ROI never changes
+  the contrast.
+* **Double-click** empty space to autoscale (images fit tightly). The
+  right-click menu also starts with **Autoscale** and **Previous view**.
+* **Option(Alt)-drag** or middle-drag pans.
+* **⌘A** autoscales the image or graph under the mouse and **⌘Z** returns to
+  the previous view; zooms, pans and autoscales are remembered (up to 50
+  steps).
+
+**Auto** sets
+contrast from the visible image (the ROI is not used). **µ±3σ** uses
+mean ± three standard deviations. With **Hist** on and a marquee drawn, both
+are calculated from the marquee area instead; the new levels apply to the
+whole image. **Hist** reveals numerical limits and
 **Lock**, which holds contrast steady when comparing layers. **1:1** gives equal
 screen spacing to equal X/Y coordinate units; **Tight** reduces plot margins.
 
@@ -73,8 +98,10 @@ See :doc:`profilers` for how each profiler samples data, live updates, width,
 averaging, and energy calibration.
 
 In Profiler, choose a **Draw** shape and place it on the active image. Yellow
-marks the selected drawing tool. Shift-drag creates a rectangle; Shift-click
-removes it. Drag line endpoints or the line body to adjust a line.
+marks the selected drawing tool. For a quick rectangle, drag a marquee and
+choose **Z-profile** or **Set ROI** from its menu. Click inside an ROI for its
+menu (**Z-profile**, **Remove ROI**). Drag line endpoints or
+the line body to adjust a line.
 
 * **Plot z-profile**: draw an area, choose mean or summed ROI intensity, and
   inspect one value per layer. Rectangles, circles, ellipses, and polygons work.
@@ -235,8 +262,8 @@ When something looks wrong
 
 * **Tool disabled or wrong target:** select a compatible dataset, activate its
   window, and check the panel's target/source selectors.
-* **Unexpected contrast or zoom:** check **Lock**, clear an unwanted rectangle,
-  and use **Auto**; a visible rectangle affects contrast statistics.
+* **Unexpected contrast or zoom:** check **Lock** and use **Auto**; with
+  **Hist** on, a marquee limits the contrast statistics to its area.
 * **Wrong distances or energies:** inspect axis units/scaling before using
   measurement-only scaling; Z is not necessarily energy.
 * **Missing curve or result after reopening:** interactive previews need their

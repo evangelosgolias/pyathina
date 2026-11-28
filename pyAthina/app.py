@@ -9448,6 +9448,15 @@ class MainWindow(QMainWindow):
             self.show_saved_profiles_overview
         )
         window.measurement_saved.connect(self._save_image_measurement)
+        window.viewer.add_region_action(
+            "Z-profile",
+            lambda item_id=item.item_id: self._z_profile_for_window(item_id),
+            first=True,
+        )
+        # Click-to-drift owns left clicks: keep the marquee menu closed.
+        window.viewer.marquee.menu_blocked = lambda item_id=item.item_id: bool(
+            self._manual_drift_states.get(item_id, {}).get("click_mode")
+        )
         window.measurement_mode_changed.connect(
             lambda _item_id, mode: self.processing.set_measurement_mode_active(mode)
         )
@@ -12042,6 +12051,14 @@ class MainWindow(QMainWindow):
         y_unit = item.stack.axis_units("y")
         unit = x_unit if x_unit == y_unit else x_unit or y_unit
         return {"long_name": "distance", "units": unit}
+
+    def _z_profile_for_window(self, item_id: str) -> None:
+        """Z-profile of the selection in one image window (region menus)."""
+        if self.experiment.get(item_id) is None:
+            return
+        if self.active_window_id != item_id:
+            self._set_active_window(item_id)
+        self.plot_z_profile()
 
     def plot_z_profile(
         self,

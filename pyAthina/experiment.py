@@ -893,7 +893,10 @@ class Experiment:
             == first_identity
             for stack in stacks[1:]
         )
-        if compatible:
+        # A layer-index axis is renumbered 0, 1, 2…: combining single images
+        # would otherwise give every layer index 0.
+        is_index = first_identity[1].strip().casefold() == "index"
+        if compatible and not is_index:
             return (
                 np.concatenate(
                     [
@@ -907,10 +910,8 @@ class Experiment:
                 first_attrs,
             )
         total = sum(stack.n_images for stack in stacks)
-        return (
-            np.arange(total, dtype=np.float64),
-            {"long_name": "layer", "units": "index"},
-        )
+        attrs = first_attrs if compatible else {"long_name": "layer", "units": "index"}
+        return np.arange(total, dtype=np.float64), attrs
 
     @staticmethod
     def _backup_source_id(item: ExperimentItem) -> str | None:

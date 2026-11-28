@@ -904,6 +904,29 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.comparison_view.autoRange()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.comparison_view.enableAutoRange(x=False, y=False)
+        self._fix_zero_width_ranges()
+
+    def _fix_zero_width_ranges(self) -> None:
+        """The x-axis runs exactly from the first to the last value; an axis
+        whose data all share one value gets a fixed ±0.5 range.
+
+        pyqtgraph pads a zero-width range from the current view, so each
+        autoscale (every ROI move) would otherwise widen it without limit.
+        """
+        view = self.plot_widget.getViewBox()
+        for values, setter, tight in (
+            (getattr(self, "_x", None), view.setXRange, True),
+            (self._y, view.setYRange, False),
+        ):
+            finite = np.asarray(values if values is not None else [], dtype=np.float64)
+            finite = finite[np.isfinite(finite)]
+            if not finite.size:
+                continue
+            low, high = float(finite.min()), float(finite.max())
+            if low == high:
+                setter(low - 0.5, high + 0.5, padding=0.0)
+            elif tight:
+                setter(low, high, padding=0.0)
 
     def _refresh_curve(self) -> None:
         self.curve.setData(

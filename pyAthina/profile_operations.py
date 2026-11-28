@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyAthina.plot_marquee import install_marquee
 from pyAthina.theme import button_style, set_button_role, set_label_role, style_menu_button
 
 
@@ -120,6 +121,9 @@ class ProfileDropPlotWidget(pg.PlotWidget):
         self._profile_drag_active = False
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
+        # Igor-style marquee and menu; ⌘A autoscales, ⌘Z goes back,
+        # Option-drag pans.
+        self.marquee = install_marquee(self)
 
     @staticmethod
     def _profile_ids(mime_data) -> list[str]:

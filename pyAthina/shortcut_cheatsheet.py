@@ -158,7 +158,12 @@ def general_entries() -> list[CheatsheetEntry]:
     keys = [
         ("Ctrl+K", "Search and run any command"),
         ("Ctrl+C", "Copy the front graph or image, with axes"),
-        ("Ctrl+Z", "Undo the last move in the Data Browser"),
+        ("Ctrl+A", "Autoscale the image or graph under the mouse"),
+        (
+            "Ctrl+Z",
+            "Previous view of an image or graph (in the Data Browser: "
+            "undo the last move)",
+        ),
         ("Ctrl+,", "Preferences (appearance, display defaults)"),
     ]
     entries = [
@@ -171,8 +176,39 @@ def general_entries() -> list[CheatsheetEntry]:
         for key, text in keys
     ]
     shift = native_shortcut_text("Shift+A")[:-1] or "Shift+"
+    option = native_shortcut_text("Alt+A")[:-1] or "Alt+"
     entries.extend(
         [
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Drag",
+                "Draw a marquee on an image or graph",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Click in marquee",
+                "Marquee menu: Expand, Shrink, Autoscale, Z-profile, Set ROI…",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Click in ROI",
+                "ROI menu: Z-profile, Remove ROI",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Click outside marquee",
+                "Remove the marquee",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Double-click",
+                "Autoscale an image or graph",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                f"{option}Drag",
+                "Pan an image or graph",
+            ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,
                 "Scroll",

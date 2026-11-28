@@ -5,15 +5,17 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPen, QPolygonF
+from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QPen, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsPolygonItem,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
 )
 
+from pyAthina.plot_marquee import install_marquee
 from pyAthina.theme import apply_plot_theme, button_style, set_button_role
 from pyAthina.formatting import compact_number
 
@@ -548,10 +550,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._draw_start = QPointF(0.0, 0.0)
         self._polygon_points: list[QPointF] = []
         self._selection_type: str | None = None
-        self._roi_drag_active = False
-        self._roi_drag_moved = False
-        self._roi_drag_start = QPointF(0.0, 0.0)
-        self._roi_drag_press_viewport = QPointF(0.0, 0.0)
         self._shift_mouse_active = False
         self._analysis_annotations: dict[str, list] = {}
         self._measurement_changed_callback = None
@@ -631,6 +629,21 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.vb.sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
+        # Igor-style: drag a marquee and click inside it for its menu;
+        # double-click or ⌘A fits the image, ⌘Z goes back, Option-drag pans.
+        self.marquee = install_marquee(
+            self, self.plot.vb, autoscale=self.fit_image_tight
+        )
+        # Region operations: in the marquee menu they first turn the marquee
+        # into the rectangle ROI; clicking inside the ROI (or another drawn
+        # area) shows them too, with Remove ROI.
+        self._roi_menu_actions: list[tuple[str, object]] = []
+        # Optional callable returning a rectangle (data coordinates) whose
+        # pixels Auto / µ±3σ should use instead of the ROI or visible area.
+        self.contrast_rect_provider = None
+        self.marquee.add_action("Set ROI", self.set_rectangle_roi)
+        for selection in (self.roi, self.ellipse_roi):
+            self._make_selection_clickable(selection)
 
     def set_layer_wheel_callback(self, callback, *, enabled=True) -> None:
         """Set the callback used by ordinary wheel events over the image."""
@@ -1454,11 +1467,35 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return image
 
     def contrast_image_data(self) -> np.ndarray:
+        """Pixels used for Auto / µ±3σ: a region the window asks for (the
+        marquee while Hist is on), else the visible area. The ROI is not
+        used for contrast."""
         if self.current_image is None:
             return np.empty((0, 0), dtype=np.float64)
-        if not self.has_roi():
-            return self.visible_image_data()
-        x, y, width, height = self.get_roi_bounds()
+        rect = (
+            self.contrast_rect_provider()
+            if self.contrast_rect_provider is not None
+            else None
+        )
+        if rect is not None:
+            rect = rect.normalized()
+            region = self.image_data_in_rect(
+                rect.x(), rect.y(), rect.width(), rect.height()
+            )
+            if region.size:
+                return region
+        return self.visible_image_data()
+
+    def image_data_in_rect(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+    ) -> np.ndarray:
+        """Current-layer pixels inside a rectangle in data coordinates."""
+        if self.current_image is None:
+            return np.empty((0, 0), dtype=np.float64)
         x_indices = np.flatnonzero(
             self._visible_axis_mask(
                 self.x_coords,
@@ -1504,6 +1541,72 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def clear_roi(self) -> None:
         self.show_roi(False)
+
+    def set_rectangle_roi(self, rect) -> None:
+        """Make the rectangle (data coordinates) the active area selection."""
+        rect = rect.normalized()
+        self.clear_area_selection()
+        self._set_rectangular_roi_from_points(rect.topLeft(), rect.bottomRight())
+
+    def add_region_action(self, text: str, callback, *, first: bool = False) -> None:
+        """Add an operation on the selected region.
+
+        From the marquee menu the marquee first becomes the rectangle ROI;
+        from the ROI menu the current selection is used as it is.
+        ``callback`` takes no arguments.
+        """
+        def from_marquee(rect, callback=callback) -> None:
+            self.set_rectangle_roi(rect)
+            callback()
+
+        self.marquee.add_action(text, from_marquee, first=first)
+        self.add_roi_action(text, callback, first=first)
+
+    def add_roi_action(self, text: str, callback, *, first: bool = False) -> None:
+        """Add an item to the menu shown when clicking inside the ROI."""
+        entry = (str(text), callback)
+        if first:
+            self._roi_menu_actions.insert(0, entry)
+        else:
+            self._roi_menu_actions.append(entry)
+
+    def remove_area_selection(self) -> None:
+        """Remove the rectangle/ellipse/polygon/point selection."""
+        self.clear_area_selection()
+        self.signals.roi_changed.emit(0.0, 0.0, 0.0, 0.0)
+
+    def build_roi_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for text, callback in self._roi_menu_actions:
+            action = QAction(text, menu)
+            action.triggered.connect(lambda _checked=False, cb=callback: cb())
+            menu.addAction(action)
+        if self._roi_menu_actions:
+            menu.addSeparator()
+        remove = QAction("Remove ROI", menu)
+        remove.triggered.connect(self.remove_area_selection)
+        menu.addAction(remove)
+        return menu
+
+    def _make_selection_clickable(self, selection) -> None:
+        selection.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        selection.sigClicked.connect(self._selection_clicked)
+
+    def _selection_clicked(self, _selection, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        marquee = self.marquee
+        if marquee.menu_blocked is not None and marquee.menu_blocked():
+            return
+        point = self.plot.vb.mapSceneToView(event.scenePos())
+        rect = marquee.marquee()
+        screen = event.screenPos().toPoint()
+        if rect is not None and rect.contains(point):
+            # A marquee drawn over the ROI keeps its own menu.
+            marquee.show_menu(screen)
+            return
+        marquee.clear_marquee()
+        self.build_roi_menu().exec(screen)
 
     def start_drawing(self, mode: str) -> None:
         mode_key = str(mode).strip().lower()
@@ -2208,18 +2311,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_profile_band.setPolygon(polygon)
         self.line_profile_band.show()
 
-    def _measurement_target_at_scene_position(self, scene_pos) -> bool:
-        """Return True only when the pointer is on a live measure target."""
-        for target in self.measurement_targets[:2]:
-            if not target.isVisible():
-                continue
-            local_pos = target.mapFromScene(scene_pos)
-            if target.boundingRect().adjusted(-4, -4, 4, 4).contains(
-                local_pos
-            ):
-                return True
-        return False
-
     def eventFilter(self, watched, event):
         if watched is self.viewport() and event.type() == QEvent.Type.Wheel:
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -2334,74 +2425,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     self._draw_mode = None
                     self._on_area_selection_changed()
                     return True
-            if (
-                etype == QEvent.Type.MouseButtonPress
-                and event.button() == Qt.MouseButton.LeftButton
-                and bool(
-                    event.modifiers()
-                    & Qt.KeyboardModifier.ShiftModifier
-                )
-            ):
-                scene_pos = self.mapToScene(event.position().toPoint())
-                if self._measurement_target_at_scene_position(scene_pos):
-                    # Let the TargetItem own this drag. The paired-target
-                    # handler will translate both cursors while Shift is held.
-                    return False
-                start = self._scene_pos_to_image_point(
-                    scene_pos,
-                    clip=True,
-                )
-                if start is None:
-                    return False
-                self._roi_drag_active = True
-                self._roi_drag_moved = False
-                self._roi_drag_start = start
-                self._roi_drag_press_viewport = QPointF(event.position())
-                return True
-            if etype == QEvent.Type.MouseMove and self._roi_drag_active:
-                delta = (
-                    QPointF(event.position())
-                    - self._roi_drag_press_viewport
-                )
-                if (
-                    not self._roi_drag_moved
-                    and float(np.hypot(delta.x(), delta.y()))
-                    >= QApplication.startDragDistance()
-                ):
-                    self._roi_drag_moved = True
-                if self._roi_drag_moved:
-                    scene_pos = self.mapToScene(event.position().toPoint())
-                    end = self._scene_pos_to_image_point(
-                        scene_pos,
-                        clip=True,
-                    )
-                    if end is not None:
-                        self._set_rectangular_roi_from_points(
-                            self._roi_drag_start,
-                            end,
-                        )
-                return True
-            if (
-                etype == QEvent.Type.MouseButtonRelease
-                and self._roi_drag_active
-                and event.button() == Qt.MouseButton.LeftButton
-            ):
-                scene_pos = self.mapToScene(event.position().toPoint())
-                end = self._scene_pos_to_image_point(
-                    scene_pos,
-                    clip=True,
-                )
-                if self._roi_drag_moved and end is not None:
-                    self._set_rectangular_roi_from_points(
-                        self._roi_drag_start,
-                        end,
-                    )
-                elif end is not None and self.has_roi():
-                    if not self._point_inside_roi(end):
-                        self.clear_roi()
-                self._roi_drag_active = False
-                self._roi_drag_moved = False
-                return True
         if watched is self.viewport() and self._line_draw_mode and self.current_image is not None:
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
@@ -2518,21 +2541,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.polygon_roi.sigRegionChanged.connect(
             self._on_area_selection_changed
         )
+        self._make_selection_clickable(self.polygon_roi)
         self.plot.addItem(self.polygon_roi)
         self.polygon_preview.hide()
         self._polygon_points.clear()
         self._selection_type = "polygon"
         self._draw_mode = None
         self._on_area_selection_changed()
-
-    def _point_inside_roi(self, point: QPointF) -> bool:
-        x, y, width, height = self.get_roi_bounds()
-        low_x, high_x = sorted((x, x + width))
-        low_y, high_y = sorted((y, y + height))
-        return (
-            low_x <= float(point.x()) <= high_x
-            and low_y <= float(point.y()) <= high_y
-        )
 
     def _set_line_roi_points(self, start: QPointF, end: QPointF) -> None:
         x1, y1 = float(start.x()), float(start.y())

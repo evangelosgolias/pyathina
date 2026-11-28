@@ -7349,14 +7349,15 @@ class StackDisplayWindow(QMainWindow):
         secondary_controls = QHBoxLayout()
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
-            "Auto contrast from the rectangular ROI when visible, "
-            "otherwise from the visible image area."
+            "Auto contrast (minimum to maximum) for the whole image, "
+            "calculated from the marquee when Hist is on, otherwise from the "
+            "visible area."
         )
         self.btn_hist_mean_sigma = QPushButton("µ±3σ")
         self.btn_hist_mean_sigma.setToolTip(
-            "Set histogram levels to mean plus or minus three sigma, using "
-            "the rectangular ROI when visible and otherwise the visible "
-            "image area."
+            "Set levels to mean ± three sigma for the whole image, "
+            "calculated from the marquee when Hist is on, otherwise from the "
+            "visible area."
         )
         self.btn_hist = QPushButton("Hist")
         self.btn_hist.setToolTip(
@@ -7503,6 +7504,16 @@ class StackDisplayWindow(QMainWindow):
         )
         self.viewer.set_measurement_annotations_changed_callback(
             self._on_measurement_annotations_changed
+        )
+        self.viewer.marquee.add_action(
+            "Auto contrast here", self.auto_contrast_in_rect
+        )
+        # With Hist on, Auto and µ±3σ use the marquee region (the levels
+        # still apply to the whole image).
+        self.viewer.contrast_rect_provider = (
+            lambda: self.viewer.marquee.marquee()
+            if self.btn_hist.isChecked()
+            else None
         )
         self._contrast_update_timer = QTimer(self)
         self._contrast_update_timer.setSingleShot(True)
@@ -8631,12 +8642,7 @@ class StackDisplayWindow(QMainWindow):
             self._contrast_update_timer.stop()
 
     def _on_viewer_roi_changed(self, *_args) -> None:
-        levels = self.viewer.hist.getLevels()
-        self.viewer.update_histogram_from_visible_image()
-        if levels is not None:
-            low, high = levels
-            if np.isfinite(low) and np.isfinite(high):
-                self.viewer.hist.setLevels(float(low), float(high))
+        # The ROI does not affect contrast; only pass the change on.
         self.roi_changed.emit(self.item_id)
 
     def start_line_roi(self, width_px: int) -> None:
@@ -8757,10 +8763,30 @@ class StackDisplayWindow(QMainWindow):
             self._suspend_contrast_updates
             or self._tight_resize_running
             or self._tight_contrast_timer.isActive()
-            or self.viewer.has_roi()
         ):
             return
         self._contrast_update_timer.start()
+
+    def auto_contrast_in_rect(self, rect) -> None:
+        """Set contrast from the pixels inside a rectangle and hold it
+        (Lock on) so zooming does not replace it; Auto releases it."""
+        rect = rect.normalized()
+        image = self.viewer.image_data_in_rect(
+            rect.x(), rect.y(), rect.width(), rect.height()
+        )
+        finite = np.asarray(image, dtype=np.float64)
+        finite = finite[np.isfinite(finite)]
+        if finite.size == 0:
+            return
+        # Same rule as the Auto button: the region's minimum and maximum.
+        self._contrast_mode = "auto"
+        low, high = self._contrast_levels(finite)
+        self.chk_lock_levels.blockSignals(True)
+        self.chk_lock_levels.setChecked(True)
+        self.chk_lock_levels.blockSignals(False)
+        self.viewer.hist.setLevels(low, high)
+        self._has_contrast_levels = True
+        self._update_histogram_level_fields()
 
     def _update_visible_contrast(self, *, force: bool = False) -> None:
         image = self.viewer.update_histogram_from_visible_image()
@@ -8770,6 +8796,12 @@ class StackDisplayWindow(QMainWindow):
             return
         if self.chk_lock_levels.isChecked() and not force:
             return
+        low, high = self._contrast_levels(finite)
+        self.viewer.hist.setLevels(low, high)
+        self._has_contrast_levels = True
+        self._update_histogram_level_fields()
+
+    def _contrast_levels(self, finite: np.ndarray) -> tuple[float, float]:
         if self._contrast_mode == "mean_sigma":
             mean = float(np.mean(finite))
             sigma = float(np.std(finite))
@@ -8782,9 +8814,7 @@ class StackDisplayWindow(QMainWindow):
             center = float(np.mean(finite))
             low = center - 0.5
             high = center + 0.5
-        self.viewer.hist.setLevels(low, high)
-        self._has_contrast_levels = True
-        self._update_histogram_level_fields()
+        return low, high
 
     def closeEvent(self, event) -> None:
         self.measurement_report.close()

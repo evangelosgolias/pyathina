@@ -321,6 +321,29 @@ class ExperimentTests(unittest.TestCase):
             ["stack_items"],
         )
 
+    def test_stacking_single_images_numbers_the_layers(self) -> None:
+        experiment = Experiment()
+        first = experiment.add_stack(ImageStack(np.zeros((1, 4, 4)), name="a"))
+        second = experiment.add_stack(ImageStack(np.ones((1, 4, 4)), name="b"))
+        stacked = experiment.stack_items([first.item_id, second.item_id])
+        z = stacked.stack.data_array.coords["z"]
+        np.testing.assert_array_equal(z.values, [0.0, 1.0])
+        self.assertEqual(z.attrs.get("units"), "index")
+
+    def test_stacking_keeps_physical_z_values(self) -> None:
+        experiment = Experiment()
+        items = []
+        for energy in (700.0, 705.0):
+            stack = ImageStack(np.zeros((1, 4, 4)), name=f"e{energy:g}")
+            stack.data_array = stack.data_array.assign_coords(
+                z=("z", [energy], {"long_name": "energy", "units": "eV"})
+            )
+            items.append(experiment.add_stack(stack))
+        stacked = experiment.stack_items([item.item_id for item in items])
+        np.testing.assert_array_equal(
+            stacked.stack.data_array.coords["z"].values, [700.0, 705.0]
+        )
+
     def test_backup_dataset_can_be_included_in_stack(self) -> None:
         experiment = Experiment()
         source = experiment.add_stack(self._stack("raw", 1.0))

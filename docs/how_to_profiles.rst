@@ -15,8 +15,9 @@ active drawing selection immediately.
 
 Essential shortcuts remain available:
 
-* Shift-drag draws a rectangular ROI.
-* Shift-click removes the active rectangular ROI.
+* Drag a marquee, click inside it and choose **Z-profile** or **Set ROI** for
+  a quick rectangular ROI.
+* Click inside an ROI for its menu (Z-profile, Remove ROI).
 * Line ROIs can be dragged by their endpoints or body after they are created.
 
 Z profiles
@@ -112,8 +113,7 @@ Explore Images distance measurements
 The Explore Images ``Measure distance`` tool places a red cursor 1 and a blue
 cursor 2 on the active image. Drag either cursor to update the report. If the
 mouse press starts on a measurement cursor, Shift-drag moves both cursors
-together while preserving their separation. This cursor-specific rule avoids
-colliding with Shift-drag rectangular ROI creation.
+together while preserving their separation.
 
 Closing the measurement report ends the measurement operation and removes its
 cursors.

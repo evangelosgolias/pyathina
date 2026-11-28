@@ -29,6 +29,7 @@ from PyQt6.QtCore import (
     QPoint,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     Qt,
 )
@@ -7954,7 +7955,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(display.edit_hist_low.cursorPosition(), 0)
         self.assertEqual(display.edit_hist_high.cursorPosition(), 0)
 
-    def test_contrast_operations_use_roi_instead_of_visible_area(self) -> None:
+    def test_contrast_ignores_the_roi(self) -> None:
         image = np.tile(
             np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
             (4, 1),
@@ -7964,53 +7965,48 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
+        display.btn_hist.setChecked(False)
         display.show_roi(True)
         display.viewer.set_roi(-0.5, -0.5, 4.0, 4.0)
-        display.viewer.plot.vb.setRange(
-            xRange=(3.5, 7.5),
-            yRange=(-0.5, 3.5),
-            padding=0.0,
-        )
         QTest.qWait(60)
-        levels_before_roi_move = tuple(display.viewer.hist.getLevels())
+        display.btn_auto_contrast.click()
+        # The whole visible image is used, not the ROI's left half.
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), [0.0, 103.0])
+        levels = tuple(display.viewer.hist.getLevels())
         display.viewer.set_roi(3.5, -0.5, 4.0, 4.0)
         QTest.qWait(60)
-        self.assertEqual(
-            tuple(display.viewer.hist.getLevels()),
-            levels_before_roi_move,
-        )
-        display.viewer.set_roi(-0.5, -0.5, 4.0, 4.0)
-        QTest.qWait(60)
+        self.assertEqual(tuple(display.viewer.hist.getLevels()), levels)
 
-        display.btn_auto_contrast.click()
-        np.testing.assert_allclose(
-            display.viewer.hist.getLevels(),
-            [0.0, 3.0],
+        # Zooming recalculates Auto from the visible area even with an ROI.
+        display.viewer.plot.vb.setRange(
+            xRange=(3.5, 7.5), yRange=(-0.5, 3.5), padding=0.0
         )
-        roi_values = image[:, :4]
-        np.testing.assert_array_equal(
-            display.viewer.image_item._histogram_image,
-            roi_values,
+        QTest.qWait(80)
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), [100.0, 103.0])
+        self.assertNotIn(
+            "Auto contrast",
+            [a.text() for a in display.viewer.build_roi_menu().actions()],
         )
 
-        display.btn_hist_mean_sigma.click()
-        mean = float(np.mean(roi_values))
-        sigma = float(np.std(roi_values))
-        np.testing.assert_allclose(
-            display.viewer.hist.getLevels(),
-            [mean - 3.0 * sigma, mean + 3.0 * sigma],
-        )
-
-    def test_shift_drag_draws_roi_and_shift_click_outside_clears_it(
-        self,
-    ) -> None:
-        item_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 10, 10)), name="shift-roi")
-        )
+    def _marquee_test_display(self, name: str):
+        data = np.arange(3 * 10 * 10, dtype=float).reshape(3, 10, 10)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
         self.app.processEvents()
+        return item_id, display
+
+    @staticmethod
+    def _menu_texts(menu) -> list[str]:
+        return [action.text() for action in menu.actions() if action.text()]
+
+    @staticmethod
+    def _trigger(menu, text: str) -> None:
+        next(action for action in menu.actions() if action.text() == text).trigger()
+
+    def test_shift_drag_no_longer_draws_a_rectangle_roi(self) -> None:
+        _item_id, display = self._marquee_test_display("shift-drag")
 
         def viewport_point(x: float, y: float):
             scene = display.viewer.plot.vb.mapViewToScene(QPointF(x, y))
@@ -8024,7 +8020,10 @@ class WorkspaceTests(unittest.TestCase):
             Qt.KeyboardModifier.ShiftModifier,
             start,
         )
-        QTest.mouseMove(display.viewer.viewport(), end, delay=20)
+        for step in range(1, 6):
+            QTest.mouseMove(
+                display.viewer.viewport(), start + (end - start) * step / 5, delay=10
+            )
         QTest.mouseRelease(
             display.viewer.viewport(),
             Qt.MouseButton.LeftButton,
@@ -8032,36 +8031,92 @@ class WorkspaceTests(unittest.TestCase):
             end,
         )
         self.app.processEvents()
+        self.assertFalse(display.viewer.has_roi())
+        self.assertIsNotNone(display.viewer.marquee.marquee())
 
-        self.assertTrue(display.viewer.has_roi())
-        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
-        self.assertTrue(
-            self.window.processing.chk_operations_roi.isChecked()
+    def test_marquee_menu_z_profile_makes_roi_and_plots(self) -> None:
+        _item_id, display = self._marquee_test_display("marquee-z")
+        marquee = display.viewer.marquee
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        menu = marquee.build_menu()
+        texts = self._menu_texts(menu)
+        self.assertEqual(
+            texts[-3:], ["Z-profile", "Set ROI", "Auto contrast here"]
         )
-        np.testing.assert_allclose(
-            display.viewer.get_roi_bounds(),
-            [1.0, 1.0, 5.0, 4.0],
-            atol=0.1,
-        )
-
-        self.window.processing.chk_alignment_roi.setChecked(True)
-        outside = viewport_point(8.0, 8.0)
-        QTest.mouseClick(
-            display.viewer.viewport(),
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.ShiftModifier,
-            outside,
-        )
+        self._trigger(menu, "Z-profile")
         self.app.processEvents()
+        self.assertTrue(display.viewer.has_roi())
+        self.assertIsNone(marquee.marquee())
+        np.testing.assert_allclose(
+            display.viewer.get_roi_bounds(), [1.0, 1.0, 5.0, 4.0], atol=0.1
+        )
+        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
+        z_window = self.window.z_profile_window
+        self.assertIsNotNone(z_window)
+        self.assertTrue(z_window.isVisible())
 
+    def test_roi_menu_offers_region_actions_and_remove(self) -> None:
+        _item_id, display = self._marquee_test_display("roi-menu")
+        display.viewer.set_rectangle_roi(QRectF(2.0, 2.0, 4.0, 4.0))
+        self.assertTrue(display.viewer.has_roi())
+        menu = display.viewer.build_roi_menu()
+        self.assertEqual(
+            self._menu_texts(menu), ["Z-profile", "Remove ROI"]
+        )
+        self._trigger(menu, "Remove ROI")
+        self.app.processEvents()
         self.assertFalse(display.viewer.has_roi())
         self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
-        self.assertFalse(
-            self.window.processing.chk_operations_roi.isChecked()
-        )
-        self.assertFalse(
-            self.window.processing.chk_alignment_roi.isChecked()
-        )
+        self.assertFalse(self.window.processing.chk_operations_roi.isChecked())
+
+    def test_hist_on_auto_and_mean_sigma_use_the_marquee(self) -> None:
+        _item_id, display = self._marquee_test_display("hist-marquee")
+        image = display.viewer.current_image
+        display.viewer.marquee.set_marquee(QRectF(2.0, 3.0, 3.0, 2.0))
+        region = display.viewer.image_data_in_rect(2.0, 3.0, 3.0, 2.0)
+        self.assertLess(region.size, image.size)
+
+        # Hist off: the marquee is ignored.
+        display.btn_hist.setChecked(False)
+        display.btn_auto_contrast.click()
+        low, high = display.viewer.hist.getLevels()
+        self.assertAlmostEqual(low, float(image.min()))
+        self.assertAlmostEqual(high, float(image.max()))
+
+        display.btn_hist.setChecked(True)
+        display.btn_auto_contrast.click()
+        low, high = display.viewer.hist.getLevels()
+        self.assertAlmostEqual(low, float(region.min()))
+        self.assertAlmostEqual(high, float(region.max()))
+
+        display.btn_hist_mean_sigma.click()
+        low, high = display.viewer.hist.getLevels()
+        mean, sigma = float(region.mean()), float(region.std())
+        self.assertAlmostEqual(low, mean - 3 * sigma)
+        self.assertAlmostEqual(high, mean + 3 * sigma)
+        # Levels apply to the whole image; the marquee stays.
+        self.assertIsNotNone(display.viewer.marquee.marquee())
+
+        # Without a marquee, Hist on falls back to the visible image.
+        display.viewer.marquee.clear_marquee()
+        display.btn_auto_contrast.click()
+        low, high = display.viewer.hist.getLevels()
+        self.assertAlmostEqual(low, float(image.min()))
+        display.btn_hist.setChecked(False)
+
+    def test_auto_contrast_here_uses_marquee_pixels_and_locks(self) -> None:
+        _item_id, display = self._marquee_test_display("contrast-here")
+        display.viewer.marquee.set_marquee(QRectF(2.0, 3.0, 2.0, 2.0))
+        menu = display.viewer.marquee.build_menu()
+        self._trigger(menu, "Auto contrast here")
+        image = display.viewer.current_image
+        region = display.viewer.image_data_in_rect(2.0, 3.0, 2.0, 2.0)
+        low, high = display.viewer.hist.getLevels()
+        self.assertAlmostEqual(low, float(region.min()))
+        self.assertAlmostEqual(high, float(region.max()))
+        self.assertLess(region.size, image.size)
+        self.assertTrue(display.chk_lock_levels.isChecked())
+        self.assertFalse(display.viewer.has_roi())
 
     def test_saved_view_applies_visible_ranges_to_another_stack(
         self,
