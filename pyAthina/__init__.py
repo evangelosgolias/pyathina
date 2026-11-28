@@ -1,4 +1,4 @@
-__version__ = "0.99.4"
+__version__ = "0.99.5"
 
 __all__ = [
     "analysis",
