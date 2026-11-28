@@ -81,6 +81,46 @@ class ExperimentNotebook:
     modified_utc: str = field(default_factory=_utc_now_iso)
 
 
+def dataset_nbytes(item: ExperimentItem) -> int:
+    """Memory used by a dataset: its data, plus its original when that is a
+    separate copy."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    if item.stack is None:
+        return 0
+    current = np.asarray(item.stack.data)
+    size = int(current.nbytes)
+    original = item.original_stack
+    if original is not None and original is not item.stack:
+        data = np.asarray(original.data)
+        if not np.may_share_memory(data, current):
+            size += int(data.nbytes)
+    return size
+
+
+def data_nbytes(item: ExperimentItem) -> int:
+    """Size of the dataset's own values (the wave), without copies."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    if item.stack is None:
+        return 0
+    return int(np.asarray(item.stack.data).nbytes)
+
+
+def format_size(nbytes: int) -> str:
+    """Readable size: ``13 MB``, ``300 MB``, ``1.2 GB`` (decimal units)."""
+    value = float(nbytes)
+    if value >= 1e9:
+        return f"{value / 1e9:.1f} GB"
+    if value >= 10e6:
+        return f"{value / 1e6:.0f} MB"
+    if value >= 1e6:
+        return f"{value / 1e6:.1f} MB"
+    if value >= 1e3:
+        return f"{value / 1e3:.0f} kB"
+    return f"{int(value)} B"
+
+
 class Experiment:
     """Own folders, datasets, notebooks, and experiment-wide metadata.
 
@@ -102,6 +142,47 @@ class Experiment:
 
     def __len__(self) -> int:
         return len(self._items)
+
+    def snapshot(self) -> "Experiment":
+        """An independent copy for saving in the background (autosave).
+
+        Arrays are copied, so later edits in the open experiment cannot
+        change the data while it is being written. A dataset whose original
+        shares its data with the current stack shares one copy.
+        """
+        copy = Experiment()
+        copy.metadata = deepcopy(self.metadata)
+        copy.current_folder_id = self.current_folder_id
+        copy._folders = OrderedDict(
+            (key, ExperimentFolder(folder.folder_id, folder.name, folder.parent_id))
+            for key, folder in self._folders.items()
+        )
+        copy._notebooks = OrderedDict(
+            (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
+        )
+        for key, item in self._items.items():
+            stack = item.stack.copy(deep=True) if item.stack is not None else None
+            original = None
+            if item.original_stack is not None:
+                shared = item.stack is not None and (
+                    item.original_stack is item.stack
+                    or np.may_share_memory(
+                        np.asarray(item.original_stack.data),
+                        np.asarray(item.stack.data),
+                    )
+                )
+                original = stack if shared else item.original_stack.copy(deep=True)
+            copy._items[key] = ExperimentItem(
+                item_id=item.item_id,
+                name=item.name,
+                stack=stack,
+                original_stack=original,
+                parent_id=item.parent_id,
+                kind=item.kind,
+                profile=item.profile.copy(deep=True) if item.profile is not None else None,
+                added_utc=item.added_utc,
+            )
+        return copy
 
     @property
     def root_folder_id(self) -> str:
@@ -129,6 +210,11 @@ class Experiment:
             for folder in self._folders.values()
             if folder.parent_id == parent
         ]
+
+    def item_nbytes(self, item_id: str) -> int:
+        """Memory used by a dataset (see :func:`dataset_nbytes`)."""
+        item = self.get(item_id)
+        return dataset_nbytes(item) if item is not None else 0
 
     def get(self, item_id: str) -> ExperimentItem | None:
         """Return a dataset by stable identifier."""

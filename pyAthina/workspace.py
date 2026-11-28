@@ -95,6 +95,9 @@ from pyAthina.experiment import (
     ExperimentItem,
     ExperimentNotebook,
     USER_NOTE_METADATA_KEY,
+    data_nbytes,
+    dataset_nbytes,
+    format_size,
 )
 from pyAthina.analysis import get_analysis_metadata
 from pyAthina.data_browser_menu import (
@@ -950,8 +953,32 @@ def _item_type_icon(item: ExperimentItem) -> str:
     return "stack" if item.stack.n_images > 1 else "image"
 
 
+# Browser columns: Name, Shape, Size, Type.
+_SIZE_COLUMN = 2
+_TYPE_COLUMN = 3
+
+
+def _item_size_text(item: ExperimentItem) -> str:
+    """The wave's own size, as users expect (13 MB, 300 MB, 1.2 GB)."""
+    return format_size(data_nbytes(item))
+
+
+def _set_size_cell(tree_item: QTreeWidgetItem, item: ExperimentItem) -> None:
+    tree_item.setText(_SIZE_COLUMN, _item_size_text(item))
+    tree_item.setTextAlignment(
+        _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    )
+    memory = dataset_nbytes(item)
+    tree_item.setToolTip(
+        _SIZE_COLUMN,
+        f"In memory with its original copy: {format_size(memory)}"
+        if memory > data_nbytes(item)
+        else "",
+    )
+
+
 def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
-    tree_item.setIcon(2, icon(name, color=theme_tokens().muted, size=14))
+    tree_item.setIcon(_TYPE_COLUMN, icon(name, color=theme_tokens().muted, size=14))
 
 
 def _item_type_text(item: ExperimentItem) -> str:
@@ -2503,7 +2530,7 @@ class ExperimentSourceTree(QTreeWidget):
         super().__init__(parent)
         self.experiment = experiment
         self.source_path = str(Path(source_path).expanduser().resolve())
-        self.setHeaderLabels(["Name", "Shape", "Type"])
+        self.setHeaderLabels(["Name", "Shape", "Size", "Type"])
         self.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -2531,8 +2558,14 @@ class ExperimentSourceTree(QTreeWidget):
             self._add_children(folder_item, folder.folder_id)
         for item in self.experiment.items(folder_id):
             tree_item = QTreeWidgetItem(
-                [item.name, _item_shape_text(item), _item_type_text(item)]
+                [
+                    item.name,
+                    _item_shape_text(item),
+                    _item_size_text(item),
+                    _item_type_text(item),
+                ]
             )
+            _set_size_cell(tree_item, item)
             _set_type_icon(tree_item, _item_type_icon(item))
             tree_item.setData(
                 0,
@@ -2546,7 +2579,7 @@ class ExperimentSourceTree(QTreeWidget):
             parent_item.addChild(tree_item)
 
     def _folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
-        tree_item = QTreeWidgetItem([folder.name, "", "folder"])
+        tree_item = QTreeWidgetItem([folder.name, "", "", "folder"])
         _set_type_icon(tree_item, "folder")
         font = tree_item.font(0)
         font.setBold(True)
@@ -3157,6 +3190,7 @@ class WorkspaceDock(QWidget):
         self.cmb_data_sort.addItem("Type", "type")
         self.cmb_data_sort.addItem("Frame count", "frames")
         self.cmb_data_sort.addItem("Dimensions", "dimensions")
+        self.cmb_data_sort.addItem("Size", "size")
         self.cmb_data_sort.addItem("Insertion order", "insertion")
         self.btn_sort_direction = QPushButton("Asc")
         self.btn_sort_direction.setToolTip("Toggle sort direction")
@@ -3164,7 +3198,7 @@ class WorkspaceDock(QWidget):
         sort_row.addWidget(self.btn_sort_direction)
 
         self.data_tree = DataBrowserTree()
-        self.data_tree.setHeaderLabels(["Name", "Shape", "Type"])
+        self.data_tree.setHeaderLabels(["Name", "Shape", "Size", "Type"])
         self.data_tree.setRootIsDecorated(True)
         self.data_tree.setAlternatingRowColors(True)
         self.data_tree.setSelectionMode(
@@ -3176,12 +3210,14 @@ class WorkspaceDock(QWidget):
         self.data_tree.setColumnWidth(0, 150)
         self.data_tree.setColumnWidth(1, 86)
         self.data_tree.setColumnWidth(2, 58)
+        self.data_tree.setColumnWidth(3, 58)
         # Keep the shape fully readable; the name column takes the rest.
         header = self.data_tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
 
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
@@ -3839,6 +3875,8 @@ class WorkspaceDock(QWidget):
             return item.stack.n_images if item.stack is not None else None
         if self._sort_mode == "dimensions":
             return item.stack.shape2d if item.stack is not None else None
+        if self._sort_mode == "size":
+            return data_nbytes(item)
         return None
 
     def _change_data_sort(self) -> None:
@@ -3867,7 +3905,7 @@ class WorkspaceDock(QWidget):
         return self._active_item_id
 
     def _make_folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
-        tree_item = QTreeWidgetItem([folder.name, "", "folder"])
+        tree_item = QTreeWidgetItem([folder.name, "", "", "folder"])
         _set_type_icon(tree_item, "folder")
         tree_item.setChildIndicatorPolicy(
             QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator
@@ -3904,8 +3942,9 @@ class WorkspaceDock(QWidget):
             else item.name
         )
         tree_item = QTreeWidgetItem(
-            [label, _item_shape_text(item), _item_type_text(item)]
+            [label, _item_shape_text(item), _item_size_text(item), _item_type_text(item)]
         )
+        _set_size_cell(tree_item, item)
         _set_type_icon(tree_item, _item_type_icon(item))
         flags = tree_item.flags()
         if item.kind == "backup":
@@ -3960,7 +3999,8 @@ class WorkspaceDock(QWidget):
             1,
             _item_shape_text(item),
         )
-        tree_item.setText(2, _item_type_text(item))
+        _set_size_cell(tree_item, item)
+        tree_item.setText(_TYPE_COLUMN, _item_type_text(item))
         _set_type_icon(tree_item, _item_type_icon(item))
         tree_item.setToolTip(
             0,
@@ -7167,6 +7207,105 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
     def shutdown(self) -> None:
         self._allow_close = True
         self.close()
+
+
+class CleanupExperimentDialog(QDialog):
+    """Window > Cleanup experiment: the large datasets, ticked for deletion."""
+
+    # Memory: the data plus its separate original copy (what deleting frees).
+    COLUMNS = ("Dataset", "Folder", "Memory (MB)", "Shape", "Displayed")
+
+    def __init__(self, candidates: list[dict], threshold_mb: float, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Cleanup experiment")
+        self.resize(720, 460)
+        layout = QVBoxLayout(self)
+        total = sum(entry["size_mb"] for entry in candidates)
+        summary = QLabel(
+            f"{len(candidates)} dataset(s) larger than {threshold_mb:g} MB "
+            f"({total:.1f} MB in all). Untick the ones to keep."
+        )
+        summary.setWordWrap(True)
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(len(self.COLUMNS))
+        self.tree.setHeaderLabels(list(self.COLUMNS))
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        for entry in candidates:
+            row = QTreeWidgetItem(
+                [
+                    entry["name"],
+                    entry["path"].rsplit("/", 1)[0] if "/" in entry["path"] else "",
+                    f"{entry['size_mb']:.1f}",
+                    entry["shape"],
+                    "yes" if entry["displayed"] else "",
+                ]
+            )
+            row.setData(0, Qt.ItemDataRole.UserRole, entry["item_id"])
+            row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            row.setCheckState(0, Qt.CheckState.Checked)
+            row.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tree.addTopLevelItem(row)
+        for column in range(len(self.COLUMNS)):
+            self.tree.resizeColumnToContents(column)
+        tick_row = QHBoxLayout()
+        self.btn_tick_all = QPushButton("Tick all")
+        self.btn_untick_all = QPushButton("Untick all")
+        for button in (self.btn_tick_all, self.btn_untick_all):
+            set_button_role(button, "neutral", padding="3px 12px")
+            tick_row.addWidget(button)
+        tick_row.addStretch(1)
+        self.chk_force = QCheckBox("Force delete displayed datasets")
+        self.chk_force.setToolTip(
+            "Close the windows that show these datasets and delete them too."
+        )
+        hint = QLabel(
+            "Datasets shown in a window are skipped and kept, unless "
+            "“Force delete displayed datasets” is ticked: then their windows "
+            "are closed and they are deleted."
+        )
+        hint.setWordWrap(True)
+        set_label_role(hint, "hint")
+        buttons = QHBoxLayout()
+        self.btn_proceed = QPushButton("Proceed")
+        set_button_role(self.btn_proceed, "danger", padding="3px 14px")
+        self.btn_cancel = QPushButton("Cancel")
+        set_button_role(self.btn_cancel, "neutral", padding="3px 14px")
+        buttons.addStretch(1)
+        buttons.addWidget(self.btn_cancel)
+        buttons.addWidget(self.btn_proceed)
+        layout.addWidget(summary)
+        layout.addWidget(self.tree, stretch=1)
+        layout.addLayout(tick_row)
+        layout.addWidget(self.chk_force)
+        layout.addWidget(hint)
+        layout.addLayout(buttons)
+        self.btn_tick_all.clicked.connect(lambda: self._set_all(Qt.CheckState.Checked))
+        self.btn_untick_all.clicked.connect(lambda: self._set_all(Qt.CheckState.Unchecked))
+        self.btn_proceed.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.tree.itemChanged.connect(lambda *_args: self._update_proceed())
+        self._update_proceed()
+
+    def _rows(self) -> list:
+        return [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+
+    def _set_all(self, state) -> None:
+        for row in self._rows():
+            row.setCheckState(0, state)
+
+    def _update_proceed(self) -> None:
+        self.btn_proceed.setEnabled(bool(self.checked_ids()))
+
+    def checked_ids(self) -> list[str]:
+        return [
+            str(row.data(0, Qt.ItemDataRole.UserRole))
+            for row in self._rows()
+            if row.checkState(0) == Qt.CheckState.Checked
+        ]
+
+    def force_delete_displayed(self) -> bool:
+        return self.chk_force.isChecked()
 
 
 class RegionStatisticsDialog(QDialog):

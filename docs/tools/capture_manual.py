@@ -2,7 +2,8 @@
 
 Run from the repository root:
 
-    python docs/tools/capture_manual.py
+    python docs/tools/capture_manual.py            # every screenshot
+    python docs/tools/capture_manual.py preferences-saving   # only these
 
 Uses offscreen Qt, isolated preferences and synthetic example data; it never
 opens a user's experiment. Writes PNG captures with numbered badges to
@@ -35,6 +36,8 @@ from pyAthina.app import MainWindow  # noqa: E402
 from pyAthina.models import ImageStack  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "_static" / "manual"
+# Names given on the command line: write only those images.
+ONLY = set(sys.argv[1:])
 OUT.mkdir(parents=True, exist_ok=True)
 
 ACCENT = "#c04b13"
@@ -77,6 +80,8 @@ def capture(name: str, widget, title: str, notes: list) -> None:
     ``notes`` are ``(target, label, explanation)``; the manual repeats the
     explanations, in the same order, as the numbered list under the figure.
     """
+    if ONLY and name not in ONLY:
+        return
     settle()
     pixmap = widget.grab()
     painter = QPainter(pixmap)
@@ -105,6 +110,8 @@ def capture(name: str, widget, title: str, notes: list) -> None:
 
 
 def save_plain(name: str, widget) -> None:
+    if ONLY and name not in ONLY:
+        return
     settle(150)
     widget.adjustSize()
     widget.grab().save(str(OUT / f"{name}.png"))
@@ -450,6 +457,60 @@ capture(
         (QPoint(320, 330), "Everything in one place", "Command keys, general keys and mouse actions."),
     ],
 )
+
+# ------------------------------------------------- 13 cleanup experiment
+from pyAthina.workspace import CleanupExperimentDialog  # noqa: E402
+
+cleanup_rows = [
+    {
+        "item_id": item.item_id,
+        "name": item.name,
+        "path": experiment.item_path(item.item_id),
+        "size_mb": experiment.item_nbytes(item.item_id) / 1e6,
+        "shape": "×".join(str(n) for n in item.stack.data.shape),
+        "displayed": bool(window._dataset_displayed(item.item_id)),
+    }
+    for item in experiment.items()
+    if item.stack is not None
+]
+cleanup_rows.sort(key=lambda entry: entry["size_mb"], reverse=True)
+cleanup = CleanupExperimentDialog(cleanup_rows, 0.1)
+cleanup.resize(640, 380)
+cleanup.tree.topLevelItem(cleanup.tree.topLevelItemCount() - 1).setCheckState(
+    0, Qt.CheckState.Unchecked
+)
+cleanup.show()
+capture(
+    "cleanup",
+    cleanup,
+    "Cleanup experiment",
+    [
+        ((cleanup.tree, QPoint(470, 34)), "Tick to delete", "Untick the datasets to keep."),
+        ((cleanup.chk_force, QPoint(232, 6)), "Force", "Also delete displayed datasets, closing their windows."),
+        (cleanup.btn_proceed, "Proceed", "Asks once more before deleting."),
+    ],
+)
+cleanup.close()
+
+# ----------------------------------------------------- 14 saving/autosave
+from pyAthina.preferences import Preferences, PreferencesDialog  # noqa: E402
+from PyQt6.QtWidgets import QTabWidget  # noqa: E402
+
+prefs = PreferencesDialog(Preferences(autosave_enabled=True))
+prefs.resize(500, 330)
+tabs = prefs.findChild(QTabWidget)
+tabs.setCurrentIndex(tabs.count() - 1)
+prefs.show()
+capture(
+    "preferences-saving",
+    prefs,
+    "Preferences: autosave",
+    [
+        (prefs.autosave_enabled, "Autosave", "On or off (off by default)."),
+        (prefs.autosave_minutes, "Every", "Minutes between recovery copies (10 by default)."),
+    ],
+)
+prefs.close()
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

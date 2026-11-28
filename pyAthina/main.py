@@ -12,6 +12,7 @@ project_root = package_dir.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyAthina.app import MainWindow
@@ -86,6 +87,8 @@ def main() -> None:
     )
     win = MainWindow()
     win.show()
+    # Offer autosaved copies left by a session that did not close normally.
+    QTimer.singleShot(0, win.offer_autosave_recovery)
     sys.exit(app.exec())
 
 

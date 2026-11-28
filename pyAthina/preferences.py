@@ -32,6 +32,8 @@ class Preferences:
     show_processing: bool = True
     appearance: str = "system"
     plots_white: bool = False
+    autosave_enabled: bool = False
+    autosave_minutes: int = 10
 
     @classmethod
     def load(cls, settings=None):
@@ -58,7 +60,12 @@ class Preferences:
                     value = int(value)
                 except (ValueError, TypeError, OverflowError):
                     value = default
-                clean[key] = max(10, min(90, value)) if key == "memory_percent" else max(0, min(1024, value))
+                if key == "memory_percent":
+                    clean[key] = max(10, min(90, value))
+                elif key == "autosave_minutes":
+                    clean[key] = max(1, min(240, value))
+                else:
+                    clean[key] = max(0, min(1024, value))
         return cls(**clean)
 
     def save(self, settings=None):
@@ -133,6 +140,21 @@ class PreferencesDialog(QDialog):
         self.show_processing = QCheckBox("Show Operations Panel on startup")
         workspace.addRow(self.restore_layout)
         workspace.addRow(self.show_processing)
+
+        saving = page(
+            "Saving",
+            "Autosave keeps a recovery copy of the open experiment in "
+            "pyAthina's own folder (never over your file). If pyAthina does "
+            "not close normally, it is offered at the next start. Saving "
+            "the experiment removes the copy.",
+        )
+        self.autosave_enabled = QCheckBox("Autosave the experiment")
+        self.autosave_minutes = QSpinBox()
+        self.autosave_minutes.setRange(1, 240)
+        self.autosave_minutes.setSuffix(" min")
+        self.autosave_enabled.toggled.connect(self.autosave_minutes.setEnabled)
+        saving.addRow(self.autosave_enabled)
+        saving.addRow("Every", self.autosave_minutes)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
             | QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.RestoreDefaults,
@@ -143,6 +165,7 @@ class PreferencesDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(lambda: self.set_preferences(Preferences()))
         layout.addWidget(buttons)
         self.set_preferences(preferences)
+        self.autosave_minutes.setEnabled(self.autosave_enabled.isChecked())
 
     def set_preferences(self, preferences):
         for key, value in asdict(preferences).items():

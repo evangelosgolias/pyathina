@@ -35,6 +35,10 @@ I want to…
      - :doc:`basics/xmcd`
    * - Tidy many windows
      - :doc:`basics/spaces`
+   * - Save, autosave, recover after a crash
+     - :doc:`basics/saving`
+   * - Free space: delete large datasets
+     - :ref:`cleanup-experiment`
    * - Work faster with the keyboard
      - :doc:`basics/shortcuts`
    * - Align, filter, normalise, export…
@@ -62,6 +66,7 @@ I want to…
    basics/plane_profile
    basics/xmcd
    basics/spaces
+   basics/saving
    basics/shortcuts
 
 .. toctree::

@@ -1,0 +1,72 @@
+Saving and autosave
+===================
+
+An experiment is one ``.h5`` file with your data, profiles, metadata, notes,
+notebooks, Spaces and window layout. Nothing is kept until you save it.
+
+Saving
+------
+
+.. list-table::
+   :widths: 38 62
+
+   * - **File > Save Experiment**
+     - Save to the current file (the first time it asks for a name).
+   * - **File > Save Experiment As...**
+     - Save a copy under a new name; you continue in the copy.
+   * - **File > Revert Changes...**
+     - Go back to the last saved state (after asking).
+   * - **File > Open Recent .h5 experiment...**
+     - Reopen a recent experiment.
+
+Saving writes a temporary file first and then replaces the old one, so a crash
+while saving never damages your existing file. pyAthina asks before closing,
+or opening another experiment, when there are unsaved changes.
+
+Autosave
+--------
+
+Autosave keeps a **recovery copy** of the open experiment, so a crash or a
+forced restart costs at most a few minutes of work.
+
+.. figure:: ../_static/manual/preferences-saving.png
+   :alt: The Saving tab in Preferences.
+   :width: 500px
+
+   **Edit > Preferences... > Saving** (on macOS **pyAthina > Settings...**, ⌘,).
+
+1. **Autosave the experiment** — on or off. **Off by default.**
+2. **Every** — minutes between copies, **10 by default** (1–240).
+
+How it works:
+
+* Only when something changed since the last copy, and never while drift
+  correction, an XMLD fit or spectral analysis is running (it waits for the
+  next turn).
+* It saves in the background, so you can keep working.
+* The copy goes to pyAthina's own folder, **never over your experiment** and
+  never into your project folder (no extra syncing on OneDrive or Dropbox):
+
+  - macOS: ``~/Library/Application Support/pyAthina/autosave``
+  - Windows: ``%LOCALAPPDATA%\pyAthina\autosave``
+  - Linux: ``~/.local/share/pyAthina/autosave``
+
+* **Save Experiment**, opening or creating another experiment, and quitting
+  normally delete the copy.
+* With very large experiments, autosave skips a turn when there is not enough
+  free memory for the copy, and says so in the status bar.
+
+After a crash
+-------------
+
+At the next start pyAthina finds the copy and asks:
+
+* **Recover** — opens it. It belongs to your original file again but is
+  **unsaved**: choose **File > Save Experiment** to keep it.
+* **Discard** — deletes the copy.
+* **Later** — keeps it and asks again at the next start.
+
+Autosave is a safety net, not a replacement for saving: save whenever you
+reach a result you want to keep.
+
+See also: :doc:`data_browser` · :doc:`../getting_started`

@@ -26,7 +26,8 @@ Your first session
    a line and press **L** for a line profile. Press **Save** in the profile
    window. → :doc:`basics/z_profile`, :doc:`basics/line_profile`
 5. **Save.** **File > Save Experiment As...** — one ``.h5`` file with your
-   data, profiles, metadata, notes and windows.
+   data, profiles, metadata, notes and windows. Turn on **autosave** for a
+   recovery copy in case of a crash. → :doc:`basics/saving`
 
 Three habits
 ------------

@@ -114,6 +114,7 @@ from pyAthina.pca_background import PCABackgroundWindow
 from pyAthina.figure_clipboard import install_figure_copy_shortcut
 from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
+from pyAthina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyAthina.theme import apply_appearance
 from pyAthina.window_placement import (
@@ -212,6 +213,7 @@ from pyAthina.workers import (
     create_xmld_fit_thread,
 )
 from pyAthina.workspace import (
+    CleanupExperimentDialog,
     RegionStatisticsDialog,
     BackgroundRemovalDialog,
     BinningDialog,
@@ -382,6 +384,8 @@ class MainWindow(QMainWindow):
         self._experiment_dirty = False
         self._experiment_data_dirty = False
         self._experiment_layout_dirty = False
+        # Bumped on every change; autosave compares it between runs.
+        self._autosave_generation = 0
         self.project_path: Path | None = None
         self._script_change_bridge = SessionChangeBridge(self)
         self._script_change_bridge.changed.connect(
@@ -643,6 +647,11 @@ class MainWindow(QMainWindow):
         self.action_workplace_spaces.triggered.connect(
             self.show_workplace_spaces
         )
+        window_menu.addSeparator()
+        self.action_cleanup_experiment = window_menu.addAction(
+            "Cleanup experiment..."
+        )
+        self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
         self.utilities_menu = self.menuBar().addMenu("Utilities")
         self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
@@ -710,8 +719,106 @@ class MainWindow(QMainWindow):
             "Load data, display it, then use the last image window touched."
         )
         self._mark_experiment_clean()
+        self._install_autosave()
         if Preferences.load(self.settings).show_processing:
             defer_call(self, self._show_processing_window, 0)
+
+    # ------------------------------------------------------------ autosave
+    def _install_autosave(self) -> None:
+        self.autosave = AutosaveManager(
+            prepare=self._prepare_experiment_for_saving,
+            experiment=lambda: self.experiment,
+            project_path=lambda: self.project_path,
+            busy=self._long_processing_running,
+            state_key=lambda: (
+                self._autosave_generation,
+                self._experiment_light_fingerprint(),
+            ),
+            parent=self,
+        )
+        self.autosave.saved.connect(
+            lambda _path: self.statusBar().showMessage(
+                "Autosaved a recovery copy of the experiment.", 4000
+            )
+        )
+        self.autosave.failed.connect(lambda message: self.notify(message, 8000))
+        self.autosave.skipped.connect(
+            lambda message: self.statusBar().showMessage(message, 6000)
+        )
+        preferences = Preferences.load(self.settings)
+        self.autosave.configure(
+            preferences.autosave_enabled, preferences.autosave_minutes
+        )
+
+    def _prepare_experiment_for_saving(self) -> None:
+        """Put pending edits into the experiment (Save and autosave)."""
+        self._commit_open_notebooks()
+        self._store_current_workspace_layout()
+        self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
+            self._alignment_settings_payload()
+        )
+
+    def _long_processing_running(self) -> bool:
+        return bool(
+            self._alignment_running
+            or self._xmld_fit_thread is not None
+            or any(window.is_running for window in self.spectral_pca_windows)
+        )
+
+    def offer_autosave_recovery(self) -> bool:
+        """At startup: offer recovery files left by a session that did not
+        close normally. Returns True if one was recovered."""
+        for entry in find_recoverable():
+            when = entry["saved_utc"]
+            try:
+                when = datetime.fromisoformat(when).astimezone().strftime(
+                    "%Y-%m-%d %H:%M"
+                )
+            except ValueError:
+                pass
+            prompt = QMessageBox(self)
+            prompt.setIcon(QMessageBox.Icon.Warning)
+            prompt.setWindowTitle("Recover experiment")
+            prompt.setText(
+                f"pyAthina did not close normally. An autosaved copy of "
+                f"{entry['name']} from {when} was found."
+            )
+            prompt.setInformativeText(
+                "Recover opens the copy; save it to keep it. Discard deletes "
+                "the copy. Later keeps it and asks again at the next start."
+                + (
+                    f"\n\nExperiment file: {entry['project_path']}"
+                    if entry["project_path"]
+                    else ""
+                )
+            )
+            recover = prompt.addButton("Recover", QMessageBox.ButtonRole.AcceptRole)
+            discard = prompt.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+            prompt.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+            prompt.setDefaultButton(recover)
+            prompt.exec()
+            clicked = prompt.clickedButton()
+            if clicked is discard:
+                delete_recovery(entry["path"])
+                continue
+            if clicked is recover:
+                return self._recover_autosave(entry)
+        return False
+
+    def _recover_autosave(self, entry: dict) -> bool:
+        path = Path(entry["path"])
+        if not self.open_experiment_file(path, confirm_unsaved=False, remember=False):
+            return False
+        # Back to the user's file (or untitled); unsaved until they save.
+        self.project_path = entry["project_path"]
+        self._rebind_script_session()
+        self._update_project_title()
+        self.autosave.adopt(path)
+        self._mark_experiment_dirty("recovered_autosave")
+        self.notify(
+            f"Recovered {entry['name']}. Save the experiment to keep it."
+        )
+        return True
 
     def show_preferences(self) -> None:
         preferences = Preferences.load(self.settings)
@@ -732,6 +839,9 @@ class MainWindow(QMainWindow):
 
     def _apply_preferences(self, preferences: Preferences) -> None:
         preferences.save(self.settings)
+        self.autosave.configure(
+            preferences.autosave_enabled, preferences.autosave_minutes
+        )
         apply_appearance(
             preferences.appearance,
             plots_white=preferences.plots_white,
@@ -3681,6 +3791,7 @@ class MainWindow(QMainWindow):
         )
         self._mark_experiment_clean()
         self._update_project_title()
+        self.autosave.discard()
         self.statusBar().showMessage("Created a new experiment.")
 
     def open_experiment_dialog(self) -> None:
@@ -4151,6 +4262,7 @@ class MainWindow(QMainWindow):
         path: str | Path,
         *,
         confirm_unsaved: bool = True,
+        remember: bool = True,
     ) -> bool:
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
@@ -4202,10 +4314,11 @@ class MainWindow(QMainWindow):
         self._global_reference_visible = False
         self.project_path = Path(path).expanduser().resolve()
         self._rebind_script_session()
-        self.settings.setValue(
-            "experiment/last_directory",
-            str(self.project_path.parent),
-        )
+        if remember:
+            self.settings.setValue(
+                "experiment/last_directory",
+                str(self.project_path.parent),
+            )
         self.active_window_id = None
         self.processing.set_active_target(None, None)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
@@ -4213,10 +4326,12 @@ class MainWindow(QMainWindow):
             self._restore_current_workspace_layout()
         self._mark_experiment_clean()
         self._update_project_title()
+        self.autosave.discard()
         self.statusBar().showMessage(
             f"Opened experiment {self.project_path.name}"
         )
-        self._remember_recent_experiment(self.project_path)
+        if remember:
+            self._remember_recent_experiment(self.project_path)
         return True
 
     def revert_experiment_changes(self) -> bool:
@@ -4322,6 +4437,8 @@ class MainWindow(QMainWindow):
         )
         self._remember_recent_experiment(self.project_path)
         self._mark_experiment_clean()
+        # Saved for real: the recovery copy is no longer needed.
+        self.autosave.discard()
         return True
 
     def _selected_experiment_item(self) -> ExperimentItem | None:
@@ -5501,6 +5618,7 @@ class MainWindow(QMainWindow):
     def _mark_experiment_dirty(self, reason: str | None = None) -> None:
         """Mark persistable state dirty without immediately rehashing arrays."""
         self._experiment_dirty = True
+        self._autosave_generation += 1
         reason_text = str(reason or "")
         if reason_text.startswith("layout"):
             self._experiment_layout_dirty = True
@@ -5512,6 +5630,7 @@ class MainWindow(QMainWindow):
         reason: str | None = None,
     ) -> None:
         self._experiment_dirty = True
+        self._autosave_generation += 1
         self._experiment_layout_dirty = True
 
     def _mark_experiment_clean(self) -> None:
@@ -9785,6 +9904,11 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        self._remove_items_now(items)
+
+    def _remove_items_now(self, items: list[ExperimentItem]) -> None:
+        """Remove datasets and close every window that shows them."""
+        selected_ids = {item.item_id for item in items}
         affected_profile_sources = {
             str(source.get("item_id", ""))
             for item in items
@@ -9828,6 +9952,110 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Removed {len(items)} dataset(s) from the experiment."
         )
+
+    # ---------------------------------------------------- cleanup experiment
+    def _dataset_displayed(self, item_id: str) -> bool:
+        return bool(
+            self._stack_displays_for_item(item_id)
+            or self._saved_profile_viewers_for_item(item_id)
+        )
+
+    def cleanup_experiment(self) -> None:
+        """Window > Cleanup experiment: list large datasets and delete the
+        ticked ones; displayed ones are kept unless forced."""
+        last = self.settings.value("cleanup/threshold_mb", 100.0)
+        try:
+            last = float(last)
+        except (TypeError, ValueError):
+            last = 100.0
+        threshold, accepted = QInputDialog.getDouble(
+            self,
+            "Cleanup experiment",
+            "List datasets using more than this much memory (MB):",
+            last,
+            0.0,
+            1e9,
+            1,
+        )
+        if not accepted:
+            return
+        self.settings.setValue("cleanup/threshold_mb", float(threshold))
+        candidates = [
+            {
+                "item_id": item.item_id,
+                "name": item.name,
+                "path": self.experiment.item_path(item.item_id),
+                "size_mb": self.experiment.item_nbytes(item.item_id) / 1e6,
+                "shape": "×".join(
+                    str(n)
+                    for n in (
+                        item.stack.data.shape
+                        if item.stack is not None
+                        else item.profile.shape
+                    )
+                ),
+                "displayed": self._dataset_displayed(item.item_id),
+            }
+            for item in self.experiment.items()
+            if self.experiment.item_nbytes(item.item_id) / 1e6 > threshold
+        ]
+        if not candidates:
+            QMessageBox.information(
+                self,
+                "Cleanup experiment",
+                f"No datasets are larger than {threshold:g} MB.",
+            )
+            return
+        candidates.sort(key=lambda entry: entry["size_mb"], reverse=True)
+        dialog = CleanupExperimentDialog(candidates, threshold, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._delete_cleanup_selection(dialog.checked_ids(), dialog.force_delete_displayed())
+
+    def _delete_cleanup_selection(self, item_ids: list[str], force: bool) -> None:
+        items = [
+            item for item_id in item_ids
+            if (item := self.experiment.get(item_id)) is not None
+        ]
+        if not items:
+            return
+        displayed = [item for item in items if self._dataset_displayed(item.item_id)]
+        total_mb = sum(self.experiment.item_nbytes(item.item_id) for item in items) / 1e6
+        details = (
+            f"{len(displayed)} of them are displayed: their windows will be "
+            "closed and they will be deleted."
+            if force
+            else f"{len(displayed)} of them are displayed and will be kept."
+        ) if displayed else ""
+        answer = QMessageBox.question(
+            self,
+            "Delete datasets",
+            f"Are you sure you want to delete {len(items)} dataset(s) "
+            f"({total_mb:.1f} MB) from the experiment?\n\n{details}".rstrip()
+            + "\n\nThe removal becomes permanent when you save the experiment.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        kept = []
+        to_delete = []
+        for item in items:
+            if self._alignment_running and item.item_id == self._alignment_target_id:
+                kept.append(item)  # drift correction is using it
+            elif item in displayed and not force:
+                kept.append(item)
+            else:
+                to_delete.append(item)
+        freed_mb = sum(self.experiment.item_nbytes(item.item_id) for item in to_delete) / 1e6
+        if to_delete:
+            self._remove_items_now(to_delete)
+        message = f"Cleanup: deleted {len(to_delete)} dataset(s), {freed_mb:.1f} MB."
+        if kept:
+            message += f" Kept {len(kept)} displayed: " + ", ".join(
+                item.name for item in kept[:5]
+            ) + ("…" if len(kept) > 5 else "")
+        self.notify(message, 8000)
 
     def remove_experiment_folder(self, folder_id: str) -> None:
         folder = self.experiment.get_folder(folder_id)
@@ -15217,5 +15445,7 @@ class MainWindow(QMainWindow):
         self.experimental_window.shutdown()
         self.processing_window.shutdown()
         self.jupyter_kernel.stop()
+        # A clean quit: the user saved or chose to discard the changes.
+        self.autosave.shutdown()
         QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)

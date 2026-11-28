@@ -3811,15 +3811,15 @@ class WorkspaceTests(unittest.TestCase):
         self.window._refresh_browser()
 
         self.assertEqual(
-            self.window.workspace._browser_items[image_id].text(2),
+            self.window.workspace._browser_items[image_id].text(3),
             "image",
         )
         self.assertEqual(
-            self.window.workspace._browser_items[stack_id].text(2),
+            self.window.workspace._browser_items[stack_id].text(3),
             "stack",
         )
         self.assertEqual(
-            self.window.workspace._browser_items[line_item.item_id].text(2),
+            self.window.workspace._browser_items[line_item.item_id].text(3),
             "line",
         )
         self.assertEqual(self.window.experiment.get(image_id).kind, "loaded")
@@ -6129,6 +6129,36 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(operation["operation"], "partition_layer")
         self.assertEqual(operation["source_layer"], 1)
         self.assertEqual(operation["roi"]["pixel"], roi_pixel)
+
+    def test_data_browser_lists_dataset_sizes_and_sorts_by_size(self) -> None:
+        tree = self.window.workspace.data_tree
+        self.assertEqual(
+            [tree.headerItem().text(i) for i in range(tree.columnCount())],
+            ["Name", "Shape", "Size", "Type"],
+        )
+        big = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((25, 250, 260), dtype=np.float64), name="big")
+        )
+        small = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 10, 10), dtype=np.float32), name="small")
+        )
+        items = self.window.workspace._browser_items
+        # 25*250*260*8 B = 13 MB; the separate original copy is in the tooltip.
+        self.assertEqual(items[big].text(2), "13 MB")
+        self.assertIn("26 MB", items[big].toolTip(2))
+        self.assertEqual(items[small].text(2), "400 B")
+        self.assertEqual(items[big].text(3), "stack")
+        workspace = self.window.workspace
+        workspace.cmb_data_sort.setCurrentIndex(workspace.cmb_data_sort.findData("size"))
+        if workspace.btn_sort_direction.text() == "Asc":
+            workspace.btn_sort_direction.click()  # largest first
+        self.window._refresh_browser()
+        parent = workspace._browser_items[big].parent()
+        order = [parent.child(i).text(0) for i in range(parent.childCount())]
+        self.assertLess(order.index("big"), order.index("small"))
+        workspace.cmb_data_sort.setCurrentIndex(workspace.cmb_data_sort.findData("name"))
+        if workspace.btn_sort_direction.text() != "Asc":
+            workspace.btn_sort_direction.click()
 
     def test_data_browser_sort_controls_sort_each_folder(self) -> None:
         folder = self.window.experiment.create_folder("Sorted")
