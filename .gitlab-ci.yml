@@ -1,13 +1,32 @@
-image: python:3.13
+# Debian bookworm image: stable package names for the Qt runtime libraries.
+image: python:3.13-bookworm
+
+variables:
+  # PyQt6 has no display in CI: render offscreen.
+  QT_QPA_PLATFORM: offscreen
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+cache:
+  paths:
+    - .cache/pip
 
 stages:
   - test
   - deploy
 
+# System libraries PyQt6 needs even offscreen (OpenGL/EGL, fonts, keyboard,
+# D-Bus, GLib). The plain Python image does not include them.
+.qt_runtime: &qt_runtime
+  - apt-get update -qq
+  - apt-get install -y -qq --no-install-recommends
+      libgl1 libegl1 libglib2.0-0 libfontconfig1 libxkbcommon0 libdbus-1-3
+      fonts-dejavu-core > /dev/null
+
 tests:
   stage: test
   before_script:
-    - python -m pip install --upgrade pip
+    - *qt_runtime
     - python -m pip install -e .
   script:
     - python -m compileall -q pyAthina
@@ -15,11 +34,13 @@ tests:
 
 pages:
   stage: deploy
+  # Publish the manual even when the test job fails.
+  needs: []
   before_script:
-    - python -m pip install --upgrade pip
+    - *qt_runtime
     - python -m pip install -r requirements-docs.txt
   script:
-    - sphinx-build -W -b html docs public
+    - sphinx-build -W --keep-going -b html docs public
   artifacts:
     paths:
       - public
