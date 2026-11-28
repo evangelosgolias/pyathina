@@ -21,6 +21,8 @@ STACKED_IMAGES_METADATA_KEY = "StackedImages"
 STACKED_IMAGE_SOURCES_METADATA_KEY = "StackedImageSources"
 GLOBAL_DRIFT_REFERENCE_METADATA_KEY = "GlobalDriftReference"
 SAVED_ROI_VIEW_METADATA_KEY = "SavedROIView"
+# Rectangle saved with the marquee/ROI menu "Save ROI" (Igor: Save Rect ROI).
+SAVED_RECT_ROI_METADATA_KEY = "SavedRectROI"
 USER_NOTE_METADATA_KEY = "pyathina_user_note"
 
 

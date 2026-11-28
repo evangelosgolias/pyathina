@@ -18,6 +18,7 @@ from PyQt6.QtCore import (
     QEvent,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     QTimer,
     Qt,
@@ -43,6 +44,12 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyAthina.region_operations import (
+    format_region_statistics,
+    partition_stack,
+    region_pixels,
+    region_statistics,
+)
 from pyAthina.analysis import (
     ANALYSIS_ANNOTATION_KEY,
     ANALYSIS_METADATA_KEY,
@@ -60,6 +67,7 @@ from pyAthina.experiment import (
     BACKUP_METADATA_KEY,
     COPY_METADATA_KEY,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
+    SAVED_RECT_ROI_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
@@ -204,6 +212,7 @@ from pyAthina.workers import (
     create_xmld_fit_thread,
 )
 from pyAthina.workspace import (
+    RegionStatisticsDialog,
     BackgroundRemovalDialog,
     BinningDialog,
     DatasetScalingDialog,
@@ -7783,75 +7792,35 @@ class MainWindow(QMainWindow):
         )
 
     def partition_active_stack(self) -> None:
-        self._partition_active_roi(current_image_only=False)
+        self._partition_active_region(current_layer_only=False)
 
     def partition_active_image(self) -> None:
-        self._partition_active_roi(current_image_only=True)
+        self._partition_active_region(current_layer_only=True)
 
-    def _partition_active_roi(self, *, current_image_only: bool) -> None:
+    def _partition_active_region(self, *, current_layer_only: bool) -> None:
+        """Partition wave / Partition layer: the marquee, else the ROI."""
         context = self._active_context()
         if context is None:
             return
         item, display = context
-        if not display.viewer.has_roi():
+        viewer = display.viewer
+        rect = viewer.marquee.marquee() or viewer.roi_rect()
+        if rect is None:
             QMessageBox.information(
                 self,
-                "ROI required",
-                "Enable and position the rectangular ROI first.",
+                "Region required",
+                "Draw a marquee on the image (or a rectangle ROI) first.",
             )
             return
-        assert item.stack is not None
-        try:
-            roi_physical = display.viewer.get_roi_bounds()
-            roi_pixel = item.stack.physical_roi_to_pixel(roi_physical)
-            frame_index = (
-                int(display.current_index) if current_image_only else None
-            )
-            result = crop_stack_to_roi(
-                item.stack,
-                roi_pixel,
-                source_name=item.name,
-                frame_index=frame_index,
-            )
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot partition ROI", str(exc))
-            return
-        operation = (
-            "partition_current_image"
-            if current_image_only
-            else "partition_stack"
-        )
-        details = {
-            "roi": rectangular_roi_metadata(
-                item,
-                roi_physical,
-                roi_pixel,
+        layer = int(display.current_index) if current_layer_only else None
+        self._partition_region(
+            item.item_id,
+            rect,
+            layer=layer,
+            suffix=f"_PART_L{layer}" if layer is not None else "_PART",
+            operation=(
+                "partition_layer" if current_layer_only else "partition_wave"
             ),
-        }
-        if current_image_only:
-            details["source_layer"] = int(display.current_index)
-            suffix = "_roi_img"
-            kind = "ROI image"
-        else:
-            details["source_layers"] = list(
-                range(item.stack.n_images)
-            )
-            suffix = "_roi"
-            kind = "ROI stack"
-        self._record_image_operation(
-            result,
-            item,
-            operation,
-            function_name="crop_stack_to_roi",
-            **details,
-        )
-        saved = self._save_derived_image(
-            result,
-            name=f"{item.name}{suffix}",
-            kind=kind,
-        )
-        self.statusBar().showMessage(
-            f"Saved ROI partition as {saved.name}."
         )
 
     def _record_image_operation(
@@ -9448,11 +9417,7 @@ class MainWindow(QMainWindow):
             self.show_saved_profiles_overview
         )
         window.measurement_saved.connect(self._save_image_measurement)
-        window.viewer.add_region_action(
-            "Z-profile",
-            lambda item_id=item.item_id: self._z_profile_for_window(item_id),
-            first=True,
-        )
+        self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
         window.viewer.marquee.menu_blocked = lambda item_id=item.item_id: bool(
             self._manual_drift_states.get(item_id, {}).get("click_mode")
@@ -12051,6 +12016,220 @@ class MainWindow(QMainWindow):
         y_unit = item.stack.axis_units("y")
         unit = x_unit if x_unit == y_unit else x_unit or y_unit
         return {"long_name": "distance", "units": unit}
+
+    # ------------------------------------------------ marquee / ROI menus
+    def _install_region_menus(self, window, item_id: str) -> None:
+        """Igor athina marquee items for one image window.
+
+        Marquee menu: Z-profile, Save ROI, Apply saved ROI, ROI stats,
+        Partition region, Partition square region, Save current view (then
+        the window's Auto contrast here). The ROI menu repeats the region
+        items for the rectangle ROI.
+        """
+        viewer = window.viewer
+        # Registered last-to-first so they sit before the window's items.
+        viewer.marquee.add_action(
+            "Save current view",
+            lambda _rect, i=item_id: self._save_current_view(i),
+            first=True,
+            keep_marquee=True,
+        )
+        for text, square in (
+            ("Partition square region", True),
+            ("Partition region", False),
+        ):
+            viewer.add_rect_action(
+                text,
+                lambda rect, i=item_id, sq=square: self._partition_region(
+                    i, rect, square=sq
+                ),
+                first=True,
+            )
+        viewer.add_rect_action(
+            "ROI stats",
+            lambda rect, i=item_id: self._show_region_statistics(i, rect),
+            first=True,
+        )
+        viewer.marquee.add_action(
+            "Apply saved ROI",
+            lambda _rect, i=item_id: self._apply_saved_rect_roi(i),
+            first=True,
+            enabled=self._has_saved_rect_roi,
+        )
+        viewer.add_rect_action(
+            "Save ROI",
+            lambda rect, i=item_id: self._save_rect_roi(i, rect),
+            first=True,
+        )
+        viewer.add_region_action(
+            "Z-profile",
+            lambda i=item_id: self._z_profile_for_window(i),
+            first=True,
+        )
+        viewer.add_context_action(
+            "Apply saved ROI",
+            lambda i=item_id: self._apply_saved_rect_roi(i),
+            enabled=self._has_saved_rect_roi,
+        )
+
+    def _region_target(self, item_id: str):
+        item = self.experiment.get(str(item_id))
+        display = self.stack_display_windows.get(str(item_id))
+        if item is None or item.stack is None or display is None:
+            return None
+        return item, display
+
+    @staticmethod
+    def _rect_tuple(rect) -> tuple[float, float, float, float]:
+        rect = rect.normalized()
+        return float(rect.x()), float(rect.y()), float(rect.width()), float(rect.height())
+
+    def _has_saved_rect_roi(self) -> bool:
+        return isinstance(
+            self.experiment.metadata.get(SAVED_RECT_ROI_METADATA_KEY), dict
+        )
+
+    def _save_rect_roi(self, item_id: str, rect) -> None:
+        """Make the rectangle this image's ROI and remember it app-wide."""
+        target = self._region_target(item_id)
+        if target is None:
+            return
+        item, display = target
+        region = self._rect_tuple(rect)
+        display.viewer.set_rectangle_roi(rect)
+        self.experiment.metadata[SAVED_RECT_ROI_METADATA_KEY] = {
+            "region": list(region),
+            "axis_units": {
+                "x": item.stack.axis_units("x"),
+                "y": item.stack.axis_units("y"),
+            },
+            "source_item_id": item.item_id,
+            "source_name": item.name,
+        }
+        self._mark_experiment_dirty("save_rect_roi")
+        x, y, width, height = region
+        self.statusBar().showMessage(
+            f"Saved ROI from {item.name}: x={x:.6g}…{x + width:.6g}, "
+            f"y={y:.6g}…{y + height:.6g}."
+        )
+
+    def _apply_saved_rect_roi(self, item_id: str) -> None:
+        saved = self.experiment.metadata.get(SAVED_RECT_ROI_METADATA_KEY)
+        target = self._region_target(item_id)
+        if not isinstance(saved, dict) or target is None:
+            return
+        item, display = target
+        units = {"x": item.stack.axis_units("x"), "y": item.stack.axis_units("y")}
+        expected = dict(saved.get("axis_units", {}))
+        if expected and units != expected:
+            QMessageBox.warning(
+                self,
+                "Incompatible ROI units",
+                "This image uses different axis units from the saved ROI "
+                f"({units!r} instead of {expected!r}).",
+            )
+            return
+        x, y, width, height = (float(v) for v in saved["region"])
+        display.viewer.marquee.clear_marquee()
+        display.viewer.set_rectangle_roi(QRectF(x, y, width, height))
+        self.statusBar().showMessage(
+            f"Applied the ROI saved from {saved.get('source_name', 'an image')} "
+            f"to {item.name}."
+        )
+
+    def _show_region_statistics(self, item_id: str, rect) -> None:
+        """Igor's Print ROI stats: WaveStats of the region on the shown layer."""
+        target = self._region_target(item_id)
+        if target is None or rect is None:
+            return
+        item, display = target
+        try:
+            stats = region_statistics(
+                item.stack, self._rect_tuple(rect), int(display.current_index)
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "ROI stats", str(exc))
+            return
+        text = format_region_statistics(stats, item.name)
+        dialog = RegionStatisticsDialog(text, display)
+        dialog.show()
+        self._region_statistics_dialogs = [
+            existing
+            for existing in getattr(self, "_region_statistics_dialogs", [])
+            if existing.isVisible()
+        ] + [dialog]
+
+    def _partition_region(
+        self,
+        item_id: str,
+        rect,
+        *,
+        square: bool = False,
+        layer: int | None = None,
+        even: bool = True,
+        suffix: str = "_PART",
+        operation: str = "partition_region",
+    ):
+        """Igor's Partition region: crop to the rectangle into a new image
+        (all layers, or one ``layer``), trimmed to even sizes or a square."""
+        target = self._region_target(item_id)
+        if target is None or rect is None:
+            return None
+        item, _display = target
+        region = self._rect_tuple(rect)
+        try:
+            result = partition_stack(
+                item.stack,
+                region,
+                source_name=item.name,
+                even=even,
+                square=square,
+                layer=layer,
+            )
+            region_pixel = region_pixels(item.stack, region)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot partition", str(exc))
+            return None
+        details = {
+            "roi": rectangular_roi_metadata(item, region, region_pixel),
+            "even": bool(even),
+            "square": bool(square),
+        }
+        if layer is not None:
+            details["source_layer"] = int(layer)
+        self._record_image_operation(
+            result,
+            item,
+            operation,
+            function_name="partition_stack",
+            **details,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}{suffix}",
+            kind="partition",
+        )
+        self._mark_experiment_dirty(operation)
+        self.statusBar().showMessage(
+            f"Saved {saved.name} ({'×'.join(str(n) for n in result.data.shape)})."
+        )
+        return saved
+
+    def _save_current_view(self, item_id: str):
+        """Save the visible part of the image (all layers) as a new image."""
+        target = self._region_target(item_id)
+        if target is None:
+            return None
+        _item, display = target
+        (x0, x1), (y0, y1) = display.viewer.plot.vb.viewRange()
+        rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+        return self._partition_region(
+            item_id,
+            rect,
+            even=False,
+            suffix="_view",
+            operation="save_current_view",
+        )
 
     def _z_profile_for_window(self, item_id: str) -> None:
         """Z-profile of the selection in one image window (region menus)."""

@@ -272,6 +272,56 @@ class ZProfileRangeTests(unittest.TestCase):
         np.testing.assert_allclose(x_range, [700.0, 710.0])
 
 
+class TraceCalcsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_window(self):
+        from pyAthina.zprofile import ZProfileWindow
+
+        window = ZProfileWindow()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        window.set_profile(
+            np.array([1.0, 2.0, 3.0, 4.0, 10.0]),
+            np.array([0.0, 1.0, 2.0, 3.0, 4.0]),
+            (0, 0, 1, 1),
+            "stack",
+        )
+        QApplication.processEvents()
+        results = []
+        window.operations_bar.result_ready.connect(
+            lambda x, y, name, details: results.append((np.asarray(y), name, details))
+        )
+        return window, results
+
+    @staticmethod
+    def trigger(window, text, low=0.5, high=2.5):
+        marquee = window.plot_widget.marquee
+        marquee.set_marquee(QRectF(low, 0.0, high - low, 20.0))
+        menu = marquee.build_menu()
+        sub = next(a.menu() for a in menu.actions() if a.text() == "Trace calcs")
+        next(a for a in sub.actions() if a.text() == text).trigger()
+
+    def test_trace_calcs_use_the_marquee_x_range(self) -> None:
+        window, results = self.make_window()
+        self.trigger(window, "Pull to zero")  # mean of x in [0.5, 2.5] = 2.5
+        np.testing.assert_allclose(results[-1][0], [-1.5, -0.5, 0.5, 1.5, 7.5])
+        self.trigger(window, "Normalize to one")
+        np.testing.assert_allclose(results[-1][0], np.array([1, 2, 3, 4, 10]) / 2.5)
+        self.trigger(window, "Maximum to one")
+        np.testing.assert_allclose(results[-1][0], np.array([1, 2, 3, 4, 10]) / 3.0)
+        self.assertEqual(results[-1][2]["region"], [0.5, 2.5])
+
+    def test_normalise_to_profile_needs_a_second_profile(self) -> None:
+        window, _results = self.make_window()
+        with patch("pyAthina.profile_operations.QMessageBox.information") as info:
+            self.trigger(window, "Normalise to profile…")
+        info.assert_called_once()
+
+
 class ImageViewerMarqueeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

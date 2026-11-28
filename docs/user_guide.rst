@@ -57,13 +57,33 @@ selection: nothing changes until you pick an item from its menu.
   click outside it to remove it.
 * **Click inside the marquee** for its menu: **Expand**, **Horiz Expand**,
   **Vert Expand**, **Shrink** (also horizontal/vertical), **Autoscale** and
-  **Previous view**. On images it also offers **Z-profile** (the marquee
-  becomes the ROI and the z-profile opens), **Set ROI** and **Auto contrast
-  here** (levels from that area, held with Lock until you press **Auto**).
+  **Previous view**. On images it also offers the Igor athina marquee items:
+
+  - **Z-profile**: the marquee becomes the ROI and the z-profile opens.
+  - **Save ROI**: the marquee becomes this image's ROI and is remembered in
+    the experiment; **Apply saved ROI** (also in the right-click menu) puts it
+    on any other image with the same axis units.
+  - **ROI stats**: Igor ``WaveStats`` of the region on the shown layer
+    (points, NaNs, mean, sum, standard deviation, SEM, RMS, skew, kurtosis,
+    minimum and maximum with their positions), in a window you can copy from.
+  - **Partition region**: a new image ``<name>_PART`` cropped to the region on
+    all layers, trimmed to an even number of rows and columns.
+    **Partition square region** makes it square (shorter side, made even).
+  - **Save current view**: a new image ``<name>_view`` of everything visible.
+  - **Auto contrast here**: levels from that area, held with Lock until you
+    press **Auto**.
+
+  On profile graphs the **Trace calcs** sub-menu works on the marquee's
+  x-range: **Pull to zero** (subtract the mean), **Normalize to one** (divide
+  by the mean), **Maximum to one** (divide by the maximum), **Normalise to
+  profile…** (``w1 / w2``, with w2 a profile dropped on the graph) and
+  **Custom calculation…**. Results are new profiles; the original is kept,
+  so Igor's Backup/Restore traces are not needed.
 * **Click inside the ROI** (rectangle, circle, ellipse or polygon) for its
-  menu: **Z-profile** and **Remove ROI**. Drag it to move it; an open
-  z-profile follows. Zooming never changes the ROI, and the ROI never changes
-  the contrast.
+  menu: **Z-profile**, **Save ROI**, **ROI stats**, **Partition region**,
+  **Partition square region** and **Remove ROI** (region items need a
+  rectangle). Drag it to move it; an open z-profile follows. Zooming never
+  changes the ROI, and the ROI never changes the contrast.
 * **Double-click** empty space to autoscale (images fit tightly). The
   right-click menu also starts with **Autoscale** and **Previous view**.
 * **Option(Alt)-drag** or middle-drag pans.
@@ -99,7 +119,7 @@ averaging, and energy calibration.
 
 In Profiler, choose a **Draw** shape and place it on the active image. Yellow
 marks the selected drawing tool. For a quick rectangle, drag a marquee and
-choose **Z-profile** or **Set ROI** from its menu. Click inside an ROI for its
+choose **Z-profile** or **Save ROI** from its menu. Click inside an ROI for its
 menu (**Z-profile**, **Remove ROI**). Drag line endpoints or
 the line body to adjust a line.
 
@@ -171,7 +191,8 @@ the output before the next step. Check **History** to confirm what was applied.
      - **Average stack** combines layers; **Flip stack** reverses their order.
        **Rotate axes** changes which axis is treated as the stack direction.
    * - Crop or resize
-     - Draw a rectangle, then **Stack from ROI** or **Current image from ROI**.
+     - Draw a marquee (or a rectangle ROI), then **Partition wave** or
+       **Partition layer**; or use **Partition region** in the marquee menu.
        **Binning** averages neighbours; **Resampling** interpolates a new grid.
    * - Correct intensity
      - **Normalise by image / line** divides by a compatible reference.

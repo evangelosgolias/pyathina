@@ -187,12 +187,12 @@ def general_entries() -> list[CheatsheetEntry]:
             CheatsheetEntry(
                 MOUSE_CATEGORY,
                 "Click in marquee",
-                "Marquee menu: Expand, Shrink, Autoscale, Z-profile, Set ROI…",
+                "Marquee menu: Expand, Shrink, Z-profile, ROI stats, Partition…",
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,
                 "Click in ROI",
-                "ROI menu: Z-profile, Remove ROI",
+                "ROI menu: Z-profile, Save ROI, ROI stats, Remove ROI…",
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,

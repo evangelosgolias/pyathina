@@ -15,7 +15,7 @@ active drawing selection immediately.
 
 Essential shortcuts remain available:
 
-* Drag a marquee, click inside it and choose **Z-profile** or **Set ROI** for
+* Drag a marquee, click inside it and choose **Z-profile** or **Save ROI** for
   a quick rectangular ROI.
 * Click inside an ROI for its menu (Z-profile, Remove ROI).
 * Line ROIs can be dragged by their endpoints or body after they are created.

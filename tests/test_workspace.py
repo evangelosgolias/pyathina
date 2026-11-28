@@ -6088,19 +6088,24 @@ class WorkspaceTests(unittest.TestCase):
         roi_physical = display.viewer.get_roi_bounds()
         roi_pixel = stack.physical_roi_to_pixel(roi_physical)
         x0, y0, width, height = roi_pixel
+        # Igor partition trims to an even number of columns and rows.
+        width -= width % 2
+        height -= height % 2
+        roi_pixel = (x0, y0, width, height)
 
+        self.assertIsNone(display.viewer.marquee.marquee())  # uses the ROI
         self.window.processing.btn_partition_stack.click()
         self.window.processing.btn_partition_image.click()
 
         partition = next(
             item
             for item in self.window.experiment.items(folder.folder_id)
-            if item.name == "mapped_roi"
+            if item.name == "mapped_PART"
         )
         current = next(
             item
             for item in self.window.experiment.items(folder.folder_id)
-            if item.name == "mapped_roi_img"
+            if item.name == "mapped_PART_L1"
         )
         np.testing.assert_allclose(
             partition.stack.x_coords,
@@ -6120,7 +6125,7 @@ class WorkspaceTests(unittest.TestCase):
         operation = current.stack.data_array.attrs[
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
-        self.assertEqual(operation["operation"], "partition_current_image")
+        self.assertEqual(operation["operation"], "partition_layer")
         self.assertEqual(operation["source_layer"], 1)
         self.assertEqual(operation["roi"]["pixel"], roi_pixel)
 
@@ -8041,7 +8046,17 @@ class WorkspaceTests(unittest.TestCase):
         menu = marquee.build_menu()
         texts = self._menu_texts(menu)
         self.assertEqual(
-            texts[-3:], ["Z-profile", "Set ROI", "Auto contrast here"]
+            texts[-8:],
+            [
+                "Z-profile",
+                "Save ROI",
+                "Apply saved ROI",
+                "ROI stats",
+                "Partition region",
+                "Partition square region",
+                "Save current view",
+                "Auto contrast here",
+            ],
         )
         self._trigger(menu, "Z-profile")
         self.app.processEvents()
@@ -8055,13 +8070,96 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNotNone(z_window)
         self.assertTrue(z_window.isVisible())
 
+    def test_marquee_partition_stats_and_save_current_view(self) -> None:
+        item_id, display = self._marquee_test_display("igor-marquee")
+        source = self.window.experiment.get(item_id)
+        marquee = display.viewer.marquee
+
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        self._trigger(marquee.build_menu(), "Partition region")
+        part = next(i for i in self.window.experiment.items() if i.name == "igor-marquee_PART")
+        self.assertEqual(part.stack.n_images, 3)
+        self.assertEqual([n % 2 for n in part.stack.data.shape[1:]], [0, 0])
+        self.assertFalse(display.viewer.has_roi())  # no side effect on the ROI
+
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        self._trigger(marquee.build_menu(), "Partition square region")
+        square = next(i for i in self.window.experiment.items() if i.name == "igor-marquee_PART_0")
+        self.assertEqual(square.stack.data.shape[1], square.stack.data.shape[2])
+
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        with patch("pyAthina.app.RegionStatisticsDialog") as dialog:
+            self._trigger(marquee.build_menu(), "ROI stats")
+        text = dialog.call_args[0][0]
+        self.assertIn("Statistics of igor-marquee", text)
+        self.assertIn("V_avg", text)
+
+        display.viewer.plot.vb.setRange(xRange=(2.0, 6.0), yRange=(3.0, 7.0), padding=0.0)
+        marquee.set_marquee(QRectF(1.0, 1.0, 2.0, 2.0))
+        self._trigger(marquee.build_menu(), "Save current view")
+        view = next(i for i in self.window.experiment.items() if i.name == "igor-marquee_view")
+        self.assertEqual(view.stack.n_images, source.stack.n_images)
+        self.assertLess(view.stack.data.shape[2], source.stack.data.shape[2])
+        self.assertIsNotNone(marquee.marquee())  # the marquee stays
+
+    def test_save_roi_and_apply_it_to_another_image(self) -> None:
+        from pyAthina.experiment import SAVED_RECT_ROI_METADATA_KEY
+
+        _first_id, first = self._marquee_test_display("roi-source")
+        apply_enabled = lambda: next(
+            a for a in first.viewer.marquee.build_menu().actions()
+            if a.text() == "Apply saved ROI"
+        ).isEnabled()
+        first.viewer.marquee.set_marquee(QRectF(2.0, 3.0, 4.0, 2.0))
+        self.assertFalse(apply_enabled())
+        self._trigger(first.viewer.marquee.build_menu(), "Save ROI")
+        self.assertTrue(first.viewer.has_roi())
+        saved = self.window.experiment.metadata[SAVED_RECT_ROI_METADATA_KEY]
+        np.testing.assert_allclose(saved["region"], [2.0, 3.0, 4.0, 2.0])
+
+        _second_id, second = self._marquee_test_display("roi-target")
+        self.assertFalse(second.viewer.has_roi())
+        second.viewer.marquee.set_marquee(QRectF(0.0, 0.0, 1.0, 1.0))
+        self.assertTrue(apply_enabled())
+        self._trigger(second.viewer.marquee.build_menu(), "Apply saved ROI")
+        np.testing.assert_allclose(
+            second.viewer.get_roi_bounds(), [2.0, 3.0, 4.0, 2.0], atol=1e-6
+        )
+        self.assertIsNone(second.viewer.marquee.marquee())
+        context = [a.text() for a in second.viewer.plot.vb.menu.actions()]
+        self.assertIn("Apply saved ROI", context)
+
+    def test_partition_buttons_prefer_the_marquee(self) -> None:
+        item_id, display = self._marquee_test_display("button-part")
+        display.viewer.set_rectangle_roi(QRectF(0.0, 0.0, 8.0, 8.0))
+        display.viewer.marquee.set_marquee(QRectF(1.0, 1.0, 3.0, 3.0))
+        display.slider.setValue(2)
+        self.assertEqual(self.window.processing.btn_partition_stack.text(), "Partition wave")
+        self.assertEqual(self.window.processing.btn_partition_image.text(), "Partition layer")
+        self.window.processing.btn_partition_stack.click()
+        self.window.processing.btn_partition_image.click()
+        names = {i.name: i for i in self.window.experiment.items()}
+        wave = names["button-part_PART"]
+        layer = names["button-part_PART_L2"]
+        self.assertLessEqual(wave.stack.data.shape[2], 4)  # marquee, not ROI
+        self.assertEqual(layer.stack.n_images, 1)
+        np.testing.assert_array_equal(layer.stack.data[0], wave.stack.data[2])
+
     def test_roi_menu_offers_region_actions_and_remove(self) -> None:
         _item_id, display = self._marquee_test_display("roi-menu")
         display.viewer.set_rectangle_roi(QRectF(2.0, 2.0, 4.0, 4.0))
         self.assertTrue(display.viewer.has_roi())
         menu = display.viewer.build_roi_menu()
         self.assertEqual(
-            self._menu_texts(menu), ["Z-profile", "Remove ROI"]
+            self._menu_texts(menu),
+            [
+                "Z-profile",
+                "Save ROI",
+                "ROI stats",
+                "Partition region",
+                "Partition square region",
+                "Remove ROI",
+            ],
         )
         self._trigger(menu, "Remove ROI")
         self.app.processEvents()

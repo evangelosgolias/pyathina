@@ -5413,12 +5413,15 @@ class ProcessingPanel(QWidget):
         self.btn_save_layer = QPushButton("Save layer")
         self.btn_unpack_to_source = QPushButton("Unpack to source")
         self.chk_operations_roi = QCheckBox("Set Rectangular ROI")
-        self.btn_partition_stack = QPushButton("Stack from ROI")
-        self.btn_partition_image = QPushButton("Current image from ROI")
-        self._compact_action_button(
-            self.btn_partition_image,
-            text="Image from ROI",
-            tooltip="Current image from ROI",
+        self.btn_partition_stack = QPushButton("Partition wave")
+        self.btn_partition_stack.setToolTip(
+            "Crop every layer to the marquee (or, without a marquee, the "
+            "rectangle ROI) into a new image, trimmed to an even number of "
+            "rows and columns."
+        )
+        self.btn_partition_image = QPushButton("Partition layer")
+        self.btn_partition_image.setToolTip(
+            "Like Partition wave, but only the layer shown in the image window."
         )
         def compact_group(title: str, rows: list[tuple[QWidget, ...]]) -> QGroupBox:
             group = QGroupBox(title)
@@ -5467,6 +5470,8 @@ class ProcessingPanel(QWidget):
                     (self.btn_average_stack, self.btn_average_delete_stack),
                     (self.btn_flip_stack, self.btn_rotate_axes),
                     (self.btn_bin_image, self.btn_resample_image),
+                    (self.btn_partition_stack, self.btn_partition_image),
+                    (self.chk_operations_roi,),
                 ],
             )
         )
@@ -5497,15 +5502,6 @@ class ProcessingPanel(QWidget):
                     (self.btn_remove_background, self.btn_flatten_background),
                     (self.btn_filter_image, self.btn_threshold_image),
                     (self.btn_fft_filter, self.btn_detect_edges),
-                ],
-            )
-        )
-        layout.addWidget(
-            compact_group(
-                "ROI partition",
-                [
-                    (self.chk_operations_roi,),
-                    (self.btn_partition_stack, self.btn_partition_image),
                 ],
             )
         )
@@ -7171,6 +7167,35 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
     def shutdown(self) -> None:
         self._allow_close = True
         self.close()
+
+
+class RegionStatisticsDialog(QDialog):
+    """Region statistics (Igor WaveStats) shown beside the image window."""
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("ROI stats")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(460, 380)
+        layout = QVBoxLayout(self)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.text.setPlainText(str(text))
+        row = QHBoxLayout()
+        btn_copy = QPushButton("Copy")
+        set_button_role(btn_copy, "neutral", padding="3px 12px")
+        btn_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.text.toPlainText())
+        )
+        btn_close = QPushButton("Close")
+        set_button_role(btn_close, "neutral", padding="3px 12px")
+        btn_close.clicked.connect(self.close)
+        row.addStretch(1)
+        row.addWidget(btn_copy)
+        row.addWidget(btn_close)
+        layout.addWidget(self.text)
+        layout.addLayout(row)
 
 
 class MeasurementReportWindow(QDialog):

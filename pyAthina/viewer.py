@@ -637,11 +637,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
         # area) shows them too, with Remove ROI.
-        self._roi_menu_actions: list[tuple[str, object]] = []
+        # (text, callback, enabled)
+        self._roi_menu_actions: list[tuple] = []
         # Optional callable returning a rectangle (data coordinates) whose
         # pixels Auto / µ±3σ should use instead of the ROI or visible area.
         self.contrast_rect_provider = None
-        self.marquee.add_action("Set ROI", self.set_rectangle_roi)
         for selection in (self.roi, self.ellipse_roi):
             self._make_selection_clickable(selection)
 
@@ -1562,13 +1562,53 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.marquee.add_action(text, from_marquee, first=first)
         self.add_roi_action(text, callback, first=first)
 
-    def add_roi_action(self, text: str, callback, *, first: bool = False) -> None:
+    def add_rect_action(self, text: str, callback, *, first: bool = False) -> None:
+        """Add an operation on a rectangle, in both menus, without changing
+        the ROI: the marquee menu passes the marquee, the ROI menu passes the
+        rectangle ROI (greyed out for other shapes)."""
+        self.marquee.add_action(text, callback, first=first)
+        self.add_roi_action(
+            text,
+            lambda callback=callback: callback(self.roi_rect()),
+            first=first,
+            enabled=lambda: self.roi_rect() is not None,
+        )
+
+    def add_roi_action(
+        self,
+        text: str,
+        callback,
+        *,
+        first: bool = False,
+        enabled=None,
+    ) -> None:
         """Add an item to the menu shown when clicking inside the ROI."""
-        entry = (str(text), callback)
+        entry = (str(text), callback, enabled)
         if first:
             self._roi_menu_actions.insert(0, entry)
         else:
             self._roi_menu_actions.append(entry)
+
+    def add_context_action(self, text: str, callback, *, enabled=None) -> None:
+        """Add an item near the top of the image's right-click menu."""
+        menu = getattr(self.plot.vb, "menu", None)
+        if menu is None:
+            return
+        action = QAction(str(text), menu)
+        action.triggered.connect(lambda _checked=False: callback())
+        actions = menu.actions()
+        # After Autoscale / Previous view and their separator.
+        anchor = actions[3] if len(actions) > 3 else None
+        menu.insertAction(anchor, action)
+        if enabled is not None:
+            menu.aboutToShow.connect(lambda: action.setEnabled(bool(enabled())))
+
+    def roi_rect(self):
+        """The rectangle ROI as a QRectF, or None (no ROI or another shape)."""
+        if self.active_selection_type() != "rectangle" or not self.has_roi():
+            return None
+        x, y, width, height = self.get_roi_bounds()
+        return QRectF(float(x), float(y), float(width), float(height))
 
     def remove_area_selection(self) -> None:
         """Remove the rectangle/ellipse/polygon/point selection."""
@@ -1577,9 +1617,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def build_roi_menu(self) -> QMenu:
         menu = QMenu(self)
-        for text, callback in self._roi_menu_actions:
+        for text, callback, enabled in self._roi_menu_actions:
             action = QAction(text, menu)
             action.triggered.connect(lambda _checked=False, cb=callback: cb())
+            if enabled is not None:
+                action.setEnabled(bool(enabled()))
             menu.addAction(action)
         if self._roi_menu_actions:
             menu.addSeparator()

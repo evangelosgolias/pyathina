@@ -628,7 +628,14 @@ def smooth_profile(
 
 
 class FormulaDialog(QDialog):
-    def __init__(self, profile_labels: list[tuple[str, str]], parent=None) -> None:
+    def __init__(
+        self,
+        profile_labels: list[tuple[str, str]],
+        parent=None,
+        *,
+        expression: str = "w1",
+        name: str = "calculated",
+    ) -> None:
         super().__init__(parent)
         self.setSizePolicy(
             QSizePolicy.Policy.Maximum,
@@ -650,9 +657,9 @@ class FormulaDialog(QDialog):
         )
         variables.setWordWrap(True)
         layout.addRow("Loaded lines:", variables)
-        self.expression_edit = QLineEdit("w1")
+        self.expression_edit = QLineEdit(str(expression))
         self.expression_edit.setPlaceholderText("Example: w1 + 2*log(w2)")
-        self.name_edit = QLineEdit("calculated")
+        self.name_edit = QLineEdit(str(name))
         layout.addRow("Expression:", self.expression_edit)
         layout.addRow("Result name:", self.name_edit)
         if len(profile_labels) == 1:
@@ -837,6 +844,8 @@ class ProfileOperationsBar(QWidget):
         self._pending_normalization: str | None = None
         self._region: pg.LinearRegionItem | None = None
         self._region_plot_widget: pg.PlotWidget | None = None
+        if plot_widget is not None:
+            self._install_trace_calcs(plot_widget)
         self._removal_controls_allowed = True
         self.setSizePolicy(
             QSizePolicy.Policy.Preferred,
@@ -1000,6 +1009,7 @@ class ProfileOperationsBar(QWidget):
         self.cancel_region_operation()
         self.plot_widget = plot_widget
         self.data_provider = data_provider
+        self._install_trace_calcs(plot_widget)
         self.setEnabled(plot_widget is not None and data_provider is not None)
         if data_provider is None:
             self.set_extra_profile_labels([])
@@ -1061,7 +1071,11 @@ class ProfileOperationsBar(QWidget):
         if index >= 0:
             self.remove_profile_requested.emit(index)
 
-    def _show_formula_dialog(self) -> None:
+    def _show_formula_dialog(
+        self,
+        expression: str = "w1",
+        name: str = "calculated",
+    ) -> None:
         x, w1, extra_profiles = self._profile_data()
         if x.size == 0 or w1.size == 0:
             QMessageBox.information(
@@ -1075,7 +1089,9 @@ class ProfileOperationsBar(QWidget):
             (f"w{index}", label)
             for index, (label, _, _) in enumerate(extra_profiles, start=2)
         )
-        dialog = FormulaDialog(profile_labels, self)
+        dialog = FormulaDialog(
+            profile_labels, self, expression=expression, name=name
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         aligned_profiles = {}
@@ -1270,8 +1286,49 @@ class ProfileOperationsBar(QWidget):
     def _apply_normalization(self) -> None:
         if self._region is None or self._pending_normalization is None:
             return
-        x, w1, _ = self._profile_data()
         low, high = sorted(float(value) for value in self._region.getRegion())
+        statistic = self._pending_normalization
+        if self.normalize_in_range(statistic, low, high):
+            self.cancel_region_operation()
+
+    # ------------------------------------------- marquee "Trace calcs"
+    def _install_trace_calcs(self, plot_widget) -> None:
+        """Igor athina's marquee Trace Calcs, on the marquee's x-range."""
+        marquee = getattr(plot_widget, "marquee", None)
+        if marquee is None or getattr(plot_widget, "_trace_calcs_bar", None) is not None:
+            # The graph's own bar (set first) keeps running these items.
+            return
+        plot_widget._trace_calcs_bar = self
+
+        def run(method):
+            def callback(rect) -> None:
+                bar = getattr(plot_widget, "_trace_calcs_bar", None)
+                if bar is not None:
+                    method(bar, *sorted((rect.left(), rect.right())))
+            return callback
+
+        for text, method in (
+            ("Pull to zero", ProfileOperationsBar.offset_to_zero_in_range),
+            ("Normalize to one", lambda bar, low, high: bar.normalize_in_range("mean", low, high)),
+            ("Maximum to one", lambda bar, low, high: bar.normalize_in_range("max", low, high)),
+        ):
+            marquee.add_action(text, run(method), submenu="Trace calcs")
+        marquee.add_action(
+            "Normalise to profile…",
+            run(lambda bar, _low, _high: bar.normalize_to_profile()),
+            submenu="Trace calcs",
+        )
+        marquee.add_action(
+            "Custom calculation…",
+            run(lambda bar, _low, _high: bar._show_formula_dialog()),
+            submenu="Trace calcs",
+        )
+
+    def _region_values(self, low: float, high: float):
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(self, "No line", "Plot a line first.")
+            return None
         mask = (x >= low) & (x <= high) & np.isfinite(w1)
         if not np.any(mask):
             QMessageBox.warning(
@@ -1279,8 +1336,49 @@ class ProfileOperationsBar(QWidget):
                 "Empty region",
                 "The selected region contains no finite data points.",
             )
+            return None
+        return x, w1, mask
+
+    def offset_to_zero_in_range(self, low: float, high: float) -> bool:
+        """Pull to zero: subtract the mean over [low, high]."""
+        values = self._region_values(low, high)
+        if values is None:
+            return False
+        x, w1, mask = values
+        reference = float(np.mean(w1[mask]))
+        self.result_ready.emit(
+            x.copy(),
+            w1 - reference,
+            "zero_region",
+            {
+                "operation": "offset",
+                "statistic": "mean",
+                "region": [low, high],
+                "reference_value": reference,
+                "target_value": 0.0,
+            },
+        )
+        return True
+
+    def normalize_to_profile(self) -> None:
+        """Normalise to profile: w1 / w2 (w2 = a profile dropped on the graph)."""
+        _x, _w1, extra_profiles = self._profile_data()
+        if not extra_profiles:
+            QMessageBox.information(
+                self,
+                "No profile to normalise to",
+                "Drag a saved profile from the Data Browser onto the graph "
+                "first; it becomes w2.",
+            )
             return
-        statistic = self._pending_normalization
+        self._show_formula_dialog(expression="w1 / w2", name="norm_profile")
+
+    def normalize_in_range(self, statistic: str, low: float, high: float) -> bool:
+        """Normalize to one (mean) or Maximum to one over [low, high]."""
+        values = self._region_values(low, high)
+        if values is None:
+            return False
+        x, w1, mask = values
         reference = (
             float(np.mean(w1[mask]))
             if statistic == "mean"
@@ -1292,7 +1390,7 @@ class ProfileOperationsBar(QWidget):
                 "Cannot normalize",
                 "The selected reference value is zero or non-finite.",
             )
-            return
+            return False
         result = w1 / reference
         name = "norm_mean" if statistic == "mean" else "norm_max"
         details = {
@@ -1301,8 +1399,8 @@ class ProfileOperationsBar(QWidget):
             "region": [low, high],
             "reference_value": reference,
         }
-        self.cancel_region_operation()
         self.result_ready.emit(x.copy(), result, name, details)
+        return True
 
     def cancel_region_operation(self) -> None:
         if self._region is not None:

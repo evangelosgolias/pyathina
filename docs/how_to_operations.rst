@@ -315,14 +315,17 @@ Processing operations
 ``Edges``
    Runs edge detection on the selected image.
 
+``Partition wave``
+   Crops every layer to the marquee (or, without a marquee, the rectangle
+   ROI) into a new image ``<name>_PART``, trimmed to an even number of rows
+   and columns, as Igor athina's Partition region.
+
+``Partition layer``
+   The same for the layer shown in the image window only
+   (``<name>_PART_L<layer>``).
+
 ``Set Rectangular ROI``
    Shows the ROI used for ROI-based operations.
-
-``Stack from ROI``
-   Creates a cropped stack from the rectangular ROI.
-
-``Image from ROI``
-   Creates a cropped image from the current layer and rectangular ROI.
 
 Explore
 -------

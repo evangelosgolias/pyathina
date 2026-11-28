@@ -76,7 +76,8 @@ class MarqueeController(QObject):
         self._drag_mode: str | None = None  # "draw", "move" or "pan"
         self._drag_origin = QPointF()
         self._drag_rect = QRectF()
-        self._actions: list[tuple[str, MarqueeCallback]] = []
+        # (text, callback, enabled, submenu, keep_marquee)
+        self._actions: list[tuple] = []
         self.last_used = 0.0
         # Return True while another click tool owns left clicks (for
         # example click-to-drift): the marquee menu then stays closed.
@@ -107,14 +108,25 @@ class MarqueeController(QObject):
         callback: MarqueeCallback,
         *,
         first: bool = False,
+        enabled: Callable[[], bool] | None = None,
+        submenu: str | None = None,
+        keep_marquee: bool = False,
     ) -> None:
-        """Add an operation to the marquee menu (after the zoom items). The
-        callback receives the marquee rectangle in data coordinates."""
-        entry = (str(text), callback)
+        """Add an operation to the marquee menu (after the zoom items).
+
+        The callback receives the marquee rectangle in data coordinates.
+        ``enabled`` greys the item out when it returns False; ``submenu``
+        groups items under one sub-menu; ``keep_marquee`` leaves the marquee
+        in place after the operation.
+        """
+        entry = (str(text), callback, enabled, submenu, bool(keep_marquee))
         if first:
             self._actions.insert(0, entry)
         else:
             self._actions.append(entry)
+
+    def action_texts(self) -> list[str]:
+        return [entry[0] for entry in self._actions]
 
     def show_menu(self, screen_pos) -> None:
         self.build_menu().exec(screen_pos)
@@ -216,12 +228,6 @@ class MarqueeController(QObject):
             ("Autoscale", self.autoscale),
             ("Previous view", self.previous_view),
         ]
-        if self._actions:
-            entries.append((None, None))
-            for text, callback in self._actions:
-                entries.append(
-                    (text, lambda _checked=False, cb=callback: self._run_action(cb))
-                )
         for text, callback in entries:
             if text is None:
                 menu.addSeparator()
@@ -231,11 +237,29 @@ class MarqueeController(QObject):
             if text == "Previous view":
                 action.setEnabled(self.has_history())
             menu.addAction(action)
+        if self._actions:
+            menu.addSeparator()
+        submenus: dict[str, QMenu] = {}
+        for text, callback, enabled, submenu, keep in self._actions:
+            target = menu
+            if submenu:
+                target = submenus.get(submenu)
+                if target is None:
+                    target = menu.addMenu(submenu)
+                    submenus[submenu] = target
+            action = QAction(text, target)
+            action.triggered.connect(
+                lambda _checked=False, cb=callback, keep=keep: self._run_action(cb, keep)
+            )
+            if enabled is not None:
+                action.setEnabled(bool(enabled()))
+            target.addAction(action)
         return menu
 
-    def _run_action(self, callback: MarqueeCallback) -> None:
+    def _run_action(self, callback: MarqueeCallback, keep: bool = False) -> None:
         rect = self.marquee()
-        self.clear_marquee()
+        if not keep:
+            self.clear_marquee()
         if rect is not None:
             callback(rect)
 
