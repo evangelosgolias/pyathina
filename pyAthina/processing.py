@@ -9,7 +9,8 @@ import os
 import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates, shift as nd_shift
-from scipy.signal import correlate, correlation_lags
+from scipy.fft import irfftn, next_fast_len, rfftn
+from scipy.signal import correlation_lags
 from skimage.registration import phase_cross_correlation
 
 
@@ -59,6 +60,7 @@ def _align_single_image(
     interpolation_order: int,
     mode: str,
     cval: float,
+    correlation_reference: Optional[dict] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     if method == ALIGNMENT_METHOD_PHASE:
         try:
@@ -97,6 +99,7 @@ def _align_single_image(
                 reference,
                 moving,
                 roi=roi,
+                prepared=correlation_reference,
             )
             transform = np.eye(3, dtype=np.float32)
             transform[0, 2] = float(shift_yx[1])
@@ -293,6 +296,15 @@ def _align_stack_parallel(
             exc_info=True,
         )
 
+    prepared = None
+    if method == ALIGNMENT_METHOD_CORRELATION:
+        try:
+            prepared = prepare_correlation_reference(
+                np.asarray(arr[reference_index]), roi
+            )
+        except Exception:
+            prepared = None  # each layer then reports its own failure
+
     def align_into_output(
         index: int,
     ) -> tuple[int, np.ndarray, np.ndarray, str]:
@@ -308,6 +320,7 @@ def _align_stack_parallel(
             interpolation_order=interpolation_order,
             mode=mode,
             cval=cval,
+            correlation_reference=prepared,
         )
         aligned[index] = np.asarray(aligned_image, dtype=arr.dtype)
         return index, shift, transform, model_name
@@ -751,47 +764,81 @@ def _parabolic_peak_offset(
     return float(np.clip(offset, -1.0, 1.0))
 
 
+def prepare_correlation_reference(
+    reference: np.ndarray,
+    roi: Optional[ROI] = None,
+) -> dict:
+    """Prepare the reference once for :func:`estimate_shift_correlation`.
+
+    Centring, windowing and the Fourier transform of the reference are the
+    same for every moving layer, so alignment runs compute them only once.
+    """
+    roi = normalize_alignment_roi(roi, reference.shape)
+    ref = _sanitize_alignment_image(crop_to_roi(reference, roi))
+    window = (
+        np.outer(np.hanning(ref.shape[0]), np.hanning(ref.shape[1])).astype(np.float32)
+        if min(ref.shape) >= 4
+        else None
+    )
+    ref_centered = ref - float(np.mean(ref))
+    if window is not None:
+        ref_centered = ref_centered * window
+    # Full linear correlation needs at least 2N-1 points per axis.
+    fft_shape = tuple(next_fast_len(2 * n - 1, real=True) for n in ref.shape)
+    return {
+        "roi": roi,
+        "shape": ref.shape,
+        "window": window,
+        "norm": float(np.linalg.norm(ref_centered)),
+        "spectrum": rfftn(ref_centered, fft_shape),
+        "fft_shape": fft_shape,
+    }
+
+
 def estimate_shift_correlation(
     reference: np.ndarray,
     moving: np.ndarray,
     roi: Optional[ROI] = None,
+    prepared: Optional[dict] = None,
 ) -> tuple[tuple[float, float], float]:
     """Estimate translation using normalized spatial cross-correlation.
 
     The integer correlation peak is refined independently in x and y with a
     three-point parabolic fit, providing a lightweight subpixel estimate.
+    ``prepared`` (from :func:`prepare_correlation_reference`) skips redoing
+    the reference for every layer of a stack.
     """
-    roi = normalize_alignment_roi(roi, reference.shape)
-    ref = _sanitize_alignment_image(crop_to_roi(reference, roi))
+    if prepared is None:
+        prepared = prepare_correlation_reference(reference, roi)
+    roi = prepared["roi"]
     mov = _sanitize_alignment_image(crop_to_roi(moving, roi))
-    if ref.shape != mov.shape:
+    if prepared["shape"] != mov.shape:
         raise ValueError("Reference and moving correlation regions must match")
 
-    ref_centered = ref - float(np.mean(ref))
     mov_centered = mov - float(np.mean(mov))
-    if min(ref.shape) >= 4:
-        window = np.outer(
-            np.hanning(ref.shape[0]),
-            np.hanning(ref.shape[1]),
-        ).astype(np.float32)
-        ref_centered = ref_centered * window
-        mov_centered = mov_centered * window
-    normalization = float(np.linalg.norm(ref_centered) * np.linalg.norm(mov_centered))
+    if prepared["window"] is not None:
+        mov_centered = mov_centered * prepared["window"]
+    normalization = float(prepared["norm"] * np.linalg.norm(mov_centered))
     if not np.isfinite(normalization) or normalization <= np.finfo(np.float32).eps:
         raise ValueError("Correlation region must contain intensity variation")
 
-    correlation = correlate(
-        ref_centered,
-        mov_centered,
-        mode="full",
-        method="fft",
+    # Same values and layout as scipy.signal.correlate(ref, mov, "full"):
+    # the circular correlation, with negative lags moved to the front.
+    fft_shape = prepared["fft_shape"]
+    circular = irfftn(
+        prepared["spectrum"] * np.conj(rfftn(mov_centered, fft_shape)),
+        fft_shape,
     )
+    rows, cols = prepared["shape"]
+    correlation = np.roll(circular, (rows - 1, cols - 1), axis=(0, 1))[
+        : 2 * rows - 1, : 2 * cols - 1
+    ]
     peak_y, peak_x = np.unravel_index(
         int(np.nanargmax(correlation)),
         correlation.shape,
     )
-    y_lags = correlation_lags(ref.shape[0], mov.shape[0], mode="full")
-    x_lags = correlation_lags(ref.shape[1], mov.shape[1], mode="full")
+    y_lags = correlation_lags(rows, mov.shape[0], mode="full")
+    x_lags = correlation_lags(cols, mov.shape[1], mode="full")
     shift_y = float(y_lags[peak_y])
     shift_x = float(x_lags[peak_x])
 
@@ -1138,6 +1185,10 @@ def align_stack_correlation(
 
     roi = normalize_alignment_roi(roi, stack.shape[1:])
     reference = stack[reference_index]
+    try:
+        prepared = prepare_correlation_reference(reference, roi)
+    except Exception:
+        prepared = None  # each layer then reports its own failure
     aligned = np.empty_like(stack)
     shifts = np.zeros((n_images, 2), dtype=np.float64)
     transforms = np.repeat(
@@ -1166,6 +1217,7 @@ def align_stack_correlation(
                     interpolation_order=interpolation_order,
                     mode=mode,
                     cval=cval,
+                    correlation_reference=prepared,
                 )
             )
 
