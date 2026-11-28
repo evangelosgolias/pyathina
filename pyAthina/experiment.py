@@ -676,6 +676,18 @@ class Experiment:
     def remove(self, item_id: str) -> ExperimentItem | None:
         return self._items.pop(str(item_id), None)
 
+    def insert_item(self, item: ExperimentItem) -> ExperimentItem:
+        """Put a removed item back (used to undo a removal)."""
+        if item.item_id in self._items:
+            raise ValueError("The dataset is already part of this experiment.")
+        if self.get_folder(item.parent_id) is None:
+            item.parent_id = ROOT_FOLDER_ID
+        item.name = self._unique_name(item.name, parent_id=item.parent_id)
+        if item.stack is not None:
+            item.stack.name = item.name
+        self._items[item.item_id] = item
+        return item
+
     def remove_folder(
         self,
         folder_id: str,

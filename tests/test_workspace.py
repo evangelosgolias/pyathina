@@ -539,6 +539,27 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(panel.isVisible())
         self.assertFalse(self.window._alignment_running)
 
+    def test_wave_console_updates_open_viewers_and_closes_killed_waves(self) -> None:
+        from pyAthina.wave_console import WaveConsole
+
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 4, 4)), name="w1")
+        )
+        console = WaveConsole(self.window.script_session)
+        console.push("Display w1")
+        QApplication.processEvents()
+        displays = self.window._stack_displays_for_item(item_id)
+        self.assertEqual(len(displays), 1)
+
+        console.push("w1 *= 3")
+        QApplication.processEvents()
+        np.testing.assert_array_equal(displays[0].stack.data, 3)
+
+        console.push("KillWaves w1")
+        QApplication.processEvents()
+        self.assertIsNone(self.window.experiment.get(item_id))
+        self.assertEqual(self.window._stack_displays_for_item(item_id), [])
+
     def test_shift_x_opens_interactive_xmcd_for_two_selected_datasets(self) -> None:
         self.assertEqual(
             self.window._command_default_shortcuts()["interactive_xmcd"],
@@ -678,17 +699,27 @@ class WorkspaceTests(unittest.TestCase):
             .findChildren(QHBoxLayout)
             if layout.indexOf(workspace.btn_shortcuts) >= 0
         )
-        # Order: Import, Spaces (layout icon), keyboard shortcuts.
+        # Order: Import, console, Spaces (layout icon), keyboard shortcuts.
         self.assertEqual(
             [
                 row.indexOf(workspace.btn_import),
+                row.indexOf(workspace.btn_console),
                 row.indexOf(workspace.btn_spaces),
             ],
             [
+                row.indexOf(workspace.btn_shortcuts) - 3,
                 row.indexOf(workspace.btn_shortcuts) - 2,
                 row.indexOf(workspace.btn_shortcuts) - 1,
             ],
         )
+
+    def test_console_icon_toggles_python_console(self) -> None:
+        workspace = self.window.workspace
+        self.assertFalse(workspace.btn_console.icon().isNull())
+        workspace.btn_console.click()
+        self.assertTrue(self.window.python_console_window.isVisible())
+        workspace.btn_console.click()
+        self.assertFalse(self.window.python_console_window.isVisible())
 
     def test_spaces_icon_toggles_spaces_panel(self) -> None:
         workspace = self.window.workspace

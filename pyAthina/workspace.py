@@ -2869,6 +2869,7 @@ class DataBrowserTree(QTreeWidget):
 class WorkspaceDock(QWidget):
     shortcuts_requested = pyqtSignal()
     spaces_requested = pyqtSignal()
+    console_requested = pyqtSignal()
     load_paths_requested = pyqtSignal(object)
     load_stack_paths_requested = pyqtSignal(object)
     load_id_stack_requested = pyqtSignal()
@@ -3281,6 +3282,16 @@ class WorkspaceDock(QWidget):
         set_button_role(self.btn_import, "neutral", padding="3px 10px")
         self.btn_import.clicked.connect(self.show_import_window)
         compact_action_row.addWidget(self.btn_import)
+        self.btn_console = QPushButton()
+        self.btn_console.setAccessibleName("Python console")
+        self.btn_console.setToolTip(
+            "Show or hide the Python console (calculate with waves by name)"
+        )
+        self.btn_console.setFlat(True)
+        self.btn_console.setFixedWidth(34)
+        set_icon(self.btn_console, "console", size=18)
+        self.btn_console.clicked.connect(self.console_requested)
+        compact_action_row.addWidget(self.btn_console)
         self.btn_spaces = QPushButton()
         self.btn_spaces.setAccessibleName("Spaces")
         self.btn_spaces.setToolTip("Show or hide Spaces (window organiser)")

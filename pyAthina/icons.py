@@ -47,6 +47,10 @@ _PATHS: dict[str, str] = {
         '<path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01"/>'
         '<path d="M6 14h.01M18 14h.01M9 14h6"/>'
     ),
+    "console": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M7 9l3 3-3 3"/><path d="M12 15h5"/>'
+    ),
     "folder": (
         '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2'
         'H5a2 2 0 0 1-2-2z"/>'

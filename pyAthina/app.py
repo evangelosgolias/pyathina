@@ -383,6 +383,12 @@ class MainWindow(QMainWindow):
             changed=self._script_change_bridge.changed.emit,
             interface="live-python",
         )
+        self._script_change_bridge.display.connect(
+            lambda item: self.display_experiment_item(item.item_id)
+        )
+        self.script_session.display_requested = (
+            self._script_change_bridge.display.emit
+        )
         self.python_console_window: PythonConsoleWindow | None = None
         self.jupyter_kernel = JupyterKernelController(self.script_session)
         self.stack_display_windows: dict[str, StackDisplayWindow] = {}
@@ -1031,6 +1037,7 @@ class MainWindow(QMainWindow):
             self.toggle_shortcut_cheatsheet
         )
         self.workspace.spaces_requested.connect(self.toggle_workplace_spaces)
+        self.workspace.console_requested.connect(self.toggle_python_console)
         self.processing.command_palette_requested.connect(
             self.show_command_palette
         )
@@ -10242,13 +10249,41 @@ class MainWindow(QMainWindow):
         item: ExperimentItem | None,
     ) -> None:
         self._mark_experiment_dirty("script_dataset_changed")
+        removed = item is not None and self.experiment.get(item.item_id) is None
+        if removed:
+            # Killed from the console: close its windows.
+            for window in self._stack_displays_for_item(item.item_id):
+                window.close()
+            for viewer in self._saved_profile_viewers_for_item(item.item_id):
+                viewer.close()
+        elif item is not None:
+            # Changed in place: open windows show the new values.
+            if item.stack is not None:
+                for window in self._stack_displays_for_item(item.item_id):
+                    window.set_stack(item.stack, item.name)
+            elif item.profile is not None:
+                viewers = self._saved_profile_viewers_for_item(item.item_id)
+                for viewer in viewers:
+                    viewer.close()
+                if viewers:
+                    self.display_saved_profile(item)
+            if self.active_window_id == item.item_id:
+                self._sync_processing_target()
         self._refresh_browser(
-            select_id=item.item_id if item is not None else None
+            select_id=item.item_id if item is not None and not removed else None
         )
         if item is not None:
             self.statusBar().showMessage(
-                f"Script created dataset {item.name}"
+                f"Console {'removed' if removed else 'updated'} {item.name}"
             )
+
+    def toggle_python_console(self) -> None:
+        """Show the Python console, or close it when it is already open."""
+        window = self.python_console_window
+        if window is not None and window.isVisible():
+            window.close()
+            return
+        self.show_python_console()
 
     def show_python_console(self) -> None:
         if self.python_console_window is None:

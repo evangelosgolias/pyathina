@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import code
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -22,10 +21,12 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.scripting import PyAthinaSession
+from pyAthina.wave_console import WaveConsole
 
 
 class SessionChangeBridge(QObject):
     changed = pyqtSignal(object)
+    display = pyqtSignal(object)
 
 
 class PythonConsoleWindow(QMainWindow):
@@ -40,8 +41,10 @@ class PythonConsoleWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         intro = QLabel(
-            "Live namespace: session, data, np, xr. "
-            "Use session.apply(...) or session.add(...) to create datasets."
+            "Waves in the current data folder are available by name, as in "
+            "Igor. Assignments are stored: w3 = w1 - w2 creates w3, "
+            "w1 *= 2 changes w1. Type Commands for the command list, "
+            "Undo to revert the last command."
         )
         intro.setWordWrap(True)
         self.output = QPlainTextEdit()
@@ -60,13 +63,7 @@ class PythonConsoleWindow(QMainWindow):
         layout.addLayout(row)
         self.setCentralWidget(central)
 
-        namespace = {
-            "session": session,
-            "data": session.datasets,
-            "np": np,
-            "xr": xr,
-        }
-        self.console = code.InteractiveConsole(namespace)
+        self.console = WaveConsole(session)
         self.history: list[str] = []
         self.history_index = 0
         self.btn_run.clicked.connect(self.execute_current)
@@ -74,12 +71,22 @@ class PythonConsoleWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(
             self.output.clear
         )
+        for key, step in ((Qt.Key.Key_Up, -1), (Qt.Key.Key_Down, 1)):
+            shortcut = QShortcut(QKeySequence(key), self.input)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(
+                lambda step=step: self._recall_history(step)
+            )
         self.output.setPlainText(
-            "pyAthina live console\n"
+            "pyAthina wave console\n"
             "Examples:\n"
-            "  session.list()\n"
-            "  image = session.get('dataset name')\n"
-            "  session.apply('bin', 'dataset name', x=2, y=2, z=1)\n"
+            "  ls                      waves in the current folder\n"
+            "  xmcd = (cp - cm) / (cp + cm)\n"
+            "  w1 *= 2                 change w1 itself (Undo reverts)\n"
+            "  Smooth w1, 5            smooth w1 in place\n"
+            "  w2 = Bin(w1, 2)         new binned wave\n"
+            "  Display xmcd\n"
+            "  W('source [bin]')       names with spaces or brackets\n"
         )
 
     def execute_current(self) -> None:
@@ -98,6 +105,20 @@ class PythonConsoleWindow(QMainWindow):
             self.output.appendPlainText(captured)
         self.prompt_label.setText("..." if more else ">>>")
         self.input.setFocus()
+
+
+    def _recall_history(self, step: int) -> None:
+        """Up/Down arrows walk through earlier commands."""
+        if not self.history:
+            return
+        self.history_index = max(
+            0, min(len(self.history), self.history_index + step)
+        )
+        self.input.setText(
+            self.history[self.history_index]
+            if self.history_index < len(self.history)
+            else ""
+        )
 
 
 class JupyterKernelController:

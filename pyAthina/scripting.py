@@ -71,6 +71,19 @@ class DatasetCollection(Mapping[str, xr.DataArray]):
         ]
 
 
+def _as_profile(data) -> xr.DataArray | None:
+    """One-dimensional data as a profile, else ``None``."""
+    if isinstance(data, xr.DataArray) and data.ndim == 1:
+        return data.copy(deep=True)
+    if isinstance(data, np.ndarray) and data.ndim == 1:
+        return xr.DataArray(
+            np.asarray(data).copy(),
+            dims=("index",),
+            coords={"index": np.arange(len(data))},
+        )
+    return None
+
+
 class PyAthinaSession:
     """Controlled scripting facade for a live or file-backed experiment.
 
@@ -96,6 +109,8 @@ class PyAthinaSession:
         self.interface = str(interface)
         self.datasets = DatasetCollection(self)
         self._changed = changed
+        # Set by the GUI: opens a viewer for a dataset (``Display`` command).
+        self.display_requested: Callable[[ExperimentItem], None] | None = None
         self._lock = RLock()
 
     def list(self) -> list[dict[str, Any]]:
@@ -249,6 +264,83 @@ class PyAthinaSession:
             parameters=parameters,
             parent_id=parent_id,
         )
+
+    def replace(
+        self,
+        reference: str | ExperimentItem,
+        data: ImageStack | xr.DataArray | np.ndarray,
+        *,
+        sources: list[str | ExperimentItem] | None = None,
+        operation: str = "session.replace",
+        parameters: dict[str, Any] | None = None,
+    ) -> ExperimentItem:
+        """Overwrite a dataset's values in place and record provenance.
+
+        Images stay images and profiles stay profiles.
+        """
+        with self._lock:
+            item = self.resolve(reference)
+            source_items = [self.resolve(source) for source in (sources or [])]
+            if item.profile is not None:
+                profile = _as_profile(data)
+                if profile is None:
+                    raise ValueError(
+                        f"'{item.name}' is a profile; assign one-dimensional data."
+                    )
+                profile.attrs = self._provenance_attrs(
+                    dict(profile.attrs),
+                    source_items=source_items,
+                    operation=operation,
+                    parameters=parameters or {},
+                )
+                item.profile = profile
+            else:
+                if _as_profile(data) is not None:
+                    raise ValueError(
+                        f"'{item.name}' is an image; assign two- or "
+                        "three-dimensional data."
+                    )
+                stack = self._as_stack(data, name=item.name)
+                self._record_provenance(
+                    stack,
+                    source_items=source_items,
+                    operation=operation,
+                    parameters=parameters or {},
+                )
+                self.experiment.update_stack(
+                    item.item_id, stack, update_name=False
+                )
+        self._notify_changed(item)
+        return item
+
+    def remove(self, reference: str | ExperimentItem) -> ExperimentItem:
+        """Remove a dataset from the experiment and return it."""
+        with self._lock:
+            item = self.resolve(reference)
+            self.experiment.remove(item.item_id)
+        self._notify_changed(item)
+        return item
+
+    def restore(self, item: ExperimentItem) -> ExperimentItem:
+        """Put back a dataset removed with :meth:`remove`."""
+        with self._lock:
+            self.experiment.insert_item(item)
+        self._notify_changed(item)
+        return item
+
+    def rename(self, reference: str | ExperimentItem, name: str) -> ExperimentItem:
+        with self._lock:
+            item = self.experiment.rename_item(self.resolve(reference).item_id, name)
+        self._notify_changed(item)
+        return item
+
+    def display(self, reference: str | ExperimentItem) -> ExperimentItem:
+        """Ask the GUI to open a viewer for a dataset."""
+        item = self.resolve(reference)
+        if self.display_requested is None:
+            raise RuntimeError("Display needs the pyAthina window.")
+        self.display_requested(item)
+        return item
 
     def save(self, path: str | Path | None = None) -> Path:
         """Save without overwriting any imported source data file."""
