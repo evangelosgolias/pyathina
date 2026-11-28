@@ -58,6 +58,7 @@ pyAthina = "pyAthina.__main__:main"
 [project.urls]
 Documentation = "https://evangelosgolias.gitlab.io/pyathina/"
 Repository = "https://gitlab.com/evangelosgolias/pyathina"
+GitHub = "https://github.com/evangelosgolias/pyathina"
 
 [tool.setuptools.dynamic]
 version = { attr = "pyAthina.__version__" }
