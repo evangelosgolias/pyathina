@@ -1,0 +1,25 @@
+/* pyAthina manual tweaks (sphinx_rtd_theme). */
+
+/* End a section that has a floated menu image beside it. */
+.clearfix { clear: both; }
+
+/* Screenshots: soft frame. */
+.rst-content .figure img,
+.rst-content figure img,
+.rst-content img.align-right {
+  border: 1px solid #d8dee6;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(23, 44, 68, 0.12);
+}
+.rst-content img.align-right { margin: 0 0 1em 1.5em; }
+
+/* Figure captions read as a heading for the numbered list below. */
+.rst-content figure figcaption,
+.rst-content .figure .caption-text { font-style: normal; color: #4a5a6a; }
+
+/* "I want to…" table on the landing page. */
+.rst-content table.task-table td:first-child { font-weight: 600; }
+.rst-content table.task-table td { white-space: normal; }
+
+/* Wide reference tables wrap instead of scrolling. */
+.rst-content table.docutils td { white-space: normal; }

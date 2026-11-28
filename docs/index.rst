@@ -1,29 +1,89 @@
-pyAthina documentation
-======================
+pyAthina manual
+===============
 
-pyAthina helps you organise, align, process, and measure calibrated microscopy
-images and spectra. Start with one dataset, inspect it, save a measurement,
-and save the experiment; the guides below follow that workflow.
+pyAthina loads, organises, processes and measures photoemission electron
+microscopy (PEEM) images, stacks and spectra — a Python successor to the
+`athina <https://gitlab.com/evangelosgolias/athina>`_ package for Igor Pro.
+
+New here? Read :doc:`getting_started` (5 minutes), then the Basics page for
+what you want to do.
+
+I want to…
+----------
+
+.. list-table::
+   :widths: 45 55
+   :class: task-table
+
+   * - Load files or a stack
+     - :doc:`basics/importing`
+   * - Read my beamline's HDF5 files
+     - :doc:`basics/hdf5_profiles`
+   * - Organise, rename, find and save data
+     - :doc:`basics/data_browser`
+   * - See axes, units, history; write notes
+     - :doc:`basics/metadata`
+   * - Set contrast, zoom, select a region
+     - :doc:`basics/image_window`
+   * - Get a spectrum from an area
+     - :doc:`basics/z_profile`
+   * - Get intensity along a line
+     - :doc:`basics/line_profile`
+   * - Follow a line through every layer
+     - :doc:`basics/plane_profile`
+   * - Calculate XMCD / XMLD
+     - :doc:`basics/xmcd`
+   * - Tidy many windows
+     - :doc:`basics/spaces`
+   * - Work faster with the keyboard
+     - :doc:`basics/shortcuts`
+   * - Align, filter, normalise, export…
+     - :doc:`user_guide`
 
 .. toctree::
    :maxdepth: 1
-   :caption: User guide
+   :caption: Start here
+   :hidden:
 
    getting_started
-   visual_walkthrough
-   profilers
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Basics
+   :hidden:
+
+   basics/importing
+   basics/hdf5_profiles
+   basics/data_browser
+   basics/metadata
+   basics/image_window
+   basics/z_profile
+   basics/line_profile
+   basics/plane_profile
+   basics/xmcd
+   basics/spaces
+   basics/shortcuts
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Going further
+   :hidden:
+
    user_guide
+   profilers
    data_essentials
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Program reference
+   :maxdepth: 1
+   :caption: Reference
+   :hidden:
 
    program_reference
 
 .. toctree::
    :maxdepth: 1
    :caption: API reference
+   :hidden:
 
    api/models
    api/experiment
@@ -36,3 +96,5 @@ and save the experiment; the guides below follow that workflow.
    api/xps_database
    api/xps_periodic_table
    api/xps_reference
+
+Licence: GPL-3.0-or-later.

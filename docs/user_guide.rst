@@ -1,141 +1,42 @@
-Everyday tasks
-===============
+More tasks
+==========
 
-Use this as a quick guide beside the application. Start with
-:doc:`getting_started` for your first import; :doc:`data_essentials` explains
-the data terminology. :doc:`visual_walkthrough` shows the main interfaces
-with numbered arrows and a worked profile example. Links at the end of each topic lead to detailed controls.
+Short recipes beyond the :doc:`Basics <index>`: curves, alignment, image
+processing, magnetism, export and troubleshooting. The Basics pages cover
+:doc:`importing <basics/importing>`, the :doc:`Data Browser
+<basics/data_browser>`, the :doc:`image window and mouse <basics/image_window>`,
+:doc:`profiles <basics/z_profile>`, :doc:`XMCD <basics/xmcd>`,
+:doc:`Spaces <basics/spaces>` and :doc:`shortcuts <basics/shortcuts>`.
 
-Find your way around
----------------------
+Panels
+------
 
-The **Import** window (opened with **Import** in the Data Browser or
-**Window > Import...**) browses disk files; the **Data Browser** contains the
-experiment's loaded data. Select a dataset to inspect it, fast double-click to display it, or slow
-double-click to rename it. Use **Details** and the browser actions for metadata,
-scaling, folders, and removal. Drag datasets between experiment folders to
-organise them; **Edit > Undo last move** reverses the last browser move.
+**Window > Operations Panel** holds the image tools in tabs (Profilers, Drift,
+Processing, Explore, Magnetism); each tab also opens on its own from the
+**Window** menu. **Window > 1D Operations Panel** holds the curve tools.
+Tools act on the front image window or the Data Browser selection: check the
+**Target** line at the top of the panel.
 
-**Window > Operations Panel** opens image tools; **Window > 1D Operations
-Panel** opens curve tools. Each operations tab can also open as its own panel
-from the **Window** menu (e.g. **Window > Drift Panel**). Select the intended browser dataset and
-activate the intended display before running a tool. Check its target label
-and any source selectors, especially with several windows open.
+Compare and measure images
+--------------------------
 
-To find a command, use **Utilities > Commands > Command palette...**
-(Ctrl+K or Cmd+K). The same menu contains keyboard-shortcut settings,
-favourites, and recent commands. Hover over unfamiliar controls for tooltips.
+In the **Explore** tab, **Linked view** couples two calibrated windows with
+matching X/Y units: pan or zoom either one. **Save view / Apply view** reuses a
+view; **Grab default / Apply settings** reuses display settings. Hold Shift on
+the apply buttons to apply to all visible image windows.
 
-Import and organise
---------------------
-
-In **Import**, **Load** imports files separately; **Load as stack** combines
-compatible files into one stack. **Load ID…** searches the current root for ``*-ID-*`` filenames
-and builds ``wID``. In the Data Browser, **Make stack** combines already loaded
-images. Check the resulting layer order and Z coordinates in Inspector.
-
-TIFF, Elmitec DAT, NumPy NPY, and numeric HDF5 images/stacks are supported.
-For HDF5, select the dataset and check axis mapping/calibration; **File > Set
-HDF Import Profile...** supplies reusable import rules. **Full HDF5 import...**
-imports a hierarchy. Use **File > Open Igor Pro .h5xp ...** for Igor HDF5
-experiments. **Browse…** in the Import window opens a separate experiment browser; drag wanted
-datasets or folders into your experiment.
-
-Create folders with **New data folder**, then **Set current folder** before
-loading more data. **Remove** removes an item from the working experiment;
-save deliberately after reviewing removals. Format details: :doc:`file_formats`.
-
-View, compare, and measure images
----------------------------------
-
-Scroll over a stack to move through layers; Shift-scroll zooms.
-
-Images and graphs use Igor-style mouse handling. The marquee is a temporary
-selection: nothing changes until you pick an item from its menu.
-
-* **Drag** draws a marquee (dashed rectangle). Drag inside it to move it;
-  click outside it to remove it.
-* **Click inside the marquee** for its menu: **Expand**, **Horiz Expand**,
-  **Vert Expand**, **Shrink** (also horizontal/vertical), **Autoscale** and
-  **Previous view**. On images it also offers the Igor athina marquee items:
-
-  - **Z-profile**: the marquee becomes the ROI and the z-profile opens.
-  - **Save ROI**: the marquee becomes this image's ROI and is remembered in
-    the experiment; **Apply saved ROI** (also in the right-click menu) puts it
-    on any other image with the same axis units.
-  - **ROI stats**: Igor ``WaveStats`` of the region on the shown layer
-    (points, NaNs, mean, sum, standard deviation, SEM, RMS, skew, kurtosis,
-    minimum and maximum with their positions), in a window you can copy from.
-  - **Partition region**: a new image ``<name>_PART`` cropped to the region on
-    all layers, trimmed to an even number of rows and columns.
-    **Partition square region** makes it square (shorter side, made even).
-  - **Save current view**: a new image ``<name>_view`` of everything visible.
-  - **Auto contrast here**: levels from that area, held with Lock until you
-    press **Auto**.
-
-  On profile graphs the **Trace calcs** sub-menu works on the marquee's
-  x-range: **Pull to zero** (subtract the mean), **Normalize to one** (divide
-  by the mean), **Maximum to one** (divide by the maximum), **Normalise to
-  profile…** (``w1 / w2``, with w2 a profile dropped on the graph) and
-  **Custom calculation…**. Results are new profiles; the original is kept,
-  so Igor's Backup/Restore traces are not needed.
-* **Click inside the ROI** (rectangle, circle, ellipse or polygon) for its
-  menu: **Z-profile**, **Save ROI**, **ROI stats**, **Partition region**,
-  **Partition square region** and **Remove ROI** (region items need a
-  rectangle). Drag it to move it; an open z-profile follows. Zooming never
-  changes the ROI, and the ROI never changes the contrast.
-* **Double-click** empty space to autoscale (images fit tightly). The
-  right-click menu also starts with **Autoscale** and **Previous view**.
-* **Option(Alt)-drag** or middle-drag pans.
-* **⌘A** autoscales the image or graph under the mouse and **⌘Z** returns to
-  the previous view; zooms, pans and autoscales are remembered (up to 50
-  steps).
-
-**Auto** sets
-contrast from the visible image (the ROI is not used). **µ±3σ** uses
-mean ± three standard deviations. With **Hist** on and a marquee drawn, both
-are calculated from the marquee area instead; the new levels apply to the
-whole image. **Hist** reveals numerical limits and
-**Lock**, which holds contrast steady when comparing layers. **1:1** gives equal
-screen spacing to equal X/Y coordinate units; **Tight** reduces plot margins.
-
-In Explore Images, use **Linked view** for two calibrated windows with matching
-X/Y units. Pan or zoom either to compare the same region. **Save view / Apply
-view** reuses a view; **Grab default / Apply settings** reuses display settings.
-Hold Shift on the apply buttons to apply to all visible image windows.
-
-Use **Measure distance** or **Measure angle**, then drag the coloured cursors.
-**Mark distance / Mark angle** keeps an annotation. **Edit markings** lets you
-edit existing markings; **Clear markings** removes them. **Add scale bar...**
-adds a calibrated reference length. Check dataset calibration first; measurement
-**Set scale...** does not rewrite dataset coordinates. More:
+**Distance** or **Angle** (key **I**) opens the measurement window: drag the
+cursors, press **Save** to mark the result on the image, **Undo** or **Clear**
+to remove markings. **Add scale bar...** adds a calibrated reference length.
+Measurement **Set scale...** does not rewrite dataset coordinates. More:
 :doc:`how_to_display_export`, :doc:`how_to_profiles`.
 
-Draw and save profiles
-----------------------
+XPS profiles
+------------
 
-See :doc:`profilers` for how each profiler samples data, live updates, width,
-averaging, and energy calibration.
-
-In Profiler, choose a **Draw** shape and place it on the active image. Yellow
-marks the selected drawing tool. For a quick rectangle, drag a marquee and
-choose **Z-profile** or **Save ROI** from its menu. Click inside an ROI for its
-menu (**Z-profile**, **Remove ROI**). Drag line endpoints or
-the line body to adjust a line.
-
-* **Plot z-profile**: draw an area, choose mean or summed ROI intensity, and
-  inspect one value per layer. Rectangles, circles, ellipses, and polygons work.
-* **Plot line profile**: draw a line and adjust **Profile width** for spatial
-  averaging across it.
-* **Plot plane profile**: draw a line through a stack to show distance versus Z.
-* **Plot XPS profile**: place Low KE and High KE calibration crosshairs, set
-  STV/EPP, and supply photon energy and work function for binding energy.
-
-If no suitable ROI exists, the plot buttons enable drawing first. In a profile
-window, **Save** keeps the result and geometry. Use **Show saved profiles** on
-the source image to recover sampling locations. **Style** changes appearance;
-**Compare dataset** overlays a compatible saved curve. **Measure** places two
-cursors for differences on the graph. More: :doc:`how_to_profiles`.
+**Plot XPS profile** (Profilers tab): place the Low KE and High KE crosshairs,
+set STV/EPP, and supply photon energy and work function for binding energy.
+See :doc:`profilers`.
 
 Process a curve
 ----------------
@@ -214,19 +115,14 @@ filtering**. Inspect the image, adjust with **Undo shape / Clear mask**, then
 Magnetism and angular maps
 --------------------------
 
-Select two compatible images for **Calculate XMC(L)D**, which evaluates
-``(w1-w2)/(w1+w2)``. **Interactive XMCD** lets you adjust the relative factor
-and move a private copy of ``w2`` with arrow keys. Check **Show Sum** and
-**Show stats** while aligning, then **Save XMCD**. The interactive source
-images are preserved. Three-point **Warp Image** alignment is experimental.
+XMC(L)D and interactive XMCD: :doc:`basics/xmcd`.
 
 For angular stacks, verify that Z contains the intended angles, choose
 **Fit XMLD map**, review the model/settings, and run the fit. Use **Inspect
 XMLD fit** on a saved result to check how the model describes the data.
-**Domain segmentation** separates domains; **Make domain polar plot** combines
-an angle map with a matching radius map. Choose angle units and periodicity
-before interpreting the plot. More: :doc:`how_to_xmcd_domains` and
-:doc:`how_to_operations`.
+**Segment** separates domains; **Polar plot** combines an angle map with a
+matching radius map. Choose angle units and periodicity before interpreting
+the plot. More: :doc:`how_to_xmcd_domains`.
 
 Experimental analysis
 ----------------------
@@ -258,17 +154,15 @@ As...** for a separate copy. **Open Recent .h5 experiment...** resumes recent
 projects. **Revert Changes...** returns to saved experiment state; review its
 confirmation because unsaved work will be discarded.
 
-For a figure, use **Copy** in the image window;
-Cmd+C/Ctrl+C in a graph/image window copies a figure with axes. For dataset
+For a figure, use **Copy** in the image window or ⌘C in any graph or image
+window: it copies the figure with axes. For dataset
 interchange select the item and choose **File > Export > Image/stack...**; for curves
 choose **File > Export > Profile as TXT...**. Rendered figures reflect contrast and
 annotations. Choose numerical TIFF output when you need image values rather
 than the displayed colours. More: :doc:`how_to_display_export`.
 
-Keep notes with the dataset and use **Utilities > Notebooks > New notebook...**
-for experiment-wide interpretation; save the note/notebook and then the
-experiment. **Window > Spaces** (or the layout icon at the bottom of the Data
-Browser) groups windows into named Spaces. **Edit > Preferences...**
+Notes and notebooks: :doc:`basics/metadata`. Window groups:
+:doc:`basics/spaces`. **Edit > Preferences...**
 (on macOS, the application Preferences menu) sets display, processing, and
 workspace defaults. Use **Window > Background Tasks** to inspect running work.
 

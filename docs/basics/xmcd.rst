@@ -1,0 +1,53 @@
+XMCD calculations
+=================
+
+The dichroism image **(w1 − w2) / (w1 + w2)** from two images taken with
+opposite polarisation (XMCD) or two linear polarisations (XMLD).
+
+.. figure:: ../_static/manual/magnetism-tab.png
+   :alt: The Magnetism panel.
+   :width: 560px
+
+   **Window > Magnetism Panel**: (1) **XMC(L)D**, (2) **iXMC(L)D**.
+
+Quick: XMC(L)D
+--------------
+
+1. Select the two images (or two stacks of the same size) in the
+   :doc:`data_browser`.
+2. Press **X**, or **XMC(L)D**. Choose which image is **w1** and which is
+   **w2**.
+3. The result ``xmcd`` (``xmcd3d`` for stacks) appears in the current folder.
+
+A **two-layer stack** works too: bring its window to the front and press
+**X** — layer 0 is w1, layer 1 is w2, the result is ``<name>_xmcd``.
+
+Interactive: iXMC(L)D
+---------------------
+
+Align and scale before saving. Needs two single images.
+
+.. figure:: ../_static/manual/ixmcd.png
+   :alt: The interactive XMCD window.
+   :width: 100%
+
+   Select two images and press **Shift+X**.
+
+1. **Factor** — scales w2: (w1 − f·w2) / (w1 + f·w2).
+2. **Drift px** — the arrow keys move w2 by this many pixels.
+3. **Show stats** — mean, spread and RMS of w1, w2 and the result (inside the
+   ROI if you draw one).
+4. **Save XMCD** — saves the result with factor, drift and statistics.
+
+Good to know
+------------
+
+* The arrow keys move a private copy of w2; the Data Browser images never
+  change. **Restore** undoes the drift and warp.
+* **Show Sum** opens w1 + w2 for checking alignment.
+* **Warp Image** (experimental) aligns with three point pairs.
+* **Combinations**, **Split stack** and **Random sample** compute XMCD from
+  many layers; **Domains** tools segment and fit the result
+  (:doc:`../how_to_xmcd_domains`).
+
+See also: :doc:`../how_to_xmcd_domains` · :doc:`image_window`

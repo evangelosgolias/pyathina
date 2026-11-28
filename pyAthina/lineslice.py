@@ -786,8 +786,10 @@ class LineSliceWindow(QMainWindow):
             y_edges = _coord_edges(self._z_values)
             rect = QRectF(float(x_edges[0]), float(y_edges[0]), float(x_edges[-1] - x_edges[0]), float(y_edges[-1] - y_edges[0]))
             self.image_item.setRect(rect)
+            self._image_rect = QRectF(rect)
             self.current_index_line.show()
         else:
+            self._image_rect = None
             self.current_index_line.hide()
 
         (x1, y1), (x2, y2) = line_points
@@ -810,9 +812,16 @@ class LineSliceWindow(QMainWindow):
         self.current_index_line.show()
 
     def autorange(self) -> None:
-        self.plot.enableAutoRange(x=True, y=True)
-        self.plot.autoRange()
-        self.plot.enableAutoRange(x=False, y=False)
+        """Fit the slice image exactly (other plot items, such as hidden
+        measurement cursors at 0, must not stretch the axes)."""
+        rect = getattr(self, "_image_rect", None)
+        if rect is not None and rect.width() > 0 and rect.height() > 0:
+            self.plot.enableAutoRange(x=False, y=False)
+            self.plot.vb.setRange(rect=rect, padding=0.0)
+        else:
+            self.plot.enableAutoRange(x=True, y=True)
+            self.plot.autoRange()
+            self.plot.enableAutoRange(x=False, y=False)
         self.update_histogram_from_visible_image()
 
     def _visible_slice_image(self) -> np.ndarray:

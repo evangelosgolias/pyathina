@@ -1,0 +1,55 @@
+Z-profile
+=========
+
+A spectrum (or time trace, or angular scan) from an area: the mean or summed
+intensity inside the ROI, layer by layer.
+
+.. figure:: ../_static/manual/z-profile.png
+   :alt: A z-profile window showing a spectrum.
+   :width: 100%
+
+   Z-profile of a rectangle on an energy stack.
+
+1. **Set Scale** — calibrate or relabel the horizontal axis.
+2. **Measure** — two cursors for positions and differences.
+3. **Live curve** — follows the ROI as you move it; the dashed line marks the
+   layer shown in the image window.
+4. **Save** — keeps the curve and its ROI in the :doc:`data_browser`.
+
+Steps
+-----
+
+1. Open the stack (:doc:`image_window`).
+2. Make an area, in any of these ways:
+
+   * drag a marquee and choose **Z-profile** from its menu (done — skip step 3);
+   * **Shift-drag** a rectangle;
+   * **Window > Profilers Panel > Draw**: rectangle, circle, ellipse or polygon.
+
+3. Press **Z**, or **Plot z-profile** in the Profilers panel.
+4. Move or resize the ROI; the curve follows. Press **Save** to keep it.
+
+.. figure:: ../_static/manual/profilers-tab.png
+   :alt: The Profilers panel.
+   :width: 560px
+
+   **Window > Profilers Panel**: (1) target image, (2) drawing tools,
+   (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
+   profile**.
+
+Good to know
+------------
+
+* **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**.
+  Sums grow with the area, so keep it fixed when comparing.
+* The horizontal axis uses the stack's Z coordinates (energy, time, angle or
+  layer index).
+* **Align a moving stack first** (Drift panel), or the area drifts over
+  different features.
+* **Compare dataset** overlays a saved curve. Drop saved profiles from the
+  Data Browser onto the graph to add more curves.
+* **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
+  normalize to one, maximum to one, normalise to a profile, custom formula).
+* Smoothing, baselines and arithmetic: **Window > 1D Operations Panel**.
+
+See also: :doc:`line_profile` · :doc:`plane_profile` · :doc:`../profilers`

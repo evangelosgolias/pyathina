@@ -272,6 +272,34 @@ class ZProfileRangeTests(unittest.TestCase):
         np.testing.assert_allclose(x_range, [700.0, 710.0])
 
 
+class PlaneProfileRangeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_slice_fills_the_view_when_z_is_far_from_zero(self) -> None:
+        from pyAthina.lineslice import LineSliceWindow
+
+        window = LineSliceWindow()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        energies = np.linspace(700.0, 720.0, 21)
+        window.set_slice(
+            np.linspace(0.0, 14.0, 30),
+            energies,
+            np.random.default_rng(0).normal(size=(21, 30)),
+            "stack",
+            ((0.0, 0.0), (14.0, 0.0)),
+            1,
+        )
+        QApplication.processEvents()
+        (x0, x1), (y0, y1) = window.plot.vb.viewRange()
+        # Hidden helper items at 0 used to pull the axis down to 0 eV.
+        self.assertGreater(y0, 690.0)
+        self.assertLess(y1, 730.0)
+
+
 class TraceCalcsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

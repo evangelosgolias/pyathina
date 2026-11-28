@@ -35,11 +35,8 @@ python run_pyAthina.py
 
 See https://evangelosgolias.gitlab.io/pyathina/
 
-See the [annotated interface walkthrough](docs/visual_walkthrough.rst) for real
-screenshots with arrows and a worked profile example.
-
-Start with the [first-experiment walkthrough](docs/getting_started.rst), then use
-[Everyday tasks](docs/user_guide.rst) for concise recipes and
+Start with [Getting started](docs/getting_started.rst) and the short
+[Basics](docs/index.rst) pages, then use [More tasks](docs/user_guide.rst) for recipes and
 [Understand your data](docs/data_essentials.rst) for calibration and data types.
 The [Program reference](docs/program_reference.rst) contains detailed controls,
 analysis conventions, metadata, file formats, and scripting information.

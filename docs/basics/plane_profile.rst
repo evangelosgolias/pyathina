@@ -1,0 +1,35 @@
+Plane profile
+=============
+
+The same line sampled in every layer, shown as an image: distance along the
+line across, layer (energy, time…) up. See where an edge moves or a contrast
+changes through a scan.
+
+.. figure:: ../_static/manual/plane-profile.png
+   :alt: A plane profile through an energy stack.
+   :width: 100%
+
+   Plane profile of a line through an energy stack.
+
+1. **Distance × layer image** — the dashed line marks the layer shown in the
+   image window.
+2. **Reverse** — flips the direction of the line.
+3. **Save profile** — keeps the slice as an image dataset.
+
+Steps
+-----
+
+1. Open a stack and draw a line, as for a :doc:`line profile <line_profile>`.
+2. Press **P**, or **Plot plane profile** in the Profilers panel.
+3. Move the line; the slice follows. Set **width** to average across the line.
+4. **Save profile**.
+
+Good to know
+------------
+
+* **Auto**, **µ±3σ**, **Hist** and **Lock** work as in the
+  :doc:`image window <image_window>`; **Copy** copies the figure.
+* **Measure** (in the Explore panel) works on the slice too, for distances
+  between features.
+
+See also: :doc:`line_profile` · :doc:`z_profile` · :doc:`../profilers`

@@ -1,0 +1,456 @@
+"""Render the manual's screenshots from the real interface.
+
+Run from the repository root:
+
+    python docs/tools/capture_manual.py
+
+Uses offscreen Qt, isolated preferences and synthetic example data; it never
+opens a user's experiment. Writes PNG captures with numbered badges to
+``docs/_static/manual``; each page explains the numbers under the figure.
+"""
+
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import h5py
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+
+from pyAthina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+from pyAthina.app import MainWindow  # noqa: E402
+from pyAthina.models import ImageStack  # noqa: E402
+
+OUT = Path(__file__).resolve().parents[1] / "_static" / "manual"
+OUT.mkdir(parents=True, exist_ok=True)
+
+ACCENT = "#c04b13"
+
+app = QApplication([])
+app.setStyle("Fusion")
+window = MainWindow()
+window._suppress_close_save_prompt = True
+window.resize(560, 700)
+window.show()
+
+
+def settle(ms: int = 350) -> None:
+    QTest.qWait(ms)
+    for _ in range(12):
+        app.processEvents()
+
+
+def anchor(widget, target) -> QPoint:
+    """Badge position: a QPoint in widget coordinates, or a child widget.
+
+    Small controls get the badge on their top-right corner so their label
+    stays readable; large areas get it inside their top-left corner.
+    """
+    if isinstance(target, QPoint):
+        return target
+    if isinstance(target, tuple):  # (child widget, point inside it)
+        child, offset = target
+        return child.mapTo(widget, offset)
+    origin = target.mapTo(widget, QPoint(0, 0))
+    if target.height() <= 48:
+        return QPoint(origin.x() + target.width() - 2, origin.y() + 2)
+    # Large areas: inside the top-right corner, where content is sparse.
+    return QPoint(origin.x() + target.width() - 30, origin.y() + 18)
+
+
+def capture(name: str, widget, title: str, notes: list) -> None:
+    """Save ``name.png``: the window with numbered badges.
+
+    ``notes`` are ``(target, label, explanation)``; the manual repeats the
+    explanations, in the same order, as the numbered list under the figure.
+    """
+    settle()
+    pixmap = widget.grab()
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    font = QFont("Helvetica")
+    font.setPixelSize(13)
+    font.setBold(True)
+    painter.setFont(font)
+    radius = 11
+    for index, note in enumerate(notes, 1):
+        point = anchor(widget, note[0])
+        x = min(max(point.x(), radius + 2), widget.width() - radius - 2)
+        y = min(max(point.y(), radius + 2), widget.height() - radius - 2)
+        painter.setPen(QPen(QColor("white"), 2))
+        painter.setBrush(QColor(ACCENT))
+        painter.drawEllipse(QPoint(x, y), radius, radius)
+        painter.setPen(QColor("white"))
+        painter.drawText(
+            QRectF(x - radius, y - radius, 2 * radius, 2 * radius),
+            int(Qt.AlignmentFlag.AlignCenter),
+            str(index),
+        )
+    painter.end()
+    pixmap.save(str(OUT / f"{name}.png"))
+    print("wrote", name, title, flush=True)
+
+
+def save_plain(name: str, widget) -> None:
+    settle(150)
+    widget.adjustSize()
+    widget.grab().save(str(OUT / f"{name}.png"))
+    print("wrote", name, flush=True)
+
+
+# ---------------------------------------------------------------- data
+# Synthetic, clearly not measurements.
+yy, xx = np.mgrid[-1:1:150j, -1:1:200j]
+domains = np.tanh(6 * np.sin(9 * xx + 3 * np.sin(5 * yy)))
+energy = np.linspace(700.0, 720.0, 21)
+peak = np.exp(-((energy - 709.0) / 2.0) ** 2)
+values = np.asarray(
+    [100 + 22 * domains * p + 8 * np.cos(8 * yy) + 3 * xx for p in peak], dtype=np.float32
+)
+
+
+def calibrated(array, name, z=None, z_label="Photon energy", z_units="eV"):
+    coords = {"y": np.linspace(0, 15, array.shape[1]), "x": np.linspace(0, 20, array.shape[2])}
+    coords["z"] = z if z is not None else np.arange(array.shape[0], dtype=float)
+    da = xr.DataArray(array, dims=("z", "y", "x"), coords=coords)
+    for axis, label, unit in (("x", "X", "µm"), ("y", "Y", "µm"), ("z", z_label, z_units)):
+        da.coords[axis].attrs.update(long_name=label, units=unit)
+    return ImageStack.from_xarray(da, name=name)
+
+
+browser = window.workspace
+experiment = window.experiment
+folder = experiment.create_folder("Fe L3 edge")
+window.set_current_data_folder(folder.folder_id)
+stack_id = window.add_stack_to_experiment(calibrated(values, "Fe_L3_stack", z=energy))
+cplus = values[8] + 6 * domains
+cminus = values[8] - 6 * domains
+xmcd_folder = experiment.create_folder("XMCD", parent_id=experiment.root_folder_id)
+window.set_current_data_folder(xmcd_folder.folder_id)
+cp_id = window.add_stack_to_experiment(
+    calibrated(cplus[np.newaxis], "C_plus", z_label="layer", z_units="index")
+)
+cm_id = window.add_stack_to_experiment(
+    calibrated(cminus[np.newaxis], "C_minus", z_label="layer", z_units="index")
+)
+window.set_current_data_folder(folder.folder_id)
+window._refresh_browser(select_id=stack_id)
+
+tmp = tempfile.TemporaryDirectory(prefix="pyathina-manual-")
+root = Path(tmp.name) / "Beamtime_2026"
+root.mkdir()
+for index in range(3):
+    np.save(root / f"scan_{index + 1:02}.npy", values[index])
+sample_h5 = root / "beamline_scan.h5"
+with h5py.File(sample_h5, "w") as h5:
+    h5.create_dataset("/scan/detector/images", data=values[:6])
+    h5.create_dataset("/scan/axes/photon_energy", data=energy[:6]).attrs["units"] = "eV"
+    h5.create_dataset("/scan/axes/sample_y", data=np.linspace(0, 15, 150))
+    h5.create_dataset("/scan/axes/sample_x", data=np.linspace(0, 20, 200)).attrs["units"] = "um"
+    h5.create_dataset("/scan/meta/polarization", data=b"C+")
+    h5.create_dataset("/scan/meta/exposure", data=0.5).attrs["units"] = "s"
+
+# ------------------------------------------------------------- 1 import
+browser.set_root_path(str(root))
+browser.import_window.resize(560, 640)
+browser.show_import_window()
+settle()
+iw = browser.import_window
+model, tree = browser.file_model, browser.file_tree
+selection = tree.selectionModel()
+from PyQt6.QtCore import QItemSelectionModel  # noqa: E402
+
+parent = tree.rootIndex()
+for row in range(model.rowCount(parent)):
+    index = model.index(row, 0, parent)
+    if model.fileName(index).startswith("scan_"):
+        selection.select(
+            index,
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+tree.setFocus()
+browser.root_edit.setText("~/Data/Beamtime_2026")  # readable example path
+capture(
+    "import",
+    iw,
+    "Import files, stacks and experiments",
+    [
+        (browser.btn_set_root, "Choose a folder", "Pick the disk folder to browse. Your experiment is not affected."),
+        (browser.file_tree, "Select files", "Click one file; Shift- or Cmd-click several."),
+        (browser.btn_load_selected, "Load", "Each selected file becomes its own dataset."),
+        (browser.btn_load_stack, "Load as stack", "Compatible files become the layers of one stack."),
+        (browser.btn_browse_experiment, "Browse…", "Open another .h5 experiment and drag datasets into yours."),
+    ],
+)
+iw.hide()
+
+# --------------------------------------------------------------- 2 hdf5
+from pyAthina.workspace import HDF5ImportProfileDialog  # noqa: E402
+
+dialog = HDF5ImportProfileDialog()
+dialog.resize(1000, 640)
+dialog.show()
+dialog.load_sample_file(sample_h5)
+dialog.profile_name.setText("My beamline")
+settle(600)
+dialog.tree.expandAll()
+set_active = next(b for b in dialog.findChildren(type(dialog.btn_open_sample)) if b.text() == "Set active")
+capture(
+    "hdf5-profile",
+    dialog,
+    "Teach pyAthina your HDF5 layout",
+    [
+        (dialog.btn_open_sample, "Open HDF5 file…", "Pick one of your files: pyAthina guesses the data, axes and metadata."),
+        (dialog.tree, "File structure", "Browse the groups and datasets to check the guess."),
+        (dialog.data_path, "Image data", "Path of the 2D/3D image dataset. Every field stays editable."),
+        (dialog.metadata_table, "Metadata", "Scalars and short texts to keep, with your labels and units."),
+        (set_active, "Save and Set active", "Name it, Save profile, then Set active: Import uses it for .h5 files."),
+    ],
+)
+dialog.close()
+
+# ------------------------------------------------------- 3 data browser
+browser.btn_details.setChecked(True) if browser.btn_details.isCheckable() else None
+if not browser.details_tabs.isVisible():
+    browser.btn_details.click()
+browser.details_tabs.setCurrentIndex(1)
+window.resize(560, 760)
+window._refresh_browser(select_id=stack_id)
+settle()
+capture(
+    "data-browser",
+    window,
+    "The Data Browser: your experiment",
+    [
+        (browser.current_folder_status, "Current folder", "New data lands here. Set it with Folder > Set current folder."),
+        (browser.data_tree, "Datasets and folders", "Select to inspect, double-click to display, drag to reorganise."),
+        (browser.details_tabs.tabBar(), "Details", "Preview, Inspector (axes, units, metadata) and History."),
+        (browser.btn_folder_menu, "Folder and Actions", "New folder, rename, make stack, scaling, metadata, remove."),
+        (browser.btn_import, "Import and tools", "Import window, Python console, Spaces and the shortcut list."),
+    ],
+)
+
+# ------------------------------------------------------------ 4 metadata
+from pyAthina.workspace import MetadataDialog  # noqa: E402
+
+meta = MetadataDialog(experiment.get(stack_id))
+meta.resize(640, 560)
+meta.note_edit.setPlainText("Domain contrast strongest at 709 eV.")
+meta.show()
+capture(
+    "metadata",
+    meta,
+    "Metadata and notes",
+    [
+        (meta.metadata_text, "Everything recorded", "Axes, units, source file, acquisition values and processing history."),
+        (meta.note_edit, "Your note", "Observations that travel with the dataset."),
+        (meta.btn_save_note, "Save note", "Stores the note; save the experiment to keep it."),
+    ],
+)
+meta.close()
+
+# --------------------------------------------------------- 5 image window
+window.display_experiment_item(stack_id)
+display = window.stack_display_windows[stack_id]
+window._set_active_window(stack_id, display)
+display.resize(820, 640)
+display.set_frame(8)
+display.btn_hist.setChecked(True)
+viewer = display.viewer
+viewer.set_rectangle_roi(QRectF(2.0, 2.0, 5.0, 4.0))
+viewer.marquee.set_marquee(QRectF(11.0, 7.0, 6.0, 5.0))
+settle()
+
+
+def view_point(x: float, y: float) -> QPoint:
+    scene = viewer.plot.vb.mapViewToScene(QPointF(x, y))
+    return viewer.mapTo(display, viewer.mapFromScene(scene))
+
+
+capture(
+    "image-window",
+    display,
+    "Image window: contrast, marquee and ROI",
+    [
+        (display.btn_auto_contrast, "Auto · µ±3σ", "Contrast from the visible area, or from the marquee while Hist is on."),
+        (display.btn_hist, "Hist", "Numeric limits and Lock (keeps contrast while you change layers)."),
+        (view_point(14.0, 7.0), "Marquee", "Drag to draw. Click inside for zoom, profiles, stats, partition."),
+        (view_point(4.5, 2.0), "ROI", "Shift-drag to draw. Click inside for its menu; Shift-click outside removes it."),
+        (display.slider, "Layers", "Drag, type a layer, or scroll over the image."),
+    ],
+)
+save_plain("marquee-menu", viewer.marquee.build_menu())
+save_plain("roi-menu", viewer.build_roi_menu())
+viewer.marquee.clear_marquee()
+
+# ------------------------------------------------------------ 6 profilers
+panel = window.processing_window
+panel.resize(560, 470)
+panel.show()
+window.processing.select_tab("profilers")
+p = window.processing
+capture(
+    "profilers-tab",
+    panel,
+    "Profilers: pick a shape and a profile",
+    [
+        (p.lbl_profile_target, "Target", "The image the profilers use: check it first."),
+        (p.draw_shape_buttons["line"], "Draw", "Line for line and plane profiles; an area for a z-profile."),
+        (p.btn_z_profile, "Plot z-profile", "Intensity in the area, layer by layer.  Key: Z"),
+        (p.btn_line_profile, "Plot line profile", "Intensity along the line.  Key: L"),
+        (p.btn_line_slice, "Plot plane profile", "The line through every layer, as an image.  Key: P"),
+    ],
+)
+panel.hide()
+
+# ------------------------------------------------------------- 7 z-profile
+window._set_active_window(stack_id, display)
+window.plot_z_profile()
+z_window = window.z_profile_window
+z_window.resize(820, 560)
+z_window.show()
+capture(
+    "z-profile",
+    z_window,
+    "Z-profile: a spectrum from an area",
+    [
+        (z_window.btn_set_z_scale, "Set Scale", "Calibrate or relabel the horizontal axis."),
+        (z_window.btn_measure, "Measure", "Two cursors for positions and differences."),
+        (QPoint(420, 330), "Live curve", "Follows the ROI as you move it. The red line marks the current layer."),
+        (z_window.btn_save_profile, "Save", "Keeps the curve and its ROI in the Data Browser."),
+    ],
+)
+z_window.hide()
+
+# ---------------------------------------------------------- 8 line profile
+viewer.remove_area_selection()
+viewer._set_line_roi_points(QPointF(3.0, 4.0), QPointF(16.0, 11.0))
+viewer.set_line_profile_defined(True)
+window.launch_line_profile_shortcut()
+line_window = window.line_profile_window
+line_window.resize(820, 540)
+line_window.show()
+capture(
+    "line-profile",
+    line_window,
+    "Line profile: intensity along a line",
+    [
+        (line_window.spin_profile_width, "Profile width", "Pixels averaged across the line. Wider = less noise."),
+        (line_window.btn_measure, "Measure", "Two cursors for distances and intensity differences."),
+        (QPoint(420, 320), "Live curve", "Drag the line's ends or body on the image; the curve follows."),
+        (line_window.btn_save_profile, "Save", "Keeps the curve and the line in the Data Browser."),
+    ],
+)
+line_window.hide()
+
+# --------------------------------------------------------- 9 plane profile
+window._set_active_window(stack_id, display)
+viewer._set_line_roi_points(QPointF(3.0, 4.0), QPointF(16.0, 11.0))
+viewer.line_roi.show()
+viewer.set_line_profile_defined(True)
+window.plot_line_slice(source_display=display)
+plane = window.line_slice_window
+plane.resize(820, 600)
+plane.show()
+settle(600)
+reverse = next(b for b in plane.findChildren(type(display.btn_hist)) if b.text() == "Reverse")
+save_plane = next(b for b in plane.findChildren(type(display.btn_hist)) if b.text() == "Save profile")
+capture(
+    "plane-profile",
+    plane,
+    "Plane profile: a line through every layer",
+    [
+        (QPoint(330, 330), "Distance × layer image", "Across: distance along the line. Up: layer (energy, time…)."),
+        (reverse, "Reverse", "Flip the direction of the line."),
+        (save_plane, "Save profile", "Keeps the slice as an image dataset."),
+    ],
+)
+plane.hide()
+
+# ---------------------------------------------------------------- 10 xmcd
+panel.resize(560, 420)
+panel.show()
+window.processing.select_tab("xmcd")
+capture(
+    "magnetism-tab",
+    panel,
+    "Magnetism: XMC(L)D",
+    [
+        (p.btn_calculate_xmcd, "XMC(L)D", "(w1 − w2)/(w1 + w2) for two selected images, or a 2-layer stack.  Key: X"),
+        (p.btn_interactive_xmcd, "iXMC(L)D", "Align, scale and inspect before saving.  Key: Shift+X"),
+    ],
+)
+panel.hide()
+experiment_items = {item.name: item for item in experiment.items()}
+window._select_xmcd_sources = lambda **_kw: (experiment_items["C_plus"], experiment_items["C_minus"])
+window.open_interactive_xmcd()
+ixmcd = next(iter(window._interactive_xmcd_windows.values()))
+ixmcd.resize(860, 640)
+ixmcd.show()
+settle(600)
+factor = ixmcd.spin_factor
+capture(
+    "ixmcd",
+    ixmcd,
+    "Interactive XMCD",
+    [
+        (factor, "Factor", "Scales w2 before (w1 − f·w2)/(w1 + f·w2)."),
+        (ixmcd.spin_drift, "Drift px", "Arrow keys move w2 by this many pixels."),
+        (ixmcd.btn_show_stats, "Show stats", "Mean, spread and RMS (inside the ROI if one is drawn)."),
+        (ixmcd.btn_save, "Save XMCD", "Saves the result with factor, drift and statistics."),
+    ],
+)
+ixmcd.close()
+
+# -------------------------------------------------------------- 11 spaces
+window.show_workplace_spaces()
+spaces = window.spaces_panel
+spaces.resize(360, 480)
+window.create_workplace_space = getattr(window, "create_workplace_space")
+state = window._workplace_spaces_state()
+state["spaces"] = [{"name": "Main"}, {"name": "Fe L3 spectra"}, {"name": "XMCD"}]
+window._refresh_spaces_panel()
+capture(
+    "spaces",
+    spaces,
+    "Spaces: groups of windows",
+    [
+        (spaces.btn_new, "New", "Create a space. New windows join the selected space."),
+        ((spaces.list_spaces, QPoint(150, 30)), "Your spaces", "Click to switch; double-click to rename."),
+        (spaces.btn_all, "All · Orphans", "Show every window, or those in no space."),
+        ((spaces.lbl_window, QPoint(250, 44)), "Move windows", "Shift-click a space to move the top window there; Alt-click pins it."),
+    ],
+)
+spaces.hide()
+
+# ---------------------------------------------------------- 12 shortcuts
+window.toggle_shortcut_cheatsheet()
+sheet = window.shortcut_cheatsheet
+sheet.resize(640, 640)
+sheet.show()
+capture(
+    "shortcuts",
+    sheet,
+    "Keyboard shortcuts (⇧⌘H)",
+    [
+        (QPoint(320, 30), "Filter", "Type a word, a key like shift+d, or press a shortcut to find it."),
+        (QPoint(320, 330), "Everything in one place", "Command keys, general keys and mouse actions."),
+    ],
+)
+
+print("Wrote manual screenshots to", OUT, flush=True)
+tmp.cleanup()
+os._exit(0)

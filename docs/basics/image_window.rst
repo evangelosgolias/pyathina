@@ -1,0 +1,104 @@
+Image window
+============
+
+Look at an image or stack, set its contrast, zoom, and select regions. The
+mouse works as in Igor Pro: drag a **marquee**, then click inside it for a
+menu.
+
+.. figure:: ../_static/manual/image-window.png
+   :alt: An image window with a marquee, an ROI and the histogram shown.
+   :width: 100%
+
+   Double-click a dataset in the :doc:`data_browser` to open it.
+
+1. **Auto · µ±3σ** — contrast from minimum–maximum, or mean ± 3 standard
+   deviations, of the visible area (of the marquee while **Hist** is on).
+   Levels always apply to the whole image.
+2. **Hist** — the histogram, numeric limits and **Lock** (keeps contrast while
+   you change layers).
+3. **Marquee** — drag to draw. Click inside for its menu.
+4. **ROI** — the region used by profiles and ROI-based operations.
+5. **Layers** — drag, type a layer number, or scroll over the image.
+
+The mouse
+---------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - Do
+     - Result
+   * - Drag
+     - Draw a marquee. Drag inside it to move it; click outside to remove it.
+   * - Click inside the marquee
+     - The marquee menu (below).
+   * - Shift-drag
+     - Draw a rectangle ROI.
+   * - Click inside the ROI
+     - The ROI menu (below). Drag it or its handles to move or resize it.
+   * - Shift-click outside the ROI
+     - Remove it (any shape).
+   * - Option-drag (or middle-drag)
+     - Pan.
+   * - Scroll / Shift-scroll
+     - Change layer / zoom.
+   * - Double-click empty space, or ⌘A
+     - Autoscale (fit the image).
+   * - ⌘Z
+     - Previous view (zooms, pans and autoscales are remembered).
+   * - Right-click
+     - Autoscale, Previous view, Apply saved ROI, then pyqtgraph's view and
+       export options.
+
+The marquee menu
+----------------
+
+.. image:: ../_static/manual/marquee-menu.png
+   :alt: The marquee menu.
+   :align: right
+   :width: 200px
+
+* **Expand / Shrink** (also horizontal or vertical only) — zoom into the
+  marquee, or out so the view fits into it.
+* **Autoscale**, **Previous view**.
+* **Z-profile** — the marquee becomes the ROI and the
+  :doc:`z-profile <z_profile>` opens.
+* **Save ROI** — makes it the ROI and remembers it; **Apply saved ROI** puts
+  it on any other image.
+* **ROI stats** — Igor-style statistics of the region on this layer.
+* **Partition region** — a new image ``<name>_PART``, all layers, even sizes.
+  **Partition square region** makes it square.
+* **Save current view** — the visible part as a new image ``<name>_view``.
+* **Auto contrast here** — levels from this area, held with **Lock** until
+  you press **Auto**.
+
+.. rst-class:: clearfix
+
+The ROI menu
+------------
+
+.. image:: ../_static/manual/roi-menu.png
+   :alt: The ROI menu.
+   :align: right
+   :width: 200px
+
+Click inside the ROI: **Z-profile**, **Save ROI**, **ROI stats**,
+**Partition region**, **Partition square region** and **Remove ROI**.
+Region items need a rectangle; circles, ellipses and polygons (from the
+Profilers **Draw** buttons) offer **Z-profile** and **Remove ROI**.
+
+Zooming never changes the ROI, and the ROI never changes the contrast.
+
+.. rst-class:: clearfix
+
+Good to know
+------------
+
+* **1:1** gives equal screen length to equal X and Y units; **Tight** removes
+  empty margins.
+* **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
+* **Processing > Stack/image operations > Partition wave / Partition layer**
+  cut the marquee (or the ROI) from all layers or the shown layer.
+
+See also: :doc:`z_profile` · :doc:`line_profile` · :doc:`shortcuts`
