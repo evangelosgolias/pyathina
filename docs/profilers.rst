@@ -34,12 +34,13 @@ Choose what you want to measure
      - Intensity versus calibrated kinetic or binding energy
      - Spectra from a dispersive detector image
 
-.. figure:: _static/guide/profiler.svg
-   :alt: Profiler controls with numbered arrows identifying the source, drawing tools, and profile buttons.
-   :width: 100%
-   :target: _static/guide/profiler.svg
+.. figure:: _static/manual/profilers-tab.png
+   :alt: The Profilers panel.
+   :width: 560px
 
-   Choose the geometry and profiler for the question you want to answer.
+   **Window > Profilers Panel**: (1) target image, (2) drawing tools,
+   (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
+   profile**.
 
 Place and adjust the selection
 ------------------------------
@@ -54,8 +55,9 @@ Place and adjust the selection
    updates the open Z profile; moving a line updates its open profile.
    Changing layers updates the current-layer line/XPS curve.
 
-For a quick rectangle, drag a marquee, click inside it and choose **Z-profile**
-or **Save ROI**; click inside an ROI and choose **Remove ROI** to remove it. Areas work
+For a quick rectangle, Shift-drag; Shift-click outside removes any ROI. Or drag
+a marquee, click inside it and choose **Z-profile** or **Save ROI**; click inside
+an ROI and choose **Remove ROI** to remove it. Areas work
 with the Z profiler; line and plane profilers need a line. Many other processing
 operations accept only a rectangular ROI even though Z profiling supports
 circles, ellipses, and polygons too.
@@ -78,12 +80,12 @@ For example, draw across a domain boundary and move the endpoints beyond both
 sides. Begin with a narrow strip, then increase width while checking that the
 boundary remains representative of the selected region.
 
-.. figure:: _static/guide/profile-result.svg
-   :alt: Spatial curve extracted from the demonstration image, showing width, measurement, and Save controls.
+.. figure:: _static/manual/line-profile.png
+   :alt: A line profile window.
    :width: 100%
-   :target: _static/guide/profile-result.svg
 
-   A live curve is a preview until you save the measurement.
+   A live curve is a preview until you press **Save**: (1) **Profile width**,
+   (2) **Measure**, (3) the curve, (4) **Save**.
 
 How a Z profile works
 ---------------------
@@ -139,5 +141,5 @@ locations. Save the **experiment** afterwards to persist the results, and use
 Copying a graph produces a figure, not a saved profile dataset.
 
 For cursor scaling, reciprocal measurements, annotations, and saved-profile
-comparison controls, see :doc:`how_to_profiles`. The complete illustrated
-import-to-profile example is in :doc:`visual_walkthrough`.
+comparison controls, see :doc:`how_to_profiles`. Step-by-step pages:
+:doc:`basics/z_profile`, :doc:`basics/line_profile`, :doc:`basics/plane_profile`.

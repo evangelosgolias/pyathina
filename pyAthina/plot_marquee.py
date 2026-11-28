@@ -275,10 +275,23 @@ class MarqueeController(QObject):
         self._menu_previous.triggered.connect(self.previous_view)
         menu.insertAction(first, self._menu_autoscale)
         menu.insertAction(first, self._menu_previous)
-        menu.insertSeparator(first)
+        # One line between our commands and pyqtgraph's built-in items.
+        self._menu_separator = menu.insertSeparator(first)
         menu.aboutToShow.connect(
             lambda: self._menu_previous.setEnabled(self.has_history())
         )
+
+    def add_context_action(self, text: str, callback, *, enabled=None) -> None:
+        """Add a pyAthina command to the right-click menu, with the others
+        above the line that separates them from pyqtgraph's items."""
+        menu = getattr(self.view_box, "menu", None)
+        if menu is None:
+            return
+        action = QAction(str(text), menu)
+        action.triggered.connect(lambda _checked=False: callback())
+        menu.insertAction(getattr(self, "_menu_separator", None), action)
+        if enabled is not None:
+            menu.aboutToShow.connect(lambda: action.setEnabled(bool(enabled())))
 
     # ------------------------------------------------------- mouse hooks
     def _mark_used(self) -> None:

@@ -206,6 +206,16 @@ def general_entries() -> list[CheatsheetEntry]:
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,
+                f"{shift}Drag",
+                "Draw a rectangular ROI on an image",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                f"{shift}Click outside ROI",
+                "Remove the ROI (any shape)",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
                 f"{option}Drag",
                 "Pan an image or graph",
             ),

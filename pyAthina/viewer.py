@@ -639,6 +639,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         # area) shows them too, with Remove ROI.
         # (text, callback, enabled)
         self._roi_menu_actions: list[tuple] = []
+        self._roi_drag_active = False
+        self._roi_drag_moved = False
+        self._roi_drag_start = QPointF(0.0, 0.0)
+        self._roi_drag_scene_pos = QPointF(0.0, 0.0)
+        self._roi_drag_press_viewport = QPointF(0.0, 0.0)
         # Optional callable returning a rectangle (data coordinates) whose
         # pixels Auto / µ±3σ should use instead of the ROI or visible area.
         self.contrast_rect_provider = None
@@ -1590,18 +1595,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._roi_menu_actions.append(entry)
 
     def add_context_action(self, text: str, callback, *, enabled=None) -> None:
-        """Add an item near the top of the image's right-click menu."""
-        menu = getattr(self.plot.vb, "menu", None)
-        if menu is None:
-            return
-        action = QAction(str(text), menu)
-        action.triggered.connect(lambda _checked=False: callback())
-        actions = menu.actions()
-        # After Autoscale / Previous view and their separator.
-        anchor = actions[3] if len(actions) > 3 else None
-        menu.insertAction(anchor, action)
-        if enabled is not None:
-            menu.aboutToShow.connect(lambda: action.setEnabled(bool(enabled())))
+        """Add a pyAthina command to the image's right-click menu."""
+        self.marquee.add_context_action(text, callback, enabled=enabled)
 
     def roi_rect(self):
         """The rectangle ROI as a QRectF, or None (no ROI or another shape)."""
@@ -1609,6 +1604,34 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             return None
         x, y, width, height = self.get_roi_bounds()
         return QRectF(float(x), float(y), float(width), float(height))
+
+    def _area_selection_items(self) -> list:
+        items = [self.roi, self.ellipse_roi, self.point_selection]
+        if self.polygon_roi is not None:
+            items.append(self.polygon_roi)
+        return [item for item in items if item.isVisible()]
+
+    def has_area_selection(self) -> bool:
+        return bool(self._area_selection_items())
+
+    def _inside_area_selection(self, scene_pos) -> bool:
+        """True when the scene point is inside any visible area selection
+        (rectangle, circle, ellipse, polygon or the point marker)."""
+        for item in self._area_selection_items():
+            local = item.mapFromScene(scene_pos)
+            if item.shape().contains(local):
+                return True
+        return False
+
+    def _measurement_target_at_scene_position(self, scene_pos) -> bool:
+        """Return True only when the pointer is on a live measure target."""
+        for target in self.measurement_targets[:2]:
+            if not target.isVisible():
+                continue
+            local_pos = target.mapFromScene(scene_pos)
+            if target.boundingRect().adjusted(-4, -4, 4, 4).contains(local_pos):
+                return True
+        return False
 
     def remove_area_selection(self) -> None:
         """Remove the rectangle/ellipse/polygon/point selection."""
@@ -2467,6 +2490,63 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     self._draw_mode = None
                     self._on_area_selection_changed()
                     return True
+            # Shift-drag draws the rectangle ROI; Shift-click outside every
+            # area selection removes them. Plain drag stays the marquee.
+            if (
+                etype == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.LeftButton
+                and bool(
+                    event.modifiers()
+                    & Qt.KeyboardModifier.ShiftModifier
+                )
+            ):
+                scene_pos = self.mapToScene(event.position().toPoint())
+                if self._measurement_target_at_scene_position(scene_pos):
+                    # Let the TargetItem own this drag. The paired-target
+                    # handler moves both cursors while Shift is held.
+                    return False
+                start = self._scene_pos_to_image_point(scene_pos, clip=True)
+                if start is None:
+                    return False
+                self._roi_drag_active = True
+                self._roi_drag_moved = False
+                self._roi_drag_start = start
+                self._roi_drag_scene_pos = scene_pos
+                self._roi_drag_press_viewport = QPointF(event.position())
+                return True
+            if etype == QEvent.Type.MouseMove and self._roi_drag_active:
+                delta = QPointF(event.position()) - self._roi_drag_press_viewport
+                if (
+                    not self._roi_drag_moved
+                    and float(np.hypot(delta.x(), delta.y()))
+                    >= QApplication.startDragDistance()
+                ):
+                    self._roi_drag_moved = True
+                    self.clear_area_selection()
+                if self._roi_drag_moved:
+                    scene_pos = self.mapToScene(event.position().toPoint())
+                    end = self._scene_pos_to_image_point(scene_pos, clip=True)
+                    if end is not None:
+                        self._set_rectangular_roi_from_points(
+                            self._roi_drag_start, end
+                        )
+                return True
+            if (
+                etype == QEvent.Type.MouseButtonRelease
+                and self._roi_drag_active
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                scene_pos = self.mapToScene(event.position().toPoint())
+                end = self._scene_pos_to_image_point(scene_pos, clip=True)
+                if self._roi_drag_moved and end is not None:
+                    self._set_rectangular_roi_from_points(self._roi_drag_start, end)
+                elif not self._roi_drag_moved and not self._inside_area_selection(
+                    self._roi_drag_scene_pos
+                ):
+                    self.remove_area_selection()
+                self._roi_drag_active = False
+                self._roi_drag_moved = False
+                return True
         if watched is self.viewport() and self._line_draw_mode and self.current_image is not None:
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:

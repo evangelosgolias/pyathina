@@ -8010,34 +8010,52 @@ class WorkspaceTests(unittest.TestCase):
     def _trigger(menu, text: str) -> None:
         next(action for action in menu.actions() if action.text() == text).trigger()
 
-    def test_shift_drag_no_longer_draws_a_rectangle_roi(self) -> None:
-        _item_id, display = self._marquee_test_display("shift-drag")
+    def test_shift_drag_draws_roi_and_shift_click_outside_removes_any_roi(
+        self,
+    ) -> None:
+        _item_id, display = self._marquee_test_display("shift-roi")
+        viewer = display.viewer
+        viewport = viewer.viewport()
+        shift = Qt.KeyboardModifier.ShiftModifier
 
-        def viewport_point(x: float, y: float):
-            scene = display.viewer.plot.vb.mapViewToScene(QPointF(x, y))
-            return display.viewer.mapFromScene(scene)
+        def point(x: float, y: float):
+            return viewer.mapFromScene(viewer.plot.vb.mapViewToScene(QPointF(x, y)))
 
-        start = viewport_point(1.0, 1.0)
-        end = viewport_point(6.0, 5.0)
-        QTest.mousePress(
-            display.viewer.viewport(),
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.ShiftModifier,
-            start,
-        )
-        for step in range(1, 6):
-            QTest.mouseMove(
-                display.viewer.viewport(), start + (end - start) * step / 5, delay=10
-            )
-        QTest.mouseRelease(
-            display.viewer.viewport(),
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.ShiftModifier,
-            end,
-        )
-        self.app.processEvents()
-        self.assertFalse(display.viewer.has_roi())
-        self.assertIsNotNone(display.viewer.marquee.marquee())
+        def shift_drag(start, end):
+            QTest.mousePress(viewport, Qt.MouseButton.LeftButton, shift, start)
+            for step in range(1, 6):
+                QTest.mouseMove(viewport, start + (end - start) * step / 5, delay=10)
+            QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, shift, end)
+            self.app.processEvents()
+
+        def shift_click(at):
+            QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, shift, at)
+            self.app.processEvents()
+
+        view_before = viewer.plot.vb.viewRange()
+        shift_drag(point(1.0, 1.0), point(6.0, 5.0))
+        self.assertTrue(viewer.has_roi())
+        self.assertIsNone(viewer.marquee.marquee())
+        np.testing.assert_allclose(viewer.plot.vb.viewRange(), view_before)
+        np.testing.assert_allclose(viewer.get_roi_bounds(), [1.0, 1.0, 5.0, 4.0], atol=0.2)
+        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
+
+        shift_click(point(3.0, 3.0))  # inside: kept
+        self.assertTrue(viewer.has_roi())
+        shift_click(point(8.5, 8.5))  # outside: removed
+        self.assertFalse(viewer.has_roi())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+
+        # Any shape: an ellipse goes the same way.
+        viewer.start_drawing("ellipse")
+        viewer._set_area_selection_from_points("ellipse", QPointF(2.0, 2.0), QPointF(7.0, 7.0))
+        viewer._draw_mode = None
+        self.assertTrue(viewer.ellipse_roi.isVisible())
+        shift_click(point(4.5, 4.5))
+        self.assertTrue(viewer.ellipse_roi.isVisible())
+        shift_click(point(0.5, 8.5))
+        self.assertFalse(viewer.ellipse_roi.isVisible())
+        self.assertFalse(viewer.has_area_selection())
 
     def test_marquee_menu_z_profile_makes_roi_and_plots(self) -> None:
         _item_id, display = self._marquee_test_display("marquee-z")
@@ -8126,8 +8144,12 @@ class WorkspaceTests(unittest.TestCase):
             second.viewer.get_roi_bounds(), [2.0, 3.0, 4.0, 2.0], atol=1e-6
         )
         self.assertIsNone(second.viewer.marquee.marquee())
-        context = [a.text() for a in second.viewer.plot.vb.menu.actions()]
-        self.assertIn("Apply saved ROI", context)
+        actions = second.viewer.plot.vb.menu.actions()
+        texts = [a.text() for a in actions]
+        # Our commands first, then one line, then pyqtgraph's items.
+        self.assertEqual(texts[:3], ["Autoscale", "Previous view", "Apply saved ROI"])
+        self.assertTrue(actions[3].isSeparator())
+        self.assertEqual(texts[4], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")
