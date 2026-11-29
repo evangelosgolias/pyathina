@@ -38,7 +38,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
 
     def test_axis_scales_transform_curve_and_measurement(self) -> None:
         self.assertEqual(self.window.btn_save_profile.text(), "Save")
-        self.assertEqual(self.window.btn_parameter_menu.text(), "Presets")
+        self.assertEqual(self.window.btn_parameter_menu.text(), "Presets ▾")
         self.assertTrue(self.window.btn_measure_avg.isHidden())
         self.assertTrue(self.window.btn_set_scale.isHidden())
         self.assertFalse(self.window.btn_scale_line.isHidden())
@@ -106,7 +106,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertEqual(self.window.y_scale(), 1.0)
         self.assertEqual(len(self.window._scale_annotation_items), 0)
         self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
-        self.assertEqual(widget_role(self.window.btn_set_scale), "neutral")
+        self.assertEqual(widget_role(self.window.btn_set_scale), "tool")
 
     def test_marked_distance_uses_four_significant_digits(self) -> None:
         self.window.btn_measure.setChecked(True)
@@ -219,7 +219,8 @@ class LineProfileMeasurementTests(unittest.TestCase):
 
     def test_measurement_buttons_use_round_compact_labels(self) -> None:
         self.assertEqual(self.window.btn_set_scale.text(), "Calibrate")
-        self.assertEqual(self.window.btn_reciprocal_mode.text(), "Direct")
+        self.assertEqual(self.window.btn_reciprocal_mode.text(), "Reciprocal")
+        self.assertFalse(self.window.btn_reciprocal_mode.isChecked())
         for button in (
             self.window.btn_measure,
             self.window.btn_measure_avg,
@@ -229,7 +230,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
             self.window.btn_clear_measurements,
             self.window.btn_style,
         ):
-            self.assertIn("border-radius: 9px", button.styleSheet())
+            self.assertIn("border-radius: 7px", button.styleSheet())
         mode_style = self.window.btn_reciprocal_mode.styleSheet()
         self.assertNotIn("#c62828", mode_style)
         self.assertNotIn("#2e7d32", mode_style)
@@ -257,7 +258,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         )
 
         self.window.btn_reciprocal_mode.setChecked(False)
-        self.assertEqual(self.window.btn_reciprocal_mode.text(), "Direct")
+        self.assertFalse(self.window.btn_reciprocal_mode.isChecked())
         self.assertAlmostEqual(
             self.window._reported_distance(3.0, "x"),
             2.0,
@@ -340,8 +341,8 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertEqual(window.x_scale(), 25.0)
         self.assertEqual(bottom.scale, 25.0)
         self.assertEqual(bottom.labelText, "calibrated distance (nm)")
-        self.assertEqual(widget_role(window.btn_set_scale), "on")
-        self.assertNotEqual(widget_role(window.btn_scale_line), "on")
+        self.assertEqual(widget_role(window.btn_set_scale), "tool_on")
+        self.assertNotEqual(widget_role(window.btn_scale_line), "tool_on")
         self.assertIn("cursor distance = 100 nm", window.scale_status_label.text())
         np.testing.assert_allclose(window.curve.xData, np.linspace(0, 10, 11))
         self.assertIn("x=50", window.measurement_label.text())
@@ -350,7 +351,7 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertFalse(window.is_calibrated())
         self.assertEqual(bottom.scale, 1.0)
         self.assertEqual(bottom.labelText, "distance")
-        self.assertNotEqual(widget_role(window.btn_set_scale), "on")
+        self.assertNotEqual(widget_role(window.btn_set_scale), "tool_on")
 
     def test_scale_uses_the_image_line_length(self) -> None:
         window = self.window
@@ -366,8 +367,8 @@ class LineCalibrationTests(unittest.TestCase):
 
         self.assertEqual(window.x_scale(), 0.2)
         self.assertEqual(bottom.labelText, "calibrated distance (µm)")
-        self.assertEqual(widget_role(window.btn_scale_line), "on")
-        self.assertNotEqual(widget_role(window.btn_set_scale), "on")
+        self.assertEqual(widget_role(window.btn_scale_line), "tool_on")
+        self.assertNotEqual(widget_role(window.btn_set_scale), "tool_on")
         self.assertIn("line length = 2 µm", window.scale_status_label.text())
         # Survives a new profile from the same image.
         window.set_profile(
@@ -379,7 +380,7 @@ class LineCalibrationTests(unittest.TestCase):
         window.btn_scale_line.click()
         self.assertFalse(window.is_calibrated())
         self.assertEqual(bottom.scale, 1.0)
-        self.assertNotEqual(widget_role(window.btn_scale_line), "on")
+        self.assertNotEqual(widget_role(window.btn_scale_line), "tool_on")
 
     def test_cancelled_dialog_keeps_natural_scale(self) -> None:
         window = self.window

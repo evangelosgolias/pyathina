@@ -8,7 +8,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -16,7 +15,11 @@ from PyQt6.QtWidgets import (
 )
 
 from pyAthina.figure_clipboard import add_corner_copy_button
-from pyAthina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata
+from pyAthina.analysis import (
+    ANALYSIS_ANNOTATION_KEY,
+    analysis_tag,
+    get_analysis_metadata,
+)
 from pyAthina.experiment import ExperimentItem
 from pyAthina.models import ImageStack
 from pyAthina.signals import PEEMSignals
@@ -27,6 +30,7 @@ from pyAthina.viewer import (
     style_histogram_gradient_ticks,
 )
 from pyAthina.theme import apply_plot_theme
+from pyAthina.toolbar import ToolButton
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -70,7 +74,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, source.stack.n_images - 1))
         controls.addWidget(self.spin_layer)
-        self.btn_source_hist = QPushButton("Hist")
+        self.btn_source_hist = ToolButton("Hist", "histogram", checkable=True)
         controls.addWidget(self.btn_source_hist)
         controls.addStretch()
         outer.addLayout(controls)
@@ -314,7 +318,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         for item in self.plane_items:
             self.cmb_plane.addItem(item.name, item.item_id)
         selector_row.addWidget(self.cmb_plane)
-        self.btn_plane_hist = QPushButton("Hist")
+        self.btn_plane_hist = ToolButton("Hist", "histogram", checkable=True)
         selector_row.addWidget(self.btn_plane_hist)
         selector_row.addStretch()
         layout.addLayout(selector_row)
@@ -375,11 +379,18 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 dict,
             ):
                 continue
+            source = metadata.get("source", {})
             self.image_viewer.set_analysis_annotation(
                 str(annotation["id"]),
                 geometry,
                 color=str(annotation["color"]),
-                label=str(annotation.get("label", item.name)),
+                label=analysis_tag(
+                    str(annotation.get("label", item.name)),
+                    (
+                        self.source_stack.name,
+                        source.get("name", "") if isinstance(source, dict) else "",
+                    ),
+                ),
                 visible=True,
             )
 

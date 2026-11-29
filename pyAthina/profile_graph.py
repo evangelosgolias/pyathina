@@ -4,11 +4,9 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QMenu, QToolButton
+from PyQt6.QtWidgets import QMenu
 
 from pyAthina.figure_clipboard import make_copy_figure_button
-from pyAthina.theme import style_menu_button
-from pyAthina.profile_measurement import style_measurement_action
 from pyAthina.profile_operations import profile_curve_color
 from pyAthina.profile_style import (
     ProfileCurveStyle,
@@ -16,6 +14,7 @@ from pyAthina.profile_style import (
     apply_profile_curve_style,
     load_profile_curve_style,
 )
+from pyAthina.toolbar import ToolButton
 
 
 class ProfileGraphMixin:
@@ -28,23 +27,16 @@ class ProfileGraphMixin:
         self._profile_legend_visible = False
 
     def _create_profile_graph_controls(self) -> None:
-        self.btn_curve_menu = QToolButton()
-        style_menu_button(self.btn_curve_menu)
-        self.btn_curve_menu.setText("Curves")
-        self.btn_curve_menu.setFixedWidth(86)
-        self.btn_curve_menu.setToolTip("Manage appended profile curves")
-        self.btn_curve_menu.setPopupMode(
-            QToolButton.ToolButtonPopupMode.InstantPopup
+        self.btn_curve_menu = ToolButton(
+            "Curves", "curves", tooltip="Manage appended profile curves"
         )
         self.btn_curve_menu.setEnabled(False)
         self.curve_menu = QMenu(self.btn_curve_menu)
-        self.btn_curve_menu.setMenu(self.curve_menu)
+        self.btn_curve_menu.set_menu(self.curve_menu)
 
-        self.btn_style = QToolButton()
-        self.btn_style.setText("Style")
-        self.btn_style.setFixedWidth(62)
-        self.btn_style.setToolTip("Edit curve color, stroke, markers, and fill")
-        style_measurement_action(self.btn_style)
+        self.btn_style = ToolButton(
+            "Style", "style", tooltip="Edit curve color, stroke, markers, and fill"
+        )
         self.btn_copy_figure = make_copy_figure_button(
             lambda: self.plot_widget
         )

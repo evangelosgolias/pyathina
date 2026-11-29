@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,20 @@ def add_analysis_annotation(
         ],
     }
     return annotated
+
+
+def analysis_tag(name: str, source_names: Iterable[str] = ()) -> str:
+    """The short label of a saved analysis drawn on its source image.
+
+    "<source>_lprof_0" is tagged "lprof_0". A name that does not start with
+    the source's name (a renamed profile) is shown as it is.
+    """
+    name = str(name).strip()
+    for source in source_names:
+        prefix = f"{str(source).strip()}_"
+        if len(prefix) > 1 and len(name) > len(prefix) and name.startswith(prefix):
+            return name[len(prefix):]
+    return name
 
 
 def get_analysis_metadata(

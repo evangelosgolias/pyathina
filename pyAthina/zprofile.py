@@ -7,22 +7,20 @@ import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QPushButton,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import apply_plot_theme, set_label_role, style_menu_button
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 from pyAthina.formatting import compact_number
 from pyAthina.ui_features import CompactDoubleSpinBox
 from pyAthina.profile_operations import (
@@ -30,11 +28,7 @@ from pyAthina.profile_operations import (
     ProfileOperationsBar,
 )
 from pyAthina.profile_graph import ProfileGraphMixin
-from pyAthina.profile_measurement import (
-    style_measurement_action,
-    style_measurement_state,
-    style_measurement_toggle,
-)
+from pyAthina.profile_measurement import style_measurement_state
 from pyAthina.lineprofile import LineProfileWindow
 
 
@@ -231,72 +225,65 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         outer.setContentsMargins(6, 6, 6, 6)
         outer.setSpacing(4)
 
-        controls = QHBoxLayout()
-        self.btn_save_profile = QPushButton("Save")
-        self.btn_save_profile.setToolTip("Save this profile to the Data Browser")
+        self.btn_save_profile = ToolButton(
+            "Save", "save", primary=True,
+            tooltip="Save this profile to the Data Browser",
+        )
         self.btn_save_profile.setEnabled(False)
         self.btn_save_parameters = QPushButton("Save parameters")
         self.btn_restore_parameters = QPushButton("Restore parameters")
-        self.btn_parameter_menu = QToolButton()
-        style_menu_button(self.btn_parameter_menu)
-        self.btn_parameter_menu.setText("Presets")
-        self.btn_parameter_menu.setPopupMode(
-            QToolButton.ToolButtonPopupMode.InstantPopup
+        self.btn_parameter_menu = ToolButton(
+            "Presets", "presets", tooltip="Save or restore the profile settings"
         )
         parameter_menu = QMenu(self.btn_parameter_menu)
         save_parameters_action = QAction("Save current parameters", parameter_menu)
         restore_parameters_action = QAction("Restore saved parameters", parameter_menu)
         parameter_menu.addAction(save_parameters_action)
         parameter_menu.addAction(restore_parameters_action)
-        self.btn_parameter_menu.setMenu(parameter_menu)
+        self.btn_parameter_menu.set_menu(parameter_menu)
         save_parameters_action.triggered.connect(self.btn_save_parameters.click)
         restore_parameters_action.triggered.connect(
             self.btn_restore_parameters.click
         )
-        self.btn_set_z_scale = QPushButton("Set Scale")
-        self.btn_set_z_scale.setToolTip(
-            "Set the displayed z-profile x-axis scale without changing "
-            "the source stack."
+        self.btn_set_z_scale = ToolButton(
+            "Set scale", "calibrate",
+            tooltip="Set the displayed z-profile x-axis scale without changing "
+            "the source stack.",
         )
-        controls.addWidget(self.btn_save_profile)
-        controls.addWidget(self.btn_parameter_menu)
-        controls.addSpacing(6)
-        self.chk_compare_profile = QCheckBox("Compare dataset")
-        self.btn_measure = QPushButton("Measure")
-        self.btn_measure.setCheckable(True)
-        style_measurement_toggle(self.btn_measure)
+        self.chk_compare_profile = ToolButton(
+            "Compare", "compare", checkable=True,
+            tooltip="Compare with another dataset",
+        )
+        self.btn_measure = ToolButton(
+            "Measure", "measure", checkable=True,
+            tooltip="Measure distances with two cursors",
+        )
         self._create_profile_graph_controls()
         self.edit_compare_path = QLineEdit()
         self.edit_compare_path.setPlaceholderText("root/folder/dataset")
         self.edit_compare_path.setEnabled(False)
         self.edit_compare_path.setVisible(False)
 
-        measurement_controls = QHBoxLayout()
-        self.btn_measure_avg = QPushButton("Spacing")
-        self.btn_measure_avg.setCheckable(True)
-        self.btn_measure_avg.setToolTip(
-            "Measure consecutive line spacings and report statistics"
+        self.btn_measure_avg = ToolButton(
+            "Spacing", "spacing", checkable=True,
+            tooltip="Measure consecutive line spacings and report statistics",
         )
-        style_measurement_toggle(self.btn_measure_avg)
-        self.btn_set_scale = QPushButton("Scale")
+        self.btn_set_scale = ToolButton(
+            "Scale", "scale", tooltip="Set the scale from the two cursors"
+        )
         self.btn_set_scale.setEnabled(False)
-        self.btn_mark_distance = QPushButton("Mark Δ")
+        self.btn_mark_distance = ToolButton(
+            "Mark Δ", "mark",
+            tooltip="Click to mark Δx. Hold Shift while clicking to mark Δy.",
+        )
         self.btn_mark_distance.setEnabled(False)
-        self.btn_mark_distance.setToolTip(
-            "Click to mark Δx. Hold Shift while clicking to mark Δy."
+        self.btn_reciprocal_mode = ToolButton(
+            "Reciprocal", "reciprocal", checkable=True,
+            tooltip="Report reciprocal (1/x) distances instead of direct ones.",
         )
-        self.btn_reciprocal_mode = QPushButton("Direct")
-        self.btn_reciprocal_mode.setCheckable(True)
-        self.btn_reciprocal_mode.setToolTip(
-            "Switch between direct and reciprocal distance reporting."
+        self.btn_clear_measurements = ToolButton(
+            "Clear", "clear", tooltip="Remove the measurements"
         )
-        self.btn_clear_measurements = QPushButton("Clear")
-        for button in (
-            self.btn_mark_distance,
-            self.btn_reciprocal_mode,
-            self.btn_clear_measurements,
-        ):
-            style_measurement_action(button)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -306,13 +293,22 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         for button in self._measurement_detail_buttons:
             button.hide()
-        measurement_controls.addWidget(self.btn_measure_avg)
-        measurement_controls.addSpacing(12)
-        measurement_controls.addWidget(self.btn_set_scale)
-        measurement_controls.addWidget(self.btn_mark_distance)
-        measurement_controls.addWidget(self.btn_reciprocal_mode)
-        measurement_controls.addWidget(self.btn_clear_measurements)
-        measurement_controls.addStretch()
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(self.btn_parameter_menu)
+        self.toolbar.add_group(
+            self.btn_set_z_scale, self.btn_measure, self.chk_compare_profile
+        )
+        self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
+        self.toolbar.add_end(self.btn_copy_figure, self.btn_save_profile)
+        self.measurement_toolbar = Toolbar()
+        self.measurement_toolbar.add_group(self.btn_measure_avg)
+        self.measurement_toolbar.add_group(
+            self.btn_set_scale,
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        )
+        self.measurement_toolbar.hide()
 
         self.info_label = QLabel("No z profile yet: draw a region on an image stack and plot its z-profile.")
         self.info_label.setWordWrap(True)
@@ -332,6 +328,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.setLabel("bottom", self._x_label)
+        self._refresh_scale_hint()
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
@@ -409,27 +406,9 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
         self.operations_bar.hide()
 
-        controls.addWidget(self.btn_set_z_scale)
-        controls.addWidget(self.btn_measure)
-        controls.addWidget(self.btn_style)
-        controls.addWidget(self.btn_copy_figure)
-        controls.addWidget(self.btn_curve_menu)
-        controls.addWidget(self.chk_compare_profile)
-        controls.addWidget(self.edit_compare_path, stretch=1)
-        controls.addStretch()
-        for widget in (
-            self.btn_save_profile,
-            self.btn_parameter_menu,
-            self.btn_set_z_scale,
-            self.btn_measure,
-            self.btn_style,
-            self.btn_curve_menu,
-            self.chk_compare_profile,
-            self.edit_compare_path,
-        ):
-            controls.setAlignment(widget, Qt.AlignmentFlag.AlignVCenter)
-        outer.addLayout(controls)
-        outer.addLayout(measurement_controls)
+        outer.addWidget(self.toolbar)
+        outer.addWidget(self.measurement_toolbar)
+        outer.addWidget(self.edit_compare_path)
         outer.addWidget(self.measurement_label)
         outer.addWidget(self.info_label)
         outer.addWidget(self.z_scale_note)
@@ -508,6 +487,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self._update_z_scale_note()
         self.plot_widget.setTitle("")
         self.plot_widget.setLabel("bottom", self._x_label)
+        self._refresh_scale_hint()
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.getAxis("right").setLabel("Comparison")
 
@@ -523,6 +503,8 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
     )
     reset_scale = LineProfileWindow.reset_scale
     _update_scale_status = LineProfileWindow._update_scale_status
+    _scale_hint = LineProfileWindow._scale_hint
+    _refresh_scale_hint = LineProfileWindow._refresh_scale_hint
     _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
     _reported_distance = LineProfileWindow._reported_distance
     _distance_name = LineProfileWindow._distance_name
@@ -863,15 +845,20 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self._analysis_metadata = analysis_metadata
         self.btn_save_profile.setEnabled(self._y.size > 0)
         self.plot_widget.setLabel("bottom", self._x_label)
+        self._refresh_scale_hint()
         self.plot_widget.setLabel("left", self._y_label)
         self._z_display_scale = previous_scale
         self._apply_z_display_scale(autoscale=False)
         rx, ry, rw, rh = self._roi
         self.info_label.setText(
-            f"Stack: {self._stack_name} | "
+            f"{self._stack_name} · ROI {rw:.4g} × {rh:.4g} at "
+            f"({rx:.4g}, {ry:.4g}) · {statistic_text} · {self._y.size} points"
+        )
+        self.info_label.setToolTip(
+            f"Stack: {self._stack_name}\n"
             f"ROI: x={compact_number(rx)}, y={compact_number(ry)}, "
-            f"w={compact_number(rw)}, h={compact_number(rh)} | "
-            f"Statistic: {statistic_text} | Points: {self._y.size}"
+            f"w={compact_number(rw)}, h={compact_number(rh)}\n"
+            f"Statistic: {statistic_text}\nPoints: {self._y.size}"
         )
         self.plot_widget.setTitle(self._title)
         self.autoscale()

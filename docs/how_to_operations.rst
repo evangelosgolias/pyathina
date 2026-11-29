@@ -29,7 +29,8 @@ Sorting
    Shows a small preview of the selected image, stack, or 1D profile.
 
 ``Inspector``
-   Shows dataset dimensions, coordinates, metadata, and provenance.
+   Shows dataset dimensions, coordinates, metadata, and provenance as a
+   searchable table.
 
 ``History``
    Shows the operation history recorded for derived datasets.
@@ -50,7 +51,7 @@ Sorting
    Combines compatible selected images into a stack.
 
 ``Show metadata``
-   Opens a readable metadata view for the selected item.
+   Opens a searchable metadata table and the dataset note.
 
 ``Set dataset scaling``
    Edits coordinate scaling and axis units for a dataset.
@@ -60,6 +61,9 @@ Sorting
 
 Image display windows
 ---------------------
+
+``Auto``, ``µ±3σ``, ``Lock`` and the level fields appear under the toolbar while
+``Hist`` is on.
 
 ``Auto``
    Recalculates contrast from the visible image area, or from the rectangular
@@ -85,10 +89,10 @@ Image display windows
    Copies the rendered display, including axes and visible annotations, to the
    clipboard.
 
-``1:1``
+``1:1`` (``1:1`` in a square)
    Locks the X and Y axis scales to equal screen spacing.
 
-``Tight``
+``Tight`` (``t`` in a filled square)
    Fits the image tightly inside the graph area to reduce margins.
 
 ``Show saved profiles``
@@ -119,7 +123,7 @@ Profilers
 
 ``Plot line profile``
    Enables line drawing when no line exists, then extracts signal along the
-   line. ``Profile width`` in the profile window controls sampling width.
+   line. ``Width`` in the profile window controls sampling width.
 
 ``Plot plane profile``
    Enables line drawing when no line exists, then extracts a distance-vs-layer
@@ -138,7 +142,7 @@ Profile graph windows
 ``Presets``
    Restores saved profiler settings when available.
 
-``Profile width``
+``Width``
    Sets the sampling width for line, plane, and XPS profiles. This is a data
    sampling width, not a plotted-line style.
 
@@ -156,7 +160,7 @@ Profile graph windows
 ``Curves``
    Selects which curve in a multi-curve graph receives style changes.
 
-``Compare dataset``
+``Compare``
    Allows another compatible 1D dataset to be overlaid for comparison.
 
 Drift correction
@@ -340,7 +344,8 @@ Explore
    visible image windows.
 
 ``Grab default``
-   Saves the active window's display settings as defaults.
+   Saves the active window's display settings as defaults. New windows fit their
+   image inside the grabbed window size.
 
 ``Apply settings``
    Applies the grabbed settings to the active window. Hold Shift to apply to

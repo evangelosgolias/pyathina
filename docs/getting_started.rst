@@ -20,8 +20,9 @@ Your first session
    :doc:`Data Browser <basics/data_browser>`.
 2. **Import.** Press **Import**, **Set root...** to your data folder, select
    files and **Load** (or **Load as stack**). → :doc:`basics/importing`
-3. **Look.** Double-click the dataset. Press **Auto** for contrast; drag a
-   marquee and click inside it to zoom. → :doc:`basics/image_window`
+3. **Look.** Double-click the dataset. Press **Hist**, then **Auto**, for
+   contrast; drag a marquee and click inside it to zoom.
+   → :doc:`basics/image_window`
 4. **Measure.** Shift-drag a rectangle and press **Z** for a spectrum, or draw
    a line and press **L** for a line profile. Press **Save** in the profile
    window. → :doc:`basics/z_profile`, :doc:`basics/line_profile`

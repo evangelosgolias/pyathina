@@ -1,12 +1,25 @@
 from __future__ import annotations
 
+import os
 import unittest
 import warnings
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyAthina.settings import use_isolated_settings
+
+use_isolated_settings()
+
 import numpy as np
+from PyQt6.QtWidgets import QApplication
 from skimage import restoration
 
-from pyAthina.particle_analysis import analyze_particles, rolling_ball_background
+from pyAthina.models import ImageStack
+from pyAthina.particle_analysis import (
+    ParticleAnalysisWindow,
+    analyze_particles,
+    rolling_ball_background,
+)
 
 
 def _disks(size: int = 256, count: int = 60, seed: int = 0) -> np.ndarray:
@@ -72,6 +85,53 @@ class ParticleAnalysisTests(unittest.TestCase):
                 opening_radius=1, closing_radius=1,
             )
         self.assertEqual(len(result.measurements), 60)
+
+
+def _covered(item) -> tuple:
+    """The area (x, y, width, height) an image item is drawn on."""
+    rect = item.mapRectToParent(item.boundingRect())
+    return (rect.x(), rect.y(), rect.width(), rect.height())
+
+
+class ParticleAnalysisWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_overlay_and_highlight_lie_on_the_image(self) -> None:
+        stack = ImageStack(
+            _disks(size=128, count=5)[np.newaxis], name="particles"
+        ).with_linear_axis_ranges(x_range=(0.0, 12.7), y_range=(0.0, 6.35))
+        window = ParticleAnalysisWindow("particles", stack)
+        self.addCleanup(window.close)
+        image_area = (-0.05, -0.025, 12.8, 6.4)
+
+        np.testing.assert_allclose(_covered(window.image_item), image_area)
+        np.testing.assert_allclose(_covered(window.overlay_item), image_area)
+        window.table.selectRow(0)
+        self.assertIsNotNone(window.highlight_item.image)
+        np.testing.assert_allclose(_covered(window.highlight_item), image_area)
+
+        window.update_analysis()
+        np.testing.assert_allclose(_covered(window.overlay_item), image_area)
+
+    def test_preview_has_square_pixels_when_the_units_match(self) -> None:
+        image = _disks(size=128, count=5)[np.newaxis]
+        for units, square in ((("um", "um"), True), (("eV", "um"), False)):
+            with self.subTest(units=units):
+                stack = ImageStack(image, name="aspect").with_linear_axis_ranges(
+                    x_range=(0.0, 12.7),
+                    y_range=(0.0, 6.35),
+                    axis_units={"x": units[0], "y": units[1]},
+                )
+                window = ParticleAnalysisWindow("aspect", stack)
+                self.addCleanup(window.close)
+                window.resize(1200, 800)
+                window.show()
+                self.app.processEvents()
+
+                x_per_pixel, y_per_pixel = window.image_plot.vb.viewPixelSize()
+                self.assertEqual(abs(x_per_pixel / y_per_pixel - 1.0) < 0.01, square)
 
 
 if __name__ == "__main__":

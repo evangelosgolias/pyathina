@@ -223,6 +223,12 @@ class CommandPaletteDialog(QDialog):
         self.setWindowTitle("Command palette")
         self.resize(540, 460)
         self._commands = {command.command_id: command for command in commands}
+        # Judged now, before the palette takes the keyboard focus: Data
+        # Browser commands depend on where the user was.
+        self._enabled = {
+            command.command_id: command.is_enabled() for command in commands
+        }
+        self.chosen_command: str | None = None
         self._favorites = set(favorites)
         self._recent = list(recent)
 
@@ -280,12 +286,13 @@ class CommandPaletteDialog(QDialog):
                 f"{prefix}{command.label}    [{command.category}]"
             )
             item.setData(Qt.ItemDataRole.UserRole, command.command_id)
+            enabled = self._enabled.get(command.command_id, False)
             item.setFlags(
                 item.flags()
-                if command.is_enabled()
+                if enabled
                 else item.flags() & ~Qt.ItemFlag.ItemIsEnabled
             )
-            if not command.is_enabled():
+            if not enabled:
                 item.setToolTip("This command is unavailable in the current context.")
             self.results.addItem(item)
         if self.results.count():
@@ -310,6 +317,8 @@ class CommandPaletteDialog(QDialog):
         command_id = self._selected_id()
         if command_id is None:
             return
+        # The window runs it after the palette closes (see chosen_command).
+        self.chosen_command = command_id
         self.command_triggered.emit(command_id)
         self.accept()
 

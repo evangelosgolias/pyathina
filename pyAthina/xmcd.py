@@ -17,7 +17,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyAthina.theme import button_style, set_button_role, set_button_state, set_label_role
+from pyAthina.theme import set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 from pyAthina.ui_features import CompactDoubleSpinBox
 from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
@@ -28,15 +29,14 @@ from pyAthina.signals import PEEMSignals
 from pyAthina.viewer import (
     HistogramLevelControls,
     PEEMImageView,
+    build_histogram_row,
+    configure_aspect_toggle,
     configure_histogram_toggle,
 )
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
 DOMAIN_SEGMENTATION_METADATA_KEY = "DomainSegmentation"
-
-INTERACTIVE_TOGGLE_METRICS = {"radius": 5, "padding": "3px 9px"}
-INTERACTIVE_TOGGLE_STYLE = button_style("toggle", **INTERACTIVE_TOGGLE_METRICS)
 
 
 def _affine_matrix_from_point_pairs(
@@ -676,7 +676,7 @@ class InteractiveWarpWindow(QMainWindow):
             "Position the three cursors on w1, then press Set Reference."
         )
         self.lbl_stage.setWordWrap(True)
-        self.btn_hist = QPushButton("Hist")
+        self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
         controls.addWidget(self.lbl_stage, stretch=1)
         controls.addWidget(self.btn_hist)
         self.viewer = PEEMImageView(PEEMSignals())
@@ -821,38 +821,36 @@ class InteractiveXMCDWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
-        action_controls = QHBoxLayout()
-        action_controls.setSpacing(4)
         view_controls = QHBoxLayout()
         view_controls.setSpacing(5)
-        self.btn_save = QPushButton("Save XMCD")
-        self.btn_restore = QPushButton("Restore")
-        self.btn_show_stats = QPushButton("Show stats")
-        self.btn_show_stats.setCheckable(True)
-        self.chk_show_sum = QPushButton("Show Sum")
-        self.chk_show_sum.setCheckable(True)
-        set_button_role(self.chk_show_sum, "toggle", **INTERACTIVE_TOGGLE_METRICS)
+        self.btn_save = ToolButton(
+            "Save XMCD", "save", primary=True,
+            tooltip="Save the result to the Data Browser",
+        )
+        self.btn_restore = ToolButton(
+            "Restore", "restore", tooltip="Undo the factor, drift and warp changes"
+        )
+        self.btn_show_stats = ToolButton(
+            "Stats", "stats", checkable=True,
+            tooltip="Show statistics of the images and the result",
+        )
+        self.chk_show_sum = ToolButton("Show sum", "sum", checkable=True)
         self.chk_show_sum.setToolTip(
             "Show or hide the live w1+w2 image. The sum updates after "
             "translations, warping, and other interactive changes."
         )
-        self.btn_warp_image = QPushButton("Warp Image")
-        self.btn_warp_image.setCheckable(True)
-        set_button_role(self.btn_warp_image, "toggle", **INTERACTIVE_TOGGLE_METRICS)
+        self.btn_warp_image = ToolButton("Warp", "warp", checkable=True)
         self.btn_warp_image.setToolTip(
             "Experimental: position three cursors, capture their reference "
             "positions, then move them to warp w2 interactively."
         )
-        self.btn_set_warp_reference = QPushButton("Set Reference")
+        self.btn_set_warp_reference = ToolButton("Reference", "pin")
         self.btn_set_warp_reference.hide()
         self._set_warp_reference_button_state(False)
-        action_controls.addWidget(self.btn_save)
-        action_controls.addWidget(self.btn_restore)
-        action_controls.addWidget(self.btn_show_stats)
-        action_controls.addWidget(self.chk_show_sum)
-        action_controls.addWidget(self.btn_warp_image)
-        action_controls.addWidget(self.btn_set_warp_reference)
-        action_controls.addStretch()
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(self.btn_warp_image, self.btn_set_warp_reference)
+        self.toolbar.add_group(self.btn_show_stats, self.chk_show_sum)
+        self.toolbar.add_end(self.btn_restore, self.btn_save)
 
         self.spin_factor = CompactDoubleSpinBox()
         self.spin_factor.setDecimals(6)
@@ -882,10 +880,12 @@ class InteractiveXMCDWindow(QMainWindow):
         self.chk_lock_levels.setToolTip(
             "Lock contrast and freeze the histogram levels."
         )
-        self.chk_aspect_1_to_1 = QCheckBox("1:1")
-        self.chk_tight_display = QCheckBox("Tight")
+        # Toggle buttons: "1:1" in a square, "t" (Tight) in a filled square.
+        self.chk_aspect_1_to_1 = QPushButton()
+        configure_aspect_toggle(self.chk_aspect_1_to_1, tight=False)
+        self.chk_tight_display = QPushButton()
+        configure_aspect_toggle(self.chk_tight_display, tight=True)
         view_controls.addWidget(self.btn_hist)
-        view_controls.addWidget(self.btn_lock_hist_sigma)
         view_controls.addWidget(self.chk_aspect_1_to_1)
         view_controls.addWidget(self.chk_tight_display)
         view_controls.addStretch()
@@ -904,6 +904,8 @@ class InteractiveXMCDWindow(QMainWindow):
             self.sum_viewer.hist,
             visible=False,
         )
+        for button in (self.chk_aspect_1_to_1, self.chk_tight_display):
+            button.setFixedHeight(self.btn_hist.sizeHint().height())
         self.hist_levels = HistogramLevelControls(
             self.viewer.hist,
             self.sum_viewer.hist,
@@ -911,8 +913,13 @@ class InteractiveXMCDWindow(QMainWindow):
             on_apply=self._histogram_levels_manually_set,
             lock_widget=self.chk_lock_levels,
         )
-        for widget in self.hist_levels.widgets():
-            view_controls.addWidget(widget)
+        self.histogram_row = build_histogram_row(
+            buttons=(self.btn_lock_hist_sigma,),
+            lock=self.chk_lock_levels,
+            low=(self.hist_levels.lbl_low, self.hist_levels.edit_low),
+            high=(self.hist_levels.lbl_high, self.hist_levels.edit_high),
+        )
+        self.btn_hist.toggled.connect(self.histogram_row.setVisible)
         self.btn_hist.toggled.connect(self.hist_levels.set_visible)
         self.signals.roi_changed.connect(self._on_roi_changed)
         self.signals.line_profile_changed.connect(
@@ -939,8 +946,9 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.lbl_stats.hide()
 
-        layout.addLayout(action_controls)
+        layout.addWidget(self.toolbar)
         layout.addLayout(view_controls)
+        layout.addWidget(self.histogram_row)
         viewer_row = QHBoxLayout()
         viewer_row.addWidget(self.viewer, stretch=1)
         viewer_row.addWidget(self.sum_viewer, stretch=1)
@@ -1056,11 +1064,7 @@ class InteractiveXMCDWindow(QMainWindow):
             )
 
     def _set_warp_reference_button_state(self, captured: bool) -> None:
-        set_button_state(
-            self.btn_set_warp_reference,
-            captured,
-            **INTERACTIVE_TOGGLE_METRICS,
-        )
+        self.btn_set_warp_reference.set_state("on" if captured else "plain")
 
     def _warp_mode_toggled(self, enabled: bool) -> None:
         visible = bool(enabled)
@@ -1305,9 +1309,6 @@ class InteractiveXMCDWindow(QMainWindow):
         self.roi_changed.emit(self.item_id)
 
     def _show_stats_toggled(self, visible: bool) -> None:
-        self.btn_show_stats.setText(
-            "Hide stats" if visible else "Show stats"
-        )
         self.lbl_stats.setVisible(bool(visible))
         if visible:
             self.update_stats()
@@ -1668,7 +1669,6 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             f"Interactive image calculation: {w1_name}, {w2_name}"
         )
         self.btn_save.setText("Save calculation")
-        self.btn_show_stats.setText("Show stats")
         self.chk_show_sum.setChecked(False)
         self.chk_show_sum.hide()
         self.btn_warp_image.hide()

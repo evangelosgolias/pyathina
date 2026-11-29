@@ -14,19 +14,21 @@ changes through a scan.
 1. **Distance × layer image** — the dashed line marks the layer shown in the
    image window.
 2. **Reverse** — flips the direction of the line.
-3. **Save profile** — keeps the slice as an image dataset.
+3. **Save** — keeps the slice as an image dataset.
 
 Steps
 -----
 
 1. Open a stack and draw a line, as for a :doc:`line profile <line_profile>`.
 2. Press **P**, or **Plot plane profile** in the Profilers panel.
-3. Move the line; the slice follows. Set **width** to average across the line.
-4. **Save profile**.
+3. Move the line; the slice follows. Set **Width** to average across the line.
+4. **Save**.
 
 Good to know
 ------------
 
+* A saved line is marked on its image with a short tag: ``pprof``,
+  ``pprof_0``, …
 * **Auto**, **µ±3σ**, **Hist** and **Lock** work as in the
   :doc:`image window <image_window>`; **Copy** copies the figure.
 * **Measure** (in the Explore panel) works on the slice too, for distances

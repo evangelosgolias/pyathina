@@ -131,7 +131,7 @@ When scale or skew is enabled, the registration model becomes affine.
   acquisition annotation. The exact rectangular ROI or line-width band can
   be redrawn on the source image from the saved profile window, the plane
   profile window, or **Show acquisition geometry** in the Data Browser.
-- Saving does not recolor the live profiler. Use **Show all saved profiles**
+- Saving does not recolor the live profiler. Use **All saved** in a saved profile window
   to compare the saved colored regions on the source image with their
   matching line, z, and plane profile results.
 
@@ -164,15 +164,15 @@ Holding Shift while moving the mouse over either image displays a hollow red
 circle at the same physical axis position in the linked window. Activate
 either linked window and press **Unlink view** to end the comparison.
 
-Interactive XMCD includes a **Show stats** panel with average, standard
+Interactive XMCD includes a **Stats** panel with average, standard
 deviation, and RMS values for W1, factor-scaled W2, and XMCD, plus their
 average-intensity ratio. Statistics follow factor and keyboard-drift updates
 and automatically use only the rectangular ROI while one is active. The
 statistics snapshot and ROI bounds are stored when the XMCD result is saved.
 
 The same panel has compact display controls for histogram visibility,
-mean ± 3σ contrast locking, aspect ratio, and tight display. **Show Sum** opens
-a live auxiliary `(W1 + W2)` view. The experimental **Warp Image** workflow uses
+mean ± 3σ contrast locking, aspect ratio, and tight display. **Show sum** opens
+a live auxiliary `(W1 + W2)` view. The experimental **Warp** workflow uses
 three cursor pairs to affine-warp the private W2 working copy against W1 and
 updates the XMCD calculation interactively.
 
@@ -285,6 +285,7 @@ field, it is used as the z coordinate. When readable FOV metadata is present,
 both spatial axes run linearly from `0` to FOV in micrometres. If FOV cannot be
 read, x runs from `0` to image width and y from `0` to image height in pixels.
 
+Files and folders can also be dragged from Finder onto the Data Browser.
 The Import window (**Import** in the Data Browser, or **Operations > Import...**)
 supports selecting multiple files or a folder of `.dat` files.
 Double-clicking a folder in the Import window immediately loads all `.dat` files in

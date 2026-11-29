@@ -22,6 +22,7 @@ from pyAthina.experiment import (
     ExperimentItem,
     ExperimentNotebook,
 )
+from pyAthina.hdf5_parallel import read_array, write_compressed
 from pyAthina.models import ImageStack
 
 
@@ -148,13 +149,16 @@ def _attr_text(value: Any) -> str:
     return str(value)
 
 
-# gzip level 1 with shuffle: files within ~1% of level 4's size, written
-# about a third faster, readable by any HDF5 tool.
+# Data is stored with gzip level 1 and shuffle: files within ~1% of level
+# 4's size, written much faster, readable by any HDF5 tool. Large arrays are
+# compressed and read in parallel (pyAthina.hdf5_parallel).
 def _write_stack(
     group: h5py.Group,
     stack: ImageStack,
     *,
     shared_data: h5py.Dataset | None = None,
+    progress: Callable[[int], None] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> None:
     data_array = stack.data_array
     assert data_array is not None
@@ -163,15 +167,14 @@ def _write_stack(
     _write_json(group, "data_array_name", data_array.name)
     _write_json(group, "attrs", dict(data_array.attrs))
     if shared_data is None:
-        group.create_dataset(
-            "data",
-            data=np.asarray(data_array.data),
-            compression="gzip",
-            compression_opts=1,
-            shuffle=True,
+        write_compressed(
+            group, "data", np.asarray(data_array.data),
+            progress=progress, check=check,
         )
     else:
         group["data"] = shared_data
+        if progress is not None:
+            progress(np.asarray(data_array.data).nbytes)
     coords_group = group.create_group("coords", track_order=True)
     for axis in ("z", "y", "x"):
         coord = data_array.coords[axis]
@@ -180,7 +183,7 @@ def _write_stack(
         _write_json(axis_group, "attrs", dict(coord.attrs))
 
 
-def _read_stack(group: h5py.Group) -> ImageStack:
+def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageStack:
     coords = {}
     for axis in ("z", "y", "x"):
         axis_group = group["coords"][axis]
@@ -190,7 +193,7 @@ def _read_stack(group: h5py.Group) -> ImageStack:
             attrs=_read_json(axis_group, "attrs"),
         )
     data_array = xr.DataArray(
-        np.asarray(group["data"]),
+        read_array(group["data"]) if values is None else values,
         dims=("z", "y", "x"),
         coords=coords,
         attrs=_read_json(group, "attrs"),
@@ -207,16 +210,16 @@ def _read_stack(group: h5py.Group) -> ImageStack:
 def _write_data_array(
     group: h5py.Group,
     data_array: xr.DataArray,
+    *,
+    progress: Callable[[int], None] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> None:
     _write_json(group, "name", data_array.name)
     _write_json(group, "dims", tuple(data_array.dims))
     _write_json(group, "attrs", dict(data_array.attrs))
-    group.create_dataset(
-        "data",
-        data=np.asarray(data_array.data),
-        compression="gzip",
-        compression_opts=1,
-        shuffle=True,
+    write_compressed(
+        group, "data", np.asarray(data_array.data),
+        progress=progress, check=check,
     )
     coords_group = group.create_group("coords", track_order=True)
     for dim in data_array.dims:
@@ -237,7 +240,7 @@ def _read_data_array(group: h5py.Group) -> xr.DataArray:
             attrs=_read_json(dim_group, "attrs"),
         )
     return xr.DataArray(
-        np.asarray(group["data"]),
+        read_array(group["data"]),
         dims=dims,
         coords=coords,
         attrs=_read_json(group, "attrs"),
@@ -255,21 +258,56 @@ def _same_data(first: ImageStack, second: ImageStack) -> bool:
     return bool(np.array_equal(left, right, equal_nan=True))
 
 
+def _payload_nbytes(item: ExperimentItem) -> int:
+    """Bytes of data written for one item (current and original)."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    return sum(
+        int(np.asarray(stack.data).nbytes)
+        for stack in (item.stack, item.original_stack)
+        if stack is not None
+    )
+
+
+def is_experiment_file(path: str | Path) -> bool:
+    """Whether ``path`` is a native pyAthina experiment."""
+    try:
+        with h5py.File(path, "r") as h5:
+            return _attr_text(h5.attrs.get("pyathina_format", "")) == PROJECT_FORMAT
+    except (OSError, ValueError):
+        return False
+
+
 def save_experiment_hdf5(
     experiment: Experiment,
     path: str | Path,
     *,
     cancelled: Callable[[], bool] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Save a complete experiment hierarchy using an atomic file replace.
 
-    ``cancelled`` (optional) is checked before each dataset; when it returns
+    ``cancelled`` (optional) is checked during the write; when it returns
     True the partial file is removed and :class:`InterruptedError` raised.
+    ``progress(done, total)`` reports the data bytes written.
     """
 
     def check_cancelled() -> None:
         if cancelled is not None and cancelled():
             raise InterruptedError("Saving the experiment was cancelled.")
+
+    total = (
+        sum(_payload_nbytes(item) for item in experiment.items())
+        if progress is not None
+        else 0
+    )
+    done = 0
+
+    def advance(nbytes: int) -> None:
+        nonlocal done
+        done += int(nbytes)
+        if progress is not None:
+            progress(done, total)
 
     destination = Path(path).expanduser()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -320,13 +358,18 @@ def save_experiment_hdf5(
                     _write_data_array(
                         group.create_group("profile"),
                         item.profile,
+                        progress=advance,
+                        check=check_cancelled,
                     )
                 else:
                     assert item.stack is not None
                     assert item.original_stack is not None
                     group.attrs["item_type"] = "image"
                     current_group = group.create_group("current")
-                    _write_stack(current_group, item.stack)
+                    _write_stack(
+                        current_group, item.stack,
+                        progress=advance, check=check_cancelled,
+                    )
                     original_group = group.create_group("original")
                     shared_data = (
                         current_group["data"]
@@ -337,6 +380,8 @@ def save_experiment_hdf5(
                         original_group,
                         item.original_stack,
                         shared_data=shared_data,
+                        progress=advance,
+                        check=check_cancelled,
                     )
         check_cancelled()
         os.replace(temporary, destination)
@@ -399,8 +444,17 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                     )
                 )
                 continue
-            stack = _read_stack(group["current"])
-            original_stack = _read_stack(group["original"])
+            current_data = group["current"]["data"]
+            values = read_array(current_data)
+            stack = _read_stack(group["current"], values)
+            original_data = group["original"]["data"]
+            original_stack = _read_stack(
+                group["original"],
+                # An unchanged dataset stores its data once (hard link):
+                # copy it instead of decompressing it again.
+                values.copy() if original_data == current_data
+                else read_array(original_data),
+            )
             stack.name = name
             items.append(
                 ExperimentItem(

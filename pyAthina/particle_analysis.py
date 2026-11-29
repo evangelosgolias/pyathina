@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -32,9 +31,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 from pyAthina.models import ImageStack
-from pyAthina.viewer import install_layer_wheel_control
+from pyAthina.viewer import install_layer_wheel_control, put_x_axis_on_top
 
 
 PARTICLE_ANALYSIS_METADATA_KEY = "pyathina_particle_analysis"
@@ -367,13 +367,13 @@ class ParticleAnalysisWindow(QMainWindow):
             min(int(initial_layer), stack.n_images - 1),
         )
         self.result: ParticleAnalysisResult | None = None
+        self._image_rect = QRectF()  # where the image and overlays are drawn
         self.setWindowTitle(f"Particle analysis - {stack.name}")
         self.resize(1450, 850)
 
         panel = QWidget()
         outer = QVBoxLayout(panel)
         controls = QHBoxLayout()
-        form = QFormLayout()
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, stack.n_images - 1)
         self.spin_layer.setValue(self.current_layer)
@@ -433,24 +433,32 @@ class ParticleAnalysisWindow(QMainWindow):
         self.spin_compactness = QDoubleSpinBox()
         self.spin_compactness.setRange(0.0, 1e6)
         self.spin_compactness.setDecimals(3)
-        for label, widget in (
-            ("Layer", self.spin_layer),
-            ("Polarity", self.cmb_polarity),
-            ("Threshold", self.cmb_threshold),
-            ("Manual threshold", self.spin_manual),
-            ("Local block size", self.spin_local_block),
-            ("Local offset", self.spin_local_offset),
-            ("Gaussian sigma", self.spin_sigma),
-            ("Rolling-ball radius", self.spin_background),
-            ("Minimum area (px)", self.spin_min_area),
-            ("Maximum area (px)", self.spin_max_area),
-            ("Opening radius", self.spin_opening),
-            ("Closing radius", self.spin_closing),
-            ("Watershed peak distance", self.spin_peak_distance),
-            ("Watershed compactness", self.spin_compactness),
+        # Two columns of settings leave the height to the image.
+        for column in (
+            (
+                ("Layer", self.spin_layer),
+                ("Polarity", self.cmb_polarity),
+                ("Threshold", self.cmb_threshold),
+                ("Manual threshold", self.spin_manual),
+                ("Local block size", self.spin_local_block),
+                ("Local offset", self.spin_local_offset),
+                ("Gaussian sigma", self.spin_sigma),
+            ),
+            (
+                ("Rolling-ball radius", self.spin_background),
+                ("Minimum area (px)", self.spin_min_area),
+                ("Maximum area (px)", self.spin_max_area),
+                ("Opening radius", self.spin_opening),
+                ("Closing radius", self.spin_closing),
+                ("Watershed peak distance", self.spin_peak_distance),
+                ("Watershed compactness", self.spin_compactness),
+            ),
         ):
-            form.addRow(label, widget)
-        controls.addLayout(form)
+            form = QFormLayout()
+            for label, widget in column:
+                form.addRow(label, widget)
+            controls.addLayout(form)
+            controls.addSpacing(12)
         options = QVBoxLayout()
         options.addWidget(self.chk_fill_holes)
         options.addWidget(self.chk_border)
@@ -460,15 +468,18 @@ class ParticleAnalysisWindow(QMainWindow):
         self.opacity_slider.setValue(115)
         options.addWidget(QLabel("Overlay opacity"))
         options.addWidget(self.opacity_slider)
-        self.btn_update = QPushButton("Update analysis")
-        self.btn_save = QPushButton("Save particle map")
-        self.btn_export = QPushButton("Export measurements CSV...")
-        set_button_role(self.btn_update, "neutral", padding="4px 12px")
-        set_button_role(self.btn_save, "primary", padding="4px 12px")
-        options.addWidget(self.btn_update)
-        options.addWidget(self.btn_save)
-        options.addWidget(self.btn_export)
         options.addStretch()
+        self.btn_update = ToolButton("Update", "run", tooltip="Update analysis")
+        self.btn_save = ToolButton(
+            "Save map", "save", primary=True,
+            tooltip="Save the particle map to the Data Browser",
+        )
+        self.btn_export = ToolButton(
+            "Export CSV", "export", tooltip="Export the measurements to CSV…"
+        )
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(self.btn_update)
+        self.toolbar.add_end(self.btn_export, self.btn_save)
         controls.addLayout(options)
         controls.addStretch()
 
@@ -481,6 +492,11 @@ class ParticleAnalysisWindow(QMainWindow):
             title="Detected particles",
         )
         self.image_plot.invertY(True)
+        put_x_axis_on_top(self.image_plot)
+        # Square pixels, so particles keep their shape. Axes in different
+        # units cannot be compared: such images fill the plot.
+        if stack.axis_units("x").strip() == stack.axis_units("y").strip():
+            self.image_plot.setAspectLocked(True, ratio=1.0)
         self.image_item = pg.ImageItem(axisOrder="row-major")
         self.overlay_item = pg.ImageItem(axisOrder="row-major")
         self.highlight_item = pg.ImageItem(axisOrder="row-major")
@@ -494,6 +510,9 @@ class ParticleAnalysisWindow(QMainWindow):
             col=0,
             title="Equivalent diameter distribution",
         )
+        # The image gets three times the height of the histogram.
+        self.graphics.ci.layout.setRowStretchFactor(0, 3)
+        self.graphics.ci.layout.setRowStretchFactor(1, 1)
         self.table = QTableWidget()
         self.table.setColumnCount(len(PARTICLE_COLUMNS))
         self.table.setHorizontalHeaderLabels(PARTICLE_COLUMNS)
@@ -504,6 +523,7 @@ class ParticleAnalysisWindow(QMainWindow):
         self.status = QLabel()
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
+        outer.addWidget(self.toolbar)
         outer.addLayout(controls)
         outer.addWidget(splitter, stretch=1)
         outer.addWidget(self.status)
@@ -604,7 +624,7 @@ class ParticleAnalysisWindow(QMainWindow):
     def _update_images(self) -> None:
         x_edges = _coordinate_edges(self.stack.x_coords)
         y_edges = _coordinate_edges(self.stack.y_coords)
-        rect = QRectF(
+        self._image_rect = QRectF(
             float(x_edges[0]),
             float(y_edges[0]),
             float(x_edges[-1] - x_edges[0]),
@@ -614,10 +634,8 @@ class ParticleAnalysisWindow(QMainWindow):
             np.asarray(self.stack.data[self.current_layer]),
             autoLevels=True,
         )
-        self.image_item.setRect(rect)
-        self.overlay_item.setRect(rect)
-        self.highlight_item.setRect(rect)
-        self.image_plot.setLabel("bottom", self.stack.axis_label("x"))
+        self.image_item.setRect(self._image_rect)
+        self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
         self._update_overlay()
         self.highlight_item.clear()
@@ -632,6 +650,8 @@ class ParticleAnalysisWindow(QMainWindow):
         overlay[labels > 0] = (0, 190, 255, self.opacity_slider.value())
         overlay[boundaries] = (255, 45, 45, 255)
         self.overlay_item.setImage(overlay, autoLevels=False)
+        # setRect scales by the image size, so the image must be set first.
+        self.overlay_item.setRect(self._image_rect)
 
     def _update_table(self) -> None:
         self.table.setSortingEnabled(False)
@@ -686,6 +706,7 @@ class ParticleAnalysisWindow(QMainWindow):
         overlay = np.zeros((*mask.shape, 4), dtype=np.uint8)
         overlay[mask] = (255, 235, 59, 190)
         self.highlight_item.setImage(overlay, autoLevels=False)
+        self.highlight_item.setRect(self._image_rect)
 
     def _highlight_table_selection(self) -> None:
         selected = self.table.selectedItems()

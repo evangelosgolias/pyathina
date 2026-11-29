@@ -31,7 +31,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.icons import set_icon
 from pyAthina.theme import set_button_role, set_label_role
+from pyAthina.toolbar import ToolButton
 
 _INTEGER_TEXT = re.compile(r"[+-]?\d+")
 
@@ -199,6 +201,8 @@ class DataEditorWindow(QMainWindow):
     ``changed`` is the number of edited values.
     """
 
+    closed = pyqtSignal(object)
+
     def __init__(
         self,
         name: str,
@@ -224,10 +228,12 @@ class DataEditorWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         top = QHBoxLayout()
-        self.btn_previous = QPushButton("◀")
+        self.btn_previous = QPushButton()
+        set_icon(self.btn_previous, "chevron-left", size=14)
         self.btn_previous.setToolTip("Previous layer")
         self.spin_layer = QSpinBox()
-        self.btn_next = QPushButton("▶")
+        self.btn_next = QPushButton()
+        set_icon(self.btn_next, "chevron-right", size=14)
         self.btn_next.setToolTip("Next layer")
         layers = self.shape[0] if len(self.shape) == 3 else 1
         self.spin_layer.setRange(0, max(0, layers - 1))
@@ -258,12 +264,13 @@ class DataEditorWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.lbl_changes = QLabel("No changes")
         set_label_role(self.lbl_changes, "hint")
-        self.btn_revert = QPushButton("Revert")
-        self.btn_revert.setToolTip("Discard the changes not applied yet")
-        set_button_role(self.btn_revert, "neutral", padding="3px 12px")
-        self.btn_apply = QPushButton("Apply")
-        self.btn_apply.setToolTip("Write the changes to the dataset")
-        set_button_role(self.btn_apply, "primary", padding="3px 14px")
+        self.btn_revert = ToolButton(
+            "Revert", "restore", tooltip="Discard the changes not applied yet"
+        )
+        self.btn_apply = ToolButton(
+            "Apply", "check", primary=True,
+            tooltip="Write the changes to the dataset",
+        )
         bottom.addWidget(self.lbl_changes, stretch=1)
         bottom.addWidget(self.btn_revert)
         bottom.addWidget(self.btn_apply)
@@ -459,4 +466,5 @@ class DataEditorWindow(QMainWindow):
                 event.ignore()
                 return
             self._edits.clear()
+        self.closed.emit(self)
         super().closeEvent(event)

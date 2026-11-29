@@ -10,13 +10,13 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from pyAthina.theme import button_style, set_button_role
+from pyAthina.theme import button_style
+from pyAthina.toolbar import Toolbar, ToolButton, captioned
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.ui_features import CompactDoubleSpinBox
 
@@ -223,9 +223,6 @@ class XPSProfileWindow(LineProfileWindow):
         energy_controls = QHBoxLayout()
         energy_controls.setContentsMargins(0, 0, 0, 0)
         energy_controls.setSpacing(5)
-        action_controls = QHBoxLayout()
-        action_controls.setContentsMargins(0, 0, 0, 0)
-        action_controls.setSpacing(6)
 
         self.spin_stv = CompactDoubleSpinBox(significant_digits=10)
         self.spin_epp = CompactDoubleSpinBox(significant_digits=10)
@@ -248,25 +245,20 @@ class XPSProfileWindow(LineProfileWindow):
         self.cmb_energy_mode = QComboBox()
         self.cmb_energy_mode.addItem("KE", userData="KE")
         self.cmb_energy_mode.addItem("BE", userData="BE")
-        self.btn_set_xps_scale = QPushButton("Set XPS scale")
-        self.btn_set_xps_scale.setCheckable(True)
-        self.btn_trace_dispersion = QPushButton("Trace disp. plane")
-        self.btn_trace_dispersion.setCheckable(True)
-        set_button_role(self.btn_trace_dispersion, "toggle")
-        self.btn_trace_dispersion.setToolTip(
-            "Show a movable energy marker linked to the sampled point in the image"
+        self.btn_set_xps_scale = ToolButton("XPS scale", "atom", checkable=True)
+        self.btn_trace_dispersion = ToolButton(
+            "Dispersion", "dispersion", checkable=True,
+            tooltip="Trace dispersion plane: show a movable energy marker linked "
+            "to the sampled point in the image",
         )
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, 0)
-        self.spin_layer.setPrefix("L: ")
         self.spin_layer.setToolTip("Displayed stack layer for XPS sampling")
-        self.spin_layer.setFixedWidth(120)
+        self.spin_layer.setFixedWidth(90)
         for spin in (self.spin_stv, self.spin_hv, self.spin_wf):
             spin.setFixedWidth(115)
         self.spin_epp.setFixedWidth(125)
         self.cmb_energy_mode.setFixedWidth(72)
-        self.btn_set_xps_scale.setFixedWidth(130)
-        self.btn_trace_dispersion.setFixedWidth(140)
 
         energy_controls.addWidget(QLabel("hv"))
         energy_controls.addWidget(self.spin_hv)
@@ -277,15 +269,16 @@ class XPSProfileWindow(LineProfileWindow):
         energy_controls.addWidget(QLabel("EPP"))
         energy_controls.addWidget(self.spin_epp)
         energy_controls.addStretch()
-        action_controls.addWidget(self.btn_set_xps_scale)
-        action_controls.addWidget(self.btn_trace_dispersion)
-        action_controls.addWidget(QLabel("Axis"))
-        action_controls.addWidget(self.cmb_energy_mode)
-        action_controls.addWidget(QLabel("Layer"))
-        action_controls.addWidget(self.spin_layer)
-        action_controls.addStretch()
+        self.xps_toolbar = Toolbar()
+        self.xps_toolbar.add_group(
+            self.btn_set_xps_scale, self.btn_trace_dispersion
+        )
+        self.xps_toolbar.add_group(
+            captioned(self.cmb_energy_mode, "Axis"),
+            captioned(self.spin_layer, "Layer"),
+        )
         panel_layout.addLayout(energy_controls)
-        panel_layout.addLayout(action_controls)
+        panel_layout.addWidget(self.xps_toolbar)
 
         layout = self.centralWidget().layout()
         layout.insertWidget(1, panel)
@@ -422,17 +415,16 @@ class XPSProfileWindow(LineProfileWindow):
             self.btn_set_xps_scale.setChecked(bool(self._scale_markers_visible))
         finally:
             self.btn_set_xps_scale.blockSignals(False)
-        self.btn_set_xps_scale.setText("Set XPS scale")
         if self._scale_markers_visible:
-            role = "primary"
+            state = "primary"
             tooltip = "Commit the current Low KE and High KE marker positions"
         elif self._xps_scale is None:
-            role = "neutral"
-            tooltip = "Show movable Low KE and High KE markers"
+            state = "plain"
+            tooltip = "Set XPS scale: show movable Low KE and High KE markers"
         else:
-            role = "on"
+            state = "on"
             tooltip = "XPS scale is set; click to adjust the markers"
-        set_button_role(self.btn_set_xps_scale, role)
+        self.btn_set_xps_scale.set_state(state)
         self.btn_set_xps_scale.setToolTip(tooltip)
 
     def trace_enabled(self) -> bool:

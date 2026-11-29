@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QGraphicsPolygonItem,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -24,11 +23,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.formatting import compact_number, parse_finite_range
+from pyAthina.formatting import axis_unit, compact_number, parse_finite_range
 from pyAthina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     VisibleHistogramImageItem,
+    build_histogram_row,
     configure_histogram_toggle,
     style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
@@ -37,6 +37,7 @@ from pyAthina.profile_measurement import (
     TwoTargetDistanceMeasurement,
 )
 from pyAthina.theme import apply_plot_theme
+from pyAthina.toolbar import Toolbar, ToolButton, captioned
 
 
 LOGGER = logging.getLogger(__name__)
@@ -95,8 +96,6 @@ class LineSliceWindow(QMainWindow):
         outer.setContentsMargins(6, 6, 6, 6)
         outer.setSpacing(4)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(4)
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
             "Auto contrast from the visible plane profile area."
@@ -105,23 +104,19 @@ class LineSliceWindow(QMainWindow):
         self.btn_hist_mean_sigma.setToolTip(
             "Set histogram levels to mean plus or minus three sigma."
         )
-        self.btn_hist = QPushButton("Hist")
-        self.btn_hist.setToolTip(
-            "Show or hide the histogram and precise low/high level fields."
-        )
-        self.btn_copy_display = QPushButton("Copy")
-        self.btn_copy_display.setToolTip(
-            "Copy the displayed plane profile with axes"
+        self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
+        self.btn_copy_display = ToolButton(
+            "Copy", "copy", tooltip="Copy the displayed plane profile with axes"
         )
         for button, width in (
             (self.btn_auto_contrast, 48),
             (self.btn_hist_mean_sigma, 52),
-            (self.btn_hist, 42),
-            (self.btn_copy_display, 48),
         ):
             button.setFixedWidth(width)
-        self.btn_save_profile = QPushButton("Save profile")
-        self.btn_save_profile.setToolTip("Save this z-slice to the Data Browser")
+        self.btn_save_profile = ToolButton(
+            "Save", "save", primary=True,
+            tooltip="Save this plane profile to the Data Browser",
+        )
         self.btn_save_profile.setEnabled(False)
         self.btn_auto_contrast.setEnabled(False)
         self.btn_hist_mean_sigma.setEnabled(False)
@@ -135,10 +130,9 @@ class LineSliceWindow(QMainWindow):
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(1)
         self.spin_profile_width.setSuffix(" px")
-        self.lbl_profile_width = QLabel("width")
-        self.btn_reverse_line = QPushButton("Reverse")
-        self.btn_reverse_line.setToolTip(
-            "Swap Start and End for the current plane profile"
+        self.btn_reverse_line = ToolButton(
+            "Reverse", "reverse",
+            tooltip="Swap Start and End for the current plane profile",
         )
         self.edit_hist_low = QLineEdit()
         self.edit_hist_high = QLineEdit()
@@ -161,22 +155,18 @@ class LineSliceWindow(QMainWindow):
             label.setToolTip("Histogram display level")
         self.lbl_hist_low.hide()
         self.lbl_hist_high.hide()
-        controls.addWidget(self.btn_auto_contrast)
-        controls.addWidget(self.btn_hist_mean_sigma)
-        controls.addWidget(self.btn_hist)
-        controls.addWidget(self.btn_copy_display)
-        controls.addWidget(self.chk_lock_levels)
-        controls.addWidget(self.lbl_hist_low)
-        controls.addWidget(self.edit_hist_low)
-        controls.addWidget(self.lbl_hist_high)
-        controls.addWidget(self.edit_hist_high)
-        controls.addSpacing(6)
-        controls.addWidget(self.lbl_profile_width)
-        controls.addWidget(self.spin_profile_width)
-        controls.addWidget(self.btn_reverse_line)
-        controls.addSpacing(6)
-        controls.addWidget(self.btn_save_profile)
-        controls.addStretch()
+        width_field = captioned(self.spin_profile_width, "Width")
+        self.lbl_profile_width = width_field.caption_label
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(width_field, self.btn_reverse_line)
+        self.toolbar.add_group(self.btn_hist)
+        self.toolbar.add_end(self.btn_copy_display, self.btn_save_profile)
+        self.histogram_row = build_histogram_row(
+            buttons=(self.btn_auto_contrast, self.btn_hist_mean_sigma),
+            lock=self.chk_lock_levels,
+            low=(self.lbl_hist_low, self.edit_hist_low),
+            high=(self.lbl_hist_high, self.edit_hist_high),
+        )
 
         self.info_label = QLabel("No z-slice computed")
         self.info_label.setWordWrap(True)
@@ -252,7 +242,8 @@ class LineSliceWindow(QMainWindow):
         )
         self._histogram_shortcut.activated.connect(self.toggle_histogram)
 
-        outer.addLayout(controls)
+        outer.addWidget(self.toolbar)
+        outer.addWidget(self.histogram_row)
         outer.addWidget(self.info_label)
         outer.addWidget(self.graphics, stretch=1)
         self.setCentralWidget(central)
@@ -794,11 +785,18 @@ class LineSliceWindow(QMainWindow):
 
         (x1, y1), (x2, y2) = line_points
         width_info = str(width_text) if width_text else f"{self._profile_width} px"
+        unit = axis_unit(x_label)
+        rows, columns = self._slice_image.shape
         self.info_label.setText(
-            f"Stack: {self._stack_name} | "
+            f"{self._stack_name} · ({x1:.4g}, {y1:.4g}) → "
+            f"({x2:.4g}, {y2:.4g}){unit} · width {width_info} · "
+            f"{rows} × {columns}"
+        )
+        self.info_label.setToolTip(
+            f"Stack: {self._stack_name}\n"
             f"Line: ({compact_number(x1)}, {compact_number(y1)}) → "
-            f"({compact_number(x2)}, {compact_number(y2)}) | "
-            f"Profile width: {width_info} | Slice shape: {self._slice_image.shape}"
+            f"({compact_number(x2)}, {compact_number(y2)})\n"
+            f"Profile width: {width_info}\nSlice shape: {self._slice_image.shape}"
         )
         self.plot.setTitle("Plane profile along line ROI")
         self.autorange()
@@ -885,6 +883,7 @@ class LineSliceWindow(QMainWindow):
 
     def _set_histogram_field_visibility(self, visible: bool) -> None:
         visible = bool(visible)
+        self.histogram_row.setVisible(visible)
         self.lbl_hist_low.setVisible(visible)
         self.lbl_hist_high.setVisible(visible)
         self.edit_hist_low.setVisible(visible)

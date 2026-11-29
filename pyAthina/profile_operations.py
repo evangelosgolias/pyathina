@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 import numpy as np
 import pyqtgraph as pg
-from scipy.signal import savgol_filter
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
@@ -537,6 +536,7 @@ def smooth_profile(
     coefficients: str | list[float] | tuple[float, ...] | np.ndarray = "",
 ) -> tuple[np.ndarray, dict]:
     """Smooth a one-dimensional profile and return result plus provenance."""
+    from scipy.signal import savgol_filter
     algorithm_key = str(algorithm)
     y = np.asarray(y_values, dtype=np.float64)
     if y.ndim != 1:

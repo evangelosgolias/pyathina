@@ -4,36 +4,15 @@ import pyqtgraph as pg
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.theme import button_style, set_button_role, set_button_state
 from pyAthina.viewer import LinkedCrosshairLine
 
 
 CURSOR_COLORS = ("#d32f2f", "#1976d2")
 
 
-MEASUREMENT_BUTTON_METRICS = {"radius": 9, "padding": "3px 10px"}
-
-
-def measurement_button_style() -> str:
-    """Rounded toggle styling for measurement mode buttons."""
-    return button_style("toggle", **MEASUREMENT_BUTTON_METRICS)
-
-
-def rounded_measurement_action_style() -> str:
-    """Neutral rounded styling for measurement action and mode buttons."""
-    return button_style("neutral", **MEASUREMENT_BUTTON_METRICS)
-
-
-def style_measurement_toggle(button) -> None:
-    set_button_role(button, "toggle", **MEASUREMENT_BUTTON_METRICS)
-
-
-def style_measurement_action(button) -> None:
-    set_button_role(button, "neutral", **MEASUREMENT_BUTTON_METRICS)
-
-
 def style_measurement_state(button, on: bool) -> None:
-    set_button_state(button, on, **MEASUREMENT_BUTTON_METRICS)
+    """Highlight a toolbar button while what it sets is active."""
+    button.set_state("on" if on else "plain")
 
 
 def measurement_readout_html(

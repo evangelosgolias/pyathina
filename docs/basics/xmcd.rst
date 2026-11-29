@@ -35,7 +35,7 @@ Align and scale before saving. Needs two single images.
 
 1. **Factor** — scales w2: (w1 − f·w2) / (w1 + f·w2).
 2. **Drift px** — the arrow keys move w2 by this many pixels.
-3. **Show stats** — mean, spread and RMS of w1, w2 and the result (inside the
+3. **Stats** — mean, spread and RMS of w1, w2 and the result (inside the
    ROI if you draw one).
 4. **Save XMCD** — saves the result with factor, drift and statistics.
 
@@ -44,8 +44,8 @@ Good to know
 
 * The arrow keys move a private copy of w2; the Data Browser images never
   change. **Restore** undoes the drift and warp.
-* **Show Sum** opens w1 + w2 for checking alignment.
-* **Warp Image** (experimental) aligns with three point pairs.
+* **Show sum** opens w1 + w2 for checking alignment.
+* **Warp** (experimental) aligns with three point pairs.
 * **Combinations**, **Split stack** and **Random sample** compute XMCD from
   many layers; **Domains** tools segment and fit the result
   (:doc:`../how_to_xmcd_domains`).

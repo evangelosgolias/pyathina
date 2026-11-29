@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,13 @@ def compact_number(value: float, significant_digits: int = 10) -> str:
         exponent = exponent.lstrip("0") or "0"
         return f"{mantissa}e{sign if sign == '-' else ''}{exponent}"
     return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def axis_unit(label: str) -> str:
+    """The unit of an axis label like "distance (µm)", with a leading space;
+    "" when the label names no unit."""
+    match = re.search(r"\(([^()]+)\)\s*$", str(label))
+    return f" {match.group(1)}" if match else ""
 
 
 def parse_finite_range(

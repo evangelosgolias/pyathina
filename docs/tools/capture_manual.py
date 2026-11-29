@@ -263,7 +263,7 @@ capture(
     meta,
     "Metadata and notes",
     [
-        (meta.metadata_text, "Everything recorded", "Axes, units, source file, acquisition values and processing history."),
+        (meta.metadata_view, "Everything recorded", "Searchable: axes, units, source, acquisition values and processing history."),
         (meta.note_edit, "Your note", "Observations that travel with the dataset."),
         (meta.btn_save_note, "Save note", "Stores the note; save the experiment to keep it."),
     ],
@@ -293,11 +293,12 @@ capture(
     display,
     "Image window: contrast, marquee and ROI",
     [
+        (display.btn_hist, "Hist", "Histogram row: contrast buttons, Lock and numeric limits."),
         (display.btn_auto_contrast, "Auto · µ±3σ", "Contrast from the visible area, or from the marquee while Hist is on."),
-        (display.btn_hist, "Hist", "Numeric limits and Lock (keeps contrast while you change layers)."),
+        ((display.chk_tight_area, QPoint(40, 3)), "1:1 · Tight", "Square pixels; window kept fitted to the image."),
+        (display.slider, "Layers", "Drag, type a layer, or scroll over the image."),
         (view_point(14.0, 7.0), "Marquee", "Drag to draw. Click inside for zoom, profiles, stats, partition."),
         (view_point(4.5, 2.0), "ROI", "Shift-drag to draw. Click inside for its menu; Shift-click outside removes it."),
-        (display.slider, "Layers", "Drag, type a layer, or scroll over the image."),
     ],
 )
 save_plain("marquee-menu", viewer.marquee.build_menu())
@@ -335,7 +336,7 @@ capture(
     z_window,
     "Z-profile: a spectrum from an area",
     [
-        (z_window.btn_set_z_scale, "Set Scale", "Calibrate or relabel the horizontal axis."),
+        (z_window.btn_set_z_scale, "Set scale", "Calibrate or relabel the horizontal axis."),
         (z_window.btn_measure, "Measure", "Two cursors for positions and differences."),
         (QPoint(420, 330), "Live curve", "Follows the ROI as you move it. The red line marks the current layer."),
         (z_window.btn_save_profile, "Save", "Keeps the curve and its ROI in the Data Browser."),
@@ -356,7 +357,7 @@ capture(
     line_window,
     "Line profile: intensity along a line",
     [
-        (line_window.spin_profile_width, "Profile width", "Pixels averaged across the line. Wider = less noise."),
+        (line_window.spin_profile_width, "Width", "Pixels averaged across the line. Wider = less noise."),
         (line_window.btn_measure, "Measure", "Two cursors for distances and intensity differences."),
         (QPoint(420, 320), "Live curve", "Drag the line's ends or body on the image; the curve follows."),
         (line_window.btn_save_profile, "Save", "Keeps the curve and the line in the Data Browser."),
@@ -374,8 +375,8 @@ plane = window.line_slice_window
 plane.resize(820, 600)
 plane.show()
 settle(600)
-reverse = next(b for b in plane.findChildren(type(display.btn_hist)) if b.text() == "Reverse")
-save_plane = next(b for b in plane.findChildren(type(display.btn_hist)) if b.text() == "Save profile")
+reverse = plane.btn_reverse_line
+save_plane = plane.btn_save_profile
 capture(
     "plane-profile",
     plane,
@@ -383,7 +384,7 @@ capture(
     [
         (QPoint(330, 330), "Distance × layer image", "Across: distance along the line. Up: layer (energy, time…)."),
         (reverse, "Reverse", "Flip the direction of the line."),
-        (save_plane, "Save profile", "Keeps the slice as an image dataset."),
+        (save_plane, "Save", "Keeps the slice as an image dataset."),
     ],
 )
 plane.hide()
@@ -417,7 +418,7 @@ capture(
     [
         (factor, "Factor", "Scales w2 before (w1 − f·w2)/(w1 + f·w2)."),
         (ixmcd.spin_drift, "Drift px", "Arrow keys move w2 by this many pixels."),
-        (ixmcd.btn_show_stats, "Show stats", "Mean, spread and RMS (inside the ROI if one is drawn)."),
+        (ixmcd.btn_show_stats, "Stats", "Mean, spread and RMS (inside the ROI if one is drawn)."),
         (ixmcd.btn_save, "Save XMCD", "Saves the result with factor, drift and statistics."),
     ],
 )

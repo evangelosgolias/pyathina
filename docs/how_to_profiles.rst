@@ -31,13 +31,13 @@ you to draw the ROI before plotting.
 
 Rectangular, circular, elliptical, and polygonal ROIs can be used for z
 profiles. Non-rectangular saved z-profile areas are redrawn on the source image
-when the saved profile or ``Show all saved profiles`` view is opened.
+when the saved profile or ``All saved`` view is opened.
 
 Line profiles
 -------------
 
 Use a line ROI to extract intensity along a spatial line. The profile width is
-controlled by ``Profile width`` and is reported in the profile window. Line
+controlled by ``Width`` and is reported in the profile window. Line
 profiles can be saved with their acquisition geometry, and saved geometries can
 be shown again on the source image.
 If no line is already present, pressing ``Plot line profile`` selects line
@@ -75,7 +75,7 @@ Use the Low KE and High KE crosshairs to calibrate the energy direction, set
 ``W_f`` when a binding-energy axis is needed. The calibrated energy scale is
 fixed from Low KE to High KE; the sampled line can be redrawn or moved without
 changing the energy calibration. Saved XPS profile geometry can be restored on
-demand with ``Show all saved profiles``.
+demand with ``All saved``.
 
 Measuring distances in profile graphs
 -------------------------------------
@@ -89,8 +89,7 @@ principles:
 3. Read cursor positions first, followed by Δx, Δy, and total distance.
 4. Press ``Scale...`` to enter X and Y scale values. Scaling is used internally
    for measurements and does not change the plotted axes.
-5. Toggle ``Direct mode``/``Reciprocal mode`` when you need reciprocal
-   distances.
+5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.
 

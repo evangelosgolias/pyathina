@@ -60,7 +60,7 @@ signs; degenerate components may still rotate within their shared subspace.
 
 **Save PCA results** creates a new folder with retained eigenimages, individual
 eigenspectra, all eigenvalues and fractions, fitted mean, valid-pixel mask and
-fitting mask. **Save reconstruction + residual** also saves reconstruction from
+fitting mask. **Save reconstruction** also saves reconstruction from
 the first retained components and ``analyzed signal - reconstruction``.
 Outputs cover the selected layers and remain in the analyzed signal domain:
 OD and mean-normalized values are not converted back to raw intensities.
@@ -83,7 +83,7 @@ pixels, including those outside a fitting ROI. Labels start at one, ordered
 by decreasing fitting population; zero denotes invalid pixels. Colors identify
 clusters, not chemical species.
 
-**Save cluster results** saves PCA outputs together with labels, distances,
+**Save clusters** saves PCA outputs together with labels, distances,
 cluster means and standard deviations. Changing preprocessing invalidates PCA;
 changing retained components or clustering settings invalidates clusters.
 Saving uses settings from the completed calculation.

@@ -16,7 +16,6 @@ import cv2
 import numpy as np
 import xarray as xr
 from scipy import ndimage
-from scipy.interpolate import interp1d, make_interp_spline
 
 from pyAthina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
@@ -1408,6 +1407,9 @@ def resample_stack(
     source_name: str,
 ) -> ImageStack:
     """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints."""
+    # Imported here: loading scipy.interpolate takes ~0.25 s at startup.
+    from scipy.interpolate import interp1d, make_interp_spline
+
     target = _validated_axis_values(
         target_shape,
         None,

@@ -221,13 +221,29 @@ class Experiment:
     def __len__(self) -> int:
         return len(self._items)
 
-    def snapshot(self) -> "Experiment":
-        """An independent copy for saving in the background (autosave).
+    def snapshot(self, *, copy_arrays: bool = True) -> "Experiment":
+        """An independent copy for saving on another thread.
 
-        Arrays are copied, so later edits in the open experiment cannot
-        change the data while it is being written. A dataset whose original
-        shares its data with the current stack shares one copy.
+        By default arrays are copied, so later edits in the open experiment
+        cannot change the data being written (autosave). With
+        ``copy_arrays=False`` they are shared, which is enough while user
+        input is on hold (Save): processing replaces arrays rather than
+        changing them. A dataset whose original shares its data with the
+        current stack shares one copy.
         """
+
+        def copied_stack(stack: ImageStack) -> ImageStack:
+            result = stack.copy(deep=copy_arrays)
+            if not copy_arrays:
+                result.data_array.attrs = deepcopy(result.data_array.attrs)
+            return result
+
+        def copied_profile(profile: xr.DataArray) -> xr.DataArray:
+            result = profile.copy(deep=copy_arrays)
+            if not copy_arrays:
+                result.attrs = deepcopy(result.attrs)
+            return result
+
         copy = Experiment()
         copy.metadata = deepcopy(self.metadata)
         copy.current_folder_id = self.current_folder_id
@@ -239,7 +255,7 @@ class Experiment:
             (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
         )
         for key, item in self._items.items():
-            stack = item.stack.copy(deep=True) if item.stack is not None else None
+            stack = copied_stack(item.stack) if item.stack is not None else None
             original = None
             if item.original_stack is not None:
                 shared = item.stack is not None and (
@@ -249,7 +265,7 @@ class Experiment:
                         np.asarray(item.stack.data),
                     )
                 )
-                original = stack if shared else item.original_stack.copy(deep=True)
+                original = stack if shared else copied_stack(item.original_stack)
             copy._items[key] = ExperimentItem(
                 item_id=item.item_id,
                 name=item.name,
@@ -257,7 +273,7 @@ class Experiment:
                 original_stack=original,
                 parent_id=item.parent_id,
                 kind=item.kind,
-                profile=item.profile.copy(deep=True) if item.profile is not None else None,
+                profile=copied_profile(item.profile) if item.profile is not None else None,
                 added_utc=item.added_utc,
                 modified_utc=item.modified_utc,
             )

@@ -11,7 +11,10 @@ file, acquisition values, processing history and your notes.
    **Actions > Show metadata** (⌘I) in the Data Browser.
 
 1. **Everything recorded** — axes, units, source file, acquisition values and
-   processing history.
+   processing history, as a table of fields and values; nested entries fold
+   out. Type in **Search metadata…** to find an entry. Times stored in UTC
+   show in your local time. ⌘C or a right-click copies a value exactly as
+   stored, or **Copy all metadata**.
 2. **Dataset note** — your observations; they travel with the dataset.
 3. **Save note** — stores the note. Save the experiment to keep it.
 
@@ -25,8 +28,8 @@ Where to look
    * - Place
      - Shows
    * - **Inspector** tab
-     - A quick look at the selected item: shape, coordinates, units,
-       attributes. Open **Details** (Space) in the :doc:`data_browser`.
+     - A quick look at the selected item: the same searchable table. Open
+       **Details** (Space) in the :doc:`data_browser`.
    * - **History** tab
      - Every operation that produced the dataset, with its parameters
        (:doc:`../provenance`).

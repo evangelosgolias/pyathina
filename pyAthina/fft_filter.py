@@ -10,19 +10,18 @@ from PyQt6.QtCore import QEvent, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QComboBox,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton, captioned
 from pyAthina.image_operations import select_stack_layers
 from pyAthina.models import ImageStack
-from pyAthina.viewer import install_layer_wheel_control
+from pyAthina.viewer import install_layer_wheel_control, put_x_axis_on_top
 
 
 SHAPE_CHOICES = (
@@ -146,7 +145,6 @@ class FFTFilterWindow(QMainWindow):
         self.resize(1280, 760)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        controls = QHBoxLayout()
         self.cmb_effect = QComboBox()
         self.cmb_effect.addItem("Remove selected frequencies", "remove")
         self.cmb_effect.addItem("Allow only selected frequencies", "allow")
@@ -159,28 +157,24 @@ class FFTFilterWindow(QMainWindow):
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
         self.spin_layer.setValue(self.current_layer)
-        self.spin_layer.setPrefix("Layer: ")
-        self.spin_layer.setVisible(stack.n_images > 1)
-        self.btn_undo = QPushButton("Undo shape")
-        self.btn_clear = QPushButton("Clear mask")
-        self.btn_apply = QPushButton("Apply filtering")
-        self.btn_save = QPushButton("Save image")
-        set_button_role(self.btn_apply, "neutral", padding="4px 12px")
-        set_button_role(self.btn_save, "primary", padding="4px 12px")
+        self.btn_undo = ToolButton("Undo shape", "undo")
+        self.btn_clear = ToolButton("Clear mask", "clear")
+        self.btn_apply = ToolButton("Apply", "check", tooltip="Apply filtering")
+        self.btn_save = ToolButton(
+            "Save image", "save", primary=True,
+            tooltip="Save the filtered image to the Data Browser",
+        )
         self.btn_save.setEnabled(False)
-        for widget in (
-            QLabel("Mask:"),
-            self.cmb_effect,
-            QLabel("Shape:"),
-            self.cmb_tool,
-            self.spin_layer,
-            self.btn_undo,
-            self.btn_clear,
-            self.btn_apply,
-            self.btn_save,
-        ):
-            controls.addWidget(widget)
-        controls.addStretch()
+        layer_field = captioned(self.spin_layer, "Layer")
+        layer_field.setVisible(stack.n_images > 1)
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(
+            captioned(self.cmb_effect, "Mask"),
+            captioned(self.cmb_tool, "Shape"),
+            layer_field,
+        )
+        self.toolbar.add_group(self.btn_undo, self.btn_clear)
+        self.toolbar.add_end(self.btn_apply, self.btn_save)
 
         self.graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.graphics)
@@ -192,6 +186,7 @@ class FFTFilterWindow(QMainWindow):
         )
         for plot in (self.image_plot, self.fft_plot):
             plot.invertY(True)
+            put_x_axis_on_top(plot)
             plot.setAspectLocked(False)
         self.image_item = pg.ImageItem(axisOrder="row-major")
         self.fft_item = pg.ImageItem(axisOrder="row-major")
@@ -209,7 +204,7 @@ class FFTFilterWindow(QMainWindow):
         self.status = QLabel(SHAPE_HINTS["navigate"])
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
-        layout.addLayout(controls)
+        layout.addWidget(self.toolbar)
         layout.addWidget(self.graphics, stretch=1)
         layout.addWidget(self.status)
         self.setCentralWidget(panel)
@@ -280,7 +275,7 @@ class FFTFilterWindow(QMainWindow):
                 float(y_edges[-1] - y_edges[0]),
             )
         )
-        self.image_plot.setLabel("bottom", self.stack.axis_label("x"))
+        self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
         self._shapes.clear()
         self._clear_shape_items()
@@ -304,7 +299,7 @@ class FFTFilterWindow(QMainWindow):
         self.fft_item.setImage(magnitude, autoLevels=True)
         self.fft_item.setRect(rect)
         self.fft_plot.setLabel(
-            "bottom",
+            "top",
             self._frequency_label("x"),
         )
         self.fft_plot.setLabel(

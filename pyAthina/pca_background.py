@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from copy import deepcopy
 from threading import Event
@@ -19,23 +20,27 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 from pyAthina.models import ImageStack
-from pyAthina.viewer import install_layer_wheel_control
+from pyAthina.viewer import install_layer_wheel_control, put_x_axis_on_top
 
 
 LOGGER = logging.getLogger(__name__)
 
-try:
-    from sklearn.utils.extmath import randomized_svd
-except ImportError:
-    randomized_svd = None
+# scikit-learn is imported on first use: it took ~0.3 s of every startup.
+SKLEARN_AVAILABLE = importlib.util.find_spec("sklearn") is not None
+
+
+def randomized_svd(matrix, **kwargs):
+    from sklearn.utils.extmath import randomized_svd as sklearn_randomized_svd
+
+    return sklearn_randomized_svd(matrix, **kwargs)
 
 
 def _coordinate_edges(values: np.ndarray) -> np.ndarray:
@@ -112,7 +117,7 @@ def _singular_value_threshold(
         return _gram_singular_value_threshold(matrix, threshold, cap)
     use_randomized = (
         str(solver) == "randomized"
-        and randomized_svd is not None
+        and SKLEARN_AVAILABLE
         and cap < maximum_rank
         and min(matrix.shape) > 12
     )
@@ -523,7 +528,7 @@ class PCABackgroundWindow(QMainWindow):
         self.cmb_solver = QComboBox()
         self.cmb_solver.addItem("Full NumPy SVD", "full")
         self.cmb_solver.addItem("Truncated SciPy SVD", "truncated")
-        if randomized_svd is not None:
+        if SKLEARN_AVAILABLE:
             self.cmb_solver.addItem(
                 "Randomized scikit-learn SVD",
                 "randomized",
@@ -561,18 +566,20 @@ class PCABackgroundWindow(QMainWindow):
         ):
             form.addRow(label, widget)
         controls.addLayout(form)
-        self.btn_preview = QPushButton("Run decomposition")
-        self.btn_cancel = QPushButton("Cancel")
+        self.btn_preview = ToolButton("Run", "run", tooltip="Run decomposition")
+        self.btn_cancel = ToolButton("Cancel", "cancel")
         self.btn_cancel.setEnabled(False)
-        self.btn_save_corrected = QPushButton("Save sparse foreground")
-        self.btn_save_background = QPushButton("Save low-rank background")
-        set_button_role(self.btn_preview, "neutral", padding="4px 12px")
-        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
-        set_button_role(self.btn_save_background, "neutral", padding="4px 12px")
-        controls.addWidget(self.btn_preview)
-        controls.addWidget(self.btn_cancel)
-        controls.addWidget(self.btn_save_corrected)
-        controls.addWidget(self.btn_save_background)
+        self.btn_save_corrected = ToolButton(
+            "Save foreground", "save", primary=True,
+            tooltip="Save the sparse foreground to the Data Browser",
+        )
+        self.btn_save_background = ToolButton(
+            "Save background", "save",
+            tooltip="Save the low-rank background to the Data Browser",
+        )
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(self.btn_preview, self.btn_cancel)
+        self.toolbar.add_end(self.btn_save_background, self.btn_save_corrected)
         controls.addStretch()
 
         self.graphics = pg.GraphicsLayoutWidget()
@@ -602,8 +609,9 @@ class PCABackgroundWindow(QMainWindow):
         ):
             plot.addItem(item)
             plot.invertY(True)
+            put_x_axis_on_top(plot)
             plot.setAspectLocked(False)
-            plot.setLabel("bottom", stack.axis_label("x"))
+            plot.setLabel("top", stack.axis_label("x"))
             plot.setLabel("left", stack.axis_label("y"))
         self.background_plot.setXLink(self.source_plot)
         self.background_plot.setYLink(self.source_plot)
@@ -619,6 +627,7 @@ class PCABackgroundWindow(QMainWindow):
         )
         explanation.setWordWrap(True)
         set_label_role(explanation, "hint")
+        layout.addWidget(self.toolbar)
         layout.addLayout(controls)
         layout.addWidget(self.graphics, stretch=1)
         layout.addWidget(self.status)
@@ -646,7 +655,7 @@ class PCABackgroundWindow(QMainWindow):
         self.spin_patch_stride.setEnabled(patch_controls_enabled)
         if patch_controls_enabled:
             preferred_solver = (
-                "randomized" if randomized_svd is not None else "truncated"
+                "randomized" if SKLEARN_AVAILABLE else "truncated"
             )
             self.cmb_solver.setCurrentIndex(
                 self.cmb_solver.findData(preferred_solver)

@@ -191,6 +191,13 @@ class SpectralPCAWindowTests(unittest.TestCase):
             QTest.qWait(10)
         self.assertIsNone(self.window._thread, "Background worker did not finish")
 
+    def test_maps_are_oriented_like_image_windows(self):
+        for plot in (self.window.eigenimage, self.window.cluster_image,
+                     self.window.cluster_mask, self.window.distance_image):
+            self.assertTrue(plot.getViewBox().yInverted())  # row 0 at the top
+            self.assertTrue(plot.getAxis("top").isVisible())
+            self.assertFalse(plot.getAxis("bottom").isVisible())
+
     def test_background_calculation_save_and_settings_invalidation(self):
         emitted = []
         self.window.save_requested.connect(lambda source, outputs: emitted.append((source, outputs)))

@@ -10,7 +10,7 @@ intensity inside the ROI, layer by layer.
 
    Z-profile of a rectangle on an energy stack.
 
-1. **Set Scale** — calibrate or relabel the horizontal axis.
+1. **Set scale** — calibrate or relabel the horizontal axis.
 2. **Measure** — two cursors for positions and differences.
 3. **Live curve** — follows the ROI as you move it; the dashed line marks the
    layer shown in the image window.
@@ -40,13 +40,15 @@ Steps
 Good to know
 ------------
 
+* A saved area is marked on its image with a short tag: ``zprof``,
+  ``zprof_0``, …
 * **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**.
   Sums grow with the area, so keep it fixed when comparing.
 * The horizontal axis uses the stack's Z coordinates (energy, time, angle or
   layer index).
 * **Align a moving stack first** (Drift panel), or the area drifts over
   different features.
-* **Compare dataset** overlays a saved curve. Drop saved profiles from the
+* **Compare** overlays a saved curve. Drop saved profiles from the
   Data Browser onto the graph to add more curves.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).

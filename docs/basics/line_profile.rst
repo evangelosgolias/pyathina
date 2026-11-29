@@ -10,7 +10,7 @@ spacing.
 
    Line profile across a domain pattern.
 
-1. **Profile width** — pixels averaged across the line. Wider means less
+1. **Width** — pixels averaged across the line. Wider means less
    noise, but neighbouring features mix.
 2. **Measure** — two cursors for distances and intensity differences.
 3. **Live curve** — follows the line as you move it, and the layer as you
@@ -24,11 +24,13 @@ Steps
 2. **Operations > Profilers > Draw > Line**, and draw the line on the image.
 3. Press **L**, or **Plot line profile**.
 4. Drag the line's ends to change it, or its body to move it.
-5. Set **Profile width**, then **Save**.
+5. Set **Width**, then **Save**.
 
 Good to know
 ------------
 
+* A saved line is marked on its image with a short tag, the profile's name
+  without the image's: ``lprof``, ``lprof_0``, …
 * Distance follows the X/Y calibration; it starts at 0 at the line's start.
   **Reverse** swaps the ends.
 * Values are interpolated from the data, not from the displayed colours:

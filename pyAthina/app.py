@@ -4,11 +4,14 @@ import hashlib
 import json
 import logging
 import os
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import threading
+import time
 import uuid
 import weakref
 
@@ -17,6 +20,7 @@ import xarray as xr
 from PyQt6.QtCore import (
     QByteArray,
     QEvent,
+    QEventLoop,
     QPointF,
     QRect,
     QRectF,
@@ -25,7 +29,7 @@ from PyQt6.QtCore import (
     Qt,
 )
 from PyQt6 import sip
-from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtGui import QAction, QCursor, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -39,6 +43,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
@@ -57,6 +62,7 @@ from pyAthina.analysis import (
     ANALYSIS_METADATA_KEY,
     add_analysis_annotation,
     analysis_metadata,
+    analysis_tag,
     get_analysis_metadata,
     line_profile_data_array,
     line_roi_metadata,
@@ -190,6 +196,7 @@ from pyAthina.saved_profile_registry import SavedProfileWindowRegistry
 from pyAthina.workspace_layout import WorkspaceLayoutController
 from pyAthina.project_io import (
     _json_value,
+    is_experiment_file,
     load_experiment_hdf5,
     save_experiment_hdf5,
 )
@@ -217,7 +224,11 @@ from pyAthina.workers import (
 )
 from pyAthina.workspace import (
     CleanupExperimentDialog,
+    BROWSE_ONLY_SUFFIXES,
+    IMPORTABLE_SUFFIXES,
+    DataBrowserTree,
     RegionStatisticsDialog,
+    SaveProgressDialog,
     BackgroundRemovalDialog,
     BinningDialog,
     DatasetScalingDialog,
@@ -290,7 +301,15 @@ OPERATIONS_MENU_TITLES = {
     "xmcd": "Magnetism",
 }
 XPS_MIN_BINDING_ENERGY_EV = -10.0
+FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
+FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
+# Saves slower than this show a progress window.
+SAVE_PROGRESS_DELAY_S = 0.5
 logger = logging.getLogger(__name__)
+
+
+def _block_digest(block: np.ndarray) -> bytes:
+    return hashlib.sha256(block).digest()
 
 
 class ImageCalculationDialog(QDialog):
@@ -378,7 +397,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         configure_plot_theme()
-        self.setWindowTitle("pyAthina Data Browser")
+        self.setWindowTitle("pyAthina Data Browser[*]")
         self.resize(580, 820)
 
         self.settings = app_settings()
@@ -395,6 +414,16 @@ class MainWindow(QMainWindow):
         # Bumped on every change; autosave compares it between runs.
         self._autosave_generation = 0
         self._data_editors: dict = {}
+        # (front window, focus) while running a command palette command.
+        self._command_context: tuple | None = None
+        self._saving = False
+        # Bumped by data changes (not by moving windows).
+        self._data_generation = 0
+        # Updates the unsaved-changes marker shortly after changes.
+        self._modified_timer = QTimer(self)
+        self._modified_timer.setSingleShot(True)
+        self._modified_timer.setInterval(300)
+        self._modified_timer.timeout.connect(self._update_modified_marker)
         self.project_path: Path | None = None
         self._script_change_bridge = SessionChangeBridge(self)
         self._script_change_bridge.changed.connect(
@@ -786,7 +815,8 @@ class MainWindow(QMainWindow):
 
     def _long_processing_running(self) -> bool:
         return bool(
-            self._alignment_running
+            self._saving
+            or self._alignment_running
             or self._xmld_fit_thread is not None
             or any(window.is_running for window in self.spectral_pca_windows)
         )
@@ -895,6 +925,8 @@ class MainWindow(QMainWindow):
 
     def _connect_workspace(self) -> None:
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
+        self.workspace.files_dropped.connect(self.import_dropped_files)
+        self.setAcceptDrops(True)
         self.workspace.load_stack_paths_requested.connect(
             self.load_workspace_stack_paths
         )
@@ -2463,8 +2495,8 @@ class MainWindow(QMainWindow):
         return display if isinstance(display, StackDisplayWindow) else None
 
     def _active_histogram_target(self):
-        active_window = QApplication.activeWindow()
-        focus = QApplication.focusWidget()
+        active_window = self._front_window()
+        focus = self._focused_widget()
         focus_window = focus.window() if focus is not None else None
         for candidate in (active_window, focus_window):
             if (
@@ -2486,8 +2518,8 @@ class MainWindow(QMainWindow):
         return self._active_display()
 
     def _active_plane_profile_window(self) -> LineSliceWindow | None:
-        active_window = QApplication.activeWindow()
-        focus = QApplication.focusWidget()
+        active_window = self._front_window()
+        focus = self._focused_widget()
         focus_window = focus.window() if focus is not None else None
         window = self.line_slice_window
         if (
@@ -3301,19 +3333,55 @@ class MainWindow(QMainWindow):
         )
 
     def show_command_palette(self) -> None:
+        # Where the user was: the palette takes the focus while it is open,
+        # but which commands apply, and to what, depends on it.
+        front = QApplication.activeWindow()
+        focus = QApplication.focusWidget()
         dialog = CommandPaletteDialog(
             list(self._commands.values()),
             self._favorite_commands,
             self._recent_commands,
             self,
         )
-        dialog.command_triggered.connect(self.run_command)
         dialog.favorite_toggled.connect(self.set_command_favorite)
         dialog.exec()
+        command_id = dialog.chosen_command
+        dialog.deleteLater()
+        if command_id is None:
+            return
+        self._command_context = (front, focus)
+        try:
+            if front is not None and not sip.isdeleted(front):
+                front.activateWindow()
+                front.raise_()
+            if focus is not None and not sip.isdeleted(focus):
+                focus.setFocus()
+            QApplication.processEvents()
+            # Availability was checked when the palette opened.
+            self.run_command(command_id, check_enabled=False)
+        finally:
+            self._command_context = None
 
-    def run_command(self, command_id: str) -> None:
+    def _front_window(self):
+        """The active window; for a command palette command, the one that
+        was active before the palette opened."""
+        if self._command_context is not None:
+            front = self._command_context[0]
+            if front is None or not sip.isdeleted(front):
+                return front
+        return QApplication.activeWindow()
+
+    def _focused_widget(self):
+        """Like :meth:`_front_window`, for the keyboard focus."""
+        if self._command_context is not None:
+            focus = self._command_context[1]
+            if focus is None or not sip.isdeleted(focus):
+                return focus
+        return QApplication.focusWidget()
+
+    def run_command(self, command_id: str, *, check_enabled: bool = True) -> None:
         command = self._commands.get(str(command_id))
-        if command is None or not command.is_enabled():
+        if command is None or (check_enabled and not command.is_enabled()):
             return
         command.callback()
         self._recent_commands = [
@@ -4503,6 +4571,8 @@ class MainWindow(QMainWindow):
         return self.save_experiment_file(destination)
 
     def save_experiment_file(self, path: str | Path) -> bool:
+        if self._saving:
+            return False
         self._commit_open_notebooks()
         self._store_current_workspace_layout()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
@@ -4522,11 +4592,9 @@ class MainWindow(QMainWindow):
                 ),
             )
             return False
+        generation = self._data_generation
         try:
-            destination = save_experiment_hdf5(
-                self.experiment,
-                destination_path,
-            )
+            destination = self._write_experiment_with_progress(destination_path)
         except Exception as exc:
             logger.exception("Save experiment failed")
             QMessageBox.critical(self, "Save experiment error", str(exc))
@@ -4542,10 +4610,60 @@ class MainWindow(QMainWindow):
             f"Saved experiment to {self.project_path.name}"
         )
         self._remember_recent_experiment(self.project_path)
-        self._mark_experiment_clean()
-        # Saved for real: the recovery copy is no longer needed.
-        self.autosave.discard()
+        if self._data_generation == generation:
+            self._mark_experiment_clean()
+            # Saved for real: the recovery copy is no longer needed.
+            self.autosave.discard()
+        else:
+            self.notify("Saved; changes made while saving are not saved yet.", 8000)
         return True
+
+    def _write_experiment_with_progress(self, path: Path) -> Path:
+        """Write the experiment on a worker thread, with a progress window
+        when it takes a while.
+
+        User input waits until the file is written, and the writer gets a
+        snapshot, so nothing that happens meanwhile changes the file.
+        """
+        snapshot = self.experiment.snapshot(copy_arrays=False)
+        result: dict = {}
+        progress = [0, 0]
+
+        def report(done: int, total: int) -> None:
+            progress[0], progress[1] = done, total
+
+        def write() -> None:
+            try:
+                result["path"] = save_experiment_hdf5(snapshot, path, progress=report)
+            except BaseException as exc:  # re-raised on the GUI thread
+                result["error"] = exc
+
+        thread = threading.Thread(target=write, name="pyathina-save")
+        dialog = None
+        self._saving = True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            thread.start()
+            started = time.monotonic()
+            while thread.is_alive():
+                thread.join(0.02)
+                if not thread.is_alive():
+                    break
+                if dialog is None and time.monotonic() - started >= SAVE_PROGRESS_DELAY_S:
+                    dialog = SaveProgressDialog(path.name, self)
+                    dialog.show()
+                if dialog is not None:
+                    dialog.set_progress(*progress)
+                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            thread.join()
+            self._saving = False
+            QApplication.restoreOverrideCursor()
+            if dialog is not None:
+                dialog.finish()
+        if "error" in result:
+            raise result["error"]
+        return result["path"]
 
     def _selected_experiment_item(self) -> ExperimentItem | None:
         item_id = self.workspace.selected_item_id()
@@ -4769,7 +4887,9 @@ class MainWindow(QMainWindow):
         title = "pyAthina Data Browser"
         if self.project_path is not None:
             title += f" - {self.project_path.name}"
-        self.setWindowTitle(title)
+        # "[*]" is where Qt shows unsaved changes (on macOS, a dot in the
+        # window's close button).
+        self.setWindowTitle(title + "[*]")
         if hasattr(self, "action_revert_experiment"):
             self.action_revert_experiment.setEnabled(
                 self.project_path is not None
@@ -4946,6 +5066,7 @@ class MainWindow(QMainWindow):
                 )
                 profile_count += 1
             last_item_id = item.item_id
+        self._mark_experiment_dirty("load")
         self._refresh_browser(select_id=last_item_id)
         pieces = []
         if stack_count:
@@ -4953,6 +5074,118 @@ class MainWindow(QMainWindow):
         if profile_count:
             pieces.append(f"{profile_count} profile(s)")
         self.statusBar().showMessage(f"Added {' and '.join(pieces)} separately")
+
+    # ---------------------------------------------- drag and drop import
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self._accept_file_drag(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        self._accept_file_drag(event)
+
+    def _accept_file_drag(self, event) -> None:
+        if DataBrowserTree.local_paths(event.mimeData()):
+            # Copy, never move: the files stay where they are.
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = DataBrowserTree.local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        position = self.mapToGlobal(event.position().toPoint())
+        defer_call(
+            self,
+            lambda: self.import_dropped_files(
+                paths, self.experiment.current_folder_id, position
+            ),
+            0,
+        )
+
+    def import_dropped_files(self, paths, folder_id: str, position=None) -> None:
+        """Files and folders dragged from the file manager onto the Data
+        Browser, imported into ``folder_id``."""
+        if self._saving:
+            return
+        candidates = [Path(path) for path in paths]
+        supported = [
+            path for path in candidates
+            if path.is_dir()
+            or (path.is_file() and path.suffix.casefold() in IMPORTABLE_SUFFIXES)
+        ]
+        skipped = [path.name for path in candidates if path not in supported]
+        if skipped:
+            self.notify(
+                "Not imported (unsupported): " + ", ".join(skipped[:3])
+                + ("…" if len(skipped) > 3 else ""),
+                6000,
+            )
+        if not supported:
+            return
+        if (
+            len(supported) == 1
+            and supported[0].is_file()
+            and is_experiment_file(supported[0])
+        ):
+            choice = self._choose_drop_action(
+                ["Open this experiment", "Browse its datasets…"], position
+            )
+            if choice == "Open this experiment":
+                self.open_experiment_file(supported[0])
+            elif choice == "Browse its datasets…":
+                self.browse_experiment_paths([str(supported[0])])
+            return
+        browse = [p for p in supported if p.suffix.casefold() in BROWSE_ONLY_SUFFIXES]
+        load = [p for p in supported if p not in browse]
+        if browse:
+            self.browse_experiment_paths([str(path) for path in browse])
+        if not load:
+            return
+        as_stack = False
+        if len(load) > 1 or load[0].is_dir():
+            choice = self._choose_drop_action(
+                ["Import as separate datasets", "Import as one stack"], position
+            )
+            if choice is None:
+                return
+            as_stack = choice == "Import as one stack"
+        before = {item.item_id for item in self.experiment.items()}
+        if as_stack:
+            self.load_workspace_stack_paths([str(path) for path in load])
+        else:
+            self.load_workspace_paths([str(path) for path in load])
+        self._move_new_items(before, folder_id)
+
+    def _choose_drop_action(self, options: list[str], position=None) -> str | None:
+        menu = QMenu(self)
+        actions = {menu.addAction(text): text for text in options}
+        menu.addSeparator()
+        menu.addAction("Cancel")
+        chosen = menu.exec(position if position is not None else QCursor.pos())
+        menu.deleteLater()
+        return actions.get(chosen)
+
+    def _move_new_items(self, before: set[str], folder_id: str) -> None:
+        """Move datasets added since ``before`` into the folder dropped on."""
+        folder = self.experiment.get_folder(str(folder_id))
+        added = [
+            item.item_id for item in self.experiment.items()
+            if item.item_id not in before
+        ]
+        if (
+            not added
+            or folder is None
+            or folder.folder_id == self.experiment.current_folder_id
+        ):
+            return
+        for item_id in added:
+            self.experiment.move_item(item_id, folder.folder_id)
+        self._mark_experiment_dirty("import_drop")
+        self._refresh_browser(select_id=added[-1])
 
     def load_workspace_stack_paths(self, paths: list[str]) -> None:
         selected = [Path(path) for path in paths]
@@ -5154,6 +5387,7 @@ class MainWindow(QMainWindow):
         for stack in imported:
             item = self.experiment.add_stack(stack)
             last_item_id = item.item_id
+        self._mark_experiment_dirty("full_hdf5_import")
         self._refresh_browser(select_id=last_item_id)
         self.statusBar().showMessage(
             f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
@@ -5600,34 +5834,60 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _fingerprint_array(
-        digest,
+        parts: list,
         value,
         *,
         include_values: bool = True,
+        pool: ThreadPoolExecutor | None = None,
     ) -> None:
-        """Add one NumPy-compatible array to an experiment digest."""
+        """Add one NumPy-compatible array to an experiment digest.
+
+        Values are hashed in place, block by block; large blocks go to
+        ``pool`` (hashlib releases the GIL), so nothing is copied and big
+        experiments are checked on several cores.
+        """
         array = np.asarray(value)
-        digest.update(str(array.dtype).encode("utf-8"))
-        digest.update(repr(tuple(array.shape)).encode("ascii"))
+        parts.append(str(array.dtype).encode("utf-8"))
+        parts.append(repr(tuple(array.shape)).encode("ascii"))
         if not include_values:
             return
         if array.dtype.hasobject:
-            digest.update(
+            parts.append(
                 json.dumps(
                     _json_value(array),
                     sort_keys=True,
                     separators=(",", ":"),
                 ).encode("utf-8")
             )
-        else:
-            digest.update(np.ascontiguousarray(array).tobytes())
+            return
+        flat = np.ascontiguousarray(array).reshape(-1).view(np.uint8)
+        for start in range(0, flat.size, FINGERPRINT_BLOCK_BYTES):
+            block = flat[start : start + FINGERPRINT_BLOCK_BYTES]
+            if pool is not None and block.size >= 1 << 20:
+                parts.append(pool.submit(_block_digest, block))
+            else:
+                parts.append(_block_digest(block))
 
     def _experiment_fingerprint(self, *, include_arrays: bool = True) -> str:
         """Return a deterministic digest of all persistable experiment data."""
-        digest = hashlib.sha256()
+        if not include_arrays:
+            return self._digest_experiment(include_arrays=False, pool=None)
+        with ThreadPoolExecutor(
+            FINGERPRINT_WORKERS, thread_name_prefix="pyathina-hash"
+        ) as pool:
+            return self._digest_experiment(include_arrays=True, pool=pool)
+
+    def _digest_experiment(
+        self,
+        *,
+        include_arrays: bool,
+        pool: ThreadPoolExecutor | None,
+    ) -> str:
+        # Bytes, or futures of array block digests, in a fixed order.
+        parts: list = []
 
         def add_json(value) -> None:
-            digest.update(
+            parts.append(
                 json.dumps(
                     _json_value(value),
                     sort_keys=True,
@@ -5689,15 +5949,16 @@ class MainWindow(QMainWindow):
                     )
                 )
                 self._fingerprint_array(
-                    digest,
+                    parts,
                     data_array.data,
                     include_values=include_arrays,
+                    pool=pool,
                 )
                 for axis in data_array.dims:
                     coordinate = data_array.coords[axis]
                     add_json((axis, coordinate.attrs))
                     self._fingerprint_array(
-                        digest,
+                        parts,
                         coordinate.values,
                         include_values=include_arrays,
                     )
@@ -5705,18 +5966,22 @@ class MainWindow(QMainWindow):
                 profile = item.profile
                 add_json((profile.name, profile.dims, profile.attrs))
                 self._fingerprint_array(
-                    digest,
+                    parts,
                     profile.values,
                     include_values=include_arrays,
+                    pool=pool,
                 )
                 for axis in profile.dims:
                     coordinate = profile.coords[axis]
                     add_json((axis, coordinate.attrs))
                     self._fingerprint_array(
-                        digest,
+                        parts,
                         coordinate.values,
                         include_values=include_arrays,
                     )
+        digest = hashlib.sha256()
+        for part in parts:
+            digest.update(part.result() if isinstance(part, Future) else part)
         return digest.hexdigest()
 
     def _experiment_light_fingerprint(self) -> str:
@@ -5747,6 +6012,8 @@ class MainWindow(QMainWindow):
             self._experiment_layout_dirty = True
         else:
             self._experiment_data_dirty = True
+            self._data_generation += 1
+        self._schedule_modified_marker()
 
     def _mark_experiment_layout_dirty(
         self,
@@ -5755,6 +6022,23 @@ class MainWindow(QMainWindow):
         self._experiment_dirty = True
         self._autosave_generation += 1
         self._experiment_layout_dirty = True
+        self._schedule_modified_marker()
+
+    def _schedule_modified_marker(self) -> None:
+        if not self._modified_timer.isActive():
+            self._modified_timer.start()
+
+    def _update_modified_marker(self) -> None:
+        """Show whether the experiment has unsaved changes (cheap: flags,
+        else a comparison without the data values)."""
+        saved = getattr(self, "_saved_experiment_light_fingerprint", None)
+        modified = bool(
+            self._experiment_dirty
+            or self._experiment_data_dirty
+            or self._experiment_layout_dirty
+            or (saved is not None and self._experiment_light_fingerprint() != saved)
+        )
+        self.setWindowModified(modified)
 
     def _mark_experiment_clean(self) -> None:
         """Record the current persistable state as saved."""
@@ -5765,6 +6049,8 @@ class MainWindow(QMainWindow):
         self._experiment_dirty = False
         self._experiment_data_dirty = False
         self._experiment_layout_dirty = False
+        self._modified_timer.stop()
+        self.setWindowModified(False)
 
     def _rebuild_notebooks_menu(self) -> None:
         self.notebooks_menu.clear()
@@ -7093,7 +7379,7 @@ class MainWindow(QMainWindow):
         dataset; the other one when the first is not an image."""
         selected = self.workspace.selected_item_id()
         active = self.active_window_id
-        front = QApplication.activeWindow()
+        front = self._front_window()
         order = (
             (selected, active)
             if front is None or front is self
@@ -8875,13 +9161,7 @@ class MainWindow(QMainWindow):
             ),
             parent=self,
         )
-        inspection.destroyed.connect(
-            lambda *_args, window=inspection: (
-                self.xmld_inspection_windows.remove(window)
-                if window in self.xmld_inspection_windows
-                else None
-            )
-        )
+        inspection.closed.connect(self._forget_xmld_inspection_window)
         self.xmld_inspection_windows.append(inspection)
         place_beside(inspection, self._placement_anchor())
         inspection.show()
@@ -9731,7 +10011,11 @@ class MainWindow(QMainWindow):
             self._refresh_source_annotations(item_id)
         # Beside the Data Browser, in the next free spot.
         place_beside(window, self)
+        size_before_show = window.size()
         window.show()
+        if window.size() != size_before_show:
+            # Fitted to its image on opening: a better spot may be free.
+            place_beside(window, self)
         window.raise_()
         window.activateWindow()
         self._set_active_window(item_id, window)
@@ -9910,6 +10194,16 @@ class MainWindow(QMainWindow):
             return None
         return metadata, annotation
 
+    def _analysis_tag(self, metadata: dict, label: str) -> str:
+        """``label`` without the source dataset's name, for its image."""
+        source = metadata.get("source", {})
+        if not isinstance(source, dict):
+            return label
+        item = self.experiment.get(str(source.get("item_id", "")))
+        names = [item.name] if item is not None else []
+        names.append(str(source.get("name", "")))
+        return analysis_tag(label, names)
+
     def _refresh_source_annotations(self, source_item_id: str) -> None:
         displays = self._stack_displays_for_item(str(source_item_id))
         if not displays:
@@ -9930,7 +10224,10 @@ class MainWindow(QMainWindow):
                     str(annotation["id"]),
                     metadata["geometry"],
                     color=str(annotation["color"]),
-                    label=str(annotation.get("label", analysis_item.name)),
+                    label=self._analysis_tag(
+                        metadata,
+                        str(annotation.get("label", analysis_item.name)),
+                    ),
                     visible=self._analysis_annotation_visibility.get(
                         analysis_item.item_id,
                         False,
@@ -9987,7 +10284,10 @@ class MainWindow(QMainWindow):
                 annotation_id,
                 metadata["geometry"],
                 color=str(annotation["color"]),
-                label=str(annotation.get("label", analysis_item.name)),
+                label=self._analysis_tag(
+                    metadata,
+                    str(annotation.get("label", analysis_item.name)),
+                ),
                 visible=bool(visible),
             )
         for profile_window in self._saved_profile_viewers_for_item(
@@ -10630,6 +10930,7 @@ class MainWindow(QMainWindow):
             if not self.workspace.reveal_node("dataset", select_id):
                 self.workspace.reveal_node("folder", select_id)
         self._refresh_browser_preview()
+        self._schedule_modified_marker()
         self._update_saved_drift_selection()
 
     def _refresh_browser_preview(self) -> None:
@@ -10723,12 +11024,21 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        editor.destroyed.connect(
-            lambda _obj=None, key=item.item_id: self._data_editors.pop(key, None)
-        )
+        # A bound method on "closed" (not a lambda on "destroyed", which
+        # could run during teardown after self is gone).
+        editor.closed.connect(self._forget_data_editor)
         self._data_editors[item.item_id] = editor
         place_beside(editor, self)
         editor.show()
+
+    def _forget_xmld_inspection_window(self, window) -> None:
+        if window in self.xmld_inspection_windows:
+            self.xmld_inspection_windows.remove(window)
+
+    def _forget_data_editor(self, editor) -> None:
+        for item_id, value in list(self._data_editors.items()):
+            if value is editor:
+                self._data_editors.pop(item_id, None)
 
     def _apply_data_edits(
         self,
@@ -15732,6 +16042,9 @@ class MainWindow(QMainWindow):
         return self._confirm_unsaved_experiment_changes("closing")
 
     def closeEvent(self, event) -> None:
+        if self._saving:
+            event.ignore()
+            return
         if (self._alignment_running or self._xmld_fit_thread is not None
                 or any(window.is_running for window in self.spectral_pca_windows)):
             QMessageBox.information(

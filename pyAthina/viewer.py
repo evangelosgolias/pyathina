@@ -5,22 +5,27 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QPen, QPolygonF
+from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QPainter, QPen, QPicture, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsPolygonItem,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
+    QWidget,
 )
 
 from pyAthina.plot_marquee import install_marquee
+from pyAthina.icons import set_icon
 from pyAthina.theme import apply_plot_theme, button_style, set_button_role
+from pyAthina.toolbar import ToolButton
+from pyAthina.ui_features import FlowLayout
 from pyAthina.formatting import compact_number
 
 HISTOGRAM_LEVEL_DIGITS = 6
-HISTOGRAM_LEVEL_FIELD_WIDTH = 72
+HISTOGRAM_LEVEL_FIELD_WIDTH = 90  # room for e.g. -0.0279693
 LINE_START_COLOR = "#1976d2"
 LINE_END_COLOR = "#d32f2f"
 
@@ -64,10 +69,11 @@ def configure_histogram_toggle(
     visible: bool = False,
 ) -> None:
     """Bind a Hist toggle button to one or more histogram widgets."""
-    button.setText("Hist")
     button.setCheckable(True)
     button.setChecked(bool(visible))
-    set_button_role(button, "toggle", **HISTOGRAM_TOGGLE_METRICS)
+    if not isinstance(button, ToolButton):  # toolbar buttons keep their look
+        button.setText("Hist")
+        set_button_role(button, "toggle", **HISTOGRAM_TOGGLE_METRICS)
     button.setToolTip(
         "Show or hide the image histogram, colour map, and low/high "
         "level fields when available."
@@ -80,6 +86,47 @@ def configure_histogram_toggle(
     button.toggled.connect(update)
     update(bool(visible))
 
+
+
+def configure_aspect_toggle(button, *, tight: bool) -> None:
+    """The toggle buttons for 1:1 ("1:1" in a square) and Tight ("t" in a
+    filled square)."""
+    button.setCheckable(True)
+    # Little padding: the larger icon keeps the height of the Hist button.
+    set_button_role(button, "toggle", radius=5, padding="2px 0px")
+    set_icon(button, "square-tight" if tight else "square-1to1", size=18)
+    button.setFixedWidth(34)
+    button.setAccessibleName("Tight" if tight else "1:1")
+    button.setToolTip(
+        "Tight: Resize the window so the calibrated image fills it without "
+        "large white margins."
+        if tight
+        else "1:1: lock the calibrated X and Y axes to equal screen spacing."
+    )
+
+
+def build_histogram_row(
+    *, buttons=(), lock=None, low: tuple, high: tuple
+) -> QWidget:
+    """The row of histogram controls shown under the toolbar while Hist is
+    on: contrast buttons, Lock and the level fields. It wraps when narrow."""
+    row = QWidget()
+    layout = FlowLayout(row, spacing=4)
+    for button in buttons:
+        layout.addWidget(button)
+    if lock is not None:
+        layout.addSpacing(6)
+        layout.addWidget(lock)
+    for label, edit in (low, high):
+        pair = QWidget()
+        pair_layout = QHBoxLayout(pair)
+        pair_layout.setContentsMargins(0, 0, 0, 0)
+        pair_layout.setSpacing(3)
+        pair_layout.addWidget(label)
+        pair_layout.addWidget(edit)
+        layout.addWidget(pair)
+    row.setVisible(False)
+    return row
 
 
 ANGLE_CURSOR_COLOR = "#ffab00"
@@ -329,6 +376,57 @@ class EditableMeasurementText(pg.TextItem):
         event.ignore()
 
 
+# Where a profile tag may hang from its point, in order of preference: the
+# fraction of its width and height that lies left of and above the point.
+_TAG_ANCHORS = (
+    (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0),  # beside the point
+    (0.0, 2.0), (1.0, 2.0), (0.0, -1.0), (1.0, -1.0),  # one line further
+    (0.0, 3.0), (1.0, 3.0), (0.0, -2.0), (1.0, -2.0),
+)
+
+
+def _area(rect: QRectF) -> float:
+    return max(0.0, rect.width()) * max(0.0, rect.height())
+
+
+class _TopAxisItem(pg.AxisItem):
+    """The x axis above an image, with less room between label and numbers."""
+
+    LABEL_TIGHTENING = 6
+
+    def _updateHeight(self):
+        super()._updateHeight()
+        height = self.maximumHeight() - self.LABEL_TIGHTENING
+        if self.fixedHeight is None and self.label.isVisible() and height > 0:
+            self.setMaximumHeight(height)
+            self.setMinimumHeight(height)
+
+
+class _ImagePlotItem(pg.PlotItem):
+    """The plot of an image view. Its autoscale ("A") button sits in the empty
+    corner between the two axes and does what ⌘A does."""
+
+    autoscale = None  # set by the view
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.autoBtn is not None:
+            self.autoBtn.setPos(0.0, 0.0)
+
+    def autoBtnClicked(self, *_args):
+        # pyqtgraph's own autoscale adds margins and keeps re-fitting.
+        if self.autoscale is None:
+            super().autoBtnClicked()
+        else:
+            self.autoscale()
+
+
+def put_x_axis_on_top(plot) -> None:
+    """Images have their origin at the top left, so the x axis goes above."""
+    plot.showAxis("top")
+    plot.hideAxis("bottom")
+
+
 class PEEMImageView(pg.GraphicsLayoutWidget):
     """Central image viewer with histogram, ROI, crosshair, and line-profile overlays."""
 
@@ -337,11 +435,17 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.signals = signals
         apply_plot_theme(self)
 
-        self.plot = self.addPlot()
+        self.plot = _ImagePlotItem(axisItems={"top": _TopAxisItem("top")})
+        self.addItem(self.plot)
         self.plot.setAspectLocked(False)
         self.plot.invertY(True)
+        put_x_axis_on_top(self.plot)
         self.plot.setLabel("left", "y")
-        self.plot.setLabel("bottom", "x")
+        self.plot.setLabel("top", "x")
+        # Slim margins: the image gets the space, with some room below it
+        # for the last y label.
+        self.ci.layout.setContentsMargins(2, 2, 8, 4)
+        self.plot.layout.setContentsMargins(1, 1, 1, 12)
 
         self.image_item = VisibleHistogramImageItem()
         self.plot.addItem(self.image_item)
@@ -552,6 +656,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._selection_type: str | None = None
         self._shift_mouse_active = False
         self._analysis_annotations: dict[str, list] = {}
+        self._analysis_tags: dict[str, list] = {}  # their text items
         self._measurement_changed_callback = None
         self._measurement_mode = "distance"
         self._measurement_targets_syncing = False
@@ -626,6 +731,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             item.hide()
             self.plot.addItem(item, ignoreBounds=True)
         self.plot.vb.sigRangeChanged.connect(self._update_scale_bar)
+        self.plot.vb.sigRangeChanged.connect(self._place_analysis_tags)
+        self.plot.vb.sigResized.connect(self._place_analysis_tags)
         self.plot.vb.sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
@@ -634,6 +741,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.marquee = install_marquee(
             self, self.plot.vb, autoscale=self.fit_image_tight
         )
+        self.plot.autoscale = self.marquee.autoscale  # the "A" button
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
         # area) shows them too, with Remove ROI.
@@ -1059,6 +1167,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         pen = pg.mkPen(str(color), width=3)
         items = []
         geometry_type = str(geometry.get("type", ""))
+        tags = []
         if geometry_type == "rectangular_roi":
             x, y, width, height = (
                 float(value) for value in geometry["physical"]
@@ -1264,6 +1373,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                             float(marker_point[1]),
                         )
                         items.extend((marker_line, marker_text))
+                        tags.append(marker_text)
         else:
             return
         text = pg.TextItem(
@@ -1280,6 +1390,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.plot.addItem(item)
             item.setVisible(bool(visible))
         self._analysis_annotations[str(annotation_id)] = items
+        self._analysis_tags[str(annotation_id)] = [text, *tags]
+        self._place_analysis_tags()
 
     def set_analysis_annotation_visible(
         self,
@@ -1291,13 +1403,50 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             [],
         ):
             item.setVisible(bool(visible))
+        self._place_analysis_tags()
 
     def remove_analysis_annotation(self, annotation_id: str) -> None:
+        self._analysis_tags.pop(str(annotation_id), None)
         for item in self._analysis_annotations.pop(
             str(annotation_id),
             [],
         ):
             self.plot.removeItem(item)
+        self._place_analysis_tags()
+
+    def _place_analysis_tags(self, *_args) -> None:
+        """Hang each tag on the side of its point where it is fully visible
+        and clear of the other tags."""
+        if not self._analysis_tags:
+            return
+        view = self.plot.vb
+        area = view.sceneBoundingRect()
+        if area.isEmpty():
+            return
+        taken: list[QRectF] = []
+        for tags in self._analysis_tags.values():
+            for tag in tags:
+                if not tag.isVisible():
+                    continue
+                point = view.mapViewToScene(tag.pos())
+                size = tag.textItem.boundingRect().size()
+                best = None
+                for anchor_x, anchor_y in _TAG_ANCHORS:
+                    box = QRectF(
+                        point.x() - anchor_x * size.width(),
+                        point.y() - anchor_y * size.height(),
+                        size.width(),
+                        size.height(),
+                    )
+                    hidden = _area(box) - _area(box.intersected(area)) + sum(
+                        _area(box.intersected(other)) for other in taken
+                    )
+                    if best is None or hidden < best[0] - 0.5:
+                        best = (hidden, (anchor_x, anchor_y), box)
+                    if hidden < 0.5:
+                        break
+                tag.setAnchor(best[1])
+                taken.append(best[2])
 
     def analysis_annotation_items(self, annotation_id: str) -> tuple:
         return tuple(self._analysis_annotations.get(str(annotation_id), ()))
@@ -1329,7 +1478,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         rect = self._image_rect()
         self.image_item.setRect(rect)
         labels = axis_labels or {}
-        self.plot.setLabel("bottom", labels.get("x", "x"))
+        self.plot.setLabel("top", labels.get("x", "x"))
         self.plot.setLabel("left", labels.get("y", "y"))
         self._update_line_profile_band()
         self._update_scale_bar()
@@ -1348,6 +1497,21 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             disableAutoRange=True,
         )
 
+    def settle_axis_sizes(self) -> None:
+        """Give the axes their final size now instead of at the first paint,
+        so that the plot area can be measured."""
+        picture = QPicture()
+        painter = QPainter(picture)
+        try:
+            for name in ("left", "top"):
+                axis = self.plot.getAxis(name)
+                if axis.isVisible():
+                    axis.generateDrawSpecs(painter)
+        finally:
+            painter.end()
+        self.ci.layout.activate()
+        self.plot.layout.activate()
+
     def set_aspect_locked(self, locked: bool) -> None:
         self.plot.setAspectLocked(bool(locked), ratio=1.0)
         self.fit_image_tight()
@@ -1358,7 +1522,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.y_coords = np.array([], dtype=np.float64)
         self.image_item.set_histogram_image(None)
         self.image_item.clear()
-        self.plot.setLabel("bottom", "x")
+        self.plot.setLabel("top", "x")
         self.plot.setLabel("left", "y")
         self.line_profile_band.hide()
         self._hide_line_endpoint_labels()
@@ -1380,10 +1544,15 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.plot.scene().sigMouseClicked.disconnect(self._mouse_clicked)
         except (RuntimeError, TypeError):
             pass
-        try:
-            self.plot.vb.sigRangeChanged.disconnect(self._update_scale_bar)
-        except (RuntimeError, TypeError):
-            pass
+        for signal, slot in (
+            (self.plot.vb.sigRangeChanged, self._update_scale_bar),
+            (self.plot.vb.sigRangeChanged, self._place_analysis_tags),
+            (self.plot.vb.sigResized, self._place_analysis_tags),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
         for item in list(getattr(self.plot, "items", [])):
             try:
                 item.blockSignals(True)
@@ -1397,6 +1566,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._xps_marker_targets.clear()
         self._xps_guide_items.clear()
         self._analysis_annotations.clear()
+        self._analysis_tags.clear()
         self._measurement_annotations.clear()
         self.current_image = None
 

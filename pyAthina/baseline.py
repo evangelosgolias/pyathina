@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QScrollArea,
     QSpinBox,
     QSplitter,
@@ -23,12 +22,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from scipy.interpolate import PchipInterpolator, UnivariateSpline
 from scipy.ndimage import gaussian_filter1d
-from scipy.optimize import curve_fit
 from scipy.special import wofz
 from pyAthina.figure_clipboard import add_corner_copy_button
-from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 
 
 XAS_L23_BASELINE_TYPE = "XAS L2,3"
@@ -105,6 +103,7 @@ def interpolate_baseline(
     degree: int = 3,
 ) -> np.ndarray:
     """Return a baseline evaluated at ``x`` from anchor ``nodes``."""
+    from scipy.interpolate import PchipInterpolator
     x_values = np.asarray(x, dtype=np.float64)
     node_array = _unique_sorted_nodes(nodes)
     if node_array.shape[0] == 0:
@@ -392,6 +391,8 @@ def _fit_model_baseline(
     mask: np.ndarray | None = None,
     smoothing: float = 0.0,
 ) -> tuple[np.ndarray, dict]:
+    from scipy.interpolate import UnivariateSpline
+    from scipy.optimize import curve_fit
     x_values = np.asarray(x, dtype=np.float64)
     y_values = np.asarray(y, dtype=np.float64)
     fit_mask = np.isfinite(x_values) & np.isfinite(y_values)
@@ -498,6 +499,7 @@ def hull_baseline(
     spline: bool = False,
     mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    from scipy.interpolate import PchipInterpolator
     x_values = np.asarray(x, dtype=np.float64)
     y_values = np.asarray(y, dtype=np.float64)
     fit_mask = np.isfinite(x_values) & np.isfinite(y_values)
@@ -833,9 +835,10 @@ class BaselineSubtractionWindow(QMainWindow):
         self.spin_manual_xas_ratio.setDecimals(2)
         self.spin_manual_xas_ratio.setSingleStep(0.1)
         self.spin_manual_xas_ratio.setValue(2.0)
-        self.btn_fit_manual = QPushButton("Fit baseline")
-        set_button_role(self.btn_fit_manual, "neutral", padding="4px 12px")
-        self.btn_reset_manual = QPushButton("Reset Manual Nodes")
+        self.btn_fit_manual = ToolButton("Fit", "run", tooltip="Fit baseline")
+        self.btn_reset_manual = ToolButton(
+            "Reset nodes", "restore", tooltip="Reset manual nodes"
+        )
         manual_note = QLabel(
             "Drag yellow nodes to set the initial baseline. Fit baseline "
             "refines the current function from those nodes."
@@ -848,8 +851,9 @@ class BaselineSubtractionWindow(QMainWindow):
         manual_layout.addRow("L2-L3 split", self.spin_manual_xas_split)
         manual_layout.addRow("Step width", self.spin_manual_xas_width)
         manual_layout.addRow("L3:L2 ratio", self.spin_manual_xas_ratio)
-        manual_layout.addRow(self.btn_fit_manual)
-        manual_layout.addRow(self.btn_reset_manual)
+        manual_toolbar = Toolbar()
+        manual_toolbar.add_group(self.btn_fit_manual, self.btn_reset_manual)
+        manual_layout.addRow(manual_toolbar)
         manual_layout.addRow(manual_note)
         self.mode_tabs.addTab(manual_page, "Manual")
 
@@ -888,19 +892,18 @@ class BaselineSubtractionWindow(QMainWindow):
         node_group = QGroupBox("Nodes")
         node_layout = QVBoxLayout(node_group)
         node_layout.setSpacing(4)
-        self.btn_auto_nodes = QPushButton("Auto Nodes")
-        self.btn_add_node = QPushButton("Add Node")
-        self.btn_add_node.setCheckable(True)
-        self.btn_remove_last = QPushButton("Remove Last")
-        self.btn_reset_nodes = QPushButton("Reset")
-        for button in (
+        self.btn_auto_nodes = ToolButton("Auto nodes", "presets")
+        self.btn_add_node = ToolButton("Add node", "pin", checkable=True)
+        self.btn_remove_last = ToolButton("Remove last", "cancel")
+        self.btn_reset_nodes = ToolButton("Reset", "restore", tooltip="Reset nodes")
+        node_toolbar = Toolbar()
+        node_toolbar.add_group(
             self.btn_auto_nodes,
             self.btn_add_node,
             self.btn_remove_last,
             self.btn_reset_nodes,
-        ):
-            button.setMinimumHeight(26)
-            node_layout.addWidget(button)
+        )
+        node_layout.addWidget(node_toolbar)
         node_note = QLabel(
             "Drag yellow nodes to shape the baseline. With Add Node active, "
             "click the plot to insert a node; Shift-click removes the nearest "
@@ -920,29 +923,39 @@ class BaselineSubtractionWindow(QMainWindow):
         self.cmb_mask_mode = QComboBox()
         self.cmb_mask_mode.addItem("Exclude regions from fit", "exclude")
         self.cmb_mask_mode.addItem("Use only regions for fit", "include")
-        self.btn_add_mask = QPushButton("Add Mask")
-        self.btn_clear_masks = QPushButton("Clear Masks")
+        self.btn_add_mask = ToolButton("Add mask", "grid")
+        self.btn_clear_masks = ToolButton("Clear masks", "clear")
         mask_layout.addWidget(self.chk_use_masks)
         mask_layout.addWidget(self.cmb_mask_mode)
-        mask_layout.addWidget(self.btn_add_mask)
-        mask_layout.addWidget(self.btn_clear_masks)
+        mask_toolbar = Toolbar()
+        mask_toolbar.add_group(self.btn_add_mask, self.btn_clear_masks)
+        mask_layout.addWidget(mask_toolbar)
         layout.addWidget(mask_group)
 
         range_group = QGroupBox("Subrange")
         range_layout = QVBoxLayout(range_group)
         self.chk_subrange = QCheckBox("Fit and subtract selected x range")
-        self.btn_reset_subrange = QPushButton("Reset Subrange")
+        self.btn_reset_subrange = ToolButton(
+            "Reset range", "restore", tooltip="Reset subrange"
+        )
         range_layout.addWidget(self.chk_subrange)
-        range_layout.addWidget(self.btn_reset_subrange)
+        range_toolbar = Toolbar()
+        range_toolbar.add_group(self.btn_reset_subrange)
+        range_layout.addWidget(range_toolbar)
         layout.addWidget(range_group)
 
         output_group = QGroupBox("Output")
         output_layout = QVBoxLayout(output_group)
-        self.btn_save_corrected = QPushButton("Subtract Baseline")
-        self.btn_save_baseline = QPushButton("Save Baseline")
-        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
-        output_layout.addWidget(self.btn_save_corrected)
-        output_layout.addWidget(self.btn_save_baseline)
+        self.btn_save_corrected = ToolButton(
+            "Subtract", "check", primary=True,
+            tooltip="Subtract the baseline and save the result",
+        )
+        self.btn_save_baseline = ToolButton(
+            "Save baseline", "save", tooltip="Save the baseline to the Data Browser"
+        )
+        output_toolbar = Toolbar()
+        output_toolbar.add_end(self.btn_save_baseline, self.btn_save_corrected)
+        output_layout.addWidget(output_toolbar)
         layout.addWidget(output_group)
 
         self.status_label = QLabel()
@@ -1514,6 +1527,7 @@ class BaselineSubtractionWindow(QMainWindow):
         raise ValueError(f"Unsupported manual baseline type: {fit_type}")
 
     def _fit_manual_baseline(self) -> None:
+        from scipy.optimize import curve_fit
         self._clear_manual_fit()
         fit_type = str(self.cmb_manual_type.currentText())
         nodes = _unique_sorted_nodes(self._nodes)

@@ -20,6 +20,7 @@ from PyQt6.QtCore import (
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
+    QPoint,
     QPointF,
     QRect,
     QSettings,
@@ -47,6 +48,7 @@ from PyQt6.QtGui import (
     QPdfWriter,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
@@ -110,6 +112,7 @@ from pyAthina.formatting import (
     compact_number,
     parse_finite_range,
 )
+from pyAthina.metadata_view import MetadataView
 from pyAthina.models import ImageStack
 from pyAthina.profile_operations import (
     SMOOTHING_ALGORITHMS,
@@ -137,6 +140,8 @@ from pyAthina.viewer import (
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     HISTOGRAM_TOGGLE_METRICS,
     PEEMImageView,
+    build_histogram_row,
+    configure_aspect_toggle,
     configure_histogram_toggle,
 )
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
@@ -163,6 +168,9 @@ SUPPORTED_FILE_PATTERNS = (
     "*.ibw",
     "*.IBW",
 )
+IMPORTABLE_SUFFIXES = frozenset(
+    pattern[1:].casefold() for pattern in SUPPORTED_FILE_PATTERNS
+)
 # Files the Import window can open in an experiment browser (Browse…).
 BROWSABLE_SUFFIXES = frozenset(
     {".h5", ".hdf5", ".hdf", ".ptyr", ".h5xp", ".ibw"}
@@ -171,6 +179,8 @@ BROWSABLE_SUFFIXES = frozenset(
 BROWSE_ONLY_SUFFIXES = frozenset({".h5xp"})
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
+# New image windows open with square pixels unless more elongated than this.
+LAUNCH_MAX_ELONGATION = 5.0
 
 
 def _natural_sort_key(value: str) -> tuple:
@@ -1111,7 +1121,8 @@ def _summarize_metadata_value(value):
     return value
 
 
-def _metadata_text(item: ExperimentItem) -> str:
+def _metadata_dict(item: ExperimentItem) -> dict:
+    """Everything recorded about a dataset, as shown by Show metadata."""
     if item.profile is not None:
         data_array = item.profile
         metadata = {
@@ -1134,7 +1145,7 @@ def _metadata_text(item: ExperimentItem) -> str:
                 dict(data_array.attrs)
             ),
         }
-        return pprint.pformat(metadata, width=100, sort_dicts=False)
+        return metadata
     stack = item.stack
     assert stack is not None
     da = stack.data_array
@@ -1156,7 +1167,7 @@ def _metadata_text(item: ExperimentItem) -> str:
         },
         "attrs": _summarize_metadata_value(dict(da.attrs)),
     }
-    return pprint.pformat(metadata, width=100, sort_dicts=False)
+    return metadata
 
 
 def _history_text(item: ExperimentItem) -> str:
@@ -1234,9 +1245,8 @@ class MetadataDialog(QDialog):
         self.setWindowTitle(f"Metadata - {item.name}")
         self.resize(760, 560)
         layout = QVBoxLayout(self)
-        self.metadata_text = QPlainTextEdit()
-        self.metadata_text.setReadOnly(True)
-        self.metadata_text.setPlainText(_metadata_text(item))
+        self.metadata_view = MetadataView()
+        self.metadata_view.set_metadata(_metadata_dict(item))
         note_metadata = item.metadata.get(USER_NOTE_METADATA_KEY, {})
         note_text = (
             str(note_metadata.get("text", ""))
@@ -1267,12 +1277,12 @@ class MetadataDialog(QDialog):
         self.finished.connect(
             lambda _result: self.closed.emit(self.item_id)
         )
-        layout.addWidget(self.metadata_text, stretch=1)
+        layout.addWidget(self.metadata_view, stretch=2)
         layout.addWidget(note_group, stretch=1)
         layout.addWidget(buttons)
 
     def update_item(self, item: ExperimentItem) -> None:
-        self.metadata_text.setPlainText(_metadata_text(item))
+        self.metadata_view.set_metadata(_metadata_dict(item))
 
 
 class NotebookWindow(QMainWindow):
@@ -2699,10 +2709,45 @@ class ExperimentBrowserWindow(QMainWindow):
         super().closeEvent(event)
 
 
+# Import window "Kind" column, by file extension.
+IMPORT_FILE_KINDS = {
+    ".dat": "Elmitec DAT",
+    ".npy": "NumPy array",
+    ".tif": "TIFF",
+    ".tiff": "TIFF",
+    ".h5": "HDF5",
+    ".hdf5": "HDF5",
+    ".hdf": "HDF5",
+    ".ptyr": "Ptychography (ptyr)",
+    ".h5xp": "Igor experiment",
+    ".ibw": "Igor wave",
+}
+
+
+class ImportFileModel(QFileSystemModel):
+    """The Import window's file list: readable kinds and the same decimal
+    sizes as the Data Browser."""
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole and index.isValid():
+            column = index.column()
+            if column == 1:
+                return "" if self.isDir(index) else format_size(self.size(index))
+            if column == 2:
+                if self.isDir(index):
+                    return "Folder"
+                suffix = Path(self.fileName(index)).suffix.casefold()
+                if suffix in IMPORT_FILE_KINDS:
+                    return IMPORT_FILE_KINDS[suffix]
+        return super().data(index, role)
+
+
 class DataBrowserTree(QTreeWidget):
     dataset_dropped = pyqtSignal(list, str)
     folder_dropped = pyqtSignal(str, str)
     experiment_nodes_dropped = pyqtSignal(object, str)
+    # Files dragged from the file manager: paths, folder id, screen position.
+    files_dropped = pyqtSignal(list, str, QPoint)
     DATASET_MIME_TYPE = "application/x-pyathina-dataset-id"
     FOLDER_MIME_TYPE = "application/x-pyathina-folder-id"
     EXPERIMENT_MIME_TYPE = ExperimentSourceTree.MIME_TYPE
@@ -2719,6 +2764,17 @@ class DataBrowserTree(QTreeWidget):
         # Rename starts with a slow second click or the Rename command
         # (⌘R); Return is reserved for displaying datasets.
         self.setEditTriggers(QAbstractItemView.EditTrigger.SelectedClicked)
+
+    @staticmethod
+    def local_paths(mime) -> list[str]:
+        """Local files and folders in a drag from the file manager."""
+        if mime is None or not mime.hasUrls():
+            return []
+        return [
+            url.toLocalFile()
+            for url in mime.urls()
+            if url.isLocalFile() and url.toLocalFile()
+        ]
 
     def startDrag(self, supported_actions) -> None:
         source = self.currentItem()
@@ -2751,6 +2807,13 @@ class DataBrowserTree(QTreeWidget):
         drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if self.local_paths(event.mimeData()):
+            # Always copy: accepting a move would let the file manager
+            # delete the dragged files.
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.viewport().setStyleSheet(drop_target_style("accept"))
+            return
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
@@ -2770,7 +2833,9 @@ class DataBrowserTree(QTreeWidget):
             if target is not None
             else None
         )
-        external = event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE)
+        external = bool(self.local_paths(event.mimeData())) or (
+            event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE)
+        )
         if external:
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
@@ -2794,6 +2859,19 @@ class DataBrowserTree(QTreeWidget):
     def dropEvent(self, event: QDropEvent) -> None:
         self.viewport().setStyleSheet("")
         target = self.itemAt(event.position().toPoint())
+        paths = self.local_paths(event.mimeData())
+        if paths:
+            folder_id = self._external_drop_folder_id(target)
+            position = self.viewport().mapToGlobal(event.position().toPoint())
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            # Menus and loading must not run inside the drop event.
+            defer_call(
+                self,
+                lambda: self.files_dropped.emit(paths, folder_id, position),
+                0,
+            )
+            return
         if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
             folder_id = self._external_drop_folder_id(target)
             try:
@@ -2955,6 +3033,7 @@ class WorkspaceDock(QWidget):
     set_current_folder_requested = pyqtSignal(str)
     show_metadata_requested = pyqtSignal(str)
     edit_data_requested = pyqtSignal(str)
+    files_dropped = pyqtSignal(list, str, QPoint)
     show_analysis_geometry_requested = pyqtSignal(str)
     show_profile_overview_requested = pyqtSignal(str)
     set_scaling_requested = pyqtSignal(str)
@@ -3068,7 +3147,7 @@ class WorkspaceDock(QWidget):
         navigation_row.addStretch()
         navigation_row.addWidget(self.btn_loader_set_root)
 
-        self.file_model = QFileSystemModel(self)
+        self.file_model = ImportFileModel(self)
         self.file_model.setFilter(
             QDir.Filter.AllDirs
             | QDir.Filter.Files
@@ -3260,9 +3339,8 @@ class WorkspaceDock(QWidget):
         )
         preview_layout.addWidget(self.preview_details)
 
-        self.inspector_text = QPlainTextEdit()
-        self.inspector_text.setReadOnly(True)
-        self.inspector_text.setPlaceholderText(
+        self.inspector_view = MetadataView()
+        self.inspector_view.setPlaceholderText(
             "Select a dataset to inspect dimensions, scale, units, source, "
             "and metadata."
         )
@@ -3274,7 +3352,7 @@ class WorkspaceDock(QWidget):
         self.details_tabs = QTabWidget()
         self.details_tabs.setMaximumHeight(245)
         self.details_tabs.addTab(preview_tab, "Preview")
-        self.details_tabs.addTab(self.inspector_text, "Inspector")
+        self.details_tabs.addTab(self.inspector_view, "Inspector")
         self.details_tabs.addTab(self.history_text, "History")
         self.details_tabs.hide()
 
@@ -3418,6 +3496,7 @@ class WorkspaceDock(QWidget):
             self._show_data_context_menu
         )
         self.data_tree.dataset_dropped.connect(self.move_items_requested)
+        self.data_tree.files_dropped.connect(self.files_dropped)
         self.data_tree.folder_dropped.connect(self.move_folder_requested)
         self.data_tree.experiment_nodes_dropped.connect(
             self.import_experiment_nodes_requested
@@ -4191,7 +4270,7 @@ class WorkspaceDock(QWidget):
         if item is None:
             self._clear_preview()
             return
-        self.inspector_text.setPlainText(_metadata_text(item))
+        self.inspector_view.set_metadata(_metadata_dict(item))
         self.history_text.setPlainText(_history_text(item))
         source = _item_source_path(item) or "in memory"
         if item.profile is not None:
@@ -4394,7 +4473,7 @@ class WorkspaceDock(QWidget):
     def _clear_preview(self) -> None:
         self.thumbnail.clear_preview("Select a dataset for a preview")
         self.preview_details.clear()
-        self.inspector_text.clear()
+        self.inspector_view.clear()
         self.history_text.clear()
         self._set_browser_actions_enabled(False)
 
@@ -7252,6 +7331,42 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
         self.close()
 
 
+class SaveProgressDialog(QDialog):
+    """Shown while a slow save is being written; it cannot be closed."""
+
+    def __init__(self, name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Saving")
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setMinimumWidth(340)
+        self._finished = False
+        layout = QVBoxLayout(self)
+        self.label = QLabel(f"Saving {name}…")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        layout.addWidget(self.label)
+        layout.addWidget(self.progress)
+
+    def set_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self.progress.setValue(min(1000, int(1000 * done / total)))
+
+    def finish(self) -> None:
+        self._finished = True
+        self.close()
+        self.deleteLater()
+
+    def reject(self) -> None:  # Escape does not cancel a save
+        if self._finished:
+            super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if not self._finished:
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
 class CleanupExperimentDialog(QDialog):
     """Operations > Cleanup experiment: the large datasets, ticked for deletion."""
 
@@ -7529,6 +7644,8 @@ class StackDisplayWindow(QMainWindow):
         self._tight_resize_axis = "width"
         self._tight_resize_levels = None
         self._tight_resize_ready = False
+        # Viewer size from the saved window defaults, applied at first show.
+        self._launch_viewer_size: tuple[int, int] | None = None
         self._syncing_histogram_fields = False
         self.measurement_report = MeasurementReportWindow(self)
         self.measurement_report.closed.connect(self.stop_measurement)
@@ -7550,10 +7667,11 @@ class StackDisplayWindow(QMainWindow):
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(6, 6, 6, 6)  # the image gets the space
+        layout.setSpacing(4)
         toolbar_row = QHBoxLayout()
         self.toolbar = QWidget()
         primary_controls = FlowLayout(self.toolbar, spacing=3)
-        secondary_controls = QHBoxLayout()
         self.btn_auto_contrast = QPushButton("Auto")
         self.btn_auto_contrast.setToolTip(
             "Auto contrast (minimum to maximum) for the whole image, "
@@ -7599,26 +7717,17 @@ class StackDisplayWindow(QMainWindow):
             "Lock contrast and freeze the histogram levels."
         )
         self.chk_lock_levels.hide()
-        self.chk_lock_aspect = QCheckBox("1:1")
-        self.chk_lock_aspect.setChecked(False)
-        self.chk_lock_aspect.setToolTip(
-            "Lock the calibrated X and Y axis scale to a 1:1 aspect ratio."
+        # Toggle buttons: "1:1" in a square, "t" (Tight) in a filled square.
+        self.chk_lock_aspect = QPushButton()
+        configure_aspect_toggle(self.chk_lock_aspect, tight=False)
+        self.chk_tight_area = QPushButton()
+        configure_aspect_toggle(self.chk_tight_area, tight=True)
+        self.chk_lock_levels.setSizePolicy(
+            QSizePolicy.Policy.Minimum,
+            QSizePolicy.Policy.Preferred,
         )
-        self.chk_tight_area = QCheckBox("Tight")
-        self.chk_tight_area.setChecked(False)
-        for checkbox in (
-            self.chk_lock_levels,
-            self.chk_lock_aspect,
-            self.chk_tight_area,
-        ):
-            checkbox.setSizePolicy(
-                QSizePolicy.Policy.Minimum,
-                QSizePolicy.Policy.Preferred,
-            )
-            checkbox.setMinimumWidth(checkbox.sizeHint().width() + 1)
-        self.chk_tight_area.setToolTip(
-            "Resize the window so the calibrated image fills the display "
-            "without large white margins."
+        self.chk_lock_levels.setMinimumWidth(
+            self.chk_lock_levels.sizeHint().width() + 1
         )
         self.edit_hist_low = QLineEdit()
         self.edit_hist_high = QLineEdit()
@@ -7659,15 +7768,11 @@ class StackDisplayWindow(QMainWindow):
         # One toolbar row: contrast, histogram and copy, then the view
         # options. The histogram level fields get their own row, shown only
         # while the histogram is visible.
-        primary_controls.addWidget(self.btn_auto_contrast)
-        primary_controls.addWidget(self.btn_hist_mean_sigma)
-        primary_controls.addSpacing(8)
         primary_controls.addWidget(self.btn_hist)
-        primary_controls.addWidget(self.btn_copy_display)
-        primary_controls.addSpacing(12)
         primary_controls.addWidget(self.chk_lock_aspect)
-        primary_controls.addSpacing(8)
         primary_controls.addWidget(self.chk_tight_area)
+        primary_controls.addSpacing(12)
+        primary_controls.addWidget(self.btn_copy_display)
         primary_controls.addSpacing(8)
         primary_controls.addWidget(self.btn_show_acquisition)
         primary_controls.addWidget(self.btn_show_profiles)
@@ -7680,12 +7785,12 @@ class StackDisplayWindow(QMainWindow):
             self.lbl_active,
             alignment=Qt.AlignmentFlag.AlignTop,
         )
-        secondary_controls.addStretch()
-        secondary_controls.addWidget(self.chk_lock_levels)
-        secondary_controls.addWidget(self.lbl_hist_low)
-        secondary_controls.addWidget(self.edit_hist_low)
-        secondary_controls.addWidget(self.lbl_hist_high)
-        secondary_controls.addWidget(self.edit_hist_high)
+        self.histogram_row = build_histogram_row(
+            buttons=(self.btn_auto_contrast, self.btn_hist_mean_sigma),
+            lock=self.chk_lock_levels,
+            low=(self.lbl_hist_low, self.edit_hist_low),
+            high=(self.lbl_hist_high, self.edit_hist_high),
+        )
 
         self.viewer = PEEMImageView(self.signals)
         configure_histogram_toggle(
@@ -7693,6 +7798,9 @@ class StackDisplayWindow(QMainWindow):
             self.viewer.hist,
             visible=False,
         )
+        # One height for the toolbar buttons, whatever the fonts.
+        for button in (self.chk_lock_aspect, self.chk_tight_area, self.btn_copy_display):
+            button.setFixedHeight(self.btn_hist.sizeHint().height())
         self.viewer.hist.sigLevelsChanged.connect(
             self._update_histogram_level_fields
         )
@@ -7775,13 +7883,18 @@ class StackDisplayWindow(QMainWindow):
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
         layout.addLayout(toolbar_row)
-        layout.addLayout(secondary_controls)
+        layout.addWidget(self.histogram_row)
+        layout.addWidget(self.layer_controls)  # the layer slider, on top
         layout.addWidget(self.viewer, stretch=1)
-        layout.addWidget(self.layer_controls)
         layout.addWidget(self.lbl_combination_pair)
         self.setCentralWidget(panel)
 
         self.slider.valueChanged.connect(self.set_frame)
+        # ←/→ step through the layers, ⇧ by 10; text fields keep the arrows.
+        for keys, step in (("Left", -1), ("Right", 1), ("Shift+Left", -10), ("Shift+Right", 10)):
+            QShortcut(QKeySequence(keys), self).activated.connect(
+                lambda step=step: self.step_layer(step)
+            )
         self.spin_layer.valueChanged.connect(self.set_frame)
         self.btn_auto_contrast.clicked.connect(self.auto_contrast)
         self.btn_hist_mean_sigma.clicked.connect(
@@ -7948,6 +8061,11 @@ class StackDisplayWindow(QMainWindow):
             viewer_height = max(240, int(defaults["viewer_height"]))
         except (KeyError, TypeError, ValueError):
             return
+        if not self._tight_resize_ready:
+            # Not shown yet: the launch layout starts from this canvas. (A
+            # later resize would override a layout restored after opening.)
+            self._launch_viewer_size = (viewer_width, viewer_height)
+            return
         defer_call(self, lambda: self._resize_for_viewer_area(
                 viewer_width,
                 viewer_height,
@@ -8002,6 +8120,113 @@ class StackDisplayWindow(QMainWindow):
             # linked range, or saved view applied just after opening.
             self._tight_resize_timer.stop()
             self._apply_tight_area_resize()
+        else:
+            self._apply_launch_layout()
+
+    def _square_pixel_ratio(self) -> float | None:
+        """Width/height of the image, if it should open with square pixels:
+        both axes in the same units and not extremely elongated."""
+        if self.viewer.current_image is None:
+            return None
+        units = [self.stack.axis_units(axis).strip() for axis in ("x", "y")]
+        if units[0] != units[1]:
+            return None  # e.g. energy against momentum: fill the window
+        rect = self.viewer._image_rect()
+        width, height = abs(float(rect.width())), abs(float(rect.height()))
+        if not (width > 0.0 and height > 0.0):
+            return None
+        ratio = width / height
+        limit = LAUNCH_MAX_ELONGATION
+        return ratio if 1.0 / limit <= ratio <= limit else None
+
+    def _apply_launch_layout(self) -> None:
+        """Open 1:1 with the window hugging the image.
+
+        This happens once, when the window first appears. Nothing stays
+        locked and the 1:1 and Tight boxes are left as they are, so later
+        resizing and zooming behave as before.
+        """
+        self.viewer.settle_axis_sizes()
+        plot = self.viewer.plot.vb.sceneBoundingRect()
+        plot_width, plot_height = float(plot.width()), float(plot.height())
+        if min(plot_width, plot_height) <= 0.0:
+            return
+        # The canvas to fill: the default one, or the saved one.
+        canvas_width, canvas_height = plot_width, plot_height
+        if self._launch_viewer_size is not None:
+            canvas_width += self._launch_viewer_size[0] - self.viewer.width()
+            canvas_height += self._launch_viewer_size[1] - self.viewer.height()
+            self._launch_viewer_size = None
+        ratio = self._square_pixel_ratio()
+        start_width, start_height = self.width(), self.height()
+        wrapped = 0  # extra toolbar height at the new width
+        for _attempt in range(3):
+            box_width, box_height = canvas_width, canvas_height - wrapped
+            if ratio is not None:
+                # The largest image of this shape inside that canvas.
+                box_width = min(box_width, box_height * ratio)
+                box_height = box_width / ratio
+            width = start_width + round(box_width - plot_width)
+            growth = self._toolbar_growth(width - start_width)
+            if growth == wrapped:
+                break
+            wrapped = growth
+        height = start_height + round(box_height - plot_height) + wrapped
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, available.width())
+            height = min(height, available.height())
+        minimum = self.minimumSizeHint()
+        width = max(width, minimum.width())
+        height = max(height, minimum.height())
+        wrapped = self._toolbar_growth(width - start_width)
+        if (width, height) != (start_width, start_height):
+            self.resize(width, height)
+        if ratio is not None:
+            self._show_square_pixels(
+                plot_width + self.width() - start_width,
+                plot_height + self.height() - start_height - wrapped,
+            )
+
+    def _toolbar_growth(self, width_change: int) -> int:
+        """How much taller the wrapping toolbar and histogram rows get if the
+        window width changes by ``width_change``, with the "Active" badge
+        shown."""
+        available = self.toolbar.width() + width_change
+        if self.lbl_active.isHidden():
+            self.lbl_active.ensurePolished()
+            spacing = max(0, self.centralWidget().layout().spacing())
+            available -= self.lbl_active.sizeHint().width() + spacing
+        growth = self.toolbar.layout().heightForWidth(available) - self.toolbar.height()
+        row = self.histogram_row
+        if not row.isHidden():
+            growth += (
+                row.layout().heightForWidth(row.width() + width_change)
+                - row.height()
+            )
+        return growth
+
+    def _show_square_pixels(self, plot_width: float, plot_height: float) -> None:
+        """Where the window could not take the image's shape (minimum size),
+        widen the view range instead of stretching the image."""
+        rect = self.viewer._image_rect()
+        width, height = abs(float(rect.width())), abs(float(rect.height()))
+        if min(plot_width, plot_height) <= 0.0:
+            return
+        units_per_pixel = max(width / plot_width, height / plot_height)
+        span_x = units_per_pixel * plot_width
+        span_y = units_per_pixel * plot_height
+        if abs(span_x / width - 1.0) < 0.01 and abs(span_y / height - 1.0) < 0.01:
+            return  # the window fits the image
+        center = rect.center()
+        self.viewer.plot.vb.setRange(
+            xRange=(center.x() - span_x / 2.0, center.x() + span_x / 2.0),
+            yRange=(center.y() - span_y / 2.0, center.y() + span_y / 2.0),
+            padding=0.0,
+            update=True,
+            disableAutoRange=True,
+        )
 
     def _refresh_tight_fit_after_layout_change(self, *_args) -> None:
         """Reapply tight fitting after histogram geometry changes."""
@@ -8745,6 +8970,10 @@ class StackDisplayWindow(QMainWindow):
         value = f"{z_value:.6g}"
         return value if plain_units else f"{value} {units}"
 
+    def step_layer(self, step: int) -> None:
+        """Move ``step`` layers (the slider stops at the first and last)."""
+        self.slider.setValue(self.current_index + int(step))
+
     def set_frame(self, index: int) -> None:
         self.current_index = max(0, min(int(index), self.stack.n_images - 1))
         z_value = self.stack.z_value(self.current_index)
@@ -8921,6 +9150,7 @@ class StackDisplayWindow(QMainWindow):
 
     def _set_histogram_field_visibility(self, visible: bool) -> None:
         shown = bool(visible)
+        self.histogram_row.setVisible(shown)
         self.lbl_hist_low.setVisible(shown)
         self.lbl_hist_high.setVisible(shown)
         self.edit_hist_low.setVisible(shown)

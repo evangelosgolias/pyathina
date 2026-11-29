@@ -17,6 +17,9 @@ from PyQt6.QtWidgets import (
 from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyAthina.preferences import Preferences
+from pyAthina.viewer import put_x_axis_on_top
+from pyAthina.icons import set_icon
+from pyAthina.toolbar import ToolButton
 
 
 LOGGER = logging.getLogger(__name__)
@@ -102,6 +105,7 @@ class SpectralPCAWindow(QMainWindow):
         self.i0_source.addItem("Captured source ROI", "roi")
         self.i0_source.addItem("Loaded I₀ spectrum", "file")
         self.load_i0 = QPushButton("Load I₀ spectrum…")
+        set_icon(self.load_i0, "folder", size=15)
         self.load_i0.clicked.connect(self._load_i0)
         i0_row = QHBoxLayout()
         i0_row.addWidget(self.i0_source)
@@ -121,10 +125,11 @@ class SpectralPCAWindow(QMainWindow):
         right.addRow(self.i0_label)
         layout.addWidget(self.settings_widget)
         actions = QHBoxLayout()
-        self.calculate = QPushButton("Calculate PCA")
-        self.cancel = QPushButton("Cancel calculation")
+        self.calculate = ToolButton("Calculate PCA", "run")
+        self.cancel = ToolButton("Cancel", "cancel", tooltip="Cancel calculation")
         actions.addWidget(self.calculate)
         actions.addWidget(self.cancel)
+        actions.addStretch()
         self.calculate.clicked.connect(self.calculate_pca)
         self.cancel.clicked.connect(self.cancel_analysis)
         layout.addLayout(actions)
@@ -159,8 +164,12 @@ class SpectralPCAWindow(QMainWindow):
             grid.addWidget(widget, r, c)
         pca_layout.addLayout(grid, 1)
         save_row = QHBoxLayout()
-        self.save_pca = QPushButton("Save PCA results")
-        self.save_reconstruction = QPushButton("Save reconstruction + residual")
+        self.save_pca = ToolButton("Save PCA results", "save", primary=True)
+        self.save_reconstruction = ToolButton(
+            "Save reconstruction", "save",
+            tooltip="Save the reconstruction and residual",
+        )
+        save_row.addStretch()
         save_row.addWidget(self.save_pca)
         save_row.addWidget(self.save_reconstruction)
         pca_layout.addLayout(save_row)
@@ -174,7 +183,7 @@ class SpectralPCAWindow(QMainWindow):
         self.seed = QSpinBox()
         self.seed.setRange(0, 2147483647)
         self.exclude_first = QCheckBox("Exclude PC1 (reduce thickness effects)")
-        self.run_clusters = QPushButton("Calculate clusters")
+        self.run_clusters = ToolButton("Calculate clusters", "run")
         row.addWidget(QLabel("Clusters"))
         row.addWidget(self.cluster_count)
         row.addWidget(QLabel("Seed"))
@@ -196,7 +205,7 @@ class SpectralPCAWindow(QMainWindow):
         self.cluster_index = QSpinBox()
         self.cluster_index.setRange(1, 1)
         self.cluster_info = QLabel()
-        self.save_clusters = QPushButton("Save cluster results")
+        self.save_clusters = ToolButton("Save clusters", "save", primary=True)
         row.addWidget(QLabel("Inspect cluster"))
         row.addWidget(self.cluster_index)
         row.addWidget(self.cluster_info, 1)
@@ -229,7 +238,9 @@ class SpectralPCAWindow(QMainWindow):
     def _image_plot(title):
         plot = pg.PlotWidget(title=title)
         plot.setAspectLocked(True)
-        plot.setLabel("bottom", "X pixel")
+        plot.invertY(True)  # row 0 at the top, as in image windows
+        put_x_axis_on_top(plot)
+        plot.setLabel("top", "X pixel")
         plot.setLabel("left", "Y pixel")
         image = pg.ImageItem(axisOrder="row-major")
         plot.addItem(image)

@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPlainTextEdit,
-    QPushButton,
     QTextEdit,
     QToolButton,
     QWidget,
@@ -162,19 +161,15 @@ def copy_view_figure(view: pg.GraphicsView) -> bool:
 COPY_TOOLTIP = "Copy this graph to the clipboard, with axes, for slides"
 
 
-def make_copy_figure_button(view_getter) -> QPushButton:
+def make_copy_figure_button(view_getter) -> QToolButton:
     """Toolbar button that copies the graph returned by ``view_getter``."""
-    from pyAthina.icons import set_icon
-    from pyAthina.theme import set_button_role
+    from pyAthina.toolbar import ToolButton
 
-    button = QPushButton()
-    button.setAccessibleName("Copy figure")
     shortcut = QKeySequence(QKeySequence.StandardKey.Copy).toString(
         QKeySequence.SequenceFormat.NativeText
     )
-    button.setToolTip(f"{COPY_TOOLTIP} ({shortcut})")
-    set_button_role(button, "neutral", radius=9, padding="3px 8px")
-    set_icon(button, "copy", size=15)
+    button = ToolButton("Copy", "copy", tooltip=f"{COPY_TOOLTIP} ({shortcut})")
+    button.setAccessibleName("Copy figure")
     button.clicked.connect(lambda: copy_view_figure(view_getter()))
     return button
 

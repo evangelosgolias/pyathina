@@ -4,11 +4,8 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -16,12 +13,9 @@ from PyQt6.QtWidgets import (
 from pyAthina.theme import apply_plot_theme, set_label_role
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.profile_graph import ProfileGraphMixin
-from pyAthina.profile_measurement import (
-    style_measurement_action,
-    style_measurement_state,
-    style_measurement_toggle,
-)
+from pyAthina.profile_measurement import style_measurement_state
 from pyAthina.profile_operations import ProfileDropPlotWidget
+from pyAthina.toolbar import Toolbar, ToolButton
 
 
 class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
@@ -87,39 +81,39 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             f"Points: {self._y.size}"
         )
         self.info_label.setWordWrap(True)
-        controls = QHBoxLayout()
-        self.chk_show_source = QCheckBox("Show acquisition geometry on source")
+        self.chk_show_source = ToolButton(
+            "On image", "source", checkable=True,
+            tooltip="Show the acquisition geometry on the source image",
+        )
         self.chk_show_source.setChecked(bool(annotation_visible))
-        self.btn_show_all = QPushButton("Show all saved profiles")
+        self.btn_show_all = ToolButton(
+            "All saved", "grid", tooltip="Show all saved profiles"
+        )
         self._create_profile_graph_controls()
-        self.btn_measure = QPushButton("Measure")
-        self.btn_measure.setCheckable(True)
-        self.btn_measure_avg = QPushButton("Spacing")
-        self.btn_measure_avg.setCheckable(True)
-        self.btn_measure_avg.setToolTip(
-            "Measure consecutive line spacings and report statistics"
+        self.btn_measure = ToolButton(
+            "Measure", "measure", checkable=True,
+            tooltip="Measure distances with two cursors",
         )
-        style_measurement_toggle(self.btn_measure)
-        style_measurement_toggle(self.btn_measure_avg)
-        self.btn_set_scale = QPushButton("Scale")
+        self.btn_measure_avg = ToolButton(
+            "Spacing", "spacing", checkable=True,
+            tooltip="Measure consecutive line spacings and report statistics",
+        )
+        self.btn_set_scale = ToolButton(
+            "Scale", "scale", tooltip="Set the scale from the two cursors"
+        )
         self.btn_set_scale.setEnabled(False)
-        self.btn_mark_distance = QPushButton("Mark Δ")
+        self.btn_mark_distance = ToolButton(
+            "Mark Δ", "mark",
+            tooltip="Click to mark Δx. Hold Shift while clicking to mark Δy.",
+        )
         self.btn_mark_distance.setEnabled(False)
-        self.btn_mark_distance.setToolTip(
-            "Click to mark Δx. Hold Shift while clicking to mark Δy."
+        self.btn_reciprocal_mode = ToolButton(
+            "Reciprocal", "reciprocal", checkable=True,
+            tooltip="Report reciprocal (1/x) distances instead of direct ones.",
         )
-        self.btn_reciprocal_mode = QPushButton("Direct")
-        self.btn_reciprocal_mode.setCheckable(True)
-        self.btn_reciprocal_mode.setToolTip(
-            "Switch between direct and reciprocal distance reporting."
+        self.btn_clear_measurements = ToolButton(
+            "Clear", "clear", tooltip="Remove the measurements"
         )
-        self.btn_clear_measurements = QPushButton("Clear")
-        for button in (
-            self.btn_mark_distance,
-            self.btn_reciprocal_mode,
-            self.btn_clear_measurements,
-        ):
-            style_measurement_action(button)
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
             self.btn_set_scale,
@@ -129,22 +123,20 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         for button in self._measurement_detail_buttons:
             button.hide()
-        controls.addWidget(self.chk_show_source)
-        controls.addWidget(self.btn_show_all)
-        controls.addWidget(self.btn_measure)
-        controls.addWidget(self.btn_style)
-        controls.addWidget(self.btn_copy_figure)
-        controls.addWidget(self.btn_curve_menu)
-        controls.addStretch()
-
-        measurement_controls = QHBoxLayout()
-        measurement_controls.addWidget(self.btn_measure_avg)
-        measurement_controls.addSpacing(12)
-        measurement_controls.addWidget(self.btn_set_scale)
-        measurement_controls.addWidget(self.btn_mark_distance)
-        measurement_controls.addWidget(self.btn_reciprocal_mode)
-        measurement_controls.addWidget(self.btn_clear_measurements)
-        measurement_controls.addStretch()
+        self.toolbar = Toolbar()
+        self.toolbar.add_group(self.chk_show_source, self.btn_show_all)
+        self.toolbar.add_group(self.btn_measure)
+        self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
+        self.toolbar.add_end(self.btn_copy_figure)
+        self.measurement_toolbar = Toolbar()
+        self.measurement_toolbar.add_group(self.btn_measure_avg)
+        self.measurement_toolbar.add_group(
+            self.btn_set_scale,
+            self.btn_mark_distance,
+            self.btn_reciprocal_mode,
+            self.btn_clear_measurements,
+        )
+        self.measurement_toolbar.hide()
 
         self.measurement_label = QLabel("Measurement off — enable Measure")
         self.measurement_label.setWordWrap(True)
@@ -156,6 +148,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget = ProfileDropPlotWidget()
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", str(x_label))
+        self._refresh_scale_hint()
         self.plot_widget.setLabel("left", str(y_label))
         self.plot_widget.setTitle(self._profile_name)
         self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
@@ -175,8 +168,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.autoRange()
 
         layout.addWidget(self.info_label)
-        layout.addLayout(controls)
-        layout.addLayout(measurement_controls)
+        layout.addWidget(self.toolbar)
+        layout.addWidget(self.measurement_toolbar)
         layout.addWidget(self.measurement_label)
         layout.addWidget(self.plot_widget, stretch=1)
         layout.addWidget(self.scale_status_label)
@@ -218,6 +211,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_graph_apply_target_style("main")
         if x_label is not None:
             self.plot_widget.setLabel("bottom", str(x_label))
+            self._refresh_scale_hint()
         self.plot_widget.autoRange()
 
     def autoscale(self) -> None:
@@ -240,6 +234,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     )
     reset_scale = LineProfileWindow.reset_scale
     _update_scale_status = LineProfileWindow._update_scale_status
+    _scale_hint = LineProfileWindow._scale_hint
+    _refresh_scale_hint = LineProfileWindow._refresh_scale_hint
     _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
     _reported_distance = LineProfileWindow._reported_distance
     _distance_name = LineProfileWindow._distance_name

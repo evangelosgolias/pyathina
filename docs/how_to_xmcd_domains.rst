@@ -20,17 +20,17 @@ Arrow keys
    Translate the private working copy of ``w2``. Source datasets in the Data
    Browser are not modified.
 
-``µ±3σ``
-   When enabled, recalculates contrast from mean ± three standard deviations
-   after updates. When disabled, the current histogram levels stay locked.
-
 ``Hist``
-   Show or hide the histogram panel.
+   Show or hide the histogram panel and, under the toolbar, ``µ±3σ``, ``Lock``
+   and the level fields.
 
-``Aspect 1:1`` and ``Tight display``
+``µ±3σ``
+   Sets the contrast to mean ± three standard deviations.
+
+``1:1`` and ``Tight`` (``t``)
    Control figure geometry in the same spirit as normal image display windows.
 
-``Show stats``
+``Stats``
    Report average, standard deviation, and RMS values for ``w1``, scaled
    ``w2``, and the calculated XMCD image. If a rectangular ROI is active, the
    statistics use only that ROI.
@@ -42,18 +42,18 @@ Arrow keys
 Showing the sum image
 ---------------------
 
-Press ``Show Sum`` to open an auxiliary image for ``w1 + w2``. It updates
+Press ``Show sum`` to open an auxiliary image for ``w1 + w2``. It updates
 interactively when the factor, drift, or warp state changes. Press the button
 again to close the sum image.
 
 Experimental affine warping
 ---------------------------
 
-``Warp Image`` enables a three-point affine alignment workflow:
+``Warp`` enables a three-point affine alignment workflow:
 
-1. Press ``Warp Image``. A separate warp window opens showing ``w1``.
+1. Press ``Warp``. A separate warp window opens showing ``w1``.
 2. Move the three cursors to recognizable reference points.
-3. Press ``Set Reference``. The button turns green and the same window switches
+3. Press ``Reference``. The button is highlighted and the same window switches
    to ``w2``.
 4. Move the three cursors to the corresponding points on ``w2``.
 5. pyAthina calculates the affine transform from the point pairs and updates
@@ -62,7 +62,7 @@ Experimental affine warping
 The warp always resamples from the original private ``w2`` image plus the
 current keyboard drift, avoiding cumulative interpolation damage. If a
 reference is already set, ``Restore`` returns the warp cursors to the reference
-positions. To start over from scratch, close ``Warp Image`` and open it again.
+positions. To start over from scratch, turn ``Warp`` off and on again.
 
 Domain polar plots
 ------------------

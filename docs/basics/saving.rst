@@ -23,6 +23,12 @@ Saving writes a temporary file first and then replaces the old one, so a crash
 while saving never damages your existing file. pyAthina asks before closing,
 or opening another experiment, when there are unsaved changes.
 
+* **Unsaved changes** are shown in the Data Browser's title bar: a dot in the
+  close button on macOS, an asterisk after the title elsewhere.
+* **Progress:** data is compressed on several cores. A save that takes more
+  than half a second shows a progress window; pyAthina waits for it to
+  finish before you continue or quit.
+
 Autosave
 --------
 

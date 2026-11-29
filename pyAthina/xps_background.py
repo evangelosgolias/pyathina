@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QScrollArea,
     QSpinBox,
     QSplitter,
@@ -20,7 +19,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyAthina.figure_clipboard import add_corner_copy_button
-from pyAthina.theme import apply_plot_theme, set_button_role, set_label_role
+from pyAthina.theme import apply_plot_theme, set_label_role
+from pyAthina.toolbar import Toolbar, ToolButton
 
 
 XPS_BACKGROUND_METHODS: tuple[tuple[str, str], ...] = (
@@ -446,11 +446,17 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
 
         output_group = QGroupBox("Output")
         output_layout = QVBoxLayout(output_group)
-        self.btn_save_corrected = QPushButton("Subtract Background")
-        self.btn_save_background = QPushButton("Save Background")
-        set_button_role(self.btn_save_corrected, "primary", padding="4px 12px")
-        output_layout.addWidget(self.btn_save_corrected)
-        output_layout.addWidget(self.btn_save_background)
+        self.btn_save_corrected = ToolButton(
+            "Subtract", "check", primary=True,
+            tooltip="Subtract the background and save the result",
+        )
+        self.btn_save_background = ToolButton(
+            "Save background", "save",
+            tooltip="Save the background to the Data Browser",
+        )
+        output_toolbar = Toolbar()
+        output_toolbar.add_end(self.btn_save_background, self.btn_save_corrected)
+        output_layout.addWidget(output_toolbar)
         layout.addWidget(output_group)
 
         self.status_label = QLabel()

@@ -48,7 +48,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
 )
 
-from pyAthina.analysis import get_analysis_metadata
+from pyAthina.analysis import analysis_tag, get_analysis_metadata
 from pyAthina.app import (
     ALIGNMENT_EXPERIMENT_METADATA_KEY,
     ALIGNMENT_SETTINGS_KEY,
@@ -110,6 +110,13 @@ from pyAthina.workspace import (
 from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyAthina.xmld import fit_xmld_map
 from pyAthina.zprofile import ZProfileScaleDialog
+
+
+def _pixel_aspect(display) -> float:
+    """Screen length of one x unit relative to that of one y unit."""
+    plot = display.viewer.plot.vb.sceneBoundingRect()
+    (x0, x1), (y0, y1) = display.viewer.plot.vb.viewRange()
+    return (plot.width() / (x1 - x0)) / (plot.height() / (y1 - y0))
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -1846,7 +1853,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.window.workspace.details_tabs.count(), 3)
         self.assertIn(
             "/data/original.h5",
-            self.window.workspace.inspector_text.toPlainText(),
+            self.window.workspace.inspector_view.toPlainText(),
         )
         history = self.window.workspace.history_text.toPlainText()
         self.assertIn("image_binning", history)
@@ -1930,7 +1937,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("modified_utc", note)
         self.assertIn(
             "Feature appears after alignment.",
-            dialog.metadata_text.toPlainText(),
+            dialog.metadata_view.toPlainText(),
         )
 
     def test_notebook_editor_updates_model_and_menu(self) -> None:
@@ -5449,7 +5456,7 @@ class WorkspaceTests(unittest.TestCase):
         editor = self.window.fft_filter_windows[-1]
         self.assertIsInstance(editor, FFTFilterWindow)
         self.assertEqual(editor.current_layer, 0)
-        self.assertIn("1/um", editor.fft_plot.getAxis("bottom").labelText)
+        self.assertIn("1/um", editor.fft_plot.getAxis("top").labelText)
         frequency_step = abs(editor._frequency_x[1] - editor._frequency_x[0])
         editor._shapes.append(
             {
@@ -7187,8 +7194,9 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.windowTitle(),
-            "pyAthina Data Browser",
+            "pyAthina Data Browser[*]",
         )
+        self.assertFalse(self.window.isWindowModified())
         self.assertEqual(
             self.window.statusBar().currentMessage(),
             "Created a new experiment.",
@@ -7892,21 +7900,45 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(display.chk_lock_aspect.isChecked())
         self.assertFalse(display.chk_tight_area.isChecked())
         self.assertEqual(display.chk_lock_levels.text(), "Lock")
-        self.assertEqual(display.chk_lock_aspect.text(), "1:1")
-        self.assertEqual(display.chk_tight_area.text(), "Tight")
+        for button, name in (
+            (display.chk_lock_aspect, "1:1"),
+            (display.chk_tight_area, "Tight"),
+        ):
+            # Icon toggles: a square for 1:1, a filled square for Tight.
+            self.assertTrue(button.isCheckable())
+            self.assertFalse(button.icon().isNull())
+            self.assertEqual(button.accessibleName(), name)
+            self.assertIn(name, button.toolTip())
         self.assertIn("Lock contrast", display.chk_lock_levels.toolTip())
         self.assertIn("Resize", display.chk_tight_area.toolTip())
         self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
-        for checkbox in (
-            display.chk_lock_levels,
+        self.assertGreaterEqual(
+            display.chk_lock_levels.minimumWidth(),
+            display.chk_lock_levels.sizeHint().width(),
+        )
+        # Auto and µ±3σ sit in the histogram row, shown while Hist is on.
+        display.show()
+        self.app.processEvents()
+        # The toolbar: Hist, 1:1, Tight, then Copy, all of the same height.
+        buttons = (
+            display.btn_hist,
             display.chk_lock_aspect,
             display.chk_tight_area,
-        ):
-            self.assertTrue(checkbox.text())
-            self.assertGreaterEqual(
-                checkbox.minimumWidth(),
-                checkbox.sizeHint().width(),
-            )
+            display.btn_copy_display,
+        )
+        corners = [button.mapTo(display, button.rect().topLeft()) for button in buttons]
+        self.assertEqual([c.x() for c in corners], sorted(c.x() for c in corners))
+        self.assertEqual(len({c.y() for c in corners}), 1)
+        for button in buttons[1:]:
+            self.assertEqual(button.height(), display.btn_hist.height())
+        for button in (display.btn_auto_contrast, display.btn_hist_mean_sigma):
+            self.assertIs(button.parentWidget(), display.histogram_row)
+            self.assertFalse(button.isVisible())
+        display.btn_hist.click()
+        self.assertTrue(display.btn_auto_contrast.isVisible())
+        self.assertTrue(display.btn_hist_mean_sigma.isVisible())
+        display.btn_hist.click()
+        self.assertTrue(display.histogram_row.isHidden())
         rect = display.viewer._image_rect()
         expected_x = [rect.left(), rect.right()]
         expected_y = [rect.top(), rect.bottom()]
@@ -8064,10 +8096,10 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(third_id)
         QTest.qWait(20)
         third = self.window.stack_display_windows[third_id]
-        self.assertEqual(
-            (third.viewer.width(), third.viewer.height()),
-            source_viewer_size,
-        )
+        # New windows fit their image (square pixels) inside the saved canvas.
+        self.assertEqual(third.viewer.width(), source_viewer_size[0])
+        self.assertLessEqual(third.viewer.height(), source_viewer_size[1])
+        self.assertAlmostEqual(_pixel_aspect(third), 1.0, delta=0.02)
         self.assertTrue(third.chk_lock_levels.isChecked())
         self.assertFalse(third.chk_lock_aspect.isChecked())
         self.assertFalse(third.chk_tight_area.isChecked())
@@ -8125,6 +8157,173 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(visible._contrast_mode, "auto")
         self.assertFalse(hidden.chk_lock_levels.isChecked())
         self.assertEqual(hidden._contrast_mode, "mean_sigma")
+
+    def _open_image(
+        self, name, shape, x_range, y_range, units=("µm", "µm")
+    ):
+        stack = ImageStack(np.zeros((1, *shape)), name=name).with_linear_axis_ranges(
+            x_range=x_range, y_range=y_range
+        )
+        for axis, unit in zip(("x", "y"), units):
+            stack.data_array.coords[axis].attrs["units"] = unit
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        QTest.qWait(250)
+        return self.window.stack_display_windows[item_id]
+
+    def test_autoscale_button_is_top_left_and_works_like_cmd_a(self) -> None:
+        self.window.show()
+        display = self._open_image("button", (40, 40), (0.0, 10.0), (0.0, 10.0))
+        plot = display.viewer.plot
+        rect = display.viewer._image_rect()
+
+        self.assertEqual((plot.autoBtn.pos().x(), plot.autoBtn.pos().y()), (0.0, 0.0))
+        plot.vb.setRange(xRange=(2.0, 4.0), yRange=(2.0, 4.0), padding=0.0)
+        plot.autoBtn.clicked.emit(plot.autoBtn)
+        self.app.processEvents()
+
+        view_x, view_y = plot.vb.viewRange()
+        np.testing.assert_allclose(view_x, (rect.left(), rect.right()))
+        np.testing.assert_allclose(view_y, (rect.top(), rect.bottom()))
+        self.assertEqual(plot.vb.autoRangeEnabled(), [False, False])
+        self.assertTrue(display.viewer.marquee.previous_view())  # ⌘Z
+        np.testing.assert_allclose(plot.vb.viewRange()[0], (2.0, 4.0))
+
+    def test_profile_tags_are_short_and_stay_inside_the_image(self) -> None:
+        self.window.show()
+        display = self._open_image("scan_0020", (100, 100), (0.0, 10.0), (0.0, 10.0))
+        item_id, viewer = display.item_id, display.viewer
+
+        def save_line(start, end) -> None:
+            self.window._set_active_window(item_id)
+            viewer._set_line_roi_points(QPointF(*start), QPointF(*end))
+            viewer.set_line_profile_defined(True)
+            viewer.line_roi.show()
+            self.window.plot_line_profile()
+            self.window.line_profile_window.btn_save_profile.click()
+            self.app.processEvents()
+
+        save_line((2.0, 2.0), (6.0, 7.0))
+        # Both start in the top right corner, at the same point.
+        save_line((9.9, 0.1), (8.0, 3.0))
+        save_line((9.9, 0.1), (6.0, 0.6))
+
+        def tag_boxes() -> list:
+            return [
+                (tag.textItem.toPlainText(),
+                 tag.textItem.mapRectToScene(tag.textItem.boundingRect()))
+                for tags in viewer._analysis_tags.values() for tag in tags
+            ]
+
+        def check() -> None:
+            area = viewer.plot.vb.sceneBoundingRect().adjusted(-1, -1, 1, 1)
+            boxes = tag_boxes()
+            for index, (label, box) in enumerate(boxes):
+                self.assertTrue(area.contains(box), label)
+                for other_label, other in boxes[index + 1:]:
+                    common = box.intersected(other)
+                    self.assertLess(
+                        min(common.width(), common.height()), 1.0,
+                        (label, other_label),
+                    )
+
+        self.assertEqual(
+            [label for label, _box in tag_boxes()], ["lprof", "lprof_0", "lprof_1"]
+        )
+        check()
+        # After zooming, a tag near the new right edge turns to the left.
+        viewer.plot.vb.setRange(xRange=(0.0, 2.1), yRange=(1.0, 5.0), padding=0.0)
+        self.app.processEvents()
+        first = viewer.plot.vb.sceneBoundingRect()
+        label, box = tag_boxes()[0]
+        self.assertTrue(first.adjusted(-1, -1, 1, 1).contains(box), label)
+
+    def test_analysis_tags_drop_the_source_name(self) -> None:
+        self.assertEqual(analysis_tag("scan_lprof_0", ["scan"]), "lprof_0")
+        self.assertEqual(analysis_tag("scan_zprof", ["renamed", "scan"]), "zprof")
+        self.assertEqual(analysis_tag("scan_norm_lprof", ["scan"]), "norm_lprof")
+        self.assertEqual(analysis_tag("domain wall", ["scan"]), "domain wall")
+        self.assertEqual(analysis_tag("scan_", ["scan"]), "scan_")
+        self.assertEqual(analysis_tag("scan", ["", "scan"]), "scan")
+
+    def test_image_views_have_the_x_axis_on_top(self) -> None:
+        display = self._open_image("axis", (20, 30), (0.0, 3.0), (0.0, 2.0))
+        plot = display.viewer.plot
+
+        def check(label: str) -> None:
+            self.assertTrue(plot.getAxis("top").isVisible())
+            self.assertFalse(plot.getAxis("bottom").isVisible())
+            self.assertIn(label, plot.getAxis("top").labelText)
+
+        check("µm")
+        display.viewer.set_image(np.zeros((4, 5)), axis_labels={"x": "kx"})
+        check("kx")
+        display.viewer.clear_image()
+        check("x")
+
+    def test_new_image_windows_open_square_and_tight_but_unticked(self) -> None:
+        self.window.show()
+        for name, shape, x_range, y_range in (
+            ("square", (40, 40), (0.0, 10.0), (0.0, 10.0)),
+            ("wide", (30, 90), (0.0, 30.0), (0.0, 10.0)),
+            # Narrow enough for the toolbar to wrap onto a second row.
+            ("tall", (90, 36), (0.0, 4.0), (0.0, 10.0)),
+        ):
+            with self.subTest(name):
+                display = self._open_image(name, shape, x_range, y_range)
+
+                self.assertFalse(display.chk_lock_aspect.isChecked())
+                self.assertFalse(display.chk_tight_area.isChecked())
+                self.assertFalse(display.viewer.plot.vb.state["aspectLocked"])
+                self.assertAlmostEqual(_pixel_aspect(display), 1.0, delta=0.02)
+                # Tight: the view is the image, without margins.
+                rect = display.viewer._image_rect()
+                view_x, view_y = display.viewer.plot.vb.viewRange()
+                self.assertAlmostEqual(view_x[1] - view_x[0], rect.width(), delta=0.02 * rect.width())
+                self.assertAlmostEqual(view_y[1] - view_y[0], rect.height(), delta=0.02 * rect.height())
+                # Not locked: the window resizes freely afterwards.
+                size = display.size()
+                display.resize(size.width() + 60, size.height())
+                QTest.qWait(250)
+                self.assertEqual(display.width(), size.width() + 60)
+                self.assertEqual(display.height(), size.height())
+
+    def test_new_image_windows_fill_the_window_when_square_pixels_do_not_fit(
+        self,
+    ) -> None:
+        self.window.show()
+        for name, x_range, units in (
+            ("mixed units", (0.0, 30.0), ("eV", "µm")),
+            ("very elongated", (0.0, 100.0), ("µm", "µm")),
+        ):
+            with self.subTest(name):
+                display = self._open_image(name, (30, 90), x_range, (0.0, 10.0), units)
+
+                self.assertGreater(display.height(), 600)
+                rect = display.viewer._image_rect()
+                view_x, view_y = display.viewer.plot.vb.viewRange()
+                self.assertAlmostEqual(view_x[1] - view_x[0], rect.width())
+                self.assertAlmostEqual(view_y[1] - view_y[0], rect.height())
+
+    def test_restored_window_geometry_wins_over_saved_window_settings(self) -> None:
+        self.window.settings.setValue(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            json.dumps({"viewer_width": 600, "viewer_height": 500}),
+        )
+        display = self._open_image("restore", (40, 40), (0.0, 10.0), (0.0, 10.0))
+        item_id = display.item_id
+        display.resize(520, 430)
+        geometry = bytes(display.saveGeometry().toHex()).decode()
+        display.close()
+        QTest.qWait(20)
+
+        self.window._restore_stack_display_layouts(
+            {"windows": {item_id: {"geometry": geometry}}}
+        )
+        QTest.qWait(60)
+
+        restored = self.window.stack_display_windows[item_id]
+        self.assertEqual((restored.width(), restored.height()), (520, 430))
 
     def test_old_saved_settings_cannot_enable_aspect_or_tight_by_default(
         self,
@@ -9324,7 +9523,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(hasattr(display.viewer, "line_start_label"))
         self.assertFalse(hasattr(display.viewer, "line_end_label"))
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
-        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "primary")
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "tool_primary")
         self.assertAlmostEqual(profile_window.spin_stv.value(), 100.0)
         self.assertAlmostEqual(profile_window.spin_hv.value(), 150.0)
         self.assertEqual(profile_window.spin_hv.minimum(), 0.0)
@@ -9360,15 +9559,15 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
-        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "on")
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "tool_on")
         profile_window.btn_set_xps_scale.click()
         self.assertTrue(display.viewer.xps_scale_markers_visible())
         self.assertTrue(profile_window.btn_set_xps_scale.isChecked())
-        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "primary")
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "tool_primary")
         profile_window.btn_set_xps_scale.click()
         self.assertFalse(display.viewer.xps_scale_markers_visible())
         self.assertFalse(profile_window.btn_set_xps_scale.isChecked())
-        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "on")
+        self.assertEqual(widget_role(profile_window.btn_set_xps_scale), "tool_on")
         self.assertEqual(len(display.viewer._xps_guide_items), 6)
         guide = display.viewer._xps_guide_items[0]
         tick_length = np.hypot(
@@ -9912,7 +10111,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.plot_z_profile()
         z_window = self.window.z_profile_window
-        self.assertEqual(z_window.btn_set_z_scale.text(), "Set Scale")
+        self.assertEqual(z_window.btn_set_z_scale.text(), "Set scale")
         z_window.set_z_display_scale(
             start=100.0,
             step=2.5,
@@ -10608,11 +10807,14 @@ class WorkspaceTests(unittest.TestCase):
         slice_window = self.window.line_slice_window
         self.assertEqual(slice_window.btn_auto_contrast.text(), "Auto")
         self.assertEqual(slice_window.btn_hist_mean_sigma.text(), "µ±3σ")
+        for button in (slice_window.btn_auto_contrast, slice_window.btn_hist_mean_sigma):
+            self.assertIs(button.parentWidget(), slice_window.histogram_row)
+        self.assertTrue(slice_window.histogram_row.isHidden())
         self.assertEqual(slice_window.btn_hist.text(), "Hist")
         self.assertFalse(hasattr(slice_window, "btn_save_display"))
         self.assertEqual(slice_window.btn_copy_display.text(), "Copy")
-        self.assertEqual(slice_window.btn_save_profile.text(), "Save profile")
-        self.assertEqual(slice_window.lbl_profile_width.text(), "width")
+        self.assertEqual(slice_window.btn_save_profile.text(), "Save")
+        self.assertEqual(slice_window.lbl_profile_width.text(), "Width")
         self.assertFalse(slice_window.btn_hist.isChecked())
         self.assertEqual(slice_window.chk_lock_levels.text(), "Lock")
         self.assertTrue(slice_window.chk_lock_levels.isHidden())
@@ -11999,6 +12201,11 @@ class WorkspaceTests(unittest.TestCase):
         display = self.window.stack_display_windows[item_id]
 
         self.assertFalse(display.layer_controls.isHidden())
+        # The layer slider sits under the toolbar, above the image.
+        self.assertLess(
+            display.layer_controls.mapTo(display, display.layer_controls.rect().topLeft()).y(),
+            display.viewer.mapTo(display, display.viewer.rect().topLeft()).y(),
+        )
         self.assertEqual(display.spin_layer.minimum(), 0)
         self.assertEqual(display.spin_layer.maximum(), 3)
         self.assertEqual(display.spin_layer.value(), 0)

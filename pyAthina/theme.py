@@ -264,7 +264,11 @@ def apply_plot_theme(view) -> None:
 
 # ---------------------------------------------------------------- buttons
 
-BUTTON_ROLES = ("primary", "neutral", "toggle", "on", "danger", "attention")
+BUTTON_ROLES = (
+    "primary", "neutral", "toggle", "on", "danger", "attention",
+    # Toolbar buttons with the icon above the label (pyAthina.toolbar).
+    "tool", "tool_on", "tool_primary",
+)
 
 
 def _button_box(radius: int, padding: str, bold: bool) -> str:
@@ -286,6 +290,35 @@ def button_style(
     )
 
 
+def _tool_button_style(role: str) -> str:
+    t = tokens()
+    box = "border-radius: 7px; padding: 3px 4px; font-size: 11px;"
+    background, colour, border, hover = {
+        "tool": ("transparent", t.neutral_text, "transparent", t.neutral_hover),
+        "tool_on": (t.on_bg, t.on_text, t.on_border, t.on_hover),
+        "tool_primary": (t.accent, t.accent_text, t.accent, t.accent_hover),
+    }[role]
+    sheet = (
+        f"QPushButton {{ background-color: {background}; color: {colour};"
+        f" border: 1px solid {border}; {box} }}"
+        f"QPushButton:hover {{ background-color: {hover}; }}"
+    )
+    if role == "tool":
+        sheet += (
+            "QPushButton:checked {"
+            f" background-color: {t.on_bg}; color: {t.on_text};"
+            f" border: 1px solid {t.on_border}; }}"
+        )
+    primary = role == "tool_primary"
+    disabled = t.disabled_bg if primary else "transparent"
+    outline = t.disabled_border if primary else "transparent"
+    return sheet + (
+        f"QPushButton:disabled {{ background-color: {disabled};"
+        f" color: {t.disabled_text}; border: 1px solid {outline}; }}"
+        "QPushButton::menu-indicator { image: none; width: 0px; }"
+    )
+
+
 def _button_style(
     role: str,
     radius: int,
@@ -294,6 +327,8 @@ def _button_style(
 ) -> str:
     if role not in BUTTON_ROLES:
         raise ValueError(f"Unknown button role: {role!r}")
+    if role.startswith("tool"):
+        return _tool_button_style(role)
     t = tokens()
     strong = role in {"primary", "on", "danger", "attention"} if bold is None else bold
     box = _button_box(radius, padding, strong)
@@ -367,7 +402,7 @@ def set_button_role(button, role: str | None, **style) -> None:
     )
     button.setProperty(ROLE_STYLE_PROPERTY, json.dumps(style))
     sheet = button_style(role, **style)
-    if style["selector"] == "QToolButton":
+    if style["selector"] == "QToolButton" and not role.startswith("tool"):
         sheet += (
             "QToolButton::menu-indicator {"
             " subcontrol-origin: padding;"
@@ -485,7 +520,21 @@ def thumbnail_style() -> str:
     )
 
 
+def tool_separator_style() -> str:
+    """The thin line between toolbar groups (centred in its widget)."""
+    return (
+        "QFrame { border: none; border-left: 1px solid"
+        f" {tokens().neutral_border}; margin-left: 4px; }}"
+    )
+
+
+def tool_caption_style() -> str:
+    return "font-size: 11px;"
+
+
 THEMED_STYLES = {
+    "tool_separator": tool_separator_style,
+    "tool_caption": tool_caption_style,
     "thumbnail": thumbnail_style,
     "group_box": group_box_style,
     "disabled_spinbox": disabled_spinbox_style,

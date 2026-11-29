@@ -11,15 +11,18 @@ menu.
 
    Double-click a dataset in the :doc:`data_browser` to open it.
 
-1. **Auto · µ±3σ** — contrast from minimum–maximum, or mean ± 3 standard
-   deviations, of the visible area (of the marquee while **Hist** is on).
-   Levels always apply to the whole image.
-2. **Hist** — the histogram, numeric limits and **Lock** (keeps contrast while
-   you change layers).
-3. **Marquee** — drag to draw. Click inside for its menu.
-4. **ROI** — the region used by profiles and ROI-based operations.
-5. **Layers** — drag, type a layer number, or scroll over the image. Layers
-   count from 0: the last of 21 layers reads **20/20**.
+1. **Hist** — the histogram and, under the toolbar, its controls: **Auto**,
+   **µ±3σ**, **Lock** (keeps contrast while you change layers) and the numeric
+   limits.
+2. **Auto · µ±3σ** — contrast from minimum–maximum, or mean ± 3 standard
+   deviations, of the marquee or else the visible area. Levels always apply to
+   the whole image.
+3. **1:1** and **Tight** (**t**) — see below; highlighted while on.
+4. **Layers** — the slider under the toolbar. Drag, type a layer number, or
+   scroll over the image. Layers count from 0: the last of 21 layers reads
+   **20/20**.
+5. **Marquee** — drag to draw. Click inside for its menu.
+6. **ROI** — the region used by profiles and ROI-based operations.
 
 The mouse
 ---------
@@ -44,8 +47,11 @@ The mouse
      - Pan.
    * - Scroll / Shift-scroll
      - Change layer / zoom.
+   * - ← / → (⇧ for 10)
+     - Previous / next layer.
    * - Double-click empty space, or ⌘A
-     - Autoscale (fit the image).
+     - Autoscale (fit the image). The **A** button that appears in the top-left
+       corner does the same.
    * - ⌘Z
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
@@ -96,8 +102,13 @@ Zooming never changes the ROI, and the ROI never changes the contrast.
 Good to know
 ------------
 
-* **1:1** gives equal screen length to equal X and Y units; **Tight** removes
-  empty margins.
+* The origin is at the top left: X runs along the top and Y down the left side.
+* A new window opens with square pixels and fitted to its image. This applies
+  when X and Y have the same units and the image is at most 5 times longer
+  than it is wide; other images fill the window.
+* The **1:1** and **Tight** buttons start off, so you can resize and zoom
+  freely. Turn on **1:1** to keep the pixels square, **Tight** to keep the
+  window fitted to the image.
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
 * **Processing > Stack/image operations > Partition wave / Partition layer**
   cut the marquee (or the ROI) from all layers or the shown layer.

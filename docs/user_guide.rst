@@ -142,9 +142,9 @@ Data Browser selection when the Data Browser is in front.
   components, and save the sparse foreground or low-rank background you need.
   This is a separate tool from spectral PCA.
 * **Particle analysis**: choose bright/dark particles and threshold/cleanup
-  settings, then **Update analysis**. Inspect the label overlay and table,
-  especially touching/border objects. **Save particle map** retains the result;
-  **Export measurements CSV...** exports measurements.
+  settings, then **Update**. Inspect the label overlay and table,
+  especially touching/border objects. **Save map** retains the result;
+  **Export CSV** exports measurements.
 
 These tools are experimental; inspect outputs against the source before
 quantitative use. Parameters and saved analysis metadata are described in

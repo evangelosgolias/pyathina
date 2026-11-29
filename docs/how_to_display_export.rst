@@ -9,7 +9,8 @@ window is intentionally lightweight: it shows the active layer, optional stack
 navigation, contrast controls, the physical axes when coordinate metadata are
 available, and any active ROI or measurement annotations.
 
-Useful display controls:
+Useful display controls (``Auto``, ``µ±3σ``, ``Lock`` and the level fields
+appear under the toolbar while ``Hist`` is on):
 
 ``Auto``
    Recalculate contrast from the currently visible image area. With ``Hist``
@@ -21,9 +22,8 @@ Useful display controls:
    ``Auto``, a marquee limits the statistics while ``Hist`` is on.
 
 ``Hist``
-   Show or hide the histogram/color-scale panel and the precise ``H_low`` and
-   ``H_high`` fields. The button is red when the histogram is hidden and green
-   when it is visible.
+   Show or hide the histogram/color-scale panel and, under the toolbar, the
+   contrast controls. The button is highlighted while the histogram is shown.
 
 ``Lock``
    Appears only while the histogram panel is enabled. Check it to keep the
@@ -34,17 +34,18 @@ Useful display controls:
    Set the histogram low and high levels numerically. The fields and histogram
    handles are linked, so editing either one updates the other.
 
-``1:1``
+``1:1`` (``1:1`` in a square)
    Lock the display so one X-axis unit and one Y-axis unit occupy the same
    screen length. This is useful for calibrated spatial images.
 
-``Tight``
+``Tight`` (``t`` in a filled square)
    Fit the plotted image tightly into the available graph area. Toggle it when
    you want the window to behave more like a compact figure view.
 
-New display windows leave ``Aspect 1:1`` and ``Tight display`` off by default,
-so opening data does not unexpectedly resize or constrain the view. An aspect
-ratio default can be selected in Preferences.
+A new image window opens with square pixels and fitted to its image (when X
+and Y have the same units and the image is at most 5 times longer than it is
+wide), with ``1:1`` and ``Tight`` off so that resizing and zooming are not
+constrained. An aspect ratio lock can be selected as the default in Preferences.
 
 Application preferences
 -----------------------

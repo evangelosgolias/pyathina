@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import Callable, Optional, Sequence, Tuple
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -10,7 +11,6 @@ import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates, shift as nd_shift
 from scipy.fft import irfftn, next_fast_len, rfftn
-from scipy.signal import correlation_lags
 from skimage.registration import phase_cross_correlation
 
 
@@ -256,6 +256,26 @@ def _validate_alignment_inputs(stack: np.ndarray, reference_index: int) -> int:
     return n_images
 
 
+@contextmanager
+def _single_threaded_opencv():
+    """OpenCV single-threaded while our own threads align the layers.
+
+    The setting is process-wide, so the previous one is restored afterwards;
+    otherwise every later filter and warp would stay single-threaded.
+    """
+    try:
+        previous = cv2.getNumThreads()
+        cv2.setNumThreads(1)
+    except Exception:
+        LOGGER.debug("Could not set the OpenCV thread count.", exc_info=True)
+        yield
+        return
+    try:
+        yield
+    finally:
+        cv2.setNumThreads(previous)
+
+
 def _align_stack_parallel(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -288,14 +308,6 @@ def _align_stack_parallel(
     if n_images == 1:
         return aligned, shifts, transforms, transform_models
 
-    try:
-        cv2.setNumThreads(1)
-    except Exception:
-        LOGGER.debug(
-            "Could not force OpenCV to use a single thread.",
-            exc_info=True,
-        )
-
     prepared = None
     if method == ALIGNMENT_METHOD_CORRELATION:
         try:
@@ -325,7 +337,7 @@ def _align_stack_parallel(
         aligned[index] = np.asarray(aligned_image, dtype=arr.dtype)
         return index, shift, transform, model_name
 
-    with ThreadPoolExecutor(
+    with _single_threaded_opencv(), ThreadPoolExecutor(
         max_workers=min(max(1, int(num_workers)), n_images - 1),
         thread_name_prefix="pyathina-align",
     ) as executor:
@@ -808,6 +820,7 @@ def estimate_shift_correlation(
     ``prepared`` (from :func:`prepare_correlation_reference`) skips redoing
     the reference for every layer of a stack.
     """
+    from scipy.signal import correlation_lags
     if prepared is None:
         prepared = prepare_correlation_reference(reference, roi)
     roi = prepared["roi"]
@@ -1418,14 +1431,6 @@ def _align_stack_multi_roi_global(
     if n_images == 1:
         return aligned, shifts, transforms, transform_models
 
-    try:
-        cv2.setNumThreads(1)
-    except Exception:
-        LOGGER.debug(
-            "Could not force OpenCV to use a single thread.",
-            exc_info=True,
-        )
-
     def align_index(index: int) -> tuple[int, np.ndarray, np.ndarray, str]:
         aligned_image, shift, transform, model = _align_single_multi_roi_translation(
             reference,
@@ -1441,20 +1446,21 @@ def _align_stack_multi_roi_global(
 
     worker_count = min(max(1, int(num_workers)), max(1, n_images - 1))
     if worker_count <= 1:
-        for index in range(n_images):
-            if index == reference_index:
-                continue
-            idx, aligned_image, shift, transform, model = align_index(index)
-            aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
-            shifts[idx] = np.asarray(shift, dtype=np.float64)
-            transforms[idx] = np.asarray(transform, dtype=np.float32)
-            transform_models[idx] = str(model)
-            done += 1
-            if progress_callback is not None:
-                progress_callback(done, n_images)
+        with _single_threaded_opencv():
+            for index in range(n_images):
+                if index == reference_index:
+                    continue
+                idx, aligned_image, shift, transform, model = align_index(index)
+                aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
+                shifts[idx] = np.asarray(shift, dtype=np.float64)
+                transforms[idx] = np.asarray(transform, dtype=np.float32)
+                transform_models[idx] = str(model)
+                done += 1
+                if progress_callback is not None:
+                    progress_callback(done, n_images)
         return aligned, shifts, transforms, transform_models
 
-    with ThreadPoolExecutor(
+    with _single_threaded_opencv(), ThreadPoolExecutor(
         max_workers=worker_count,
         thread_name_prefix="pyathina-align-multi-roi",
     ) as executor:

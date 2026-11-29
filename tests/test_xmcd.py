@@ -346,7 +346,7 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(window.factor, 1.0)
             self.assertEqual(window.spin_factor.text(), "1")
             self.assertEqual(window.spin_drift.text(), "1")
-            self.assertEqual(window.chk_show_sum.text(), "Show Sum")
+            self.assertEqual(window.chk_show_sum.text(), "Show sum")
             self.assertTrue(window.sum_viewer.isHidden())
             window.chk_show_sum.setChecked(True)
             self.assertFalse(window.sum_viewer.isHidden())
@@ -400,11 +400,11 @@ class XMCDTests(unittest.TestCase):
         )
         try:
             self.assertFalse(window.chk_show_sum.isChecked())
-            self.assertEqual(widget_role(window.chk_show_sum), "toggle")
+            self.assertEqual(widget_role(window.chk_show_sum), "tool")
             window.chk_show_sum.click()
             self.assertTrue(window.chk_show_sum.isChecked())
             self.assertFalse(window.sum_viewer.isHidden())
-            self.assertEqual(widget_role(window.chk_show_sum), "toggle")
+            self.assertEqual(widget_role(window.chk_show_sum), "tool")
             np.testing.assert_array_equal(
                 window.sum_viewer.current_image,
                 first[0] + second[0],
@@ -421,14 +421,14 @@ class XMCDTests(unittest.TestCase):
             self.assertTrue(
                 all(target.isVisible() for target in window._warp_targets)
             )
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "neutral")
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool")
             window.btn_set_warp_reference.click()
             reference = window._warp_reference_points.copy()
             np.testing.assert_array_equal(
                 window._warp_window.viewer.current_image,
                 second[0],
             )
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "on")
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool_on")
 
             window.drift(0, 1)
             translated = nd_shift(
@@ -483,7 +483,7 @@ class XMCDTests(unittest.TestCase):
                 [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             )
             np.testing.assert_array_equal(window._w2_shifted, second)
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "on")
+            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool_on")
 
             window.chk_show_sum.click()
             self.assertTrue(window.sum_viewer.isHidden())
@@ -675,14 +675,17 @@ class XMCDTests(unittest.TestCase):
 
             self.assertFalse(window.chk_aspect_1_to_1.isChecked())
             self.assertFalse(window.chk_tight_display.isChecked())
-            self.assertEqual(window.chk_aspect_1_to_1.text(), "1:1")
-            self.assertEqual(window.chk_tight_display.text(), "Tight")
+            self.assertEqual(window.chk_aspect_1_to_1.accessibleName(), "1:1")
+            self.assertEqual(window.chk_tight_display.accessibleName(), "Tight")
+            self.assertIs(window.btn_lock_hist_sigma.parentWidget(), window.histogram_row)
+            self.assertTrue(window.histogram_row.isHidden())
             window.chk_tight_display.click()
             self.assertTrue(window.chk_tight_display.isChecked())
             self.assertTrue(window.chk_aspect_1_to_1.isChecked())
             self.assertTrue(window.hist_levels.edit_low.isHidden())
             self.assertTrue(window.chk_lock_levels.isHidden())
             window.btn_hist.click()
+            self.assertFalse(window.histogram_row.isHidden())
             self.assertFalse(window.chk_lock_levels.isHidden())
             self.assertFalse(window.hist_levels.edit_low.isHidden())
             self.assertIn("sub", window.hist_levels.lbl_low.text())

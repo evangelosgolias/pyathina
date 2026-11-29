@@ -70,7 +70,7 @@ image values between pixel centres. Distance starts at zero and follows the
 physical line length using X/Y calibration. Check Inspector first if the axis
 shows pixels when you expect micrometres.
 
-**Profile width** is the width of the sampling strip in **pixels**, perpendicular
+**Width** is the width of the sampling strip in **pixels**, perpendicular
 to the line. Width 1 samples the centre line; larger widths average parallel
 samples across the strip. This can reduce noise but also mix adjacent features.
 It does not change the drawn curve's thickness. **Reverse** changes the direction
@@ -84,7 +84,7 @@ boundary remains representative of the selected region.
    :alt: A line profile window.
    :width: 100%
 
-   A live curve is a preview until you press **Save**: (1) **Profile width**,
+   A live curve is a preview until you press **Save**: (1) **Width**,
    (2) **Measure**, (3) the curve, (4) **Save**.
 
 How a Z profile works
@@ -107,7 +107,7 @@ The tool samples the same spatial line in every layer, then places the resulting
 profiles together as an image. Horizontal position is distance along the line,
 vertical position is Z, and colour represents sampled intensity. Width controls
 averaging across the strip, as for a line profile. Use this to see whether an edge
-moves or its intensity changes through a scan. **Save profile** keeps the slice
+moves or its intensity changes through a scan. **Save** keeps the slice
 as a dataset in the Data Browser.
 
 How XPS calibration works
@@ -129,7 +129,7 @@ Measure, compare, and keep the result
 -------------------------------------
 
 **Measure** enables two graph cursors: drag them to inspect coordinate and
-intensity differences. **Style** changes appearance; **Compare dataset** overlays
+intensity differences. **Style** changes appearance; **Compare** overlays
 a compatible saved curve. For smoothing, normalisation, or baseline subtraction,
 activate the curve and open **Operations > 1D Operations**.
 

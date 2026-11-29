@@ -95,6 +95,8 @@ Images and graphs
      - Pan
    * - Scroll / **Shift-scroll**
      - Change layer / zoom
+   * - **← / →** (⇧ for 10)
+     - Previous / next layer
 
 On Windows and Linux, read **Ctrl** for ⌘ and **Alt** for Option.
 

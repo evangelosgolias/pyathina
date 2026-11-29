@@ -10,16 +10,14 @@ from typing import Callable
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
-from scipy.optimize import least_squares
 
 from pyAthina.figure_clipboard import add_corner_copy_button
 from pyAthina.colormaps import twilight_shifted
@@ -31,6 +29,7 @@ from pyAthina.viewer import (
     configure_histogram_toggle,
 )
 from pyAthina.theme import apply_plot_theme
+from pyAthina.toolbar import ToolButton
 
 
 LOGGER = logging.getLogger(__name__)
@@ -96,6 +95,8 @@ class XMLDFitResult:
 
 
 class XMLDFitInspectionWindow(QMainWindow):
+    closed = pyqtSignal(object)
+
     def __init__(
         self,
         source: ImageStack,
@@ -134,7 +135,7 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.lbl_map.setStyleSheet("font-weight: 600;")
         header.addWidget(self.lbl_map)
         header.addWidget(self.lbl_pixel, stretch=1)
-        self.btn_hist = QPushButton("Hist")
+        self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
         header.addWidget(self.btn_hist)
         outer.addLayout(header)
         content = QHBoxLayout()
@@ -261,6 +262,10 @@ class XMLDFitInspectionWindow(QMainWindow):
             f"Pixel (row={row}, column={column}) | {coefficient_text} | "
             f"chi-square={chisq:.6g}"
         )
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self.closed.emit(self)
+        super().closeEvent(event)
 
 
 def compile_fit_function(
@@ -682,6 +687,7 @@ def fit_xmld_map(
     total = rows * columns
 
     def fit_pixel(row: int, column: int):
+        from scipy.optimize import least_squares
         signal = values[:, row, column]
         finite = np.isfinite(signal) & np.isfinite(angles)
         if np.count_nonzero(finite) < max(3, len(parameter_names)):
