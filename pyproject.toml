@@ -28,7 +28,7 @@ dependencies = [
     "xarray",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
