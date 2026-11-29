@@ -1,7 +1,7 @@
 Spectral PCA and cluster analysis
 ===================================
 
-Open **Experimental Panel > Spectral PCA / clusters** with an aligned stack
+Open **Operations > Spectral PCA / clusters** with an aligned stack
 selected in the Data Browser. The explorer follows the component inspection
 and clustering workflow in the
 `MANTiS guide <https://docs.spectromicroscopy.com/#pca-tab>`_.

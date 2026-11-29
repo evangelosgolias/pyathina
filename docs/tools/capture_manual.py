@@ -243,12 +243,13 @@ capture(
     "The Data Browser: your experiment",
     [
         (browser.current_folder_status, "Current folder", "New data lands here. Set it with Folder > Set current folder."),
-        (browser.data_tree, "Datasets and folders", "Select to inspect, double-click to display, drag to reorganise."),
+        (browser.btn_folder_menu, "Buttons", "Display, Folder and Actions menus, Details, Import, console, Spaces, shortcuts."),
+        ((browser.data_tree, QPoint(230, 150)), "Datasets and folders", "Select to inspect, double-click to display, drag to reorganise."),
+        ((browser.data_tree.header(), QPoint(200, 10)), "Column titles", "Click to sort; right-click for columns and every sort order."),
         (browser.details_tabs.tabBar(), "Details", "Preview, Inspector (axes, units, metadata) and History."),
-        (browser.btn_folder_menu, "Folder and Actions", "New folder, rename, make stack, scaling, metadata, remove."),
-        (browser.btn_import, "Import and tools", "Import window, Python console, Spaces and the shortcut list."),
     ],
 )
+save_plain("browser-header-menu", browser.build_column_menu())
 
 # ------------------------------------------------------------ 4 metadata
 from pyAthina.workspace import MetadataDialog  # noqa: E402

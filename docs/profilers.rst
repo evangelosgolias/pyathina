@@ -3,7 +3,7 @@ Profilers: from an image to a measurement
 
 Profilers turn selected image regions into curves or slices. They sample the
 **numerical image values**, not the displayed colours: changing contrast does
-not change a profile. Open **Window > Operations Panel > Profilers**, activate
+not change a profile. Open **Operations > Profilers**, activate
 your source image, and check the target name at the top.
 
 Choose what you want to measure
@@ -38,7 +38,7 @@ Choose what you want to measure
    :alt: The Profilers panel.
    :width: 560px
 
-   **Window > Profilers Panel**: (1) target image, (2) drawing tools,
+   **Operations > Profilers**: (1) target image, (2) drawing tools,
    (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
    profile**.
 
@@ -131,7 +131,7 @@ Measure, compare, and keep the result
 **Measure** enables two graph cursors: drag them to inspect coordinate and
 intensity differences. **Style** changes appearance; **Compare dataset** overlays
 a compatible saved curve. For smoothing, normalisation, or baseline subtraction,
-activate the curve and open **Window > 1D Operations Panel**.
+activate the curve and open **Operations > 1D Operations**.
 
 Press **Save** in a curve window to keep its values and sampling geometry.
 Moving the live ROI afterwards does not rewrite that saved measurement. Use

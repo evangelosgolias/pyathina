@@ -12,6 +12,7 @@ from scipy import ndimage as ndi
 from skimage import feature, filters, measure, morphology, restoration, segmentation
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -83,6 +84,46 @@ def _pixel_to_coordinate(values: np.ndarray, index: float) -> float:
     )
 
 
+def _rolling_ball_shrink_factor(radius: int) -> int:
+    """ImageJ's Subtract Background shrink factors for large balls."""
+    if radius <= 10:
+        return 1
+    if radius <= 30:
+        return 2
+    if radius <= 100:
+        return 4
+    return 8
+
+
+def rolling_ball_background(image: np.ndarray, radius: int) -> np.ndarray:
+    """Rolling-ball background, fast for large radii.
+
+    As ImageJ's Subtract Background does, a large ball rolls over a shrunken
+    copy of the image (each block replaced by its minimum), and the result is
+    interpolated back to full size. Small balls use the full image.
+    """
+    radius = int(radius)
+    factor = _rolling_ball_shrink_factor(radius)
+    if factor == 1 or min(image.shape) < 4 * factor:
+        return restoration.rolling_ball(image, radius=radius)
+    height, width = image.shape
+    pad_y, pad_x = (-height) % factor, (-width) % factor
+    padded = np.pad(image, ((0, pad_y), (0, pad_x)), mode="edge")
+    small = padded.reshape(
+        padded.shape[0] // factor, factor, padded.shape[1] // factor, factor
+    ).min(axis=(1, 3))
+    small_background = restoration.rolling_ball(small, radius=radius / factor)
+    # Block centres sit at (i + 0.5) * factor - 0.5 in full-size pixels.
+    rows = (np.arange(height) + 0.5) / factor - 0.5
+    cols = (np.arange(width) + 0.5) / factor - 0.5
+    grid_y, grid_x = np.meshgrid(rows, cols, indexing="ij")
+    background = ndi.map_coordinates(
+        small_background, [grid_y, grid_x], order=1, mode="nearest"
+    )
+    # Never above the image: the corrected image stays non-negative.
+    return np.minimum(background, image)
+
+
 @dataclass
 class ParticleAnalysisResult:
     """One segmentation result and its measured particle table."""
@@ -133,11 +174,9 @@ def analyze_particles(
     if sigma < 0.0 or not np.isfinite(sigma):
         raise ValueError("Gaussian sigma must be non-negative.")
     if int(background_radius) > 0:
-        background = restoration.rolling_ball(
-            processed,
-            radius=int(background_radius),
+        processed = processed - rolling_ball_background(
+            processed, int(background_radius)
         )
-        processed = processed - background
     if sigma > 0.0:
         processed = filters.gaussian(
             processed,
@@ -180,12 +219,12 @@ def analyze_particles(
         mask = processed > threshold
     mask &= finite
     if int(opening_radius) > 0:
-        mask = morphology.binary_opening(
+        mask = morphology.opening(
             mask,
             morphology.disk(int(opening_radius)),
         )
     if int(closing_radius) > 0:
-        mask = morphology.binary_closing(
+        mask = morphology.closing(
             mask,
             morphology.disk(int(closing_radius)),
         )
@@ -226,12 +265,13 @@ def analyze_particles(
 
     minimum_area = max(1, int(min_area))
     maximum_area = int(max_area)
-    for region in measure.regionprops(labels):
-        area = int(region.area)
-        if area < minimum_area or (
-            maximum_area > 0 and area > maximum_area
-        ):
-            labels[labels == region.label] = 0
+    # Area filter in one pass (no per-particle scan of the whole image).
+    areas = np.bincount(labels.ravel())
+    drop = areas < minimum_area
+    if maximum_area > 0:
+        drop |= areas > maximum_area
+    drop[0] = True
+    labels = np.where(drop[labels], 0, labels)
     labels, _, _ = segmentation.relabel_sequential(labels)
 
     dx = _axis_step(x_coords)
@@ -529,19 +569,27 @@ class ParticleAnalysisWindow(QMainWindow):
 
     def update_analysis(self) -> None:
         """Run segmentation, refresh overlays, diagnostics, and measurements."""
+        error = None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.result = analyze_particles(
-                self.stack.data[self.current_layer],
-                x_coords=self.stack.x_coords,
-                y_coords=self.stack.y_coords,
-                **self.parameters(),
-            )
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot analyze particles", str(exc))
+            try:
+                self.result = analyze_particles(
+                    self.stack.data[self.current_layer],
+                    x_coords=self.stack.x_coords,
+                    y_coords=self.stack.y_coords,
+                    **self.parameters(),
+                )
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                self._update_images()
+                self._update_table()
+                self._update_histogram()
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error is not None:
+            QMessageBox.warning(self, "Cannot analyze particles", error)
             return
-        self._update_images()
-        self._update_table()
-        self._update_histogram()
         areas = [row["area"] for row in self.result.measurements]
         area_text = (
             f", mean calibrated area {np.mean(areas):.6g}"

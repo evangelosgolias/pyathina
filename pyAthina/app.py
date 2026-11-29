@@ -223,8 +223,6 @@ from pyAthina.workspace import (
     DatasetImageExportDialog,
     DomainSegmentationDialog,
     EdgeDetectionDialog,
-    ExperimentalPanel,
-    ExperimentalWindow,
     ExperimentBrowserWindow,
     FlattenBackgroundDialog,
     HDF5ImportProfileDialog,
@@ -280,8 +278,15 @@ PINNED_SPACE_TAG = "__pinned__"
 SPACE_UTILITY_WINDOW_KEYS = {
     "operations",
     "one_d_operations",
-    "experimental",
     "tasks",
+}
+# Operations menu names of the tabs that open as their own windows.
+OPERATIONS_MENU_TITLES = {
+    "profilers": "Profilers",
+    "drift": "Drift correction",
+    "image_processing": "Image processing",
+    "explore_images": "Explore datasets",
+    "xmcd": "Magnetism",
 }
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 logger = logging.getLogger(__name__)
@@ -540,11 +545,6 @@ class MainWindow(QMainWindow):
         self._one_d_operations_user_hidden = False
         self._one_d_operations_target = None
         self._one_d_operations_profile_type = "line"
-        self.experimental = ExperimentalPanel()
-        self.experimental_window = ExperimentalWindow(
-            self.experimental,
-            self,
-        )
         self.individual_processing_windows: dict[
             str,
             IndividualProcessingWindow,
@@ -555,7 +555,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         self._connect_spaces_panel()
         self._connect_workspace()
-        # Menu bar order: File, Edit, Window, Utilities.
+        # Menu bar order: File, Edit, Operations, Utilities.
         file_menu = self.menuBar().addMenu("File")
         self.file_menu = file_menu
         new_project = file_menu.addAction("New Experiment")
@@ -617,32 +617,48 @@ class MainWindow(QMainWindow):
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
         self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
         self.action_preferences.triggered.connect(self.show_preferences)
-        window_menu = self.menuBar().addMenu("Window")
+        window_menu = self.menuBar().addMenu("Operations")
         self.window_menu = window_menu
         self.action_show_import = window_menu.addAction("Import...")
         self.action_show_import.triggered.connect(
             self.workspace.show_import_window
         )
         window_menu.addSeparator()
-        show_processing = window_menu.addAction("Operations Panel")
+        show_processing = window_menu.addAction("Operations")
         show_processing.triggered.connect(self._show_processing_window)
-        show_1d_operations = window_menu.addAction("1D Operations Panel")
+        show_1d_operations = window_menu.addAction("1D Operations")
         show_1d_operations.triggered.connect(self._show_1d_operations_window)
         window_menu.addSeparator()
         # Each operations tab can open as its own panel, listed directly.
         self.individual_panel_actions = []
         for panel_id, (_page, title) in self.processing.tab_pages.items():
-            action = window_menu.addAction(f"{title} Panel")
+            action = window_menu.addAction(
+                OPERATIONS_MENU_TITLES.get(panel_id, title)
+            )
             action.triggered.connect(
                 lambda _checked=False, value=panel_id: (
                     self._show_individual_processing_window(value)
                 )
             )
             self.individual_panel_actions.append(action)
-        show_experimental = window_menu.addAction("Experimental Panel")
-        show_experimental.triggered.connect(self._show_experimental_window)
-        self.individual_panel_actions.append(show_experimental)
         self.individual_panels_menu = window_menu
+        window_menu.addSeparator()
+        # Analysis tools still under development, each opened directly.
+        self.analysis_tool_actions = []
+        for text, slot, tooltip in (
+            ("Spectral PCA / clusters", self.open_spectral_pca,
+             "Eigenimages, eigenspectra and scree; reconstruct spectra and "
+             "classify pixels."),
+            ("Robust PCA background", self.open_pca_background,
+             "Separate a low-rank background from a sparse foreground."),
+            ("Particle analysis", self.open_particle_analysis,
+             "Thresholding, watershed separation and calibrated particle "
+             "measurements."),
+        ):
+            action = window_menu.addAction(text)
+            action.setToolTip(tooltip)
+            action.triggered.connect(lambda _checked=False, run=slot: run())
+            self.analysis_tool_actions.append(action)
         window_menu.addSeparator()
         show_tasks = window_menu.addAction("Background Tasks")
         show_tasks.triggered.connect(self._show_task_center)
@@ -1042,13 +1058,6 @@ class MainWindow(QMainWindow):
         self.processing.flatten_background_requested.connect(
             self.flatten_active_background
         )
-        self.experimental.pca_background_requested.connect(
-            self.open_pca_background
-        )
-        self.experimental.spectral_pca_requested.connect(self.open_spectral_pca)
-        self.experimental.particle_analysis_requested.connect(
-            self.open_particle_analysis
-        )
         self.one_d_operations.operation_result_requested.connect(
             self._save_1d_profile_operation
         )
@@ -1250,7 +1259,6 @@ class MainWindow(QMainWindow):
         entries = [
             ("operations", self.processing_window),
             ("one_d_operations", self.one_d_operations_window),
-            ("experimental", self.experimental_window),
             ("tasks", self.task_center),
         ]
         if self.python_console_window is not None:
@@ -1977,9 +1985,6 @@ class MainWindow(QMainWindow):
         if panel_id is not None:
             self.processing.select_tab(panel_id)
         show_remembered(self.processing_window, "operations_panel", self)
-
-    def _show_experimental_window(self) -> None:
-        show_remembered(self.experimental_window, "experimental_panel", self)
 
     def _show_1d_operations_window(
         self,
@@ -3138,14 +3143,26 @@ class MainWindow(QMainWindow):
             ),
             UserCommand(
                 "processing",
-                "Show Operations Panel",
+                "Show Operations",
                 self._show_processing_window,
                 "Workspace",
             ),
             UserCommand(
-                "experimental",
-                "Show Experimental Panel",
-                self._show_experimental_window,
+                "spectral_pca",
+                "Spectral PCA / clusters",
+                self.open_spectral_pca,
+                "Workspace",
+            ),
+            UserCommand(
+                "pca_background",
+                "Robust PCA background",
+                self.open_pca_background,
+                "Workspace",
+            ),
+            UserCommand(
+                "particle_analysis",
+                "Particle analysis",
+                self.open_particle_analysis,
                 "Workspace",
             ),
             UserCommand(
@@ -3415,7 +3432,6 @@ class MainWindow(QMainWindow):
             "one_d_operations_geometry": self._geometry_text(
                 self.one_d_operations_window
             ),
-            "experimental_visible": self.experimental_window.isVisible(),
             "individual_processing_panels": {
                 panel_id: {
                     "visible": window.isVisible(),
@@ -3478,10 +3494,6 @@ class MainWindow(QMainWindow):
                 layout.get("one_d_operations_geometry"),
             )
         self.one_d_operations_window.hide()
-        if layout.get("experimental_visible", False):
-            self._show_experimental_window()
-        else:
-            self.experimental_window.hide()
         panel_states = layout.get("individual_processing_panels", {})
         if isinstance(panel_states, dict):
             for panel_id, state in panel_states.items():
@@ -9972,7 +9984,7 @@ class MainWindow(QMainWindow):
         )
 
     def cleanup_experiment(self) -> None:
-        """Window > Cleanup experiment: list large datasets and delete the
+        """Operations > Cleanup experiment: list large datasets and delete the
         ticked ones; displayed ones are kept unless forced."""
         last = self.settings.value("cleanup/threshold_mb", 100.0)
         try:
@@ -15577,7 +15589,6 @@ class MainWindow(QMainWindow):
         for window in self.individual_processing_windows.values():
             window.shutdown()
         self.one_d_operations_window.shutdown()
-        self.experimental_window.shutdown()
         self.processing_window.shutdown()
         self.jupyter_kernel.stop()
         # A clean quit: the user saved or chose to discard the changes.

@@ -73,7 +73,16 @@ calibrated X and Y sampling intervals and reports centroids in the dataset
 coordinate system. Available segmentation stages include global or adaptive
 thresholds, rolling-ball background correction, Gaussian smoothing,
 morphology cleanup, border exclusion, and distance-transform watershed
-separation for touching objects.
+separation for touching objects. For balls larger than 10 pixels the
+rolling-ball background is computed on a shrunken image and interpolated back
+(as ImageJ's Subtract Background does), which is tens of times faster.
+
+Validation: on the BBBC039 nucleus benchmark (50 held-out test images, 5,720
+hand-annotated nuclei) with settings chosen on the training images (Li
+threshold, no smoothing, watershed peak distance 12, minimum area 60 px),
+the average object F1 over IoU 0.50-0.90 is 0.82 (F1 0.90 at IoU 0.5),
+against 0.79-0.81 for the CellProfiler pipelines and 0.86-0.90 for the deep
+learning models published by Caicedo et al., *Cytometry A* 95 (2019) 952.
 
 The workflow is intended as an interactive segmentation and measurement aid.
 Users should inspect the label map and measurement table, especially for

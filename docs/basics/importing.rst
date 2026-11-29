@@ -8,7 +8,7 @@ Bring files from disk into your experiment.
    :width: 560px
 
    **Import** — open it with the **Import** button in the Data Browser or
-   **Window > Import...**
+   **Operations > Import...**
 
 1. **Set root...** — the disk folder to browse. Your experiment is not
    affected.

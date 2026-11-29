@@ -246,7 +246,7 @@ pyAthina prompts for one of the saved fits.
 
 ### Spectral PCA and clusters
 
-**Experimental Panel > Spectral PCA / clusters** opens a MANTiS-style explorer
+**Operations > Spectral PCA / clusters** opens a MANTiS-style explorer
 with eigenimages, eigenspectra, scree and cumulative-fraction plots. Choose
 significant components, save reconstruction/residual stacks, and classify pixels
 using reproducible k-means with optional first-component exclusion. Signal
@@ -285,7 +285,7 @@ field, it is used as the z coordinate. When readable FOV metadata is present,
 both spatial axes run linearly from `0` to FOV in micrometres. If FOV cannot be
 read, x runs from `0` to image width and y from `0` to image height in pixels.
 
-The Import window (**Import** in the Data Browser, or **Window > Import...**)
+The Import window (**Import** in the Data Browser, or **Operations > Import...**)
 supports selecting multiple files or a folder of `.dat` files.
 Double-clicking a folder in the Import window immediately loads all `.dat` files in
 that folder as one `(z, y, x)` stack. DAT folder stacks use the folder name;

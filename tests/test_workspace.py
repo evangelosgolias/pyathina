@@ -259,10 +259,6 @@ class WorkspaceTests(unittest.TestCase):
             "pyAthina Operations Panel",
         )
 
-        self.assertEqual(
-            self.window.experimental_window.windowTitle(),
-            "pyAthina Experimental Panel",
-        )
         self.assertIs(self.window.centralWidget(), self.window.workspace)
         self.assertIs(
             self.window.processing_window.centralWidget(),
@@ -301,7 +297,15 @@ class WorkspaceTests(unittest.TestCase):
         workspace.btn_details.setChecked(False)
         self.assertTrue(workspace.details_tabs.isHidden())
 
-        self.assertEqual(workspace.lbl_sort_direction.text(), "▲")
+        self.assertFalse(hasattr(workspace, "cmb_data_sort"))
+        # The buttons sit at the top, right under the current-folder line.
+        layout = workspace.data_tree.parentWidget().layout()
+        rows = [layout.itemAt(i) for i in range(layout.count())]
+        buttons = next(i for i, row in enumerate(rows)
+                       if row.layout() is not None
+                       and row.layout().indexOf(workspace.btn_display) >= 0)
+        tree = next(i for i, row in enumerate(rows) if row.widget() is workspace.data_tree)
+        self.assertLess(buttons, tree)
         self.assertFalse(workspace.btn_folder_menu.isHidden())
         self.assertFalse(workspace.btn_actions_menu.isHidden())
         self.assertTrue(workspace.btn_make_stack.isHidden())
@@ -1304,37 +1308,18 @@ class WorkspaceTests(unittest.TestCase):
                 self.window._recent_experiment_paths,
             )
 
-    def test_experimental_panel_is_standalone_and_owns_analysis_tools(
-        self,
-    ) -> None:
-        image_page = self.window.processing.tab_pages["image_processing"][0]
-        window_menu = self.window.menuBar().actions()[2].menu()
-
-        self.assertNotIn(
-            "Experimental",
-            [action.text() for action in window_menu.actions()],
+    def test_analysis_tools_are_direct_operations_menu_entries(self) -> None:
+        self.assertFalse(hasattr(self.window, "experimental_window"))
+        texts = [action.text() for action in self.window.analysis_tool_actions]
+        self.assertEqual(
+            texts,
+            ["Spectral PCA / clusters", "Robust PCA background", "Particle analysis"],
         )
-        self.assertIn(
-            "Experimental Panel",
-            [
-                action.text()
-                for action in self.window.individual_panels_menu.actions()
-            ],
-        )
-        for button in (
-            self.window.experimental.btn_pca_background,
-            self.window.experimental.btn_particle_analysis,
-        ):
-            self.assertTrue(self.window.experimental.isAncestorOf(button))
-            self.assertFalse(image_page.isAncestorOf(button))
-
-        self.window._show_experimental_window()
-
-        self.assertTrue(self.window.experimental_window.isVisible())
-        self.assertIs(
-            self.window.experimental_window.centralWidget(),
-            self.window.experimental,
-        )
+        menu = self.window.window_menu.actions()
+        first = menu.index(self.window.analysis_tool_actions[0])
+        last = menu.index(self.window.analysis_tool_actions[-1])
+        self.assertTrue(menu[first - 1].isSeparator())
+        self.assertTrue(menu[last + 1].isSeparator())
 
     def test_operations_tabs_can_launch_as_individual_panels(self) -> None:
         page, title = self.window.processing.tab_pages["xmcd"]
@@ -2091,7 +2076,6 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_workplace_spaces_do_not_show_utility_panels(self) -> None:
         self.window.one_d_operations_window.hide()
-        self.window.experimental_window.hide()
         self.window.task_center.hide()
         self.window._spaces_last_window = self.window.one_d_operations_window
 
@@ -2100,7 +2084,6 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertTrue(self.window.spaces_panel.isVisible())
         self.assertFalse(self.window.one_d_operations_window.isVisible())
-        self.assertFalse(self.window.experimental_window.isVisible())
         self.assertFalse(self.window.task_center.isVisible())
         self.assertEqual(
             self.window.spaces_panel.lbl_window.text(),
@@ -2110,21 +2093,16 @@ class WorkspaceTests(unittest.TestCase):
         self.window.set_workplace_space_mode("all")
         self.app.processEvents()
         self.assertFalse(self.window.one_d_operations_window.isVisible())
-        self.assertFalse(self.window.experimental_window.isVisible())
         self.assertFalse(self.window.task_center.isVisible())
 
-        self.window._show_experimental_window()
         self.window._show_task_center()
         self.app.processEvents()
-        self.assertTrue(self.window.experimental_window.isVisible())
         self.assertTrue(self.window.task_center.isVisible())
-        self.window.experimental_window.hide()
         self.window.task_center.hide()
         self.window._workplace_spaces_state()["mode"] = "space"
         self.window.set_workplace_space_mode("all")
         self.app.processEvents()
         self.assertFalse(self.window.one_d_operations_window.isVisible())
-        self.assertFalse(self.window.experimental_window.isVisible())
         self.assertFalse(self.window.task_center.isVisible())
 
     def test_workplace_spaces_move_linked_view_windows_together(self) -> None:
@@ -2386,20 +2364,32 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertFalse(profile.isVisible())
 
-    def test_experimental_panel_is_in_individual_panels_menu(self) -> None:
-        window_menu = next(
+    def test_operations_menu_lists_every_window_without_panel(self) -> None:
+        titles = [action.text() for action in self.window.menuBar().actions()]
+        self.assertIn("Operations", titles)
+        self.assertNotIn("Window", titles)
+        menu = next(
             action.menu()
             for action in self.window.menuBar().actions()
-            if action.text() == "Window"
+            if action.text() == "Operations"
         )
-        top_level = [action.text() for action in window_menu.actions()]
-        self.assertNotIn("Experimental", top_level)
-        self.assertNotIn("Individual operations panels", top_level)
-        # Every individual panel is listed directly under Window.
-        for title in ("Profilers", "Drift", "Processing", "Explore", "Magnetism"):
-            self.assertIn(f"{title} Panel", top_level)
-        self.assertIn("Experimental Panel", top_level)
-        self.assertEqual(top_level[0], "Import...")
+        entries = [
+            "-" if action.isSeparator() else action.text()
+            for action in menu.actions()
+        ]
+        self.assertEqual(
+            entries,
+            [
+                "Import...", "-",
+                "Operations", "1D Operations", "-",
+                "Profilers", "Drift correction", "Image processing",
+                "Explore datasets", "Magnetism", "-",
+                "Spectral PCA / clusters", "Robust PCA background",
+                "Particle analysis", "-",
+                "Background Tasks", "Spaces", "-",
+                "Cleanup experiment...",
+            ],
+        )
 
     def test_space_double_click_requests_rename(self) -> None:
         self.window.show_workplace_spaces()
@@ -2558,7 +2548,7 @@ class WorkspaceTests(unittest.TestCase):
             for action in self.window.menuBar().actions()
             if action.menu() is not None
         ]
-        self.assertEqual(menu_names[:4], ["File", "Edit", "Window", "Utilities"])
+        self.assertEqual(menu_names[:4], ["File", "Edit", "Operations", "Utilities"])
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(
             [action.text() for action in file_menu.actions() if action.text()],
@@ -5482,7 +5472,7 @@ class WorkspaceTests(unittest.TestCase):
         tree_item = self.window.workspace._browser_items[item_id]
         self.window.workspace.data_tree.setCurrentItem(tree_item)
 
-        self.window.experimental.btn_pca_background.click()
+        self.window.analysis_tool_actions[1].trigger()
         self.app.processEvents()
 
         editor = self.window.pca_background_windows[-1]
@@ -5590,7 +5580,7 @@ class WorkspaceTests(unittest.TestCase):
         tree_item = self.window.workspace._browser_items[item_id]
         self.window.workspace.data_tree.setCurrentItem(tree_item)
 
-        self.window.experimental.btn_particle_analysis.click()
+        self.window.analysis_tool_actions[2].trigger()
         self.app.processEvents()
 
         editor = self.window.particle_analysis_windows[-1]
@@ -6155,7 +6145,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(workspace._sort_descending)
         self.assertEqual(header.sortIndicatorSection(), 2)
         self.assertEqual(header.sortIndicatorOrder(), Qt.SortOrder.DescendingOrder)
-        self.assertEqual(workspace.cmb_data_sort.currentData(), "size")
+        self.assertEqual(workspace._sort_mode, "size")
         parent = workspace._browser_items[big].parent()
         order = [parent.child(i).text(0) for i in range(parent.childCount())]
         self.assertLess(order.index("big"), order.index("small"))
@@ -6177,7 +6167,10 @@ class WorkspaceTests(unittest.TestCase):
             ["Name", "Shape", "Size", "Type", "Created", "Modified"],
         )
         menu = workspace.build_column_menu()
-        actions = {action.text(): action for action in menu.actions()}
+        actions = {
+            action.text(): action for action in menu.actions()
+            if action.text() in DATA_BROWSER_COLUMNS and action.data() is None
+        }
         self.assertEqual(list(actions), list(DATA_BROWSER_COLUMNS))
         self.assertFalse(actions["Name"].isEnabled())
         self.assertTrue(actions["Name"].isChecked())
@@ -6197,7 +6190,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(tree.isColumnHidden(1))
         # Remembered: a new menu (and a new session) shows the same choice.
         self.assertEqual(workspace._load_hidden_columns(), workspace.hidden_columns())
-        again = {a.text(): a.isChecked() for a in workspace.build_column_menu().actions()}
+        again = {
+            a.text(): a.isChecked() for a in workspace.build_column_menu().actions()
+            if a.data() is None
+        }
         self.assertTrue(again["Modified"])
         self.assertFalse(again["Shape"])
         workspace.set_column_visible("Name", False)  # ignored
@@ -6237,24 +6233,37 @@ class WorkspaceTests(unittest.TestCase):
         self.assertGreater(item.modified_utc, "2021-01-01T00:00:01")
         self.assertGreaterEqual(item.modified_utc, stamp[:10])
 
-    def test_sort_by_list_flips_when_the_same_entry_is_chosen_again(self) -> None:
+    def test_header_menu_lists_every_sort_order(self) -> None:
+        from pyAthina.workspace import DATA_BROWSER_SORT_ORDERS
+
         workspace = self.window.workspace
-        combo = workspace.cmb_data_sort
-        acquisition = combo.findData("acquisition")
-        combo.setCurrentIndex(acquisition)
-        combo.activated.emit(acquisition)
+
+        def sort_actions():
+            return {
+                action.data(): action
+                for action in workspace.build_column_menu().actions()
+                if action.data() in dict(DATA_BROWSER_SORT_ORDERS)
+            }
+
+        actions = sort_actions()
+        self.assertEqual(list(actions), [mode for mode, _ in DATA_BROWSER_SORT_ORDERS])
+        self.assertTrue(actions["name"].isChecked())
+        self.assertIn("▲", actions["name"].text())
+        actions["acquisition"].trigger()
         self.assertEqual(workspace._sort_mode, "acquisition")
         self.assertFalse(workspace._sort_descending)
         self.assertFalse(workspace.data_tree.header().isSortIndicatorShown())
-        combo.activated.emit(acquisition)  # same entry again: flip
+        sort_actions()["acquisition"].trigger()  # same order again: flip
         self.assertTrue(workspace._sort_descending)
-        self.assertEqual(workspace.lbl_sort_direction.text(), "▼")
-        size = combo.findData("size")
-        combo.setCurrentIndex(size)
-        combo.activated.emit(size)  # another entry: ascending, header follows
+        self.assertIn("▼", sort_actions()["acquisition"].text())
+        sort_actions()["size"].trigger()  # another order: ascending, header follows
         self.assertFalse(workspace._sort_descending)
-        self.assertTrue(workspace.data_tree.header().isSortIndicatorShown())
         self.assertEqual(workspace.data_tree.header().sortIndicatorSection(), 2)
+        descending = next(a for a in workspace.build_column_menu().actions()
+                          if a.text() == "Descending")
+        self.assertFalse(descending.isChecked())
+        descending.trigger()
+        self.assertEqual((workspace._sort_mode, workspace._sort_descending), ("size", True))
         workspace.set_sort("name")
 
     def test_data_browser_sort_controls_sort_each_folder(self) -> None:
@@ -6304,7 +6313,6 @@ class WorkspaceTests(unittest.TestCase):
             [scan_10_id, alpha_id],
         )
 
-        sort = self.window.workspace.cmb_data_sort
         self.window.workspace.set_sort("acquisition")
         self.assertEqual(names(), ["alpha", "scan_10", "scan_2"])
         self.assertEqual(
@@ -6328,7 +6336,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(names(), ["scan_10", "scan_2", "alpha"])
         self.window.workspace.set_sort("insertion", descending=True)
         self.assertEqual(names(), ["alpha", "scan_2", "scan_10"])
-        self.assertEqual(self.window.workspace.lbl_sort_direction.text(), "▼")
+        self.assertTrue(self.window.workspace._sort_descending)
         # No column for insertion order: no header arrow.
         self.assertFalse(
             self.window.workspace.data_tree.header().isSortIndicatorShown()
@@ -12088,7 +12096,7 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer.set_roi(.3, -.8, 1., .6)
         display.viewer.show_roi(True)
         original = item.stack.data.copy()
-        self.window.experimental.btn_spectral_pca.click()
+        self.window.analysis_tool_actions[0].trigger()
         self.assertEqual(len(self.window.spectral_pca_windows), 1)
         popup = self.window.spectral_pca_windows[0]
         self.assertIsNotNone(popup.mask)

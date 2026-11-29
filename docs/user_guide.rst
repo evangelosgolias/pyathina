@@ -11,9 +11,11 @@ processing, magnetism, export and troubleshooting. The Basics pages cover
 Panels
 ------
 
-**Window > Operations Panel** holds the image tools in tabs (Profilers, Drift,
+**Operations > Operations** holds the image tools in tabs (Profilers, Drift,
 Processing, Explore, Magnetism); each tab also opens on its own from the
-**Window** menu. **Window > 1D Operations Panel** holds the curve tools.
+**Operations** menu (**Profilers**, **Drift correction**, **Image processing**,
+**Explore datasets**, **Magnetism**). **Operations > 1D Operations** holds the
+curve tools.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
@@ -41,8 +43,8 @@ See :doc:`profilers`.
 Process a curve
 ----------------
 
-Activate a line, Z, XPS, or saved profile window, then open **Window > 1D
-Operations Panel** and check its target. Use **Expression** for arithmetic,
+Activate a line, Z, XPS, or saved profile window, then open **Operations > 1D
+Operations** and check its target. Use **Expression** for arithmetic,
 **Mean = 1 / Mean = 0** for offsets and normalisation, or the region controls
 for normalisation over a chosen range. Review the curve and press **Apply**
 in the operation controls.
@@ -127,7 +129,8 @@ the plot. More: :doc:`how_to_xmcd_domains`.
 Experimental analysis
 ----------------------
 
-Open **Window > Experimental Panel**.
+Each tool is its own entry in the **Operations** menu; they are still
+under development.
 
 * **Spectral PCA / clusters**: start with an aligned stack, choose layer range
   and signal normalisation, then **Calculate PCA**. Inspect eigenimages,
@@ -164,7 +167,7 @@ than the displayed colours. More: :doc:`how_to_display_export`.
 Notes and notebooks: :doc:`basics/metadata`. Window groups:
 :doc:`basics/spaces`. **Edit > Preferences...**
 (on macOS, the application Preferences menu) sets display, processing, and
-workspace defaults. Use **Window > Background Tasks** to inspect running work.
+workspace defaults. Use **Operations > Background Tasks** to inspect running work.
 
 For spectroscopy references, open **Utilities > References > XPS periodic
 table...**, select elements, and set BE/KE, photon energy, and work function.

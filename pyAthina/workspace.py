@@ -964,6 +964,18 @@ DATA_BROWSER_DEFAULT_HIDDEN = ("Created", "Modified")
 DATA_BROWSER_HIDDEN_COLUMNS_KEY = "data_browser/hidden_columns"
 # Sort order used when a column title is clicked.
 DATA_BROWSER_COLUMN_SORT = ("name", "shape", "size", "type", "added", "modified")
+# Every sort order, as listed under "Sort by" in the column-title menu.
+DATA_BROWSER_SORT_ORDERS = (
+    ("name", "Name (natural)"),
+    ("shape", "Shape"),
+    ("size", "Size"),
+    ("type", "Type"),
+    ("added", "Created (added)"),
+    ("modified", "Modified"),
+    ("acquisition", "Acquisition time"),
+    ("frames", "Frame count"),
+    ("insertion", "Insertion order"),
+)
 
 
 def _local_time_text(utc_text: str) -> str:
@@ -2985,7 +2997,7 @@ class WorkspaceDock(QWidget):
         self.profile_graph_targets_provider = None
 
         # The Data Browser fills this panel; file loading lives in a
-        # separate "Import" window opened from the browser or Window menu.
+        # separate "Import" window opened from the browser or Operations menu.
         self.import_window = QWidget(self, Qt.WindowType.Window)
         self.import_window.setObjectName("import_window")
         self.import_window.setWindowTitle("Import")
@@ -3201,32 +3213,6 @@ class WorkspaceDock(QWidget):
         status_row.addWidget(self.current_folder_dot)
         status_row.addWidget(self.current_folder_status, stretch=1)
 
-        sort_row = QHBoxLayout()
-        sort_row.addWidget(QLabel("Sort by:"))
-        self.cmb_data_sort = QComboBox()
-        self.cmb_data_sort.setMinimumContentsLength(8)
-        self.cmb_data_sort.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.cmb_data_sort.addItem("Name (natural)", "name")
-        self.cmb_data_sort.addItem("Shape", "shape")
-        self.cmb_data_sort.addItem("Size", "size")
-        self.cmb_data_sort.addItem("Type", "type")
-        self.cmb_data_sort.addItem("Created (added)", "added")
-        self.cmb_data_sort.addItem("Modified", "modified")
-        self.cmb_data_sort.addItem("Acquisition time", "acquisition")
-        self.cmb_data_sort.addItem("Frame count", "frames")
-        self.cmb_data_sort.addItem("Insertion order", "insertion")
-        self.cmb_data_sort.setToolTip(
-            "Choose the sort order. Choose the same entry again, or click a "
-            "column title twice, to flip the direction."
-        )
-        # Direction indicator (click a column title, or re-pick, to flip).
-        self.lbl_sort_direction = QLabel("▲")
-        self.lbl_sort_direction.setToolTip("Ascending")
-        sort_row.addWidget(self.cmb_data_sort, stretch=1)
-        sort_row.addWidget(self.lbl_sort_direction)
-
         self.data_tree = DataBrowserTree()
         self.data_tree.setHeaderLabels(list(DATA_BROWSER_COLUMNS))
         self.data_tree.setRootIsDecorated(True)
@@ -3396,7 +3382,7 @@ class WorkspaceDock(QWidget):
         compact_action_row.addWidget(self.btn_shortcuts)
 
         layout.addLayout(status_row)
-        layout.addLayout(sort_row)
+        layout.addLayout(compact_action_row)
         self.edit_tree_filter = QLineEdit()
         self.edit_tree_filter.setPlaceholderText("Filter by name…")
         self.edit_tree_filter.setClearButtonEnabled(True)
@@ -3414,7 +3400,6 @@ class WorkspaceDock(QWidget):
         layout.addWidget(self.edit_tree_filter)
         layout.addWidget(self.data_tree, stretch=1)
         layout.addWidget(self.details_tabs)
-        layout.addLayout(compact_action_row)
 
         self.data_tree.itemSelectionChanged.connect(
             self._handle_data_selection_changed
@@ -3438,7 +3423,6 @@ class WorkspaceDock(QWidget):
             self.import_experiment_nodes_requested
         )
         # "activated" also fires when the same entry is chosen again.
-        self.cmb_data_sort.activated.connect(self._change_data_sort)
         self.btn_new_folder.clicked.connect(self._emit_create_folder)
         self.btn_set_current_folder.clicked.connect(
             self._emit_set_current_folder
@@ -3635,7 +3619,10 @@ class WorkspaceDock(QWidget):
         app_settings().setValue(DATA_BROWSER_HIDDEN_COLUMNS_KEY, ",".join(hidden))
 
     def build_column_menu(self) -> QMenu:
+        """Right-click on the column titles: columns to show, and Sort by."""
         menu = QMenu(self)
+        # Plain disabled titles: section titles are not drawn on every platform.
+        menu.addAction("Show columns").setEnabled(False)
         hidden = self.hidden_columns()
         for name in DATA_BROWSER_COLUMNS:
             action = menu.addAction(name)
@@ -3647,6 +3634,26 @@ class WorkspaceDock(QWidget):
                 action.toggled.connect(
                     lambda checked, column=name: self.set_column_visible(column, checked)
                 )
+        menu.addSeparator()
+        menu.addAction("Sort by").setEnabled(False)
+        arrow = "▼" if self._sort_descending else "▲"
+        for mode, label in DATA_BROWSER_SORT_ORDERS:
+            current = mode == self._sort_mode
+            action = menu.addAction(f"{label}  {arrow}" if current else label)
+            action.setCheckable(True)
+            action.setChecked(current)
+            action.setData(mode)
+            # Choosing the current order again flips its direction.
+            action.triggered.connect(
+                lambda _checked=False, value=mode: self._sort_toggle_or_set(value)
+            )
+        menu.addSeparator()
+        descending = menu.addAction("Descending")
+        descending.setCheckable(True)
+        descending.setChecked(self._sort_descending)
+        descending.triggered.connect(
+            lambda checked: self.set_sort(self._sort_mode, bool(checked))
+        )
         return menu
 
     def _show_column_menu(self, position) -> None:
@@ -3973,13 +3980,10 @@ class WorkspaceDock(QWidget):
         return None
 
     def set_sort(self, mode: str, descending: bool = False) -> None:
-        """Sort the Data Browser; keeps the header arrow, the Sort by list
-        and the direction indicator in step."""
+        """Sort the Data Browser and show the order with the arrow in the
+        column titles (the menu on the column titles lists every order)."""
         self._sort_mode = str(mode)
         self._sort_descending = bool(descending)
-        index = self.cmb_data_sort.findData(self._sort_mode)
-        if index >= 0:
-            self.cmb_data_sort.setCurrentIndex(index)
         header = self.data_tree.header()
         if self._sort_mode in DATA_BROWSER_COLUMN_SORT:
             header.setSortIndicatorShown(True)
@@ -3991,10 +3995,6 @@ class WorkspaceDock(QWidget):
             )
         else:
             header.setSortIndicatorShown(False)  # no column for this order
-        self.lbl_sort_direction.setText("▼" if self._sort_descending else "▲")
-        self.lbl_sort_direction.setToolTip(
-            "Descending" if self._sort_descending else "Ascending"
-        )
         self._refresh_for_sort()
 
     def _sort_toggle_or_set(self, mode: str) -> None:
@@ -4007,9 +4007,6 @@ class WorkspaceDock(QWidget):
     def _header_clicked(self, column: int) -> None:
         if 0 <= column < len(DATA_BROWSER_COLUMN_SORT):
             self._sort_toggle_or_set(DATA_BROWSER_COLUMN_SORT[column])
-
-    def _change_data_sort(self, *_args) -> None:
-        self._sort_toggle_or_set(str(self.cmb_data_sort.currentData() or "name"))
 
     def _refresh_for_sort(self) -> None:
         if self._experiment is None:
@@ -7205,88 +7202,6 @@ class OneDOperationsWindow(_MonitorAwarePanelWindow):
         self.close()
 
 
-class ExperimentalPanel(QWidget):
-    """Standalone home for analysis tools still under active development."""
-
-    pca_background_requested = pyqtSignal()
-    spectral_pca_requested = pyqtSignal()
-    particle_analysis_requested = pyqtSignal()
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        title = QLabel("Experimental analysis")
-        set_label_role(title, "title")
-        note = QLabel(
-            "These tools operate on the image dataset selected in the "
-            "Data Browser. Their interfaces and algorithms may evolve."
-        )
-        note.setWordWrap(True)
-        set_label_role(note, "hint")
-        self.btn_pca_background = QPushButton("Robust PCA background")
-        self.btn_spectral_pca = QPushButton("Spectral PCA / clusters")
-        self.btn_spectral_pca.setToolTip(
-            "Inspect eigenimages, eigenspectra and scree; select significant "
-            "components, reconstruct spectra and classify pixels."
-        )
-        self.btn_pca_background.setToolTip(
-            "Separate low-rank background and sparse foreground using robust "
-            "matrix decomposition. Supports stacks and single images."
-        )
-        self.btn_particle_analysis = QPushButton("Particle analysis")
-        self.btn_particle_analysis.setToolTip(
-            "Open robust thresholding, watershed separation, calibrated "
-            "particle measurement, and CSV export."
-        )
-        layout.addWidget(title)
-        layout.addWidget(note)
-        layout.addSpacing(12)
-        layout.addWidget(self.btn_spectral_pca)
-        layout.addWidget(self.btn_pca_background)
-        layout.addWidget(self.btn_particle_analysis)
-        layout.addStretch()
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(content)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
-
-        self.btn_pca_background.clicked.connect(
-            self.pca_background_requested
-        )
-        self.btn_spectral_pca.clicked.connect(self.spectral_pca_requested)
-        self.btn_particle_analysis.clicked.connect(
-            self.particle_analysis_requested
-        )
-
-
-class ExperimentalWindow(_MonitorAwarePanelWindow):
-    """Persistent standalone window for experimental analysis tools."""
-
-    def __init__(self, panel: ExperimentalPanel, parent=None) -> None:
-        super().__init__(parent)
-        self._allow_close = False
-        self.setWindowTitle("pyAthina Experimental Panel")
-        self.setCentralWidget(panel)
-        self._preferred_panel_size = QSize(360, 320)
-        self.resize(self._preferred_panel_size)
-
-    def closeEvent(self, event) -> None:
-        if self._allow_close:
-            super().closeEvent(event)
-            return
-        self.hide()
-        event.ignore()
-
-    def shutdown(self) -> None:
-        self._allow_close = True
-        self.close()
-
-
 class IndividualProcessingWindow(_MonitorAwarePanelWindow):
     reattach_requested = pyqtSignal(str)
 
@@ -7335,7 +7250,7 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
 
 
 class CleanupExperimentDialog(QDialog):
-    """Window > Cleanup experiment: the large datasets, ticked for deletion."""
+    """Operations > Cleanup experiment: the large datasets, ticked for deletion."""
 
     # Memory: the data plus its separate original copy (what deleting frees).
     COLUMNS = ("Dataset", "Folder", "Memory (MB)", "Shape", "Displayed")

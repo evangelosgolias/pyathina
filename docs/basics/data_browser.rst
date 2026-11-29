@@ -11,14 +11,16 @@ appears here, and is saved with **File > Save Experiment**.
    **The Data Browser** is pyAthina's main window.
 
 1. **Current folder** (blue dot) — new data lands here.
-2. **Datasets and folders** — select to inspect, double-click to display,
+2. **Buttons** — **Display**, the **Folder** and **Actions** menus,
+   **Details**, **Import**, then the **Python console**, **Spaces** and
+   **keyboard shortcuts** icons.
+3. **Datasets and folders** — select to inspect, double-click to display,
    drag to reorganise. **Size** is each dataset's size (13 MB, 300 MB,
    1.2 GB); hover it to see the memory including the original copy.
-3. **Details** — **Preview**, **Inspector** (axes, units, metadata) and
+4. **Column titles** — click to sort; right-click to choose the columns
+   and the sort order.
+5. **Details** — **Preview**, **Inspector** (axes, units, metadata) and
    **History** of the selected item.
-4. **Folder** and **Actions** menus — see below.
-5. **Import**, then the **Python console**, **Spaces** and
-   **keyboard shortcuts** icons.
 
 Everyday actions
 ----------------
@@ -110,7 +112,7 @@ Find and delete the datasets that take the most memory and disk space.
    :alt: The Cleanup experiment list with two of three datasets ticked.
    :width: 560px
 
-   **Window > Cleanup experiment...**
+   **Operations > Cleanup experiment...**
 
 1. **The list** — every dataset using more memory than you entered, largest
    first, **all ticked**. Untick the ones to keep. **Displayed** marks
@@ -119,7 +121,7 @@ Find and delete the datasets that take the most memory and disk space.
    are skipped and kept. Tick it to close their windows and delete them too.
 3. **Proceed** — asks once more (“Are you sure…”) before deleting.
 
-Steps: **Window > Cleanup experiment...**, type a size in MB (for example
+Steps: **Operations > Cleanup experiment...**, type a size in MB (for example
 ``100``), untick what you want to keep, **Proceed**, confirm. The status bar
 reports what was deleted, how much was freed and which displayed datasets
 were kept.
@@ -133,17 +135,23 @@ Changes...** brings everything back (for an experiment saved before).
 Good to know
 ------------
 
+.. image:: ../_static/manual/browser-header-menu.png
+   :alt: The menu on the column titles: columns to show and sort orders.
+   :align: right
+   :width: 190px
+
 * **Choose the columns:** right-click the column titles (Name, Shape, …) and
-  tick the ones to show: **Shape**, **Size**, **Type**, **Created** (when the
+  under **Show columns** tick the ones to show: **Shape**, **Size**, **Type**, **Created** (when the
   dataset was added to the experiment) and **Modified** (last change of its
   data or metadata; viewing it is not a change). **Name** always shows;
   Created and Modified are off at first. Your choice is remembered.
 * **Sort:** click a column title (Name, Shape, Size, Type, Created,
   Modified) to sort by it; click it again to flip the order (the arrow in the
   title shows which way). For example, click **Size** twice for the largest
-  first. **Sort by** offers the same plus acquisition time, frame count and
-  insertion order; choosing the same entry again flips it. ▲/▼ next to it
-  shows the direction.
+  first. The same right-click menu lists every order under **Sort by**,
+  including acquisition time, frame count and insertion order (no column of
+  their own): the current order is ticked with ▲/▼, choosing it again flips
+  it, and **Descending** sets the direction.
 * **Save** often: **File > Save Experiment** keeps datasets, profiles,
   metadata, notes, Spaces and window layout in one ``.h5`` file. Autosave
   can keep a recovery copy: :doc:`saving`.

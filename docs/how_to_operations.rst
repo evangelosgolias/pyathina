@@ -10,7 +10,7 @@ Data Browser
 ------------
 
 ``Import`` window
-   Opened with **Import** in the Data Browser or **Window > Import...**.
+   Opened with **Import** in the Data Browser or **Operations > Import...**.
    Browse files and folders before importing. The root field chooses the file
    browser root; ``Back``, ``Forward``, and ``Up`` navigate the file tree.
    Hover over the tab or controls for import details.
@@ -21,10 +21,9 @@ Data Browser
 
 Sorting
    Click a column title (Name, Shape, Size, Type, Created, Modified) to sort
-   by it; click again to flip the order. ``Sort by`` offers the same plus
-   acquisition time, frame count and insertion order; choosing the same entry
-   again flips it. Right-click the column titles to choose the visible
-   columns.
+   by it; click again to flip the order. Right-click the column titles for
+   every sort order (also acquisition time, frame count and insertion order,
+   plus **Descending**) and to choose the visible columns.
 
 ``Preview``
    Shows a small preview of the selected image, stack, or 1D profile.

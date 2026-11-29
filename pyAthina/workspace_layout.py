@@ -31,8 +31,6 @@ class WorkspaceLayoutController:
                 for profile_key, live_key in live_key_map.items()
                 if isinstance(live_profiles.get(profile_key), dict)
             )
-        if layout.get("experimental_visible", False):
-            keys.add("experimental")
         panels = layout.get("individual_processing_panels", {})
         if isinstance(panels, dict):
             keys.update(

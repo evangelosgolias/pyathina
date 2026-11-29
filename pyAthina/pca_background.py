@@ -52,8 +52,51 @@ def _coordinate_edges(values: np.ndarray) -> np.ndarray:
     )
 
 
-def _soft_threshold(values: np.ndarray, threshold: float) -> np.ndarray:
-    return np.sign(values) * np.maximum(np.abs(values) - threshold, 0.0)
+# A matrix this elongated (e.g. 40 layers x 1M pixels) is thresholded through
+# its small Gram matrix: the same result as a full SVD (to ~1e-8 in the
+# decomposition) but many times faster.
+GRAM_ASPECT_RATIO = 4
+GRAM_MAX_SIDE = 4096
+
+
+def _use_gram(matrix: np.ndarray) -> bool:
+    small, large = sorted(matrix.shape)
+    return small <= GRAM_MAX_SIDE and large >= GRAM_ASPECT_RATIO * small
+
+
+def _gram_singular_value_threshold(
+    matrix: np.ndarray,
+    threshold: float,
+    cap: int,
+) -> tuple[np.ndarray, int]:
+    """Singular value thresholding via the eigenvectors of M·Mᵀ (or Mᵀ·M).
+
+    With M = U S Vᵀ, the shrunk matrix U (S - t)₊ Vᵀ equals
+    U diag(1 - t/s)₊ Uᵀ M, so only the small side's eigenvectors are needed.
+    """
+    wide = matrix.shape[0] <= matrix.shape[1]
+    gram = matrix @ matrix.T if wide else matrix.T @ matrix
+    eigenvalues, vectors = np.linalg.eigh(gram)
+    singular_values = np.sqrt(np.clip(eigenvalues[::-1], 0.0, None))[:cap]
+    vectors = vectors[:, ::-1][:, :cap]
+    retained = singular_values > float(threshold)
+    rank = int(np.sum(retained))
+    if rank == 0:
+        return np.zeros_like(matrix), 0
+    kept = vectors[:, retained]
+    gain = 1.0 - float(threshold) / singular_values[retained]
+    if wide:
+        return (kept * gain) @ (kept.T @ matrix), rank
+    return ((matrix @ kept) * gain) @ kept.T, rank
+
+
+def _spectral_norm(matrix: np.ndarray) -> float:
+    """Largest singular value (cheap for elongated matrices)."""
+    if _use_gram(matrix):
+        wide = matrix.shape[0] <= matrix.shape[1]
+        gram = matrix @ matrix.T if wide else matrix.T @ matrix
+        return float(np.sqrt(max(np.linalg.eigvalsh(gram)[-1], 0.0)))
+    return float(np.linalg.norm(matrix, ord=2))
 
 
 def _singular_value_threshold(
@@ -65,6 +108,8 @@ def _singular_value_threshold(
 ) -> tuple[np.ndarray, int]:
     maximum_rank = min(matrix.shape)
     cap = maximum_rank if int(rank_cap) <= 0 else min(int(rank_cap), maximum_rank)
+    if str(solver) == "full" and _use_gram(matrix):
+        return _gram_singular_value_threshold(matrix, threshold, cap)
     use_randomized = (
         str(solver) == "randomized"
         and randomized_svd is not None
@@ -142,7 +187,7 @@ def robust_pca_decompose(
                 "lambda": scale / np.sqrt(max(data.shape)),
             },
         )
-    spectral_norm = float(np.linalg.norm(data, ord=2))
+    spectral_norm = _spectral_norm(data)
     regularization = scale / np.sqrt(max(data.shape))
     dual_norm = max(
         spectral_norm,
@@ -155,24 +200,35 @@ def robust_pca_decompose(
     mu_limit = mu * 1e7
     relative_error = float("inf")
     rank = 0
+    # Work buffers reused every iteration: large stacks would otherwise
+    # allocate several full-size temporaries per step.
+    scaled = np.empty_like(data)
+    work = np.empty_like(data)
     for iteration in range(1, iterations_limit + 1):
         if cancelled is not None and cancelled():
             raise InterruptedError("Robust PCA decomposition was cancelled.")
+        np.multiply(multiplier, 1.0 / mu, out=scaled)
+        np.subtract(data, sparse, out=work)
+        work += scaled
         low_rank, rank = _singular_value_threshold(
-            data - sparse + multiplier / mu,
+            work,
             1.0 / mu,
             rank_cap=rank_cap,
             solver=solver,
         )
-        sparse = _soft_threshold(
-            data - low_rank + multiplier / mu,
-            regularization / mu,
-        )
-        residual = data - low_rank - sparse
-        relative_error = float(
-            np.linalg.norm(residual, ord="fro") / norm_data
-        )
-        multiplier += mu * residual
+        # Sparse term: soft threshold of D - L + Y/mu, in place.
+        np.subtract(data, low_rank, out=work)
+        work += scaled
+        np.abs(work, out=sparse)
+        sparse -= regularization / mu
+        np.maximum(sparse, 0.0, out=sparse)
+        np.copysign(sparse, work, out=sparse)
+        # Residual D - L - S.
+        np.subtract(data, low_rank, out=work)
+        work -= sparse
+        relative_error = float(np.linalg.norm(work.ravel()) / norm_data)
+        work *= mu
+        multiplier += work
         mu = min(mu * 1.5, mu_limit)
         if progress_callback is not None:
             progress_callback(iteration, iterations_limit, relative_error)
