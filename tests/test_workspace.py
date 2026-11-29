@@ -558,7 +558,7 @@ class WorkspaceTests(unittest.TestCase):
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 4, 4)), name="w1")
         )
-        console = WaveConsole(self.window.script_session)
+        console = WaveConsole(self.window.script_session, mode="igor")
         console.push("Display w1")
         QApplication.processEvents()
         displays = self.window._stack_displays_for_item(item_id)
@@ -567,6 +567,10 @@ class WorkspaceTests(unittest.TestCase):
         console.push("w1 *= 3")
         QApplication.processEvents()
         np.testing.assert_array_equal(displays[0].stack.data, 3)
+
+        console.push("Edit w1")
+        QApplication.processEvents()
+        self.assertIn(item_id, self.window._data_editors)
 
         console.push("KillWaves w1")
         QApplication.processEvents()

@@ -440,6 +440,10 @@ class MainWindow(QMainWindow):
         self.script_session.display_requested = (
             self._script_change_bridge.display.emit
         )
+        self._script_change_bridge.edit.connect(
+            lambda item: self.show_data_editor(item.item_id)
+        )
+        self.script_session.edit_requested = self._script_change_bridge.edit.emit
         self.python_console_window: PythonConsoleWindow | None = None
         self.jupyter_kernel = JupyterKernelController(self.script_session)
         self.stack_display_windows: dict[str, StackDisplayWindow] = {}

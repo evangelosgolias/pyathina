@@ -172,9 +172,9 @@ workspace defaults. Use **Operations > Background Tasks** to inspect running wor
 
 For spectroscopy references, open **Utilities > References > XPS periodic
 table...**, select elements, and set BE/KE, photon energy, and work function.
-For automation, **Utilities > Scripting** provides a Python console and optional
-Jupyter kernel connected to the experiment. See :doc:`xps_reference` and
-:doc:`scripting` for details.
+For automation, **Utilities > Scripting** provides a console (Python, or Igor
+Pro emulation) and an optional Jupyter kernel connected to the experiment. See
+:doc:`xps_reference` and :doc:`scripting` for details.
 
 When something looks wrong
 --------------------------

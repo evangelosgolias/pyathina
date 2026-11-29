@@ -134,6 +134,8 @@ class PyAthinaSession:
         self._changed = changed
         # Set by the GUI: opens a viewer for a dataset (``Display`` command).
         self.display_requested: Callable[[ExperimentItem], None] | None = None
+        # Set by the GUI: opens Edit data for a dataset (Igor's ``Edit``).
+        self.edit_requested: Callable[[ExperimentItem], None] | None = None
         self._lock = RLock()
 
     def list(self) -> list[dict[str, Any]]:
@@ -364,6 +366,14 @@ class PyAthinaSession:
         if self.display_requested is None:
             raise RuntimeError("Display needs the pyAthina window.")
         self.display_requested(item)
+        return item
+
+    def edit(self, reference: str | ExperimentItem) -> ExperimentItem:
+        """Ask the GUI to open Edit data (a table of values) for a dataset."""
+        item = self.resolve(reference)
+        if self.edit_requested is None:
+            raise RuntimeError("Edit needs the pyAthina window.")
+        self.edit_requested(item)
         return item
 
     def save(self, path: str | Path | None = None) -> Path:

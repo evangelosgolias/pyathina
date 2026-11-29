@@ -30,6 +30,11 @@ _PATHS: dict[str, str] = {
         '<path d="M15 17V9"/><path d="M19 17v-3"/>'
     ),
     "search": '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+    "help": (
+        '<circle cx="12" cy="12" r="9.5"/>'
+        '<path d="M9.2 9.3a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.5-2.8 4.2"/>'
+        '<path d="M12 17.6v.1"/>'
+    ),
     "image": (
         '<rect x="3" y="5" width="18" height="14" rx="2"/>'
         '<circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-9 8"/>'

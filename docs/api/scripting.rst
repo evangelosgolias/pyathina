@@ -10,4 +10,10 @@ Wave console
 ------------
 
 .. automodule:: pyAthina.wave_console
-   :members: Wave, WaveConsole, translate_command_line, wave_alias
+   :members: Wave, WaveConsole, wave_alias
+
+.. automodule:: pyAthina.igor_syntax
+   :members: tokenize, parse_line, parse_expression, IgorSyntaxError
+
+.. automodule:: pyAthina.igor_runtime
+   :members: IgorRuntime, Dims, IgorError

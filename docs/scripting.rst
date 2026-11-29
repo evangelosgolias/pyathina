@@ -1,59 +1,369 @@
 Python scripting
 ================
 
-Wave console (Igor style)
--------------------------
+Wave console
+------------
 
 **Utilities > Scripting > Python console**, or the console icon next to
-**Import** in the Data Browser (click again to close it), works like Igor's
-command line:
-every dataset in the current Data Browser folder is a *wave* you can use by
-name, and assignments are stored in the experiment.
+**Import** in the Data Browser (click again to close it), opens a command line
+on the experiment. Every dataset in the current Data Browser folder is a *wave*
+you can use by name, and assignments are stored in the experiment.
 
-.. code-block:: python
+The switch at the top of the window chooses how the line is read:
 
-   ls                              # waves and folders here
-   xmcd = (cp - cm) / (cp + cm)    # new wave in the current folder
-   w1 *= 2                         # changes w1 itself
-   w1[0] = 0                       # first layer set to zero
-   w1 = 0                          # every point of w1 set to zero
-   Smooth w1, 5                    # command syntax: smooths w1 in place
-   w2 = Bin(w1, 2)                 # call syntax: w1 unchanged, w2 created
-   Display xmcd
-   Undo                            # reverts the last command
+**Python** (the default)
+   Real Python syntax, with waves available by name.
 
-Rules:
+**Igor Pro emulation**
+   Igor Pro's command line: wave assignments with ``p q r`` and ``x y z``,
+   ``w[row][column][layer]`` indexing and subranges, operations with flags
+   (``Make/O/N=(100,100) img``), Igor's functions, operators and strings.
+
+The choice is remembered. Waves, variables and the command history stay when
+you switch.
+
+The **?** button at the top right (or **F1**) opens the guide to the current
+mode as a panel beside the command line; the window widens to make room. Its
+search field filters the commands, and clicking a command or an example puts
+it on the command line. The guide follows the mode switch and stays open the
+next time if you leave it open. :doc:`console_guide` is the same guide in this
+manual.
+
+Both modes
+~~~~~~~~~~
 
 * **Names.** Waves are looked up in the current folder, ignoring case.
   Names that are not valid Python get an alias (``source [bin]`` becomes
-  ``source_bin``; ``ls`` shows the aliases). ``W("root:other:name")`` reaches
-  any wave by name or path. ``cd sub``, ``cd ..``, ``cd root:sample`` and
-  ``pwd`` move around the folders.
-* **Storing.** Assigning array data to a name stores it as a wave: an
-  existing wave of that name is overwritten in place (images stay images,
-  profiles stay profiles), otherwise a new wave is created. Assigning a
-  number to an existing wave fills it. Names starting with ``_`` stay plain
-  Python variables (``_tmp = w1 * 0``), as do numbers, strings and
-  functions.
+  ``source_bin``; ``ls`` shows the aliases).
+* **Storing.** Assigning array data to a new name stores it as a wave in the
+  current folder; assigning to an existing wave changes it (images stay
+  images, profiles stay profiles). Names starting with ``_`` stay plain
+  variables (``_tmp = w1 * 0``).
 * **Arithmetic** is point by point, as in Igor, even when two waves have
-  different axis values. The result keeps the axes and metadata of the first
-  wave of the same shape. Numpy works on waves (``np.log(w1)``,
-  ``np.mean(w1)``), and ``w1.xr`` gives the xarray data for anything else
-  (``w1.mean("z")``, ``w1.sel(z=705, method="nearest")``).
-* **Command syntax.** A line starting with a command name, such as
-  ``Display w1, w2`` or ``Duplicate w1, w1_copy``, is rewritten as a call.
-  For transformations (``Smooth``, ``Bin``, ``Crop``, ``Resample``,
-  ``Average``, ``Reverse``, ``SelectLayers``, ``RemoveLayers``,
-  ``RotateAxes``, ``Edges``) command syntax writes the result back into the
-  wave, while call syntax returns a new wave. Igor flags such as ``/O`` are
-  not supported.
-* **Undo** reverts the last command that changed, created, renamed or killed
-  waves (up to 10 commands back).
+  different axis values. A new wave keeps the axes and metadata of the first
+  wave of the same shape. ``np`` (numpy) and ``w1.xr`` (the xarray data) work
+  in both modes.
+* **Undo** reverts the last command line that changed, created, renamed,
+  moved or killed waves or data folders (up to 10 lines back).
 * **History.** Every stored wave records the command text and its source
   waves in its provenance.
 
-Type ``Commands`` for the full list. ``session``, ``data``, ``np`` and
-``xr`` remain available for the scripting API below.
+``session``, ``data``, ``np`` and ``xr`` remain available for the scripting
+API below.
+
+Python
+~~~~~~
+
+Commands are ordinary functions, so they take parentheses, and names and paths
+are given as text (all of them are in :doc:`console_guide`). Indexing follows numpy: a stack is ``w1[layer, row,
+column]`` and a single image is a stack with one layer. Comments start with
+``#``.
+
+.. code-block:: python
+
+   ls()                            # waves and folders here
+   xmcd = (cp - cm) / (cp + cm)    # new wave in the current folder
+   w1 *= 2                         # changes w1 itself
+   w1[0] = 0                       # first layer set to zero
+   cd("..")
+   Duplicate(w1, "w1_copy")
+   w2 = Smooth(w1, 5)              # returns a new wave
+   Display(w2)
+   W("root:other:name")            # any wave by name or path
+   Undo()
+   Commands()                      # the command list
+
+Igor Pro emulation
+~~~~~~~~~~~~~~~~~~
+
+This mode follows the command line described in the Igor Pro manual (*Working
+with Commands*, *Waves*, *Multidimensional Waves* and the command reference).
+Commands typed as in Igor work as in Igor; differences are listed at the end.
+
+.. code-block:: igor
+
+   Make/O/N=(256,256) ramp = x + 10*y
+   SetScale/P x 0, 0.05, "µm", ramp; SetScale/P y 0, 0.05, "µm", ramp
+   Duplicate/O cp, xmcd; xmcd = (cp - cm)/(cp + cm)
+   ImageStats/BEAM/R=roi stack     // average spectrum in the ROI → W_ISBeamAvg
+   Print mean(ramp), WaveMax(ramp)
+   printf "%.3f eV\r", DimOffset(stack, 2)
+
+Command line
+^^^^^^^^^^^^
+
+* One line holds one or more commands separated by ``;``. ``//`` starts a
+  comment (``#`` too). Names of waves, variables, operations and functions
+  ignore case.
+* A command is an *assignment* (``wave1 = sin(x)``, ``var1 += 2``), an
+  *operation* (``Make/O/N=512 wave1``), or an expression, whose value is
+  printed as ``Print`` would.
+* Execution stops at the first error on a line, as in Igor. An error is
+  printed as ``error: …``.
+* ``Print`` writes numbers with six significant digits after two spaces
+  (``  0.333333``); ``Print/D`` gives 15 digits; waves print as
+  ``  w[0]= {1,2,3}``.
+
+Dimensions
+^^^^^^^^^^
+
+Igor's dimensions are pyAthina's axes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 18 14 14 36
+
+   * - Igor dimension
+     - Name
+     - Index
+     - Scaled value
+     - pyAthina axis
+   * - 0
+     - rows
+     - ``p``
+     - ``x``
+     - x (horizontal)
+   * - 1
+     - columns
+     - ``q``
+     - ``y``
+     - y (vertical)
+   * - 2
+     - layers
+     - ``r``
+     - ``z``
+     - z (stack layers, often energy)
+
+A single image (one layer) is a 2D wave; profiles are 1D. Elements are
+``w[row][column][layer]``, so ``stack[100][200][p]`` is the spectrum at
+x index 100, y index 200, and ``Make/N=(rows, columns, layers)`` sizes a new
+wave the same way. Scaling (``SetScale``, ``DimOffset``, ``DimDelta``) is the
+pyAthina axis calibration.
+
+Wave assignments
+^^^^^^^^^^^^^^^^
+
+The right side is evaluated for every point of the destination (pyAthina does
+all points at once). ``p q r`` are the point's row, column and layer and
+``x y z`` their scaled values. A wave named on the right side gives its value
+at the same ``p q r``; ``w[i][j]`` reads point numbers and ``w(x)(y)`` scaled
+values.
+
+.. code-block:: igor
+
+   wave0 = sin(x)                  // every point
+   wave0[0,99] = wave1[100 + p]    // points 0 to 99
+   wave0[0,98;2] = 1               // every second point
+   wave0[51,*] = 27                // * or INF: to the last point
+   wave0(1,10) = 92                // X from 1 to 10
+   wave3D[2][][1,2] = 3            // [] is a whole dimension
+   img = stack[p][q][10]           // layer 10 of a stack
+   stack[][][0] = img[p][q]        // and back
+   yData = calibration(xData)      // linear interpolation in a 1D wave
+   w = w[p]==0 ? NaN : w[p]
+   cs[1,] += cs[p-1]               // running sum: earlier points are already set
+
+* The destination keeps its size, number type and scaling. Integer waves
+  round, halves away from zero, as in Igor.
+* Indices past the ends of a source wave stop at the first or last point and
+  print a warning (Igor's "index out of range").
+* 1D waves interpolate linearly between points (``w[1.75]``, ``w(x)``); waves
+  with more dimensions return the nearest element. ``Interp2D`` and
+  ``Interp3D`` interpolate in images and stacks.
+* ``w = {1,2,3}`` sets the values and size from a list (``{{…},{…}}`` gives
+  columns); ``w[5] = {5,6,7}`` and ``w[][1] = {…}`` add rows or columns when
+  needed. ``dest[indexWave] = expr`` and ``dest[indexWave] = {valueWave}``
+  set the listed points.
+* When the right side reads the destination at other points (``w[p-1]``),
+  the points are set one by one in order, so earlier results are seen, as in
+  Igor.
+* ``x``, ``p``, ``y``, ``z``, ``q`` and ``r`` mean the destination's point.
+  ``x`` and ``p`` can also be variables outside wave assignments, as in Igor;
+  ``y z q r`` cannot. ``t`` and ``s`` (Igor's fourth dimension) are 0 unless
+  you make variables with these names. A wave with one of these names is
+  ``'x'``.
+* The right side is evaluated in the destination's data folder.
+
+Operators
+^^^^^^^^^
+
+From highest to lowest precedence, as in Igor:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Operators
+     - Meaning
+   * - ``^`` ``<<`` ``>>``
+     - power, bit shifts (left to right: ``2^3^2`` is 64)
+   * - ``-`` ``!`` ``~``
+     - negation, logical and bitwise not (``-a^b`` is ``-(a^b)``)
+   * - ``*`` ``/``
+     - multiplication, division
+   * - ``+`` ``-``
+     - addition (also joins strings), subtraction
+   * - ``==`` ``!=`` ``>`` ``<`` ``>=`` ``<=`` ``&`` ``|`` ``%^``
+     - comparisons (1 or 0) and bitwise and, or, xor; right to left
+   * - ``&&`` ``||`` ``? :``
+     - logical and, or, conditional; left to right (``1 ? 2 : 3 ? 4 : 5`` is 4)
+   * - ``$``
+     - a string as a name: ``$"wave0"``, ``$("w" + num2str(i))``
+
+The ``:`` of ``? :`` needs spaces around it; ``a:b`` is a data folder path.
+Assignments use ``=``, ``+=``, ``-=``, ``*=`` and ``/=``.
+
+Names, strings and variables
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* ``'liberal name'`` is a wave whose name has spaces or other characters
+  (``'source [bin]' *= 2``). Paths reach other folders:
+  ``root:'Run 1':wave1``, ``:sub:wave1``, ``::wave1`` (the parent folder).
+* ``$str`` uses a string as a name, also in operations
+  (``Make $str``, ``Duplicate w, $("w_" + num2str(3))``).
+* Text takes double quotes with Igor's escapes (``\r``, ``\t``, ``\"``,
+  ``\u2022``) and ``U+2022`` literals. ``str[0,4]`` gives characters 0 to 4;
+  ``str[0,4] = "hi"`` replaces them.
+* ``Variable v1 = 1.1, v2 = 2*v1`` and ``String s = "text"`` make console
+  variables (``Variable/C`` complex ones). ``name = number`` also makes one.
+  Variables are shared with the Python mode and kept while the console is
+  open; they are not saved in the experiment.
+
+Operations
+^^^^^^^^^^
+
+Flags follow the operation name (``/O``, ``/N=(10,20)``, ``/R=[0,99]``,
+``/B={0,1,100}``); numeric expressions in flags need parentheses, as in Igor.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Group
+     - Operations
+   * - Waves
+     - ``Make``, ``Duplicate`` (``/R`` subranges), ``Redimension``,
+       ``SetScale``, ``CopyScales``, ``KillWaves``, ``Rename``, ``MoveWave``,
+       ``InsertPoints``, ``DeletePoints``, ``Concatenate``, ``Note``
+   * - Analysis
+     - ``WaveStats``, ``Smooth`` (binomial, ``/B`` box, ``/M`` median,
+       ``/S`` Savitzky-Golay), ``Differentiate``, ``Integrate``, ``Sort``,
+       ``MakeIndex``, ``IndexSort``, ``Reverse``, ``Rotate``, ``Extract``,
+       ``Histogram``, ``FindLevel``, ``FindLevels``, ``FindPeak``, ``FFT``
+       (``/MAG``, ``/OUT=2…7``)
+   * - Images and stacks
+     - ``ImageStats`` (``/BEAM`` spectra in an ROI, ``/P`` layer, ``/R`` ROI
+       wave with 0 inside, ``/G`` rectangle), ``ImageTransform`` (getPlane,
+       getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage,
+       x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols,
+       flipPlanes, removeZplane, transposeVol), ``MatrixFilter`` /
+       ``ImageFilter`` (avg, gauss, median, min, max, sharpen, point,
+       FindEdges), ``MatrixTranspose``, ``MatrixOp`` (arithmetic and
+       sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col)
+   * - Text and variables
+     - ``Print``, ``printf``, ``sprintf``, ``Variable``, ``String``,
+       ``KillVariables``, ``KillStrings``, ``SplitString``, ``Execute``
+   * - Data folders
+     - ``SetDataFolder`` (``cd``), ``NewDataFolder``, ``KillDataFolder``,
+       ``pwd``, ``Dir``
+   * - Windows
+     - ``Display``, ``NewImage``, ``AppendToGraph``, ``AppendImage`` open a
+       pyAthina viewer per wave; ``Edit`` opens Edit data
+   * - Others
+     - ``FastOp`` and ``MultiThread`` (run the assignment), ``Abort``,
+       ``DoAlert`` (prints its message), ``Silent``, ``PauseUpdate``,
+       ``ResumeUpdate``, ``DoUpdate``, ``Beep``, ``Sleep`` (no effect),
+       ``WAVE``/``NVAR``/``SVAR``/``DFREF`` (accepted, as on Igor's command
+       line)
+
+Operations that store results set Igor's ``V_`` variables (``V_avg``,
+``V_LevelX``, ``V_flag`` …) and create Igor's output waves
+(``W_ISBeamAvg``, ``M_ImagePlane``, ``W_FindLevels``, ``W_Histogram`` …) in
+the current data folder.
+
+Functions
+^^^^^^^^^
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Group
+     - Functions
+   * - Math
+     - ``abs``, ``sign``, ``sqrt``, ``exp``, ``ln``, ``log`` (base 10),
+       ``alog``, trigonometric and hyperbolic functions and their inverses,
+       ``atan2``, ``floor``, ``ceil``, ``round``, ``trunc``, ``mod``,
+       ``min``, ``max``, ``limit``, ``numtype``, ``sinc``, ``sawtooth``,
+       ``erf``, ``erfc``, ``gamma``, ``gammln``, ``factorial``, ``binomial``,
+       ``Pi``, ``e``, ``NaN``, ``Inf``, ``DateTime``, ``ticks``, ``cmplx``, ``real``,
+       ``imag``, ``conj``, ``cabs``, ``magsqr``
+   * - Noise
+     - ``gnoise``, ``enoise``, ``poissonNoise``, ``expNoise`` (a new value
+       for every point)
+   * - Waves
+     - ``numpnts``, ``WaveDims``, ``DimSize``, ``DimOffset``, ``DimDelta``,
+       ``leftx``, ``rightx``, ``deltax``, ``pnt2x``, ``x2pnt``,
+       ``ScaleToIndex``, ``IndexToScale``, ``sum``, ``mean``, ``median``,
+       ``Variance``, ``WaveMax``, ``WaveMin``, ``area``, ``faverage``,
+       ``norm``, ``interp``, ``Interp2D``, ``Interp3D``, ``BinarySearch``,
+       ``BinarySearchInterp``, ``WaveUnits``, ``WaveType``, ``NameOfWave``,
+       ``WaveExists``, ``note``
+   * - Text
+     - ``num2str``, ``num2istr``, ``str2num``, ``strlen``, ``strsearch``,
+       ``ReplaceString``, ``UpperStr``, ``LowerStr``, ``TrimString``,
+       ``RemoveEnding``, ``char2num``, ``num2char``, ``CmpStr``,
+       ``StringMatch``, ``GrepString``, ``SelectString``, ``SelectNumber``,
+       ``date``, ``time``, ``Secs2Date``, ``Secs2Time``
+   * - Lists
+     - ``ItemsInList``, ``StringFromList``, ``AddListItem``,
+       ``RemoveFromList``, ``WhichListItem``, ``ListMatch``, ``SortList``,
+       ``StringByKey``, ``NumberByKey``
+   * - Objects
+     - ``WaveList``, ``VariableList``, ``StringList``, ``exists``,
+       ``GetDataFolder``, ``DataFolderExists``, ``DataFolderDir``,
+       ``CountObjects``, ``IgorVersion``
+
+``sum``, ``mean``, ``WaveMax`` and the other wave functions take Igor's
+optional X range (``mean(w, x1, x2)``) and, like Igor, treat images and stacks
+as 1D (rows varying fastest). ``Commands`` lists everything with its syntax,
+and :doc:`console_guide` describes each one.
+
+pyAthina additions
+^^^^^^^^^^^^^^^^^^
+
+* ``new = expression`` with a name that does not exist makes a wave (array
+  data, with the scaling of the first wave of its shape) or a variable;
+  Igor would need ``Make``, ``Duplicate`` or ``Variable`` first.
+* ``Bin``, ``Crop``, ``Average``, ``SelectLayers``, ``RemoveLayers``,
+  ``RotateAxes`` and ``Edges`` work as operations (``Bin w1, 2`` changes
+  ``w1``) and as functions (``w2 = Bin(w1, 2)`` makes ``w2``).
+* ``Undo`` reverts the last command line; ``ls`` lists the folder with sizes
+  and aliases; ``Commands`` lists operations and functions.
+* Outside wave assignments, ``stack[][][5]`` returns that part as a new wave
+  (``layer5 = stack[][][5]``).
+* ``w1.xr``, ``np.mean(w1)`` and other Python attributes and functions can be
+  used in expressions; ``W("root:other:name")`` returns any wave.
+* The Igor wave note (``Note``, ``note()``) is the dataset note shown in
+  pyAthina's metadata window.
+
+Differences from Igor Pro
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* pyAthina waves are numeric and real with one to three dimensions: no text
+  or complex waves (complex variables work), no fourth dimension. A single
+  image counts as 2D even if it came from a 3D wave.
+* No dependency formulas (``:=``), user functions, macros or flow control
+  (Igor allows those only in procedures, not on the command line).
+* Graph, table and layout commands (``ModifyGraph``, ``SetAxis``, ``Label``…)
+  and some analysis operations (``CurveFit``, ``Resample``, ``Interpolate2``,
+  ``Convolve``…) are not available; they report so.
+* ``MatrixOp`` evaluates element-wise arithmetic and the functions listed
+  above; matrix products and its other functions are missing.
+* ``Differentiate`` and ``Integrate`` work along rows by default (Igor's
+  default for 1D waves); ``Smooth`` treats a multidimensional wave as 1D
+  unless ``/DIM`` is given, as in Igor.
+* Variables belong to the console session, not to a data folder.
 
 Scripting API
 -------------

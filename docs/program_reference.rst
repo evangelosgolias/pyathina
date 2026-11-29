@@ -17,6 +17,7 @@ start with :doc:`getting_started` and :doc:`user_guide`.
    provenance
    xps_reference
    scripting
+   console_guide
    file_formats
    ELMITEC_DAT_FORMAT
 

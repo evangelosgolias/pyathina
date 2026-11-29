@@ -43,7 +43,14 @@ analysis conventions, metadata, file formats, and scripting information.
 
 ## Python scripting, Jupyter, and CLI
 
-The **Utilities > Scripting > Python console** menu opens a live Python console with:
+The **Utilities > Scripting > Python console** menu opens a live console on the
+experiment. Datasets in the current data folder are available by name and
+assignments are stored (`w3 = w1 - w2`). A switch chooses plain **Python** (the
+default) or **Igor Pro emulation**, which follows Igor's command line: wave
+assignments with `p q r`/`x y z` and subranges (`img = stack[p][q][10]`),
+operations with flags (`Make/O/N=(100,100) w`, `SetScale`, `WaveStats`,
+`ImageStats/BEAM`, `ImageTransform`…), Igor's functions, operators, strings
+and data folder paths. The console also has:
 
 - `session`: the current `PyAthinaSession`
 - `data`: defensive xarray copies of experiment datasets

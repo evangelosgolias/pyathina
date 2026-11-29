@@ -1,4 +1,4 @@
-"""Igor-style wave console: calculate with datasets by name.
+"""Wave console: calculate with datasets by name.
 
 Every dataset in the current Data Browser folder is available by its name
 (or, for names that are not valid Python, by an alias such as
@@ -8,11 +8,16 @@ experiment:
 * ``w3 = w1 - w2`` creates ``w3`` in the current folder (or overwrites it,
   if it exists);
 * ``w1 = w1 * 2``, ``w1 *= 2`` and ``w1[0] = 0`` change ``w1`` itself;
-* ``Smooth w1, 5`` (command syntax) changes ``w1``; ``w2 = Smooth(w1, 5)``
-  leaves ``w1`` alone and creates ``w2``.
+* ``w2 = Smooth(w1, 5)`` leaves ``w1`` alone and creates ``w2``.
 
 ``Undo()`` reverts the last command. Names starting with ``_`` stay plain
-Python variables. This module has no Qt dependency.
+Python variables.
+
+The console has two modes. ``"python"`` reads plain Python.
+``"igor"`` emulates Igor Pro's command line: the line is parsed by
+:mod:`pyAthina.igor_syntax` and run by :mod:`pyAthina.igor_runtime` (wave
+assignments with ``p q r x y z``, subranges, operations with flags, Igor
+functions). This module has no Qt dependency.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import code
 import keyword
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -48,6 +53,8 @@ from pyAthina.scripting import PyAthinaSession
 UNDO_DEPTH = 10
 CONSOLE_OPERATION = "console"
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
+
+MODES = ("python", "igor")
 
 
 # ------------------------------------------------------------------ waves
@@ -335,107 +342,27 @@ _NOT_FOUND = object()
 _RESERVED = {"session", "data", "np", "xr", "Wave", "__builtins__", "__name__"}
 
 
-# ------------------------------------------------------- command syntax
-
-
-@dataclass(frozen=True)
-class CommandSpec:
-    name: str
-    # Positions of arguments that are new names, quoted when typed bare.
-    name_args: tuple[int, ...] = ()
-    # The whole argument is a folder path, quoted when typed bare.
-    path_arg: bool = False
-    # Command syntax writes the result back into the first wave argument.
-    transform: bool = False
-
-
-def _split_args(text: str) -> list[str]:
-    """Split on top-level commas (not inside brackets or quotes)."""
-    parts: list[str] = []
-    depth = 0
-    quote = ""
-    current = []
-    for char in text:
-        if quote:
-            current.append(char)
-            if char == quote:
-                quote = ""
-            continue
-        if char in "'\"":
-            quote = char
-        elif char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == "," and depth == 0:
-            parts.append("".join(current).strip())
-            current = []
-            continue
-        current.append(char)
-    tail = "".join(current).strip()
-    if tail or parts:
-        parts.append(tail)
-    return parts
-
-
-_NOT_COMMAND_START = re.compile(
-    r"^(?:[=(\[.,:;+\-*/%<>!&|^@~]|(?:is|in|and|or|not|if|else|for)\b)"
-)
-
-
-def translate_command_line(line: str, commands: dict[str, CommandSpec]) -> str:
-    """Rewrite Igor command syntax (``Smooth w1, 5``) as Python.
-
-    Lines that do not start with a known command are returned unchanged.
-    """
-    match = re.match(r"^(\s*)([A-Za-z_]\w*)(?:\s+(.*?))?\s*$", line)
-    if match is None:
-        return line
-    indent, word, rest = match.group(1), match.group(2), match.group(3)
-    spec = commands.get(word.casefold())
-    if spec is None:
-        return line
-    if rest is None:
-        return f"{indent}{spec.name}()"
-    if spec.path_arg and rest[:1] not in "=(":
-        # Folder paths are typed bare: cd .., cd root:sample.
-        argument = rest if rest[:1] in "'\"" else repr(rest)
-        return f"{indent}{spec.name}({argument})"
-    if _NOT_COMMAND_START.match(rest):
-        return line
-    args = _split_args(rest)
-    for position in spec.name_args:
-        if position < len(args) and _IDENTIFIER.match(args[position]):
-            args[position] = repr(args[position])
-    call = f"{spec.name}({', '.join(args)})"
-    if spec.transform:
-        target = next(
-            (
-                arg
-                for arg in args
-                if _IDENTIFIER.match(arg) and not keyword.iskeyword(arg)
-            ),
-            None,
-        )
-        if target is not None:
-            return f"{indent}{target} = {call}"
-    return f"{indent}{call}"
-
-
 # ------------------------------------------------------------------ console
 
 
 class WaveConsole(code.InteractiveConsole):
     """Python console where datasets are waves, as in Igor's command line."""
 
-    def __init__(self, session: PyAthinaSession, extra: dict | None = None) -> None:
+    def __init__(
+        self,
+        session: PyAthinaSession,
+        extra: dict | None = None,
+        *,
+        mode: str = "python",
+    ) -> None:
         self.session = session
+        self.mode = "python"
+        self._igor = None  # IgorRuntime, made when first needed
         self._cache: dict[str, Wave] = {}
         self._accessed: list[str] = []
         self._transaction: list[tuple] = []
         self._undo_stack: list[list[tuple]] = []
         self._command_text = ""
-        self.commands: dict[str, CommandSpec] = {}
         self._helpers: dict[str, Callable] = {}
         namespace = WaveNamespace(self)
         dict.__setitem__(namespace, "__builtins__", builtins)
@@ -451,27 +378,62 @@ class WaveConsole(code.InteractiveConsole):
             **(extra or {}),
         }.items():
             dict.__setitem__(namespace, key, value)
+        self.set_mode(mode)
+
+    # ----------------------------------------------------------------- modes
+    def set_mode(self, mode: str) -> None:
+        """``"python"`` or ``"igor"``; waves and variables stay."""
+        if mode not in MODES:
+            raise ValueError(f"Unknown console mode: {mode!r}")
+        if mode == self.mode:
+            return
+        self.resetbuffer()
+        self.mode = mode
+
+    @property
+    def igor(self):
+        """The Igor Pro emulation runtime."""
+        if self._igor is None:
+            from pyAthina.igor_runtime import IgorRuntime
+
+            self._igor = IgorRuntime(self)
+        return self._igor
 
     # -------------------------------------------------------------- running
     def push(self, line: str, *args, **kwargs) -> bool:
-        return super().push(
-            translate_command_line(line, self.commands), *args, **kwargs
-        )
+        if self.mode == "igor":
+            # Igor's command line is one line: nothing continues.
+            self.resetbuffer()
+            self._command_text = line
+            with self._command():
+                self.igor.execute_line(line)
+            return False
+        return super().push(line, *args, **kwargs)
 
     def runsource(self, source, filename="<console>", symbol="single"):
+        # History and provenance keep the line as typed.
         self._command_text = source
         return super().runsource(source, filename, symbol)
 
     def runcode(self, compiled) -> None:
+        with self._command():
+            try:
+                with xr.set_options(keep_attrs=True):
+                    exec(compiled, self.locals)
+            except SystemExit:
+                self.write("exit() is not available in the pyAthina console.\n")
+            except BaseException:
+                self.showtraceback()
+
+    @contextmanager
+    def _command(self):
+        """One command: collect its changes into one undo step."""
         self._cache.clear()
         self._accessed = []
         self._transaction = []
         try:
-            with xr.set_options(keep_attrs=True):
-                exec(compiled, self.locals)
-        except SystemExit:
-            self.write("exit() is not available in the pyAthina console.\n")
-        except BaseException:
+            yield
+        except Exception:
             self.showtraceback()
         finally:
             try:
@@ -798,6 +760,8 @@ class WaveConsole(code.InteractiveConsole):
 
         def W(name):
             """W("liberal name") or W("root:folder:name"): any wave by name or path."""
+            if isinstance(name, Wave):
+                return name
             text = str(name)
             if ":" in text or "/" in text:
                 folder_text, _, leaf = re.sub(r"[:/]+$", "", text).replace("/", ":").rpartition(":")
@@ -848,9 +812,11 @@ class WaveConsole(code.InteractiveConsole):
 
         def Commands():
             """Commands(): list the console commands."""
-            for helper in sorted(set(console._helpers.values()), key=lambda f: f.__name__):
-                doc = (helper.__doc__ or "").strip().splitlines()
-                print(f"  {doc[0] if doc else helper.__name__}")
+            from pyAthina import console_help
+
+            for line in console_help.text_lines("python"):
+                print(line)
+            print("The ? button shows this list with the rules and examples.")
 
         # -- numbers ---------------------------------------------------------
         def mean(wave):
@@ -877,31 +843,11 @@ class WaveConsole(code.InteractiveConsole):
             Smooth, Bin, Crop, Resample, Average, Reverse,
             SelectLayers, RemoveLayers, RotateAxes, Edges,
         ]
-        actions = {
-            Duplicate: CommandSpec("Duplicate", name_args=(1,)),
-            Make: CommandSpec("Make", name_args=(0,)),
-            KillWaves: CommandSpec("KillWaves"),
-            Rename: CommandSpec("Rename", name_args=(1,)),
-            Display: CommandSpec("Display"),
-            WaveList: CommandSpec("WaveList"),
-            SetDataFolder: CommandSpec("SetDataFolder", path_arg=True),
-            GetDataFolder: CommandSpec("GetDataFolder"),
-            NewDataFolder: CommandSpec("NewDataFolder", path_arg=True),
-            Undo: CommandSpec("Undo"),
-            Commands: CommandSpec("Commands"),
-            Print: CommandSpec("Print"),
-        }
+        actions = [
+            Duplicate, Make, KillWaves, Rename, Display, WaveList,
+            SetDataFolder, GetDataFolder, NewDataFolder, Undo, Commands, Print,
+        ]
         others = [W, mean, WaveMax, WaveMin, numpnts]
-        for function in transforms:
-            self.commands[function.__name__.casefold()] = CommandSpec(
-                function.__name__, transform=True
-            )
-        for function, spec in actions.items():
-            self.commands[function.__name__.casefold()] = spec
-        # Short forms.
-        self.commands["cd"] = CommandSpec("SetDataFolder", path_arg=True)
-        self.commands["ls"] = CommandSpec("WaveList")
-        self.commands["pwd"] = CommandSpec("GetDataFolder")
         for function in [*transforms, *actions, *others]:
             self._helpers[function.__name__.casefold()] = function
             dict.__setitem__(self.locals, function.__name__, function)
@@ -933,11 +879,39 @@ class WaveConsole(code.InteractiveConsole):
                 _, item_id, old = entry
                 if self.experiment.get(item_id) is not None:
                     session.rename(item_id, old)
+            elif kind == "move":
+                _, item_id, parent_id, old = entry
+                if self.experiment.get(item_id) is not None:
+                    if self.experiment.get_folder(parent_id) is not None:
+                        self.experiment.move_item(item_id, parent_id)
+                    self.experiment.rename_item(item_id, old)
+                    session._notify_changed(self.experiment.get(item_id))
+            elif kind == "folder_add":
+                folder_id = entry[1]
+                if (
+                    self.experiment.get_folder(folder_id) is not None
+                    and not self.experiment.folder_has_contents(folder_id)
+                ):
+                    self.experiment.remove_folder(folder_id)
+                    session._notify_changed(None)
+            elif kind == "folder_remove":
+                _, folders, items, current = entry
+                for folder in folders:
+                    self.experiment._folders[folder.folder_id] = folder
+                for removed in items:
+                    if self.experiment.get(removed.item_id) is None:
+                        self.experiment.insert_item(removed)
+                if self.experiment.get_folder(current) is not None:
+                    self.experiment.set_current_folder(current)
+                session._notify_changed(None)
         print(f"Undid: {self._describe(transaction)}")
 
     def _describe(self, transaction: list[tuple]) -> str:
         names = []
         for entry in transaction:
+            if entry[0].startswith("folder"):
+                names.append("data folders")
+                continue
             item = entry[1] if isinstance(entry[1], ExperimentItem) else self.experiment.get(entry[1])
             if item is not None and item.name not in names:
                 names.append(item.name)

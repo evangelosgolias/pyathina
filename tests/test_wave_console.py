@@ -7,24 +7,33 @@ from io import StringIO
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyAthina.settings import app_settings, use_isolated_settings
 
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtCore import QEvent, QUrl
+from PyQt6.QtWidgets import QApplication
 
 from pyAthina.experiment import Experiment
+from pyAthina.igor_syntax import (
+    Binary,
+    IgorSyntaxError,
+    Operation,
+    Ref,
+    Ternary,
+    parse_expression,
+    parse_line,
+)
 from pyAthina.models import ImageStack
 from pyAthina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
-from pyAthina.wave_console import (
-    Wave,
-    WaveConsole,
-    translate_command_line,
-    wave_alias,
-)
+from pyAthina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
+from pyAthina.wave_console import Wave, WaveConsole, wave_alias
 
 
-class WaveConsoleTests(unittest.TestCase):
+class _ConsoleCase(unittest.TestCase):
+    mode = "python"
+
     def setUp(self) -> None:
         self.experiment = Experiment()
         self.w1 = self.experiment.add_stack(
@@ -34,10 +43,8 @@ class WaveConsoleTests(unittest.TestCase):
             ImageStack(np.ones((2, 3, 4)), name="source [bin]")
         )
         self.changed = []
-        self.session = PyAthinaSession(
-            self.experiment, changed=self.changed.append
-        )
-        self.console = WaveConsole(self.session)
+        self.session = PyAthinaSession(self.experiment, changed=self.changed.append)
+        self.console = WaveConsole(self.session, mode=self.mode)
 
     def run_lines(self, *lines: str) -> str:
         stream = StringIO()
@@ -51,21 +58,27 @@ class WaveConsoleTests(unittest.TestCase):
         data = item.stack.data if item.stack is not None else item.profile.values
         return np.asarray(data)
 
+    def item(self, name: str):
+        return next(item for item in self.experiment.items() if item.name == name)
+
+    def printed(self, *lines: str) -> list[str]:
+        """Output lines of Print, without Igor's two leading spaces."""
+        return [line[2:] if line.startswith("  ") else line for line in self.run_lines(*lines).splitlines()]
+
+
+class PythonConsoleTests(_ConsoleCase):
+    mode = "python"
+
     def test_waves_by_name_and_new_wave_from_arithmetic(self) -> None:
         output = self.run_lines("w3 = (w1 - source_bin) * 2")
         self.assertEqual(output, "")
         np.testing.assert_array_equal(
             self.wave("w3"), (np.arange(24.0).reshape(2, 3, 4) - 1) * 2
         )
-        # Sources stay as they were.
         np.testing.assert_array_equal(self.wave("w1"), np.arange(24.0).reshape(2, 3, 4))
-        item = next(item for item in self.experiment.items() if item.name == "w3")
-        record = item.metadata[SCRIPT_OPERATION_METADATA_KEY]
+        record = self.item("w3").metadata[SCRIPT_OPERATION_METADATA_KEY]
         self.assertEqual(record["parameters"]["command"], "w3 = (w1 - source_bin) * 2")
-        self.assertEqual(
-            {source["name"] for source in record["sources"]},
-            {"w1", "source [bin]"},
-        )
+        self.assertEqual({source["name"] for source in record["sources"]}, {"w1", "source [bin]"})
 
     def test_assignment_to_an_existing_wave_changes_it_and_undo_reverts(self) -> None:
         original = self.wave("w1").copy()
@@ -75,62 +88,39 @@ class WaveConsoleTests(unittest.TestCase):
         self.assertEqual(self.wave("w1")[0, 0, 0], -5)
         self.run_lines("w1 = 7")
         self.assertTrue(np.all(self.wave("w1") == 7))
-        self.run_lines("Undo", "Undo")
+        self.run_lines("Undo()", "Undo()")
         np.testing.assert_array_equal(self.wave("w1"), original * 2)
-        self.run_lines("Undo")
+        self.run_lines("Undo()")
         np.testing.assert_array_equal(self.wave("w1"), original)
-        self.assertIn("Nothing to undo", self.run_lines("Undo"))
-        # Same dataset, values changed in place.
+        self.assertIn("Nothing to undo", self.run_lines("Undo()"))
         self.assertEqual(len(self.experiment), 2)
 
-    def test_command_syntax_transforms_in_place_and_call_syntax_makes_new(self) -> None:
-        self.run_lines("w2 = Bin(w1, 2)")
+    def test_call_syntax_makes_new_waves(self) -> None:
+        self.run_lines("w2 = Bin(w1, 2)", "w4 = Smooth(w1, 3)")
         self.assertEqual(self.wave("w2").shape, (2, 1, 2))
+        self.assertEqual(self.wave("w4").shape, (2, 3, 4))
         self.assertEqual(self.wave("w1").shape, (2, 3, 4))
-        self.run_lines("Bin w1, 2")
-        self.assertEqual(self.wave("w1").shape, (2, 1, 2))
-        before = self.wave("source [bin]") * 0 + np.arange(4.0)
-        self.run_lines("source_bin = source_bin * np.arange(4.0)")
-        np.testing.assert_array_equal(self.wave("source [bin]"), before)
-        self.run_lines("Smooth 3, source_bin")  # Igor argument order
-        smoothed = self.wave("source [bin]")
-        self.assertEqual(smoothed.shape, (2, 3, 4))
-        self.assertFalse(np.array_equal(smoothed, before))
-
-    def test_translate_command_line(self) -> None:
-        commands = self.console.commands
-        self.assertEqual(translate_command_line("Smooth w1, 5", commands), "w1 = Smooth(w1, 5)")
-        self.assertEqual(translate_command_line("  display w1, w2", commands), "  Display(w1, w2)")
-        self.assertEqual(
-            translate_command_line("Duplicate w1, w2", commands),
-            "Duplicate(w1, 'w2')",
-        )
-        self.assertEqual(translate_command_line("cd ..", commands), "SetDataFolder('..')")
-        self.assertEqual(translate_command_line("ls", commands), "WaveList()")
-        self.assertEqual(translate_command_line("print x", commands), "Print(x)")
-        # Plain Python is left alone.
-        for line in ("Smooth(w1, 5)", "x = Bin(w1)", "w1 * 2", "Display = 3"):
-            self.assertEqual(translate_command_line(line, commands), line)
+        # No Igor command syntax in Python mode.
+        self.assertIn("SyntaxError", self.run_lines("Bin w1, 2"))
 
     def test_waves_from_other_folders_and_liberal_names(self) -> None:
         self.assertEqual(wave_alias("source [bin]"), "source_bin")
         self.assertEqual(wave_alias("12 scan"), "w_12_scan")
-        self.run_lines("NewDataFolder sub", "cd sub")
-        output = self.run_lines("w1")
-        self.assertIn("NameError", output)
-        self.run_lines("copy = W('root:w1') + 1", "cd ..")
+        self.run_lines("NewDataFolder('sub')", "cd('sub')")
+        self.assertIn("NameError", self.run_lines("w1"))
+        self.run_lines("copy = W('root:w1') + 1", "cd('..')")
         sub = next(folder for folder in self.experiment.folders() if folder.name == "sub")
         self.assertEqual([item.name for item in self.experiment.items(sub.folder_id)], ["copy"])
         self.assertEqual(self.console.locals["GetDataFolder"](), "root")
 
     def test_duplicate_rename_kill_and_undo(self) -> None:
-        self.run_lines("Duplicate w1, w1_copy", "Rename w1_copy, 'renamed'")
+        self.run_lines("Duplicate(w1, 'w1_copy')", "Rename(w1_copy, 'renamed')")
         self.assertIn("renamed", [item.name for item in self.experiment.items()])
-        self.run_lines("KillWaves renamed")
+        self.run_lines("KillWaves(renamed)")
         self.assertNotIn("renamed", [item.name for item in self.experiment.items()])
-        self.run_lines("Undo")
+        self.run_lines("Undo()")
         self.assertIn("renamed", [item.name for item in self.experiment.items()])
-        self.run_lines("Undo", "Undo")
+        self.run_lines("Undo()", "Undo()")
         self.assertEqual(len(self.experiment), 2)
 
     def test_pointwise_arithmetic_ignores_different_axis_values(self) -> None:
@@ -138,15 +128,13 @@ class WaveConsoleTests(unittest.TestCase):
         other.data_array = other.data_array.assign_coords(z=[700.0, 701.0])
         self.experiment.add_stack(other)
         self.run_lines("diff = w1 - shifted")
-        np.testing.assert_array_equal(
-            self.wave("diff"), np.arange(24.0).reshape(2, 3, 4) - 1
-        )
+        np.testing.assert_array_equal(self.wave("diff"), np.arange(24.0).reshape(2, 3, 4) - 1)
 
     def test_numbers_profiles_and_plain_variables(self) -> None:
         output = self.run_lines("mean(w1)", "WaveMax(w1)", "np.mean(w1)")
         self.assertIn("11.5", output)
         self.assertIn("23.0", output)
-        self.run_lines("spectrum = w1.mean(('y', 'x'))", "_tmp = w1 * 0", "n = 3")
+        self.run_lines('spectrum = w1.mean(("y", "x"))', "_tmp = w1 * 0", "n = 3")
         self.assertEqual(self.wave("spectrum").shape, (2,))
         names = [item.name for item in self.experiment.items()]
         self.assertNotIn("_tmp", names)
@@ -177,38 +165,556 @@ class WaveConsoleTests(unittest.TestCase):
         stored = self.experiment.get(item.item_id).stack.data
         self.assertEqual(stored[0, 0, 0], -5)
         self.assertEqual(stored[0, 1, 1], 2.5)
-        float_item = self.experiment.get(self.w1.item_id)
-        self.run_lines("w1[0, 0, 0] = 3")
-        self.assertEqual(float_item.stack.data.dtype, np.float64)  # unchanged
 
     def test_display_asks_the_gui(self) -> None:
         shown = []
         self.session.display_requested = shown.append
-        self.run_lines("Display w1, source_bin")
+        self.run_lines("Display(w1, source_bin)")
         self.assertEqual([item.name for item in shown], ["w1", "source [bin]"])
-        output = self.run_lines("Display w1 + 1")
-        self.assertIn("not stored yet", output)
+        self.assertIn("not stored yet", self.run_lines("Display(w1 + 1)"))
 
     def test_console_window_runs_wave_commands(self) -> None:
-        from PyQt6.QtWidgets import QApplication
-
-        from pyAthina.scripting_ui import PythonConsoleWindow
-
         app = QApplication.instance() or QApplication([])
-        type(self)._app = app  # keep the application alive
+        type(self)._app = app
         window = PythonConsoleWindow(self.session)
         self.addCleanup(window.deleteLater)
+        window.set_mode("python", announce=False)
         window.input.setText("w5 = w1 + 1")
         window.execute_current()
-        window.input.setText("ls")
+        window.input.setText("ls()")
         window.execute_current()
         self.assertIn("w5", window.output.toPlainText())
-        np.testing.assert_array_equal(
-            self.wave("w5"), np.arange(24.0).reshape(2, 3, 4) + 1
-        )
+        np.testing.assert_array_equal(self.wave("w5"), np.arange(24.0).reshape(2, 3, 4) + 1)
         window._recall_history(-1)
-        self.assertEqual(window.input.text(), "ls")
+        self.assertEqual(window.input.text(), "ls()")
         app.processEvents()
+
+
+class ConsoleWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def dispose(self, window) -> None:
+        window.close()
+        window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_starts_in_python_and_remembers_the_mode(self) -> None:
+        app_settings().remove(CONSOLE_MODE_KEY)
+        self.addCleanup(app_settings().remove, CONSOLE_MODE_KEY)
+        session = PyAthinaSession(Experiment())
+        window = PythonConsoleWindow(session)
+        self.addCleanup(self.dispose, window)
+        self.assertEqual(window.console.mode, "python")
+        self.assertTrue(window.mode_buttons["python"].isChecked())
+        self.assertEqual(window.prompt_label.text(), ">>>")
+        window.mode_buttons["igor"].click()
+        self.assertEqual(window.console.mode, "igor")
+        self.assertEqual(window.prompt_label.text(), "•")
+        again = PythonConsoleWindow(session)
+        self.addCleanup(self.dispose, again)
+        self.assertEqual(again.console.mode, "igor")
+        again.input.setText("Make/O/N=3 ramp = p^2; Print ramp")
+        again.execute_current()
+        self.assertIn("ramp[0]= {0,1,4}", again.output.toPlainText())
+
+
+class ConsoleGuideTests(unittest.TestCase):
+    def test_every_command_has_a_guide_entry(self) -> None:
+        from pyAthina import console_help, igor_functions, igor_operations
+
+        igor = {entry.name.casefold() for entry in console_help.entries("igor")}
+        operations = {
+            name
+            for name, impl in igor_operations.OPERATIONS.items()
+            if impl is not igor_operations._unsupported
+        }
+        self.assertEqual(sorted(operations - igor), [])
+        self.assertEqual(sorted(set(igor_functions.FUNCTIONS) - igor), [])
+        console = WaveConsole(PyAthinaSession(Experiment()))
+        python = {entry.name.casefold() for entry in console_help.entries("python")}
+        self.assertEqual(sorted(set(console._helpers) - python), [])
+
+    def test_manual_page_is_current(self) -> None:
+        from pathlib import Path
+
+        from pyAthina import console_help
+
+        page = Path(__file__).resolve().parents[1] / "docs" / "console_guide.rst"
+        self.assertEqual(
+            page.read_text(encoding="utf-8"),
+            console_help.rst(),
+            "Regenerate it: python -m pyAthina.console_help > docs/console_guide.rst",
+        )
+
+    def test_commands_and_search(self) -> None:
+        from pyAthina import console_help
+
+        found = console_help.html("igor", "beam")
+        self.assertIn("ImageStats", found)
+        self.assertNotIn("Redimension", found)
+        self.assertIn("Nothing matches", console_help.html("python", "zzzz"))
+        make = console_help.insertables("igor").index("Make/O/N=100 ")
+        self.assertIn(f"href='insert:{make}'", console_help.html("igor", "Make"))
+        stream = StringIO()
+        console = WaveConsole(PyAthinaSession(Experiment()), mode="igor")
+        with redirect_stdout(stream):
+            console.push("Commands")
+            console.set_mode("python")
+            console.push("Commands()")
+        output = stream.getvalue()
+        self.assertIn("ImageTransform [/P=layer", output)
+        self.assertIn('Smooth(w, size=3, method="gaussian"', output)
+
+
+class ConsoleGuidePanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def dispose(self, window) -> None:
+        window.close()
+        window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_question_mark_opens_the_guide_beside_the_command_line(self) -> None:
+        from pyAthina import console_help
+
+        for key in (CONSOLE_MODE_KEY, CONSOLE_GUIDE_KEY):
+            app_settings().remove(key)
+            self.addCleanup(app_settings().remove, key)
+        session = PyAthinaSession(Experiment())
+        window = PythonConsoleWindow(session)
+        self.addCleanup(self.dispose, window)
+        window.show()
+        width = window.width()
+        screen = window.screen().availableGeometry().width()
+        self.assertFalse(window.guide.isVisible())
+        window.help_button.click()
+        self.assertTrue(window.guide.isVisible())
+        # Wider by the panel, as far as the screen allows.
+        self.assertGreaterEqual(window.width(), min(width + 300, screen))
+        self.assertGreater(window.guide.width(), 200)
+        self.assertEqual(window.guide.title.text(), "Python guide")
+        self.assertIn("Smooth(w, size=3", window.guide.browser.toPlainText())
+        window.mode_buttons["igor"].click()
+        self.assertEqual(window.guide.title.text(), "Igor Pro emulation guide")
+        window.guide.search.setText("beam")
+        text = window.guide.browser.toPlainText()
+        self.assertIn("ImageStats", text)
+        self.assertNotIn("Redimension", text)
+        make = console_help.insertables("igor").index("Make/O/N=100 ")
+        window.guide.browser.anchorClicked.emit(QUrl(f"insert:{make}"))
+        self.assertEqual(window.input.text(), "Make/O/N=100 ")
+        # The guide stays open in the next console window.
+        again = PythonConsoleWindow(session)
+        self.addCleanup(self.dispose, again)
+        self.assertTrue(again.help_button.isChecked())
+        window.help_button.click()
+        self.assertFalse(window.guide.isVisible())
+        self.assertLessEqual(abs(window.width() - min(width, screen)), 12)
+
+
+    def test_guide_follows_the_appearance(self) -> None:
+        from pyAthina import theme
+
+        previous = theme.current_appearance()
+        self.addCleanup(theme.apply_appearance, previous, app=self.app)
+        theme.apply_appearance("light", app=self.app)
+        window = PythonConsoleWindow(PyAthinaSession(Experiment()))
+        self.addCleanup(self.dispose, window)
+        window.show()
+        window.help_button.click()
+        theme.apply_appearance("dark", app=self.app)
+        self.app.processEvents()
+        page = window.guide.browser.toHtml().lower()
+        self.assertIn(theme.DARK.text.lower(), page)
+        self.assertNotIn(theme.LIGHT.text.lower(), page)
+
+
+class IgorSyntaxTests(unittest.TestCase):
+    def test_precedence_and_associativity_follow_igor(self) -> None:
+        # ^ binds tighter than unary minus: -a^b is -(a^b).
+        node = parse_expression("-2^2")
+        self.assertEqual(node.op, "-")
+        # ? : associates left to right: 1 ? 2 : 3 ? 4 : 5 is (1 ? 2 : 3) ? 4 : 5.
+        node = parse_expression("1 ? 2 : 3 ? 4 : 5")
+        self.assertIsInstance(node, Ternary)
+        self.assertIsInstance(node.cond, Ternary)
+        # Comparisons associate right to left: a==b>=c is a==(b>=c).
+        node = parse_expression("a==b>=c")
+        self.assertIsInstance(node, Binary)
+        self.assertEqual(node.op, "==")
+        self.assertEqual(node.right.op, ">=")
+
+    def test_statements_comments_and_paths(self) -> None:
+        statements = parse_line(
+            "Make/O w; w = x; root:'my data':v[2] = 1 // a ? : comment; Print 1",
+            ["Make"],
+        )
+        self.assertEqual(len(statements), 3)
+        self.assertIsInstance(statements[0], Operation)
+        target = statements[2].target.base
+        self.assertIsInstance(target, Ref)
+        self.assertEqual((target.folder, target.name), ("root:'my data':", "v"))
+        # Subrange increments use ";" inside brackets.
+        self.assertEqual(len(parse_line("w[0,98;2] = 1")), 1)
+
+    def test_colon_of_the_conditional_needs_spaces(self) -> None:
+        with self.assertRaises(IgorSyntaxError):
+            parse_expression("a ? b:c")
+        self.assertIsInstance(parse_expression("a ? b : c"), Ternary)
+
+
+class IgorEmulationTests(_ConsoleCase):
+    mode = "igor"
+
+    def setUp(self) -> None:
+        super().setUp()
+        stack = ImageStack(np.zeros((2, 3, 4)), name="w")
+        stack.data_array = stack.data_array.assign_coords(
+            x=("x", np.array([10.0, 11.0, 12.0, 13.0])),
+            y=("y", np.array([0.0, 0.5, 1.0])),
+            z=("z", np.array([700.0, 701.0])),
+        )
+        self.experiment.add_stack(stack)
+        self.experiment.add_stack(ImageStack(np.full((2, 3, 4), 100.0), name="x"))
+        self.shown = []
+        self.session.display_requested = self.shown.append
+
+    def igor(self, name: str) -> np.ndarray:
+        """A wave's values in Igor's order: [row][column][layer]."""
+        values = self.wave(name)
+        if values.ndim == 1:
+            return values
+        if values.shape[0] == 1:
+            return values[0].T
+        return values.transpose(2, 1, 0)
+
+    def test_operators_follow_igor(self) -> None:
+        self.assertEqual(
+            self.printed(
+                "Print 1 + 2 * 3 ^ 2",
+                "Print ((1 + 2) * 3) ^ 2",
+                "Print 1 ? 2 : 3 ? 4 : 5",
+                "Print 2==1>=0",
+                "Print -2^2, 2^-1, 2^3^2",
+                "Print !0, !5, 3 && 0, 0 || 2, 6 & 3, 6 | 3, 6 %^ 3, 1 << 3, ~0",
+                "Print 1/0, -1/0, 0/0",
+            ),
+            ["19", "81", "4", "0", "-4  0.5  64", "1  0  0  1  2  7  5  8  -1", "inf  -inf  NaN"],
+        )
+
+    def test_wave_assignment_coordinates_and_subranges(self) -> None:
+        self.run_lines("Make/N=5 wave0; SetScale/P x 0, .1, wave0; wave0 = x")
+        np.testing.assert_allclose(self.igor("wave0"), [0, 0.1, 0.2, 0.3, 0.4])
+        self.run_lines("Make/O/N=10 wave0; wave0[0,8;2] = 1; wave0[1,9;2] = -1")
+        np.testing.assert_array_equal(self.igor("wave0"), [1, -1] * 5)
+        self.run_lines("wave0[ ,4] = 13; wave0[5,*] = 27; wave0[ , ;2] = 18")
+        np.testing.assert_array_equal(self.igor("wave0"), [18, 13, 18, 13, 18, 27, 18, 27, 18, 27])
+        self.run_lines("wave0 = 0; wave0(2,4) = 1")
+        np.testing.assert_array_equal(self.igor("wave0"), [0, 0, 1, 1, 1, 0, 0, 0, 0, 0])
+        # Rows are x (p), columns y (q), layers z (r), with the scaling of
+        # the destination.
+        self.assertEqual(self.run_lines("w = x + 100*y + 1000*z"), "")
+        zz, yy, xx = np.meshgrid([700.0, 701.0], [0.0, 0.5, 1.0], [10.0, 11, 12, 13], indexing="ij")
+        np.testing.assert_array_equal(self.wave("w"), xx + 100 * yy + 1000 * zz)
+        self.run_lines("Make/N=(5,4,3) wave3D = p + 10*q + 100*r")
+        self.assertEqual(self.printed("Print wave3D[0][1][2]"), ["210"])
+        self.run_lines(
+            'SetScale/I x, 0, 1, "", wave3D; SetScale/I y, -1, 1, "", wave3D; SetScale/I z, 10, 20, "", wave3D'
+        )
+        self.assertEqual(self.printed("Print wave3D(0.5)[2](15)"), ["122"])
+        self.run_lines("wave3D[2][][1,2] = 3")
+        values = self.igor("wave3D")
+        self.assertTrue(np.all(values[2, :, 1:] == 3))
+        self.assertEqual(values[2, 0, 0], 2)
+        # x y z p q r only exist in wave assignments; x and p can be variables.
+        self.assertIn("only defined in a wave assignment", self.run_lines("Print q"))
+        self.assertIn("use another name", self.run_lines("y = 5"))
+        self.assertEqual(self.printed("x = 5; Print x"), ["5"])
+
+    def test_waves_on_the_right_side_use_the_destination_points(self) -> None:
+        self.run_lines("Make/O/N=5 big = 0; Make/O/N=3 small = p + 1; big = small")
+        np.testing.assert_array_equal(self.igor("big"), [1, 2, 3, 3, 3])
+        self.assertIn("index out of range for wave 'small'", self.run_lines("big = small"))
+        # A destination that reads its own earlier points sees the new
+        # values, as in Igor's own loop (running sum).
+        self.run_lines("Make/O/N=6 cs = 1; cs[1,] += cs[p-1]")
+        np.testing.assert_array_equal(self.igor("cs"), [1, 2, 3, 4, 5, 6])
+        # A layer of a stack from a 2D wave, and back.
+        self.run_lines("Make/O/N=(4,3,2) vol = 0; Make/O/N=(4,3) plane = p + 10*q; vol[][][1] = plane[p][q]")
+        np.testing.assert_array_equal(self.igor("vol")[:, :, 1], self.igor("plane"))
+        self.run_lines("plane = vol[p][q][0]")
+        np.testing.assert_array_equal(self.igor("plane"), 0)
+        # 'name' is a wave; x is still the coordinate.
+        self.run_lines("w = 'x' + x")
+        np.testing.assert_array_equal(self.wave("w")[0, 0], [110, 111, 112, 113])
+        self.run_lines("w = x > 11 ? 'x' : (x > 10 ? 2^3 : NaN)")
+        np.testing.assert_array_equal(self.wave("w")[0, 0], [np.nan, 8, 100, 100])
+
+    def test_indexing_interpolates_in_1d_and_picks_nearest_in_2d(self) -> None:
+        self.run_lines("Make/O/N=5 cal = p*p; Make/O xd = {0.5, 2.5}; Duplicate/O xd, yd; yd = cal(xd)")
+        np.testing.assert_array_equal(self.igor("yd"), [0.5, 6.5])
+        self.assertEqual(self.printed("Print cal[1.5], cal(1.5)"), ["2.5  2.5"])
+        self.run_lines("Make/O/N=(3,3) m = p + 10*q")
+        self.assertEqual(self.printed("Print m[1.4][1.6], Interp2D(m, 0.5, 0.5)"), ["21  5.5"])
+
+    def test_destination_keeps_its_number_type(self) -> None:
+        item = self.experiment.add_stack(
+            ImageStack(np.full((1, 3, 3), 10, dtype=np.uint16), name="counts")
+        )
+        self.run_lines("counts = counts / 4", "counts[0][0] = -5")
+        stored = self.experiment.get(item.item_id).stack.data
+        self.assertEqual(stored.dtype, np.uint16)
+        self.assertEqual(stored[0, 0, 1], 3)  # 2.5 rounds away from zero
+        self.assertEqual(stored[0, 0, 0], 0)  # unsigned: clipped
+        self.run_lines("Make/O/W/N=4 iw = p * 1.6")
+        np.testing.assert_array_equal(self.igor("iw"), [0, 2, 3, 5])
+        self.assertEqual(self.printed("Print WaveType(iw)"), ["16"])
+
+    def test_lists_and_index_waves(self) -> None:
+        self.run_lines("Make/O/N=5 l0 = NaN; l0 = {0, 1, 2}")
+        np.testing.assert_array_equal(self.igor("l0"), [0, 1, 2])
+        self.run_lines("l0[5] = {5, 6, 7}")
+        self.assertEqual(self.igor("l0").size, 8)
+        self.run_lines("Make/O/N=5 l1 = NaN; l1[][1] = {10,11,12,13,14}")
+        self.assertEqual(self.igor("l1").shape, (5, 2))
+        self.run_lines("Make/O/N=(4,3) w2 = NaN; w2 = {{0,1,2}, {10,11,12}}")
+        np.testing.assert_array_equal(self.igor("w2"), [[0, 10], [1, 11], [2, 12]])
+        self.run_lines(
+            "Make/O/N=10 destWave = 0; Make/O indexWave = {2,5,8}; destWave[indexWave] = p",
+        )
+        np.testing.assert_array_equal(self.igor("destWave"), [0, 0, 2, 0, 0, 5, 0, 0, 8, 0])
+        self.run_lines("Make/O valueWave = {777,776,775}; destWave[indexWave] = {valueWave}")
+        self.assertEqual(list(self.igor("destWave")[[2, 5, 8]]), [777, 776, 775])
+
+    def test_make_duplicate_redimension_setscale(self) -> None:
+        self.run_lines("Make/N=200 test; SetScale x 0, 2*PI, test; test = sin(x)")
+        self.assertEqual(self.igor("test").dtype, np.float32)
+        self.assertEqual(self.printed("Print numpnts(test), DimDelta(test, 0) * 100"), ["200  3.14159"])
+        self.assertIn("already exists", self.run_lines("Make test"))
+        self.run_lines("Make/O/N=(5,4,3) wave3A = p + 10*q + 100*r", "Duplicate/R=[1,2][2,*][] wave3A, wave3B")
+        self.assertEqual(self.igor("wave3B").shape, (2, 2, 3))
+        self.assertEqual(self.igor("wave3B")[0, 0, 0], 21)
+        self.run_lines("Make/O/N=16 sixteen = p; Redimension/N=(8,2) sixteen")
+        self.assertEqual(self.igor("sixteen")[0, 1], 8)
+        self.run_lines("Redimension/D/N=4 sixteen")
+        self.assertEqual(self.igor("sixteen").dtype, np.float64)
+        self.run_lines('SetScale/P x 700, 0.5, "eV", sixteen', 'SetScale d 0, 0, "counts", sixteen')
+        profile = self.item("sixteen").profile
+        np.testing.assert_allclose(profile.coords[profile.dims[0]].values, [700, 700.5, 701, 701.5])
+        self.assertEqual(self.printed("Print WaveUnits(sixteen, 0), WaveUnits(sixteen, -1)"), ["eV  counts"])
+
+    def test_strings_variables_and_dollar(self) -> None:
+        self.assertEqual(
+            self.printed(
+                'String s1 = "hello there"; Print s1[0,4], s1[0], s1[10]',
+                's1[0,4] = "hi"; Print s1',
+                'Variable v1=1.1, v2=2*v1; Print v1, v2',
+                'String wn = "wave9"; Make/O/N=4 $wn = p; Print $wn[2]',
+                '$wn[1,2] = 9; Print wave9[1], ($wn)[3]',
+                'Print "a" + num2str(Pi) + U+2022',
+            ),
+            ["hello  h  e", "hi there", "1.1  2.2", "2", "9  3", "a3.1416•"],
+        )
+        self.assertIn("cannot combine a string and a number", self.run_lines('Print "a" + 1'))
+
+    def test_print_and_printf_formats(self) -> None:
+        output = self.run_lines(
+            'printf "The answer is: %+015.4f\\r", 1e6*PI',
+            'printf "%d %d %x %b %5.2f %s\\r", 15.5, 16.5, 255, 5, pi, "text"',
+            "Print/D pi",
+            "Make/O/N=(2,2) mat = p + 2*q; Print mat",
+        )
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "The answer is: +003141592.6536",
+                "16 17 ff 101  3.14 text",
+                "  3.14159265358979",
+                "  mat[0][0]= {0,1}",
+                "  mat[0][1]= {2,3}",
+            ],
+        )
+
+    def test_functions(self) -> None:
+        self.assertEqual(
+            self.printed(
+                "Print log(100), ln(e), alog(2), round(2.5), round(-2.5), mod(-5,3), sign(0), trunc(-1.7)",
+                "Print limit(5, 0, 3), min(3, 1, 2), max(NaN, 1), numtype(NaN), numtype(-inf), sqrt(-1)",
+                "Make/O/N=100 data; SetScale/I x 0,Pi,data; data=sin(x)",
+                "Print sum(data,0,Pi), mean(data), area(data,0,Pi), area(data,Inf,-Inf), faverage(data)",
+                "Print WaveMax(data), x2pnt(data, Pi/2), pnt2x(data, 99) > 3.14, leftx(data)",
+                "Make/O/N=(5,3) mat = p + 10*q; Make/O/N=3 Sums; Sums = sum(mat, p*5, (p+1)*5-1); Print Sums",
+                "Make/O bs = {1, 2, 3.3, 4.9}; Print BinarySearch(bs,3), BinarySearchInterp(bs,3)",
+                "Print interp(2, {0,1,4}, {0,10,40})",
+            )[:8],
+            [
+                "2  1  100  3  -3  -2  1  -1",
+                "3  1  NaN  2  1  NaN",
+                "63.0201  0.630201  1.99983  -1.99983  0.636566",
+                "0.999874  50  1  0",
+                "Sums[0]= {10,60,110}",
+                "1  1.76923",
+                "error: a {list} of values can only be assigned to a wave",
+            ],
+        )
+
+    def test_string_and_list_functions(self) -> None:
+        self.assertEqual(
+            self.printed(
+                'String str="This is a test isn\'t it?"; Print strsearch(str,"is",3), strsearch(str,"is",Inf,1), strsearch(str,"TEST",0,2)',
+                'Print ReplaceString("A", "an Ack-Ack", "a", 1, 1), UpperStr("ab"), TrimString("  a  b ", 1), strlen("abc")',
+                'Print StringFromList(1, "a;b;c;"), ItemsInList(";;"), AddListItem("z", "b,c,", ",", 1), RemoveFromList("b", "a;b;c;")',
+                'Print WhichListItem("C", "x;c;C;"), StringByKey("B", "A:1;B:two"), NumberByKey("A", "A:1;B:two")',
+                'Print CmpStr("abc", "ABC"), CmpStr("abc", "ABC", 1), StringMatch("abcxyz", "*XYZ"), SelectString(-3,"a","b","c")',
+                'Print num2str(Pi), num2str(Pi, "%.3f"), num2istr(2.5), str2num(" 3.5abc"), str2num("x")',
+            ),
+            [
+                "5  15  10",
+                "an ack-Ack  AB  a b  3",
+                "b  2  b,z,c,  a;c;",
+                "2  two  1",
+                "0  1  1  a",
+                "3.1416  3.142  3  3.5  NaN",
+            ],
+        )
+
+    def test_folders_paths_and_dir(self) -> None:
+        self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
+        self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])
+        self.run_lines("cd ::")
+        self.assertEqual(self.printed("Print :deeper:w5[0], root:sub:deeper:w5[1], GetDataFolder(0)"), ["5  5  sub"])
+        self.run_lines("root:sub:deeper:w5 = p")
+        self.assertEqual(self.printed("Print root:sub:deeper:w5[2]"), ["2"])
+        self.run_lines("cd root:", "Variable count = 2", 'String label = "x"')
+        listing = self.printed("Dir")
+        self.assertEqual(listing[0], "FOLDERS:sub;")
+        self.assertIn("'source [bin]'", listing[1])
+        self.assertIn("count", listing[2])
+        self.assertEqual(listing[3], "STRINGS:label;")
+        self.run_lines("MoveWave w1, root:sub:")
+        self.assertEqual(self.printed('Print exists("root:sub:w1"), exists("w1")'), ["1  0"])
+        self.run_lines("Undo")
+        self.assertEqual(self.printed('Print exists("w1")'), ["1"])
+
+    def test_analysis_operations(self) -> None:
+        self.run_lines("Make/O/N=7 sm = (p==3); Smooth 1, sm")
+        np.testing.assert_allclose(self.igor("sm"), [0, 0, 0.25, 0.5, 0.25, 0, 0])
+        self.run_lines("Make/O/N=7 sb = (p==3); Smooth/B 3, sb")
+        np.testing.assert_allclose(self.igor("sb"), [0, 0, 1 / 3, 1 / 3, 1 / 3, 0, 0], rtol=1e-6)
+        self.run_lines("Make/O/N=7 sd = 0; sd[3] = 50; Smooth/M=10 3, sd")
+        np.testing.assert_array_equal(self.igor("sd"), 0)
+        self.run_lines("Make/O/N=101 dw; SetScale/I x 0, 1, dw; dw = x^2; Duplicate/O dw, dd; Differentiate dd")
+        self.assertAlmostEqual(float(self.igor("dd")[50]), 1.0, places=5)
+        self.run_lines("Duplicate/O dw, di; Integrate/T di")
+        self.assertAlmostEqual(float(self.igor("di")[-1]), 1 / 3, places=3)
+        self.run_lines("Make/O key={3,1,2}; Make/O val={30,10,20}; Sort key, key, val")
+        np.testing.assert_array_equal(self.igor("val"), [10, 20, 30])
+        self.run_lines("Make/O/N=5 rw = p; SetScale/P x 10, 1, rw; Reverse rw")
+        self.assertEqual(self.printed("Print rw[0], leftx(rw), deltax(rw)"), ["4  14  -1"])
+        self.run_lines("Make/O/N=5 ro = p; Rotate 2, ro")
+        np.testing.assert_array_equal(self.igor("ro"), [3, 4, 0, 1, 2])
+        self.run_lines("Make/O/N=5 ip = p; InsertPoints 2, 3, ip; DeletePoints 0, 1, ip")
+        np.testing.assert_array_equal(self.igor("ip"), [1, 0, 0, 0, 2, 3, 4])
+        self.run_lines("Make/O/N=10 a1=p, a2=p*2, a3=p*3; Concatenate/O {a1,a2,a3}, wdest")
+        self.assertEqual(self.igor("wdest").shape, (10, 3))
+        self.run_lines("Concatenate/O/NP {a1,a2}, wflat")
+        self.assertEqual(self.igor("wflat").shape, (20,))
+        output = self.printed("Make/O/N=100 st = p; WaveStats st")
+        self.assertEqual(output[0], "V_npnts= 100; V_numNaNs= 0; V_numINFs= 0; V_avg= 49.5;")
+        self.assertEqual(self.printed("WaveStats/Q/R=[10,19] st; Print V_avg, V_maxloc"), ["14.5  19"])
+        self.assertEqual(
+            self.printed("Make/O/N=101 lv; SetScale/I x 0, 10, lv; lv = x; FindLevel lv, 2.5"),
+            ["V_Flag= 0; V_LevelX= 2.5; V_rising= 1;"],
+        )
+
+    def test_image_operations(self) -> None:
+        self.run_lines("Make/O/N=(4,3,5) stk = p + 10*q + 100*r", "ImageStats/BEAM stk")
+        np.testing.assert_allclose(self.igor("W_ISBeamAvg"), [11.5, 111.5, 211.5, 311.5, 411.5])
+        self.run_lines("Make/O/N=(4,3) roi = (p<2 && q<2) ? 0 : 1; ImageStats/BEAM/R=roi stk")
+        np.testing.assert_allclose(self.igor("W_ISBeamAvg"), [5.5, 105.5, 205.5, 305.5, 405.5])
+        self.assertEqual(self.printed("ImageStats/P=2 stk; Print V_avg, V_max, V_maxRowLoc, V_maxColLoc"), ["211.5  223  3  2"])
+        self.run_lines("ImageTransform/BEAM={1,2} getBeam stk")
+        np.testing.assert_array_equal(self.igor("W_Beam"), [21, 121, 221, 321, 421])
+        self.run_lines("ImageTransform/P=1 getPlane stk", "ImageTransform sumPlanes stk", "ImageTransform/METH=2 zProjection stk")
+        self.assertEqual(self.igor("M_ImagePlane")[3, 2], 123)
+        self.assertEqual(self.igor("M_SumPlanes")[0, 0], 1000)
+        self.assertEqual(self.igor("M_zProjection")[1, 1], 211)
+        self.run_lines("MatrixOp/O mo = stk * 2 + 1; MatrixOp/O cols = sumCols(stk)")
+        self.assertEqual(self.igor("mo")[1, 1, 1], 223)
+        self.assertEqual(self.igor("cols").shape, (1, 3, 5))
+        self.run_lines("Make/O/N=(5,5) img = (p==2 && q==2) ? 9 : 0; MatrixFilter/N=3 avg img")
+        self.assertEqual(self.igor("img")[1, 1], 1)
+
+    def test_more_analysis_operations(self) -> None:
+        self.run_lines("Make/O/N=1000 gd = gnoise(1); Histogram/B={-4, 0.5, 16} gd, hh")
+        self.assertEqual(self.printed("Print numpnts(hh), leftx(hh), deltax(hh)"), ["16  -4  0.5"])
+        self.run_lines("Make/O data = {1,5,2,8,3}; Extract/O data, big, data > 2; Extract/INDX/O data, where, data > 2")
+        np.testing.assert_array_equal(self.igor("big"), [5, 8, 3])
+        np.testing.assert_array_equal(self.igor("where"), [1, 3, 4])
+        self.run_lines("MakeIndex data, ix; Duplicate/O data, sorted; IndexSort ix, sorted")
+        np.testing.assert_array_equal(self.igor("sorted"), [1, 2, 3, 5, 8])
+        self.run_lines("Make/O/N=101 sw; SetScale/I x 0, 10, sw; sw = sin(x); FindLevels/Q sw, 0.5")
+        self.assertEqual(self.igor("W_FindLevels").size, 4)
+        self.assertEqual(
+            self.printed("Make/O/N=201 pk; SetScale/I x -5, 5, pk; pk = exp(-x^2); FindPeak pk"),
+            ["V_PeakLoc= 0; V_PeakVal= 1; V_PeakWidth= 1.4;"],
+        )
+        self.run_lines("Make/O/N=(2,3) mt = p + 10*q; MatrixTranspose mt")
+        self.assertEqual(self.igor("mt").shape, (3, 2))
+        self.run_lines("Make/O/N=64 sig = sin(2*pi*4*p/64); FFT/MAG/DEST=spec sig")
+        self.assertEqual(self.printed("Print numpnts(spec), WaveMax(spec), x2pnt(spec, 4/64)"), ["33  32  4"])
+        self.assertIn("pyAthina waves are real", self.run_lines("FFT sig"))
+        self.assertEqual(
+            self.printed('SplitString/E="([a-z]+)([0-9]+)" "abc123", s1, s2; Print s1, s2, V_flag'),
+            ["abc  123  2"],
+        )
+        self.assertIn("CurveFit operation is not available", self.run_lines("CurveFit gauss data"))
+
+    def test_commands_display_and_errors(self) -> None:
+        self.run_lines("Display w1, 'source [bin]'")
+        self.assertEqual([item.name for item in self.shown], ["w1", "source [bin]"])
+        self.assertIn("error: Display: no wave named 'nosuch'", self.run_lines("Display nosuch"))
+        self.assertIn("text waves are not supported", self.run_lines("Make/T tw"))
+        self.assertIn("dependency formulas", self.run_lines("w1 := 5"))
+        self.assertIn("unknown name or symbol 'foo'", self.run_lines("Print foo + 1"))
+        # The rest of a line stops at the first error, as in Igor.
+        self.run_lines("Make/O/N=2 first = 1; Print nosuch; Make/O/N=2 second = 1")
+        names = [item.name for item in self.experiment.items()]
+        self.assertIn("first", names)
+        self.assertNotIn("second", names)
+        listing = self.run_lines("Commands")
+        self.assertIn("Make [/O /N=", listing)
+        self.assertIn("sum(waveName", listing)
+
+    def test_pyathina_extras(self) -> None:
+        # A new name assigned wave data makes a wave with the first source's
+        # scaling; command syntax of pyAthina operations changes the wave.
+        self.run_lines('SetScale/P x 100, 2, "um", w1; xmcd = (w1 - 1) / (w1 + 1)')
+        self.assertEqual(self.printed("Print DimOffset(xmcd, 0), WaveUnits(xmcd, 0)"), ["100  um"])
+        self.run_lines("w2 = Bin(w1, 2)", "Bin w1, 2")
+        self.assertEqual(self.wave("w1").shape, (2, 1, 2))
+        self.assertEqual(self.wave("w2").shape, (2, 1, 2))
+        self.run_lines("Undo")
+        self.assertEqual(self.wave("w1").shape, (2, 3, 4))
+        self.assertEqual(self.printed("Print np.mean(w1), w1.xr.dims[0]"), ["11.5  z"])
+        self.assertIn("source [bin]  (as source_bin)", self.run_lines("ls"))
+        self.assertEqual(self.printed("Print source_bin[0][0][0], 'source [bin]'[0][0][0]"), ["1  1"])
+
+    def test_python_mode_is_plain_python_and_variables_survive_switching(self) -> None:
+        self.console.set_mode("python")
+        self.run_lines("y = 5", "text = 'x'", "power = 2 ^ 3")
+        self.assertEqual([self.console.locals[n] for n in ("y", "text", "power")], [5, "x", 1])
+        self.assertIn("SyntaxError", self.run_lines("ls .."))
+        self.console.set_mode("igor")
+        self.run_lines("w = x + 10*y", 'Variable shared = 7; String note1 = "hi"')
+        self.assertEqual(self.wave("w")[0, 2, 0], 20)
+        self.console.set_mode("python")
+        self.assertEqual(self.console.locals["y"], 5)
+        self.assertEqual((self.console.locals["shared"], self.console.locals["note1"]), (7.0, "hi"))
 
 
 if __name__ == "__main__":
