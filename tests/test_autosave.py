@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -198,6 +201,106 @@ class AutosaveTests(unittest.TestCase):
 
     def test_directory_is_isolated_in_tests(self) -> None:
         self.assertEqual(autosave_directory(), Path(self.dir.name))
+
+    # ---------------------------------------------------- review fixes (1.0)
+    def test_memory_check_counts_separate_original_copies(self) -> None:
+        self.autosave.configure(True, 10)
+        item_id = self.add_data()
+        item = self.window.experiment.get(item_id)
+        # Processing leaves the original as a separate copy; a snapshot
+        # copies both.
+        self.window.experiment.update_stack(
+            item_id, item.stack.copy(deep=True), update_name=False
+        )
+        stack_only = item.stack.data.nbytes
+        self.assertEqual(
+            self.autosave.snapshot_nbytes(self.window.experiment), 2 * stack_only
+        )
+        skipped = []
+        self.autosave.skipped.connect(skipped.append)
+        memory = types.SimpleNamespace(available=3 * stack_only)
+        with patch("psutil.virtual_memory", return_value=memory):
+            self.assertFalse(self.autosave.autosave_if_changed())
+        self.assertIn("memory", skipped[-1])
+
+    def test_low_disk_space_skips_the_copy(self) -> None:
+        self.autosave.configure(True, 10)
+        self.add_data()
+        skipped = []
+        self.autosave.skipped.connect(skipped.append)
+        usage = types.SimpleNamespace(total=10_000, used=9_000, free=1_000)
+        with patch("pyAthina.autosave.shutil.disk_usage", return_value=usage):
+            self.assertFalse(self.autosave.autosave_if_changed())
+        self.assertIn("disk space", skipped[-1])
+        self.assertFalse(self.autosave.recovery_path().exists())
+
+    def test_saving_during_a_write_drops_that_copy_without_waiting(self) -> None:
+        from pyAthina import autosave as autosave_module
+
+        self.autosave.configure(True, 10)
+        self.add_data()
+        started, release = threading.Event(), threading.Event()
+        real_save = autosave_module.save_experiment_hdf5
+
+        def slow_save(snapshot, path, *, cancelled=None):
+            started.set()
+            release.wait(10)
+            return real_save(snapshot, path, cancelled=cancelled)
+
+        with patch.object(autosave_module, "save_experiment_hdf5", slow_save):
+            self.assertTrue(self.autosave.autosave_if_changed())
+            self.assertTrue(started.wait(10))
+            project = Path(self.dir.name) / "project" / "mine.h5"
+            begin = time.perf_counter()
+            self.assertTrue(self.window.save_experiment_file(project))
+            self.assertLess(time.perf_counter() - begin, 5)  # did not wait
+            release.set()
+            self.wait_for_write()
+        leftovers = [p.name for p in Path(self.dir.name).iterdir() if p.is_file()]
+        self.assertEqual(leftovers, [])  # no recovery file, no partial files
+
+    def test_cancelled_save_leaves_no_files(self) -> None:
+        from pyAthina.project_io import save_experiment_hdf5
+
+        self.add_data()
+        target = Path(self.dir.name) / "out.h5"
+        with self.assertRaises(InterruptedError):
+            save_experiment_hdf5(self.window.experiment, target, cancelled=lambda: True)
+        self.assertEqual(os.listdir(self.dir.name), [])
+
+    def test_stale_partial_files_are_removed(self) -> None:
+        from pyAthina.autosave import remove_stale_partial_files
+
+        directory = Path(self.dir.name)
+        old = [directory / "abc.h5.partial", directory / ".abc.h5.partial.x1.tmp"]
+        fresh = directory / "def.h5.partial"
+        for path in (*old, fresh):
+            path.write_text("x")
+        two_hours_ago = time.time() - 7200
+        for path in old:
+            os.utime(path, (two_hours_ago, two_hours_ago))
+        removed = remove_stale_partial_files(directory)
+        self.assertEqual(sorted(p.name for p in removed), sorted(p.name for p in old))
+        self.assertTrue(fresh.exists())  # may still be written
+
+    def test_reused_pid_does_not_hide_a_crashed_copy(self) -> None:
+        crashed = self._leftover(None)
+        info_path = crashed.with_suffix(".json")
+        info = json.loads(info_path.read_text())
+        # Same pid as this session, but another (earlier) process.
+        info.update(pid=os.getpid(), process_started=1.0)
+        info_path.write_text(json.dumps(info))
+        self.assertEqual([entry["path"] for entry in find_recoverable()], [crashed])
+
+    def test_no_new_copy_after_saving_until_something_changes(self) -> None:
+        self.autosave.configure(True, 10)
+        self.add_data()
+        project = Path(self.dir.name) / "project" / "mine.h5"
+        self.assertTrue(self.window.save_experiment_file(project))
+        self.assertFalse(self.autosave.autosave_if_changed())
+        self.add_data("more")
+        self.assertTrue(self.autosave.autosave_if_changed())
+        self.wait_for_write()
 
 
 if __name__ == "__main__":

@@ -130,7 +130,8 @@ Experimental analysis
 ----------------------
 
 Each tool is its own entry in the **Operations** menu; they are still
-under development.
+under development. They open on the front image window's dataset, or on the
+Data Browser selection when the Data Browser is in front.
 
 * **Spectral PCA / clusters**: start with an aligned stack, choose layer range
   and signal normalisation, then **Calculate PCA**. Inspect eigenimages,

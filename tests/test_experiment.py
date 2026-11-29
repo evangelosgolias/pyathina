@@ -461,6 +461,22 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(experiment.current_folder_id, experiment.root_folder_id)
         self.assertIsNone(experiment.get(nested.item_id))
 
+    def test_change_signature_never_matches_a_freed_object(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_profile(
+            xr.DataArray(np.arange(3.0), dims=("x",)), name="p", kind="line profile"
+        )
+        signature = item.change_signature()
+        self.assertEqual(item.change_signature(), signature)
+        for _ in range(3):  # each replacement frees the previous profile
+            item.profile = item.profile.copy(deep=True)
+            self.assertNotEqual(item.change_signature(), signature)
+        experiment.update_modified_times()
+        item.profile.attrs["note"] = "same dict, changed in place"
+        self.assertEqual(experiment.update_modified_times(), [])
+        item.profile.attrs = {"note": "a new dict"}
+        self.assertEqual(experiment.update_modified_times(), [item.item_id])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,15 +90,20 @@ See and change the numbers of a dataset in a table.
    **0/20** to **20/20**. The z value of the layer is shown next to it.
 2. **Values** — rows are y, columns are x; each title shows the index and,
    in brackets, the calibrated position. Double-click a cell and type a
-   number, or ``NaN``. Profiles show one column of values.
-3. **Apply** writes the changes to the dataset (⌘↵), with an entry in
-   **History**; open windows update. **Revert** discards the changes not
-   applied yet.
+   number, or ``NaN``: the cell shows the exact stored value, and leaving
+   it unchanged changes nothing. Changed cells are **bold**. Profiles show
+   one column of values.
+3. **Apply** writes the changes to the dataset (⌘↵, also while you are
+   still typing in a cell), with an entry in **History**; open windows
+   update. **Revert** discards the changes not applied yet.
 
 Good to know: whole-number data (for example ``uint16`` counts) become
 floating point if you type a fraction, a negative or too large a number, so
-nothing is cut off. Closing with unapplied changes asks first. If another
-tool changed the dataset while the table was open, **Apply** asks before
+nothing is cut off (the header then shows ``uint16 → float64``). Only the
+changed cells are kept until you apply, so large stacks open quickly.
+Closing the table, quitting or opening another experiment with unapplied
+changes asks first; removing the dataset closes its table. If another tool
+changed the dataset while the table was open, **Apply** asks before
 overwriting.
 
 .. _cleanup-experiment:

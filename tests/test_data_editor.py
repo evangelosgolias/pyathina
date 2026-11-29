@@ -177,6 +177,131 @@ class DataEditorTests(unittest.TestCase):
         self.assertEqual(self.item().stack.data[0, 0, 0], 0)
         self.assertNotIn(self.item_id, self.window._data_editors)
 
+    # ---------------------------------------------------- review fixes (1.0)
+    def edit_cell(self, editor, row, column, text=None):
+        """Open a cell editor like a double-click, optionally typing."""
+        editor.show()
+        QTest.qWaitForWindowExposed(editor)
+        index = editor.model.index(row, column)
+        editor.table.setCurrentIndex(index)
+        editor.table.edit(index)
+        QTest.qWait(10)
+        line_edit = editor.table.indexWidget(index)
+        self.assertIsNotNone(line_edit)
+        if text is not None:
+            line_edit.selectAll()
+            QTest.keyClicks(line_edit, text)
+        return line_edit
+
+    def test_opening_a_cell_keeps_the_exact_value(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.array([[[123.456789012, 0.1]]]), name="precise")
+        )
+        counts_id = self.window.add_stack_to_experiment(
+            ImageStack(np.array([[[123456789]]], dtype=np.uint32), name="counts")
+        )
+        editor = self.open_editor(item_id)
+        line_edit = self.edit_cell(editor, 0, 0)
+        self.assertEqual(line_edit.text(), "123.456789012")
+        QTest.keyClick(line_edit, Qt.Key.Key_Return)
+        QTest.qWait(10)
+        self.assertFalse(editor.has_changes())
+        counts = self.open_editor(counts_id)
+        self.assertEqual(counts.model.data(counts.model.index(0, 0)), "123456789")
+        line_edit = self.edit_cell(counts, 0, 0)
+        QTest.keyClick(line_edit, Qt.Key.Key_Return)
+        QTest.qWait(10)
+        self.assertFalse(counts.has_changes())
+        # Typing the original value back removes the edit.
+        counts.model.setData(counts.model.index(0, 0), "5")
+        self.assertTrue(counts.has_changes())
+        counts.model.setData(counts.model.index(0, 0), "123456789")
+        self.assertFalse(counts.has_changes())
+
+    def test_value_being_typed_is_applied_by_shortcut_and_button(self) -> None:
+        from PyQt6.QtGui import QKeySequence, QShortcut
+
+        editor = self.open_editor()
+        shortcuts = {
+            shortcut.key().toString(QKeySequence.SequenceFormat.PortableText)
+            for shortcut in editor.findChildren(QShortcut)
+        }
+        self.assertIn("Ctrl+Return", shortcuts)  # ⌘↵ on macOS: calls apply()
+        self.edit_cell(editor, 0, 0, "42")
+        self.assertTrue(editor.apply())  # what ⌘↵ does while typing
+        self.assertEqual(self.item().stack.data[0, 0, 0], 42)
+        self.edit_cell(editor, 0, 1, "7.5")
+        self.assertTrue(editor.btn_apply.isEnabled())  # while a cell is open
+        editor.btn_apply.click()
+        self.assertEqual(self.item().stack.data[0, 0, 1], 7.5)
+        self.assertFalse(editor.has_changes())
+
+    def test_closing_with_a_value_being_typed_asks(self) -> None:
+        editor = self.open_editor()
+        self.edit_cell(editor, 0, 0, "9")
+        with patch("pyAthina.data_editor.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Save) as question:
+            editor.close()
+        question.assert_called_once()
+        self.assertEqual(self.item().stack.data[0, 0, 0], 9)
+
+    def test_editor_keeps_only_the_changed_cells(self) -> None:
+        editor = self.open_editor()
+        self.assertTrue(np.shares_memory(editor._source, self.item().stack.data))
+        editor.model.setData(editor.model.index(0, 0), "5")
+        self.assertEqual(editor._edits, {(0, 0, 0): 5})
+
+    def test_quitting_asks_about_unapplied_edits(self) -> None:
+        editor = self.open_editor()
+        editor.model.setData(editor.model.index(0, 0), "5")
+        self.window._suppress_close_save_prompt = False
+        with patch("pyAthina.data_editor.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(self.window.close())
+        self.assertTrue(editor.isVisible())
+        self.window._suppress_close_save_prompt = True
+
+    def test_new_experiment_offers_to_apply_edits_first(self) -> None:
+        editor = self.open_editor()
+        editor.model.setData(editor.model.index(0, 0), "5")
+        order = []
+        with patch("pyAthina.data_editor.QMessageBox.question",
+                   side_effect=lambda *a, **k: order.append("editor")
+                   or QMessageBox.StandardButton.Save), \
+                patch.object(self.window, "_confirm_unsaved_experiment_changes",
+                             side_effect=lambda *a: order.append("experiment") or False):
+            self.window.create_new_experiment()
+        self.assertEqual(order, ["editor", "experiment"])
+        self.assertEqual(self.item().stack.data[0, 0, 0], 5)  # applied first
+        QTest.qWait(20)
+        self.assertNotIn(self.item_id, self.window._data_editors)
+
+    def test_removing_the_dataset_closes_its_editor_without_asking(self) -> None:
+        editor = self.open_editor()
+        editor.model.setData(editor.model.index(0, 0), "5")
+        with patch("pyAthina.data_editor.QMessageBox.question",
+                   side_effect=AssertionError("must not ask")):
+            self.window._remove_items_now([self.item()])
+        QTest.qWait(20)
+        self.assertNotIn(self.item_id, self.window._data_editors)
+
+    def test_shape_change_elsewhere_is_explained(self) -> None:
+        from pyAthina.image_operations import bin_stack
+
+        editor = self.open_editor()
+        editor.model.setData(editor.model.index(0, 0), "5")
+        self.window.experiment.update_stack(
+            self.item_id,
+            bin_stack(self.item().stack, (1, 2, 1), source_name="cube"),
+            update_name=False,
+        )
+        with patch("pyAthina.app.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes), \
+                patch("pyAthina.app.QMessageBox.warning") as warning:
+            self.assertFalse(editor.apply())
+        warning.assert_called_once()
+        self.assertIn("open it again", warning.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()

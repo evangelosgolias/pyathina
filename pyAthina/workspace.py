@@ -3422,7 +3422,6 @@ class WorkspaceDock(QWidget):
         self.data_tree.experiment_nodes_dropped.connect(
             self.import_experiment_nodes_requested
         )
-        # "activated" also fires when the same entry is chosen again.
         self.btn_new_folder.clicked.connect(self._emit_create_folder)
         self.btn_set_current_folder.clicked.connect(
             self._emit_set_current_folder
@@ -3658,7 +3657,9 @@ class WorkspaceDock(QWidget):
 
     def _show_column_menu(self, position) -> None:
         header = self.data_tree.header()
-        self.build_column_menu().exec(header.mapToGlobal(position))
+        menu = self.build_column_menu()
+        menu.exec(header.mapToGlobal(position))
+        menu.deleteLater()  # a new menu is built each time
 
     def refresh_experiment(
         self,
@@ -4487,6 +4488,7 @@ class WorkspaceDock(QWidget):
                 self._menu_shortcut_hints(),
             )
             menu.exec(self.data_tree.viewport().mapToGlobal(position))
+            menu.deleteLater()
             return
         if item.isSelected():
             index = self.data_tree.indexFromItem(item)
@@ -4724,6 +4726,7 @@ class WorkspaceDock(QWidget):
                 self._menu_shortcut_hints(),
             )
         menu.exec(self.data_tree.viewport().mapToGlobal(position))
+        menu.deleteLater()  # a new menu is built each time
 
     def _current_folder_visible(self) -> bool:
         if self._current_folder_id is None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -28,6 +29,56 @@ USER_NOTE_METADATA_KEY = "pyathina_user_note"
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class _Identity:
+    """Which object something was, without relying on ``id()``.
+
+    CPython reuses the ids of freed objects, so an id alone can match a
+    different, later object. A weak reference (when the type allows one)
+    stops matching once its object is gone; other objects (e.g. dicts) are
+    held by a plain reference.
+    """
+
+    __slots__ = ("_is_none", "_weak", "_strong")
+
+    def __init__(self, obj) -> None:
+        self._is_none = obj is None
+        self._weak = None
+        self._strong = None
+        if obj is not None:
+            try:
+                self._weak = weakref.ref(obj)
+            except TypeError:
+                self._strong = obj
+
+    def _target(self):
+        return self._weak() if self._weak is not None else self._strong
+
+    def same_as(self, other: "_Identity") -> bool:
+        if self._is_none or other._is_none:
+            return self._is_none and other._is_none
+        mine = self._target()
+        return mine is not None and mine is other._target()
+
+
+class ChangeSignature:
+    """Identity of a dataset's data and metadata objects; two signatures
+    are equal only while they name the very same, still existing objects."""
+
+    __slots__ = ("_parts",)
+
+    def __init__(self, objects) -> None:
+        self._parts = tuple(_Identity(obj) for obj in objects)
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, ChangeSignature):
+            return NotImplemented
+        return len(self._parts) == len(other._parts) and all(
+            mine.same_as(theirs) for mine, theirs in zip(self._parts, other._parts)
+        )
+
+    __hash__ = None
 
 
 @dataclass
@@ -60,7 +111,7 @@ class ExperimentItem:
     def last_modified_utc(self) -> str:
         return self.modified_utc or self.added_utc
 
-    def change_signature(self) -> tuple:
+    def change_signature(self) -> ChangeSignature:
         """Identity of the current data and metadata objects.
 
         Processing replaces these objects (new stack, new attrs dict), so a
@@ -69,12 +120,14 @@ class ExperimentItem:
         stack = self.stack
         data_array = stack.data_array if stack is not None else None
         profile = self.profile
-        return (
-            id(stack),
-            id(data_array),
-            id(data_array.attrs) if data_array is not None else 0,
-            id(profile),
-            id(profile.attrs) if profile is not None else 0,
+        return ChangeSignature(
+            (
+                stack,
+                data_array,
+                data_array.attrs if data_array is not None else None,
+                profile,
+                profile.attrs if profile is not None else None,
+            )
         )
 
     @property
@@ -163,7 +216,7 @@ class Experiment:
         self._notebooks: OrderedDict[str, ExperimentNotebook] = OrderedDict()
         self.current_folder_id = ROOT_FOLDER_ID
         # Last seen data/metadata identities, for update_modified_times().
-        self._signatures: dict[str, tuple] = {}
+        self._signatures: dict[str, ChangeSignature] = {}
 
     def __len__(self) -> int:
         return len(self._items)

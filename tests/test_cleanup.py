@@ -11,6 +11,7 @@ from pyAthina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
@@ -125,6 +126,26 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(dialog.btn_proceed.isEnabled())
         dialog.btn_tick_all.click()
         self.assertEqual(dialog.checked_ids(), ["a"])
+
+    def test_open_tool_windows_count_as_displayed(self) -> None:
+        self.window.show_data_editor(self.hidden)
+        editor = self.window._data_editors[self.hidden]
+        self.addCleanup(lambda: editor.close() if not sip.isdeleted(editor) else None)
+        seen = self.run_cleanup(threshold=5.0)
+        displayed = dict(zip(seen["listed"], seen["displayed"]))
+        self.assertEqual(displayed["hidden big"], "yes")
+        self.assertEqual(sorted(self.names()), ["hidden big", "shown big", "small"])
+
+    def test_drift_correction_target_is_reported_separately(self) -> None:
+        self.window._alignment_running = True
+        self.window._alignment_target_id = self.hidden
+        self.addCleanup(setattr, self.window, "_alignment_running", False)
+        with patch.object(self.window, "notify") as notify:
+            self.run_cleanup(threshold=5.0, force=True)
+        message = notify.call_args.args[0]
+        self.assertIn("hidden big: drift correction is using it", message)
+        self.assertNotIn("displayed", message)
+        self.assertEqual(sorted(self.names()), ["hidden big", "small"])
 
 
 if __name__ == "__main__":

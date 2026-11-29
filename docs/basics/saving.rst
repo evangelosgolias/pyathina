@@ -52,9 +52,13 @@ How it works:
   - Linux: ``~/.local/share/pyAthina/autosave``
 
 * **Save Experiment**, opening or creating another experiment, and quitting
-  normally delete the copy.
-* With very large experiments, autosave skips a turn when there is not enough
-  free memory for the copy, and says so in the status bar.
+  normally delete the copy and stop one still being written (nothing waits
+  for it). After saving, the next copy is written only once something
+  changes.
+* With very large experiments, autosave skips a turn when there is not
+  enough free memory or disk space for the copy (it counts each dataset's
+  original copy too), and says so in the status bar.
+* Unfinished copies left by a crash are removed at a later start.
 
 After a crash
 -------------

@@ -6233,6 +6233,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertGreater(item.modified_utc, "2021-01-01T00:00:01")
         self.assertGreaterEqual(item.modified_utc, stamp[:10])
 
+    def test_header_menu_is_deleted_after_use(self) -> None:
+        workspace = self.window.workspace
+        before = len(workspace.findChildren(QMenu))
+        with patch.object(QMenu, "exec", lambda menu, *args: None):
+            for _ in range(3):
+                workspace._show_column_menu(QPoint(5, 5))
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertEqual(len(workspace.findChildren(QMenu)), before)
+
+    def test_analysis_tools_use_the_front_window_or_the_selection(self) -> None:
+        first = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 4, 4)), name="first")
+        )
+        second = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 4, 4)), name="second")
+        )
+        self.window.display_experiment_item(second)
+        display = self.window.stack_display_windows[second]
+        self.window._set_active_window(second, display)
+        self.window._refresh_browser(select_id=first)
+        self.assertEqual(self.window.workspace.selected_item_id(), first)
+        with patch("pyAthina.app.QApplication.activeWindow", return_value=display):
+            self.assertEqual(self.window._analysis_tool_item().item_id, second)
+        with patch("pyAthina.app.QApplication.activeWindow", return_value=self.window):
+            self.assertEqual(self.window._analysis_tool_item().item_id, first)
+
     def test_header_menu_lists_every_sort_order(self) -> None:
         from pyAthina.workspace import DATA_BROWSER_SORT_ORDERS
 

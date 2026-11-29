@@ -648,12 +648,15 @@ class MainWindow(QMainWindow):
         for text, slot, tooltip in (
             ("Spectral PCA / clusters", self.open_spectral_pca,
              "Eigenimages, eigenspectra and scree; reconstruct spectra and "
-             "classify pixels."),
+             "classify pixels. Uses the front image window, or the Data "
+             "Browser selection."),
             ("Robust PCA background", self.open_pca_background,
-             "Separate a low-rank background from a sparse foreground."),
+             "Separate a low-rank background from a sparse foreground. Uses "
+             "the front image window, or the Data Browser selection."),
             ("Particle analysis", self.open_particle_analysis,
              "Thresholding, watershed separation and calibrated particle "
-             "measurements."),
+             "measurements. Uses the front image window, or the Data "
+             "Browser selection."),
         ):
             action = window_menu.addAction(text)
             action.setToolTip(tooltip)
@@ -4692,7 +4695,24 @@ class MainWindow(QMainWindow):
                 self.project_path is not None
             )
 
+    def _close_data_editors(self, *, ask: bool = True) -> bool:
+        """Close every Edit data window.
+
+        With ``ask``, a window with unapplied changes asks to apply them
+        (Save / Discard / Cancel); returns False when one stays open.
+        Without, unapplied changes are dropped (the experiment is being
+        replaced or its datasets removed)."""
+        for editor in list(self._data_editors.values()):
+            if sip.isdeleted(editor):
+                continue
+            if not ask:
+                editor.discard_changes()
+            if not editor.close():
+                return False
+        return True
+
     def _close_data_windows(self) -> None:
+        self._close_data_editors(ask=False)
         self._clear_all_linked_views()
         for window in list(self.spectral_pca_windows):
             window.close()
@@ -6987,13 +7007,34 @@ class MainWindow(QMainWindow):
             f"Flattened background in {item.name}; backup retained."
         )
 
+    def _analysis_tool_item(self) -> ExperimentItem | None:
+        """The dataset an analysis tool opens on: the Data Browser selection
+        when the Data Browser is in front, else the front image window's
+        dataset; the other one when the first is not an image."""
+        selected = self.workspace.selected_item_id()
+        active = self.active_window_id
+        front = QApplication.activeWindow()
+        order = (
+            (selected, active)
+            if front is None or front is self
+            else (active, selected)
+        )
+        for item_id in order:
+            item = self.experiment.get(item_id or "")
+            if item is not None and item.is_image and item.kind != "backup":
+                return item
+        return None
+
     def open_spectral_pca(self) -> None:
-        """Open spectral analysis on a snapshot of the selected stack."""
-        item = self.experiment.get(self.workspace.selected_item_id() or "")
-        if (item is None or not item.is_image or item.kind == "backup"
-                or item.stack.n_images < 2):
-            QMessageBox.information(self, "Select a spectral stack",
-                                    "Select an image stack with at least two layers in the Data Browser.")
+        """Open spectral analysis on a snapshot of the target stack."""
+        item = self._analysis_tool_item()
+        if item is None or item.stack.n_images < 2:
+            QMessageBox.information(
+                self,
+                "Select a spectral stack",
+                "Click an image window, or select a dataset in the Data "
+                "Browser, holding a stack with at least two layers.",
+            )
             return
         display = self.stack_display_windows.get(item.item_id)
         mask = geometry = None
@@ -7041,14 +7082,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Saved {len(outputs)} PCA datasets in {folder.name}.")
 
     def open_pca_background(self) -> None:
-        """Open interactive PCA background modelling for a selected stack."""
-        item_id = self.workspace.selected_item_id()
-        item = self.experiment.get(item_id or "")
-        if item is None or not item.is_image or item.kind == "backup":
+        """Open interactive PCA background modelling for the target stack."""
+        item = self._analysis_tool_item()
+        if item is None:
             QMessageBox.information(
                 self,
                 "Select an image stack",
-                "Select an image stack in the Data Browser first.",
+                "Click an image window, or select an image stack in the Data "
+                "Browser, first.",
             )
             return
         display = self.stack_display_windows.get(item.item_id)
@@ -7127,14 +7168,14 @@ class MainWindow(QMainWindow):
         )
 
     def open_particle_analysis(self) -> None:
-        """Open robust particle analysis for a selected image dataset."""
-        item_id = self.workspace.selected_item_id()
-        item = self.experiment.get(item_id or "")
-        if item is None or not item.is_image or item.kind == "backup":
+        """Open robust particle analysis for the target image dataset."""
+        item = self._analysis_tool_item()
+        if item is None:
             QMessageBox.information(
                 self,
                 "Select an image",
-                "Select an image dataset in the Data Browser first.",
+                "Click an image window, or select an image dataset in the "
+                "Data Browser, first.",
             )
             return
         display = self.stack_display_windows.get(item.item_id)
@@ -9957,6 +9998,7 @@ class MainWindow(QMainWindow):
                     None,
                 )
             self._transient_auto_delete_pending.discard(item.item_id)
+            self._close_tool_windows_for_item(item.item_id)
             self.experiment.remove(item.item_id)
         for window in windows:
             window.close()
@@ -9976,11 +10018,39 @@ class MainWindow(QMainWindow):
             f"Removed {len(items)} dataset(s) from the experiment."
         )
 
+    def _tool_windows_for_item(self, item_id: str) -> list:
+        """Edit data and analysis windows working on a dataset (they hold
+        its data, so deleting it frees nothing while they are open)."""
+        item_id = str(item_id)
+        windows = []
+        editor = self._data_editors.get(item_id)
+        if editor is not None and not sip.isdeleted(editor):
+            windows.append(editor)
+        for collection, attribute in (
+            (self.particle_analysis_windows, "item_id"),
+            (self.pca_background_windows, "item_id"),
+            (self.spectral_pca_windows, "source_id"),
+        ):
+            windows.extend(
+                window
+                for window in collection
+                if str(getattr(window, attribute, "")) == item_id
+                and not sip.isdeleted(window)
+            )
+        return windows
+
+    def _close_tool_windows_for_item(self, item_id: str) -> None:
+        for window in self._tool_windows_for_item(item_id):
+            if isinstance(window, DataEditorWindow):
+                window.discard_changes()  # the dataset is being removed
+            window.close()
+
     # ---------------------------------------------------- cleanup experiment
     def _dataset_displayed(self, item_id: str) -> bool:
         return bool(
             self._stack_displays_for_item(item_id)
             or self._saved_profile_viewers_for_item(item_id)
+            or self._tool_windows_for_item(item_id)
         )
 
     def cleanup_experiment(self) -> None:
@@ -10061,23 +10131,28 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        kept = []
+        kept_displayed = []
+        kept_busy = []
         to_delete = []
         for item in items:
             if self._alignment_running and item.item_id == self._alignment_target_id:
-                kept.append(item)  # drift correction is using it
+                kept_busy.append(item)  # drift correction is using it
             elif item in displayed and not force:
-                kept.append(item)
+                kept_displayed.append(item)
             else:
                 to_delete.append(item)
         freed_mb = sum(self.experiment.item_nbytes(item.item_id) for item in to_delete) / 1e6
         if to_delete:
             self._remove_items_now(to_delete)
+
+        def names(kept: list) -> str:
+            return ", ".join(item.name for item in kept[:5]) + ("…" if len(kept) > 5 else "")
+
         message = f"Cleanup: deleted {len(to_delete)} dataset(s), {freed_mb:.1f} MB."
-        if kept:
-            message += f" Kept {len(kept)} displayed: " + ", ".join(
-                item.name for item in kept[:5]
-            ) + ("…" if len(kept) > 5 else "")
+        if kept_displayed:
+            message += f" Kept {len(kept_displayed)} displayed: {names(kept_displayed)}."
+        if kept_busy:
+            message += f" Kept {names(kept_busy)}: drift correction is using it."
         self.notify(message, 8000)
 
     def remove_experiment_folder(self, folder_id: str) -> None:
@@ -10549,13 +10624,20 @@ class MainWindow(QMainWindow):
             values = np.asarray(profile.values)
             coordinates = {"x": np.asarray(profile.coords[profile.dims[0]].values)}
             start_layer = 0
+        if np.iscomplexobj(values):
+            QMessageBox.information(
+                self,
+                "Edit data",
+                f"{item.name} holds complex values, which Edit data cannot show.",
+            )
+            return
         signature_box = [item.change_signature()]
         editor = DataEditorWindow(
             item.name,
             values,
             coordinates,
-            lambda edited, key=item.item_id, box=signature_box: (
-                self._apply_data_edits(key, edited, box)
+            lambda edited, changed, key=item.item_id, box=signature_box: (
+                self._apply_data_edits(key, edited, changed, box)
             ),
             start_layer=start_layer,
             parent=self,
@@ -10572,9 +10654,13 @@ class MainWindow(QMainWindow):
         self,
         item_id: str,
         values: np.ndarray,
+        changed: int,
         signature_box: list,
     ) -> bool:
-        """Write the editor's values to the dataset (Apply)."""
+        """Write the editor's values to the dataset (Apply).
+
+        ``values`` is a new array made by the editor; it becomes the
+        dataset's data without another copy."""
         item = self.experiment.get(item_id)
         if item is None:
             QMessageBox.warning(
@@ -10597,27 +10683,24 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
-        current = (
-            np.asarray(item.stack.data)
-            if item.stack is not None
-            else np.asarray(item.profile.values)
+        current_shape = (
+            item.stack.data.shape if item.stack is not None else item.profile.shape
         )
-        if values.shape != current.shape:
-            return False
-        changed = int(
-            np.count_nonzero(
-                ~np.isclose(
-                    values.astype(np.float64),
-                    current.astype(np.float64),
-                    rtol=0.0,
-                    atol=0.0,
-                    equal_nan=True,
-                )
+        if tuple(values.shape) != tuple(current_shape):
+            QMessageBox.warning(
+                self,
+                "Edit data",
+                f"{item.name} is now "
+                + "×".join(str(n) for n in current_shape)
+                + ", the editor shows "
+                + "×".join(str(n) for n in values.shape)
+                + ". Close Edit data and open it again to edit the new data.",
             )
-        )
+            return False
+        changed = int(changed)
         if item.stack is not None:
             result = ImageStack.from_xarray(
-                item.stack.data_array.copy(deep=True, data=np.array(values)),
+                item.stack.data_array.copy(deep=True, data=values),
                 name=item.name,
                 source_path=item.stack.source_path,
             )
@@ -10630,7 +10713,7 @@ class MainWindow(QMainWindow):
             )
             self.experiment.update_stack(item.item_id, result, update_name=False)
         else:
-            edited = item.profile.copy(deep=True, data=np.array(values))
+            edited = item.profile.copy(deep=True, data=values)
             edited.attrs = append_operation_name(dict(edited.attrs), "edit_data")
             item.profile = edited
             self.experiment.touch(item.item_id)
@@ -15522,6 +15605,10 @@ class MainWindow(QMainWindow):
         action: str,
     ) -> bool:
         """Return whether the current experiment can be replaced."""
+        # Unapplied Edit data changes first: applying them changes the
+        # experiment that the next prompt offers to save.
+        if not self._close_data_editors(ask=True):
+            return False
         if not self._experiment_has_unsaved_changes():
             return True
         return self._confirm_unsaved_experiment_changes(action)
@@ -15573,6 +15660,11 @@ class MainWindow(QMainWindow):
                 "Wait for drift correction, XMLD fitting or spectral analysis to finish before "
                 "closing pyAthina.",
             )
+            event.ignore()
+            return
+        # Unapplied Edit data changes first (they would be lost silently:
+        # the editors are destroyed with this window).
+        if not self._close_data_editors(ask=not self._suppress_close_save_prompt):
             event.ignore()
             return
         if (

@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from datetime import date, datetime
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -257,8 +258,19 @@ def _same_data(first: ImageStack, second: ImageStack) -> bool:
 def save_experiment_hdf5(
     experiment: Experiment,
     path: str | Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Path:
-    """Save a complete experiment hierarchy using an atomic file replace."""
+    """Save a complete experiment hierarchy using an atomic file replace.
+
+    ``cancelled`` (optional) is checked before each dataset; when it returns
+    True the partial file is removed and :class:`InterruptedError` raised.
+    """
+
+    def check_cancelled() -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Saving the experiment was cancelled.")
+
     destination = Path(path).expanduser()
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -296,6 +308,7 @@ def save_experiment_hdf5(
 
             items_group = h5.create_group("datasets", track_order=True)
             for item in experiment.items():
+                check_cancelled()
                 group = items_group.create_group(item.item_id)
                 group.attrs["name"] = item.name
                 group.attrs["parent_id"] = item.parent_id
@@ -325,8 +338,9 @@ def save_experiment_hdf5(
                         item.original_stack,
                         shared_data=shared_data,
                     )
+        check_cancelled()
         os.replace(temporary, destination)
-    except Exception:
+    except BaseException:
         temporary.unlink(missing_ok=True)
         raise
     return destination

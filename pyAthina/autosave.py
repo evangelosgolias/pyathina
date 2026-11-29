@@ -7,8 +7,9 @@ folder, never over the user's experiment and never into the project folder
 from an in-memory snapshot, so the interface does not freeze.
 
 A normal Save, a deliberate discard (new/open/revert experiment) or a clean
-quit deletes the recovery file. A file left behind therefore means pyAthina
-did not close normally; at the next start it is offered for recovery.
+quit deletes the recovery file and cancels a write still running. A file
+left behind therefore means pyAthina did not close normally; at the next
+start it is offered for recovery.
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +27,7 @@ from typing import Callable
 
 from PyQt6.QtCore import QObject, QStandardPaths, QTimer, pyqtSignal
 
+from pyAthina.experiment import dataset_nbytes
 from pyAthina.project_io import save_experiment_hdf5
 from pyAthina.settings import SETTINGS_FILE_ENV
 
@@ -35,6 +39,14 @@ MIN_MINUTES = 1
 MAX_MINUTES = 240
 # Do not snapshot more than this fraction of the free memory.
 MEMORY_FRACTION = 0.5
+# Keep this much disk space free beyond the recovery copy itself.
+DISK_MARGIN_BYTES = 200_000_000
+# A write in progress keeps touching its file; one untouched for this long
+# was cut off (pyAthina quit or crashed meanwhile) and is removed.
+STALE_PARTIAL_SECONDS = 3600
+# Quitting cancels a running write; wait at most this long for it to stop.
+SHUTDOWN_WAIT_SECONDS = 10.0
+PARTIAL_SUFFIX = ".partial"
 
 
 def autosave_directory() -> Path:
@@ -60,11 +72,30 @@ def _sidecar(h5_path: Path) -> Path:
     return h5_path.with_suffix(".json")
 
 
-def _process_alive(pid: int) -> bool:
-    if pid == os.getpid():
-        return True  # this session: its file is not left over
+def _process_started(pid: int | None = None) -> float | None:
+    """Start time of a process (None: this one), or None if unknown."""
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except Exception:
+        return None
+
+
+def _process_alive(pid: int, started: float | None = None) -> bool:
+    """Whether the pyAthina that wrote a recovery file is still running.
+
+    The start time saved with the pid tells the original process from a
+    later one that got the same pid (after a crash or a reboot).
+    """
     if pid <= 0:
         return False
+    if started is not None:
+        current = _process_started(None if pid == os.getpid() else pid)
+        return current is not None and abs(current - float(started)) < 1.0
+    # Files written before start times were recorded.
+    if pid == os.getpid():
+        return True  # this session: its file is not left over
     try:
         import psutil
 
@@ -95,8 +126,16 @@ def find_recoverable() -> list[dict]:
             info = json.loads(info_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             info = {}
-        if _process_alive(int(info.get("pid", 0) or 0)):
+        started = info.get("process_started")
+        if _process_alive(
+            int(info.get("pid", 0) or 0),
+            float(started) if isinstance(started, (int, float)) else None,
+        ):
             continue
+        try:
+            mtime = h5_path.stat().st_mtime
+        except OSError:
+            continue  # removed meanwhile (another pyAthina discarded it)
         project = info.get("project_path") or None
         entries.append(
             {
@@ -104,7 +143,7 @@ def find_recoverable() -> list[dict]:
                 "project_path": Path(project) if project else None,
                 "name": str(info.get("name") or (Path(project).name if project else "Untitled experiment")),
                 "saved_utc": str(info.get("saved_utc", "")),
-                "mtime": h5_path.stat().st_mtime,
+                "mtime": mtime,
             }
         )
     entries.sort(key=lambda entry: entry["mtime"], reverse=True)
@@ -117,6 +156,29 @@ def delete_recovery(h5_path: Path) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             LOGGER.warning("Could not remove recovery file %s", path, exc_info=True)
+
+
+def remove_stale_partial_files(directory: Path | None = None) -> list[Path]:
+    """Remove unfinished recovery files of writes that were cut off.
+
+    A write interrupted by quitting or a crash leaves ``*.partial`` files
+    and the hidden ``*.tmp`` of the HDF5 writer. A write in progress keeps
+    updating its file, so only files untouched for an hour are removed.
+    """
+    directory = Path(directory) if directory is not None else autosave_directory()
+    if not directory.is_dir():
+        return []
+    removed = []
+    cutoff = time.time() - STALE_PARTIAL_SECONDS
+    for pattern in (f"*{PARTIAL_SUFFIX}", "*.tmp"):
+        for path in directory.glob(pattern):
+            try:
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    removed.append(path)
+            except OSError:
+                LOGGER.warning("Could not remove %s", path, exc_info=True)
+    return removed
 
 
 class AutosaveManager(QObject):
@@ -155,14 +217,24 @@ class AutosaveManager(QObject):
         self._busy = busy
         self._state_key = state_key
         self._session = uuid.uuid4().hex[:12]
+        self._started = _process_started()
         self._last_saved_key: object = None
         self._thread: threading.Thread | None = None
+        # discard() bumps the epoch and cancels the running write; a write
+        # from an older epoch is dropped instead of being put in place.
+        self._lock = threading.Lock()
+        self._epoch = 0
+        self._cancel = threading.Event()
         self.enabled = False
         self.minutes = DEFAULT_MINUTES
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.autosave_if_changed)
         # Results from the worker thread arrive here on the GUI thread.
         self._done.connect(self._finished)
+        try:
+            remove_stale_partial_files()
+        except OSError:
+            LOGGER.warning("Could not clean the autosave folder", exc_info=True)
 
     _done = pyqtSignal(object, object)  # (path or None, error text or None)
 
@@ -196,78 +268,125 @@ class AutosaveManager(QObject):
         key = self._state_key()
         if key == self._last_saved_key:
             return False
-        if not self._enough_memory(experiment):
+        size = self.snapshot_nbytes(experiment)
+        if not self._enough_memory(size):
             self.skipped.emit(
                 "Autosave skipped: not enough free memory to copy the experiment."
             )
             return False
+        if not self._enough_disk(autosave_directory(), size):
+            self.skipped.emit(
+                "Autosave skipped: not enough free disk space for the recovery copy."
+            )
+            return False
         snapshot = experiment.snapshot()
         path = self.recovery_path()
+        project = self._project_path()
         info = {
             "pid": os.getpid(),
-            "project_path": str(self._project_path() or "") or None,
-            "name": (self._project_path().name if self._project_path() else "Untitled experiment"),
+            "process_started": self._started,
+            "session": self._session,
+            "project_path": str(project) if project else None,
+            "name": project.name if project else "Untitled experiment",
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         self._last_saved_key = key
+        cancel = threading.Event()
+        self._cancel = cancel
         self._thread = threading.Thread(
             target=self._write,
-            args=(snapshot, path, info),
+            args=(snapshot, path, info, self._epoch, cancel),
             name="pyathina-autosave",
             daemon=True,
         )
         self._thread.start()
         return True
 
-    def _write(self, snapshot, path: Path, info: dict) -> None:
+    def _write(self, snapshot, path: Path, info: dict, epoch: int, cancel) -> None:
+        partial = path.with_name(path.name + PARTIAL_SUFFIX)
+        partial_info = _sidecar(path).with_name(_sidecar(path).name + PARTIAL_SUFFIX)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            # Info first: whenever a recovery .h5 exists, so does the note of
-            # which experiment it belongs to. Both are replaced atomically.
-            tmp = _sidecar(path).with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(info), encoding="utf-8")
-            os.replace(tmp, _sidecar(path))
-            save_experiment_hdf5(snapshot, path)
-            self._done.emit(str(path), None)
+            save_experiment_hdf5(snapshot, partial, cancelled=cancel.is_set)
+            partial_info.write_text(json.dumps(info), encoding="utf-8")
+            with self._lock:
+                if cancel.is_set() or epoch != self._epoch:
+                    raise InterruptedError("superseded")
+                # Note first: a recovery .h5 always has its note. Both are
+                # replaced atomically.
+                os.replace(partial_info, _sidecar(path))
+                os.replace(partial, path)
+            result = (str(path), None)
+        except InterruptedError:
+            # Saved, replaced or quitting meanwhile: drop this copy.
+            result = (None, None)
         except Exception as exc:  # noqa: BLE001 - reported to the user
             LOGGER.exception("Autosave failed")
-            self._done.emit(None, str(exc))
+            result = (None, str(exc))
+        finally:
+            for leftover in (partial, partial_info):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        try:
+            self._done.emit(*result)
+        except RuntimeError:
+            pass  # the window closed meanwhile
 
     def _finished(self, path, error) -> None:
         if error:
             self._last_saved_key = None  # try again next time
             self.failed.emit(f"Autosave failed: {error}")
-        else:
+        elif path:
             self.saved.emit(str(path))
+        # Neither: a cancelled write, nothing to report.
 
     @staticmethod
-    def _enough_memory(experiment) -> bool:
+    def snapshot_nbytes(experiment) -> int:
+        """Memory a snapshot copies: each dataset with its separate original."""
+        return sum(dataset_nbytes(item) for item in experiment.items())
+
+    @staticmethod
+    def _enough_memory(size: int) -> bool:
         try:
             import psutil
 
             available = psutil.virtual_memory().available
         except Exception:
             return True
-        size = 0
-        for item in experiment.items():
-            if item.stack is not None:
-                size += item.stack.data.nbytes
-            if item.profile is not None:
-                size += item.profile.values.nbytes
         return size <= available * MEMORY_FRACTION
 
+    @staticmethod
+    def _enough_disk(directory: Path, size: int) -> bool:
+        """Room for the new copy (written before the old one is replaced);
+        ``size`` is the uncompressed size, so the check errs on the safe side."""
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(directory).free
+        except OSError:
+            return True
+        return free >= size * 1.05 + DISK_MARGIN_BYTES
+
     def wait(self, timeout: float = 120.0) -> None:
-        """Wait for a running background write (before quitting)."""
+        """Wait for a running background write."""
         if self._thread is not None:
             self._thread.join(timeout)
 
     # ---------------------------------------------------------- discarding
     def discard(self) -> None:
-        """Delete this session's recovery file (after Save, or when the
-        experiment is closed or replaced on purpose)."""
-        self.wait()
-        self._last_saved_key = None
-        delete_recovery(self.recovery_path())
+        """Delete this session's recovery file: the experiment was saved,
+        or closed or replaced on purpose.
+
+        Nothing waits: a write still running is cancelled and dropped. The
+        current state counts as saved, so no new copy is written until the
+        experiment changes again.
+        """
+        with self._lock:
+            self._epoch += 1
+            self._cancel.set()
+            delete_recovery(self.recovery_path())
+        self._last_saved_key = self._state_key()
 
     def adopt(self, h5_path: Path) -> None:
         """Take over a recovered file, so it is cleaned up like our own."""
@@ -283,5 +402,12 @@ class AutosaveManager(QObject):
             LOGGER.warning("Could not adopt recovery file %s", h5_path, exc_info=True)
 
     def shutdown(self) -> None:
+        """Quitting: stop, cancel a running write, remove the recovery file.
+
+        A cancelled write stops at its next dataset; quitting waits only
+        briefly (a file left by a write that could not stop in time is
+        removed at a later start).
+        """
         self._timer.stop()
         self.discard()
+        self.wait(SHUTDOWN_WAIT_SECONDS)
