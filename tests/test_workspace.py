@@ -2411,18 +2411,104 @@ class WorkspaceTests(unittest.TestCase):
             "Renamed",
         )
 
-    def test_graph_created_while_spaces_closed_is_unassigned(self) -> None:
-        self.assertFalse(self.window.spaces_panel.isVisible())
+    # ------------------------------------------------ Spaces: who joins where
+    def _space_image(self, name: str) -> str:
         item_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 3, 4)), name="unassigned-image")
+            ImageStack(np.zeros((1, 3, 4)), name=name)
         )
         self.window.display_experiment_item(item_id)
         QTest.qWait(20)
+        return item_id
 
+    def _two_spaces(self, active: int = 0) -> dict:
         state = self.window._workplace_spaces_state()
-        self.assertNotIn(f"image:{item_id}", state["assignments"])
+        state["spaces"] = [{"name": "Main"}, {"name": "Review"}]
+        state["active_index"] = active
+        state["mode"] = "space"
+        return state
+
+    def test_window_opened_while_spaces_closed_joins_the_selected_space(self) -> None:
+        self.assertFalse(self.window.spaces_panel.isVisible())
+        item_id = self._space_image("joins-main")
+        state = self.window._workplace_spaces_state()
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
         self.window.show_workplace_spaces()
-        self.assertNotIn(f"image:{item_id}", state["assignments"])
+        self.assertTrue(self.window.stack_display_windows[item_id].isVisible())
+
+    def test_reopened_window_from_a_hidden_space_moves_and_shows(self) -> None:
+        state = self._two_spaces(active=0)
+        self.window.show_workplace_spaces()
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="was-in-review")
+        )
+        state["assignments"][f"image:{item_id}"] = "Review"
+        with patch.object(self.window, "notify") as notify:
+            self.window.display_experiment_item(item_id)
+            QTest.qWait(20)
+        self.assertTrue(self.window.stack_display_windows[item_id].isVisible())
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
+        self.assertIn("Review", notify.call_args.args[0])
+
+    def test_reopening_an_experiment_keeps_window_spaces(self) -> None:
+        main_id = self._space_image("in-main")
+        review_id = self._space_image("in-review")
+        state = self._two_spaces(active=0)
+        state["assignments"][f"image:{review_id}"] = "Review"
+        saved = dict(state["assignments"])
+        path = Path(tempfile.mkdtemp()) / "spaces.h5"
+        self.addCleanup(lambda: path.parent.exists() and __import__("shutil").rmtree(path.parent))
+        self.assertTrue(self.window.save_experiment_file(path))
+        for panel_open in (False, True):
+            if panel_open:
+                self.window.show_workplace_spaces()
+            else:
+                self.window.spaces_panel.close()
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+            QTest.qWait(50)
+            state = self.window._workplace_spaces_state()
+            self.assertEqual(state["assignments"], saved, f"panel open: {panel_open}")
+        # With Spaces open, the saved view applies: Review windows are hidden.
+        self.assertTrue(self.window.stack_display_windows[main_id].isVisible())
+        self.assertFalse(self.window.stack_display_windows[review_id].isVisible())
+
+    def test_opening_spaces_keeps_visible_windows_without_a_space(self) -> None:
+        item_id = self._space_image("legacy")
+        state = self.window._workplace_spaces_state()
+        state["assignments"].clear()  # e.g. an older experiment file
+        self.window.show_workplace_spaces()
+        self.assertTrue(self.window.stack_display_windows[item_id].isVisible())
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
+
+    def test_orphans_button_counts_and_stands_out_while_hidden(self) -> None:
+        from pyAthina.theme import ROLE_PROPERTY
+
+        kept_id = self._space_image("kept")
+        orphan_id = self._space_image("orphan")
+        state = self._two_spaces(active=1)
+        state["assignments"][f"image:{kept_id}"] = "Main"
+        state["assignments"][f"image:{orphan_id}"] = "Review"
+        self.window.show_workplace_spaces()
+        button = self.window.spaces_panel.btn_orphans
+        self.assertEqual(button.text(), "Orphans")
+        self.assertEqual(button.property(ROLE_PROPERTY), "neutral")
+        # Deleting "Review" leaves its window in no space, hidden.
+        with patch("pyAthina.app.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes):
+            self.window.delete_active_workplace_space()
+        orphan = self.window.stack_display_windows[orphan_id]
+        self.assertFalse(orphan.isVisible())
+        self.assertEqual(button.text(), "Orphans (1)")
+        self.assertEqual(button.property(ROLE_PROPERTY), "attention")
+        self.assertIn("hidden", button.toolTip())
+        # Showing the orphans: no longer hidden, so no alert.
+        self.window.set_workplace_space_mode("orphans")
+        self.assertTrue(orphan.isVisible())
+        self.assertEqual(button.text(), "Orphans (1) ✓")
+        self.assertEqual(button.property(ROLE_PROPERTY), "neutral")
+        # Closing the orphan window clears the count.
+        orphan.close()
+        QTest.qWait(30)
+        self.assertEqual(button.text(), "Orphans ✓")
 
     def test_same_dataset_can_open_in_multiple_independent_graphs(
         self,

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import uuid
+import weakref
 
 import numpy as np
 import xarray as xr
@@ -551,7 +552,10 @@ class MainWindow(QMainWindow):
         ] = {}
         self.spaces_panel = SpacesPanel(self)
         self._spaces_last_window = None
-        self._spaces_known_windows: set[int] = set()
+        # Windows Spaces has already seen (weak: closed windows drop out, and
+        # a new window can never be mistaken for an old one).
+        self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
+        self._spaces_orphan_update_pending = False
         QApplication.instance().installEventFilter(self)
         self._connect_spaces_panel()
         self._connect_workspace()
@@ -1573,8 +1577,11 @@ class MainWindow(QMainWindow):
         elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
             defer_call(watched, lambda target=watched: self._register_space_window(target), 0)
             self._mark_window_layout_dirty(watched)
+        elif event.type() == QEvent.Type.Hide:
+            self._mark_window_layout_dirty(watched)
+            if self._space_key_for_window(watched) is not None:
+                self._schedule_spaces_orphan_update()
         elif event.type() in {
-            QEvent.Type.Hide,
             QEvent.Type.Move,
             QEvent.Type.Resize,
             QEvent.Type.WindowStateChange,
@@ -1711,42 +1718,100 @@ class MainWindow(QMainWindow):
         return True
 
     def _register_space_window(self, window) -> None:
-        """Assign a newly shown window only while Spaces is open."""
+        """A window the user opens joins the selected space, with the Spaces
+        panel open or not, so no new window is left without a space.
+
+        A window that belonged to another space moves to the selected one
+        (it is on screen now; that space is hidden), and a pinned window
+        stays pinned. Windows restored with an experiment are marked known
+        before they show, so they keep the space saved with it.
+        """
         key = self._space_key_for_window(window)
         if key is None or key in SPACE_UTILITY_WINDOW_KEYS:
             return
-        object_id = id(window)
-        if object_id in self._spaces_known_windows:
+        if window in self._spaces_known_windows:
             return
-        self._spaces_known_windows.add(object_id)
-        assignments = self._workplace_spaces_state()["assignments"]
-        if not self.spaces_panel.isVisible():
-            assignments.pop(key, None)
-            return
-        state = self._workplace_spaces_state()
-        assignments.setdefault(
-            key,
-            state["spaces"][state["active_index"]]["name"],
-        )
-        self._apply_workplace_space_visibility()
-
-    def _adopt_new_space_windows(self) -> None:
-        if not self.spaces_panel.isVisible():
-            return
+        if not window.isVisible():
+            return  # closed again before this ran: it registers when shown
+        self._spaces_known_windows.add(window)
         state = self._workplace_spaces_state()
         active_name = state["spaces"][state["active_index"]]["name"]
-        changed = False
+        previous = state["assignments"].get(key)
+        if previous not in {active_name, PINNED_SPACE_TAG}:
+            state["assignments"][key] = active_name
+            if previous and any(space["name"] == previous for space in state["spaces"]):
+                self.notify(
+                    f"Moved {window.windowTitle()} from space "
+                    f"\u201c{previous}\u201d to \u201c{active_name}\u201d.",
+                    6000,
+                )
+        self._schedule_spaces_orphan_update()
+
+    def _mark_space_windows_known(self) -> None:
+        """Windows open now are not new to Spaces: they keep their space."""
+        self._spaces_known_windows = weakref.WeakSet(
+            window for _key, window in self._space_window_entries()
+        )
+
+    def _adopt_visible_orphans(self) -> list[str]:
+        """Windows on screen that belong to no space join the selected one,
+        so nothing disappears when a space view is applied. Orphans that are
+        out of sight (e.g. from a deleted space) stay orphans."""
+        state = self._workplace_spaces_state()
+        active_name = state["spaces"][state["active_index"]]["name"]
+        adopted = []
         for key, window in self._space_window_entries():
-            if key in SPACE_UTILITY_WINDOW_KEYS:
+            if key in SPACE_UTILITY_WINDOW_KEYS or state["assignments"].get(key):
                 continue
-            object_id = id(window)
-            if object_id in self._spaces_known_windows:
+            try:
+                visible = window.isVisible()
+            except RuntimeError:
                 continue
-            self._spaces_known_windows.add(object_id)
-            state["assignments"].setdefault(key, active_name)
-            changed = True
-        if changed:
-            self._apply_workplace_space_visibility()
+            if visible:
+                state["assignments"][key] = active_name
+                adopted.append(key)
+        return adopted
+
+    # ----------------------------------------------------- orphan indicator
+    @staticmethod
+    def _space_window_is_open(window) -> bool:
+        """On screen, or hidden by the Spaces view (not closed by the user)."""
+        try:
+            return bool(
+                window.isVisible()
+                or getattr(window, "_hidden_by_spaces_view", False)
+            )
+        except RuntimeError:
+            return False
+
+    def _spaces_orphan_counts(self) -> tuple[int, int]:
+        """(open windows in no space, how many of them the view hides)."""
+        state = self.experiment.metadata.get(WORKPLACE_SPACES_METADATA_KEY)
+        assignments = state.get("assignments") if isinstance(state, dict) else None
+        if not isinstance(assignments, dict):
+            assignments = {}
+        count = hidden = 0
+        for key, window in self._space_window_entries():
+            if key in SPACE_UTILITY_WINDOW_KEYS or assignments.get(key):
+                continue
+            if not self._space_window_is_open(window):
+                continue
+            count += 1
+            try:
+                hidden += not window.isVisible()
+            except RuntimeError:
+                pass
+        return count, hidden
+
+    def _update_spaces_orphan_indicator(self) -> None:
+        self._spaces_orphan_update_pending = False
+        self.spaces_panel.set_orphans(*self._spaces_orphan_counts())
+
+    def _schedule_spaces_orphan_update(self) -> None:
+        if self._spaces_orphan_update_pending or not self.spaces_panel.isVisible():
+            return
+        self._spaces_orphan_update_pending = True
+        defer_call(self, self._update_spaces_orphan_indicator, 0)
 
     def toggle_workplace_spaces(self) -> None:
         """Show the Spaces panel, or close it when it is already open."""
@@ -1758,9 +1823,11 @@ class MainWindow(QMainWindow):
     def show_workplace_spaces(self) -> None:
         """Launch the independent Spaces panel."""
         state = self._workplace_spaces_state()
-        self._spaces_known_windows = {
-            id(window) for _key, window in self._space_window_entries()
-        }
+        self._mark_space_windows_known()
+        if state["mode"] == "space":
+            # Windows on screen without a space join the selected one, so
+            # opening Spaces never makes them disappear.
+            self._adopt_visible_orphans()
         self._refresh_spaces_panel()
         show_remembered(self.spaces_panel, "spaces", self, activate=True)
         self.processing_window.show()
@@ -1774,6 +1841,7 @@ class MainWindow(QMainWindow):
             state["active_index"],
             mode=state["mode"],
         )
+        self.spaces_panel.set_orphans(*self._spaces_orphan_counts())
         if self._spaces_last_window is not None:
             try:
                 key = self._space_key_for_window(self._spaces_last_window)
@@ -1974,12 +2042,21 @@ class MainWindow(QMainWindow):
                     and not window.isVisible()
                     and not getattr(window, "_hidden_by_workplace_space", False)
                 ):
+                    setattr(window, "_hidden_by_spaces_view", False)
                     continue
+                # Remember what this view hides, as opposed to windows the
+                # user closed (for the Orphans count).
+                hidden_by_view = not visible and (
+                    window.isVisible()
+                    or getattr(window, "_hidden_by_spaces_view", False)
+                )
                 window.setVisible(visible)
+                setattr(window, "_hidden_by_spaces_view", hidden_by_view)
                 if visible and self._space_key_is_profile_like(key):
                     setattr(window, "_hidden_by_workplace_space", False)
             except RuntimeError:
                 continue
+        self._update_spaces_orphan_indicator()
 
     def _show_processing_window(self, panel_id: str | None = None) -> None:
         self._reattach_all_processing_tabs()
@@ -3796,9 +3873,7 @@ class MainWindow(QMainWindow):
             return
         self._close_data_windows()
         self.experiment = Experiment()
-        self._spaces_known_windows = {
-            id(window) for _key, window in self._space_window_entries()
-        }
+        self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self.project_path = None
         self._rebind_script_session()
@@ -3977,9 +4052,7 @@ class MainWindow(QMainWindow):
             return False
         self._close_data_windows()
         self.experiment = experiment
-        self._spaces_known_windows = {
-            id(window) for _key, window in self._space_window_entries()
-        }
+        self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self._manual_drift_states.clear()
         self._global_drift_reference = None
@@ -4312,9 +4385,7 @@ class MainWindow(QMainWindow):
             return False
         self._close_data_windows()
         self.experiment = experiment
-        self._spaces_known_windows = {
-            id(window) for _key, window in self._space_window_entries()
-        }
+        self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self._manual_drift_states.clear()
         saved_reference = self.experiment.metadata.get(
@@ -4350,6 +4421,15 @@ class MainWindow(QMainWindow):
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         if Preferences.load(self.settings).restore_layout:
             self._restore_current_workspace_layout()
+        # Restored windows keep the spaces saved with the experiment (they
+        # are not "opened by the user").
+        self._mark_space_windows_known()
+        if self.spaces_panel.isVisible():
+            if self._workplace_spaces_state()["mode"] == "space":
+                self._adopt_visible_orphans()
+            self._refresh_spaces_panel()
+            if self._workplace_spaces_state()["mode"] != "all":
+                self._apply_workplace_space_visibility()
         self._mark_experiment_clean()
         self._update_project_title()
         self.autosave.discard()

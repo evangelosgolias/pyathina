@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.theme import set_button_role, set_label_role
+from pyAthina.theme import ROLE_PROPERTY, set_button_role, set_label_role
 
 
 class SpacesListWidget(QListWidget):
@@ -59,6 +59,9 @@ class SpacesPanel(QMainWindow):
         self.btn_delete = QPushButton("Delete")
         self.btn_all = QPushButton("All")
         self.btn_orphans = QPushButton("Orphans")
+        self._mode = "space"
+        self._orphans = 0
+        self._orphans_hidden = 0
         set_button_role(self.btn_new, "primary")
         set_button_role(self.btn_delete, "danger")
         set_button_role(self.btn_all, "neutral")
@@ -113,10 +116,43 @@ class SpacesPanel(QMainWindow):
             active_index = max(0, min(int(active_index), len(spaces) - 1))
             self.list_spaces.setCurrentRow(active_index)
         self.list_spaces.blockSignals(False)
+        self._mode = str(mode)
         self.btn_all.setText("All ✓" if mode == "all" else "All")
-        self.btn_orphans.setText(
-            "Orphans ✓" if mode == "orphans" else "Orphans"
-        )
+        self._update_orphans_button()
+
+    def set_orphans(self, count: int, hidden: int) -> None:
+        """Windows in no space: ``count`` open ones, ``hidden`` of them
+        hidden by the current view."""
+        self._orphans = max(0, int(count))
+        self._orphans_hidden = max(0, min(int(hidden), self._orphans))
+        self._update_orphans_button()
+
+    def _update_orphans_button(self) -> None:
+        text = "Orphans"
+        if self._orphans:
+            text += f" ({self._orphans})"
+        if self._mode == "orphans":
+            text += " ✓"
+        self.btn_orphans.setText(text)
+        # Stand out while orphan windows are out of sight.
+        attention = self._orphans_hidden > 0
+        if self.btn_orphans.property(ROLE_PROPERTY) != (
+            "attention" if attention else "neutral"
+        ):
+            set_button_role(
+                self.btn_orphans, "attention" if attention else "neutral"
+            )
+        if attention:
+            tip = (
+                f"{self._orphans_hidden} window(s) belong to no space and are "
+                "hidden in this view. Click to show them; then Shift-click a "
+                "space to move the last-used one there."
+            )
+        elif self._orphans:
+            tip = f"{self._orphans} window(s) belong to no space."
+        else:
+            tip = "Show only the windows that belong to no space."
+        self.btn_orphans.setToolTip(tip)
 
     def set_top_window(self, title: str | None) -> None:
         """Show which window modifier-click actions will affect."""

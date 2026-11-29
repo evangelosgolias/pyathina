@@ -60,6 +60,10 @@ class ThemeTokens:
     danger_hover: str = "#FDECEA"
     success: str = "#1F7A3A"
     warning: str = "#8A5A00"
+    # "attention" buttons: something needs a look (e.g. hidden windows).
+    attention_bg: str = "#FFF3D6"
+    attention_border: str = "#E0A43A"
+    attention_hover: str = "#FFE9B8"
     plot_bg: str = "#FFFFFF"
     plot_fg: str = "#000000"
     row_active: str = "#DCE7FA"
@@ -92,6 +96,9 @@ DARK = ThemeTokens(
     danger_hover="#4A2C2A",
     success="#6FCF8E",
     warning="#F0B85A",
+    attention_bg="#4A3A17",
+    attention_border="#A97C2C",
+    attention_hover="#574520",
     plot_bg="#1B1D20",
     plot_fg="#C9CED5",
     row_active="#1E3A66",
@@ -257,7 +264,7 @@ def apply_plot_theme(view) -> None:
 
 # ---------------------------------------------------------------- buttons
 
-BUTTON_ROLES = ("primary", "neutral", "toggle", "on", "danger")
+BUTTON_ROLES = ("primary", "neutral", "toggle", "on", "danger", "attention")
 
 
 def _button_box(radius: int, padding: str, bold: bool) -> str:
@@ -288,7 +295,7 @@ def _button_style(
     if role not in BUTTON_ROLES:
         raise ValueError(f"Unknown button role: {role!r}")
     t = tokens()
-    strong = role in {"primary", "on", "danger"} if bold is None else bold
+    strong = role in {"primary", "on", "danger", "attention"} if bold is None else bold
     box = _button_box(radius, padding, strong)
     disabled = (
         "QPushButton:disabled {"
@@ -310,6 +317,14 @@ def _button_style(
             f" background-color: {t.on_bg}; color: {t.on_text};"
             f" border: 1px solid {t.on_border}; {box} }}"
             f"QPushButton:hover {{ background-color: {t.on_hover}; }}"
+            + disabled
+        )
+    if role == "attention":
+        return (
+            "QPushButton {"
+            f" background-color: {t.attention_bg}; color: {t.warning};"
+            f" border: 1px solid {t.attention_border}; {box} }}"
+            f"QPushButton:hover {{ background-color: {t.attention_hover}; }}"
             + disabled
         )
     if role == "danger":

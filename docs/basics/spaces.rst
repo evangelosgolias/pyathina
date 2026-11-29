@@ -11,11 +11,13 @@ the experiment.
 
    **Operations > Spaces**, or the layout icon in the Data Browser.
 
-1. **New** — create a space. While the panel is open, new windows join the
-   selected space.
+1. **New** — create a space. Every window you open joins the selected
+   space, with the Spaces panel open or closed.
 2. **Your spaces** — click to switch (only that space's windows show);
    double-click to rename.
-3. **All · Orphans** — show every window, or only those in no space.
+3. **All · Orphans** — show every window, or only those in no space
+   (*orphans*). While orphans are hidden, **Orphans** turns amber and shows
+   how many, for example **Orphans (2)**.
 4. **Move windows** — Shift-click a space to move the last-used window there;
    Alt-click pins it to every space.
 
@@ -30,8 +32,18 @@ Good to know
 ------------
 
 * Panels (Processing, Spaces, Import…) stay visible in every space.
-* **Delete** removes a space (after asking), not its windows: they become
-  orphans.
+* **A window you open always shows.** If it belonged to another space, it
+  moves to the selected one, and a note says so.
+* **Windows keep their space** when you close the Spaces panel, close and
+  reopen a window, or reopen the experiment. Closing the panel changes
+  nothing on screen.
+* **Opening the panel hides nothing you see:** windows on screen without a
+  space join the selected one.
+* **Orphans** are windows in no space: those of a space you **Delete** (it
+  removes the space after asking, not its windows), or from experiments
+  saved by older versions. A space view hides them; the amber
+  **Orphans (N)** button shows them, then Shift-click a space to move the
+  last-used one there.
 * Keep data tidy too: folders and the **current folder** in the
   :doc:`data_browser`, and window positions are restored when you reopen the
   experiment.

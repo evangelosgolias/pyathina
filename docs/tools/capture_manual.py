@@ -431,14 +431,15 @@ window.create_workplace_space = getattr(window, "create_workplace_space")
 state = window._workplace_spaces_state()
 state["spaces"] = [{"name": "Main"}, {"name": "Fe L3 spectra"}, {"name": "XMCD"}]
 window._refresh_spaces_panel()
+spaces.set_orphans(2, 2)  # two windows in no space, hidden in this view
 capture(
     "spaces",
     spaces,
     "Spaces: groups of windows",
     [
-        (spaces.btn_new, "New", "Create a space. New windows join the selected space."),
+        (spaces.btn_new, "New", "Create a space. Every window you open joins the selected space."),
         ((spaces.list_spaces, QPoint(150, 30)), "Your spaces", "Click to switch; double-click to rename."),
-        (spaces.btn_all, "All · Orphans", "Show every window, or those in no space."),
+        ((spaces.btn_orphans, QPoint(14, 34)), "All · Orphans", "Show every window, or those in no space. Amber with a count: orphans are hidden."),
         ((spaces.lbl_window, QPoint(250, 44)), "Move windows", "Shift-click a space to move the top window there; Alt-click pins it."),
     ],
 )
