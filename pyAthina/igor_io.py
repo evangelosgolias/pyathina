@@ -1,15 +1,19 @@
-"""Import Igor Pro HDF5 experiments and calibrated numeric waves."""
+"""Import Igor Pro experiments (HDF5 ``.h5xp`` and packed ``.pxp``) and
+calibrated numeric waves (``.ibw``)."""
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
+import re
 import struct
-from typing import Any
+from typing import Any, BinaryIO
 
 import h5py
 import numpy as np
 import xarray as xr
 
+from pyAthina import ondemand
 from pyAthina.experiment import Experiment
 from pyAthina.io import load_h5_dataset_stacks
 from pyAthina.models import AXES_3D, AXES_4D, ImageStack
@@ -18,6 +22,17 @@ from pyAthina.models import AXES_3D, AXES_4D, ImageStack
 IGOR_SOURCE_FORMAT_KEY = "source_format"
 IGOR_WAVE_METADATA_KEY = "igor_wave"
 IGOR_PACKED_DATA_PATH = "/Packed Data"
+# Experiment metadata of an imported packed experiment: the waves left out,
+# each {"path": Igor path, "reason": "text wave", ...}.
+IGOR_SKIPPED_WAVES_KEY = "igor_skipped_waves"
+
+# Packed experiment records read (Igor Technical Note PTN003); the others
+# (variables, history, procedures, notebooks, ...) are skipped unread.
+_PACKED_WAVE_RECORD = 3
+_PACKED_FOLDER_START_RECORD = 9
+_PACKED_FOLDER_END_RECORD = 10
+# Igor's number-type flag for complex waves.
+_IGOR_COMPLEX_TYPE = 0x01
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
@@ -26,6 +41,8 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
     suffix = source.suffix.casefold()
     if suffix == ".h5xp":
         return load_h5xp_experiment(source)
+    if suffix == ".pxp":
+        return load_pxp_experiment(source)
     if suffix == ".ibw":
         experiment = Experiment()
         payload = _load_binary_wave(source)
@@ -162,6 +179,204 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
     return experiment
 
 
+def load_pxp_experiment(path: str | Path) -> Experiment:
+    """Import the data folders and numeric waves of an Igor Pro packed
+    experiment (``.pxp``).
+
+    1D waves become profiles; 2D to 4D waves become image datasets, Igor's
+    chunks the chunk axis t. Scaling, units, dimension labels and the wave
+    note are kept as for ``.ibw`` files. Text, complex and empty waves are
+    left out and listed in ``experiment.metadata[IGOR_SKIPPED_WAVES_KEY]``
+    (see :func:`skipped_waves_summary`); data folders without numeric waves
+    are omitted. Variables, procedures, notebooks and the history are not
+    read.
+    """
+    source = Path(path).expanduser()
+    experiment = Experiment()
+    skipped: list[dict[str, str]] = []
+    created: list[str] = []
+    with source.open("rb") as handle:
+        records = _packed_records(handle, source)
+        # (folder id, Igor path) from root to the current data folder.
+        folders = [(experiment.root_folder_id, "root")]
+        for record_type, superseded, offset, size in records:
+            if record_type == _PACKED_FOLDER_START_RECORD:
+                handle.seek(offset)
+                name = _text(handle.read(size)).strip() or "Untitled"
+                parent_id, parent_path = folders[-1]
+                folder = next(
+                    (
+                        child
+                        for child in experiment.folders(parent_id)
+                        if child.name.casefold() == name.casefold()
+                    ),
+                    None,
+                )
+                if folder is None:
+                    folder = experiment.create_folder(name, parent_id=parent_id)
+                    created.append(folder.folder_id)
+                folders.append(
+                    (folder.folder_id, f"{parent_path}:{_igor_path_name(name)}")
+                )
+            elif record_type == _PACKED_FOLDER_END_RECORD:
+                if len(folders) > 1:
+                    folders.pop()
+            elif record_type == _PACKED_WAVE_RECORD and not superseded:
+                handle.seek(offset)
+                parent_id, parent_path = folders[-1]
+                _import_packed_wave(
+                    experiment,
+                    handle.read(size),
+                    source,
+                    parent_id,
+                    parent_path,
+                    skipped,
+                )
+    # Children were created after their parents: remove empty ones first.
+    for folder_id in reversed(created):
+        if not experiment.folder_has_contents(folder_id):
+            experiment.remove_folder(folder_id)
+    if skipped:
+        experiment.metadata[IGOR_SKIPPED_WAVES_KEY] = skipped
+    if not experiment.items():
+        summary = skipped_waves_summary(experiment)
+        raise ValueError(
+            "No numeric Igor waves were found in this packed experiment"
+            + (f" ({summary})." if summary else ".")
+        )
+    return experiment
+
+
+def skipped_waves_summary(experiment: Experiment) -> str:
+    """'not imported: 3 text waves, 1 complex wave' for the waves an Igor
+    experiment import left out; empty when none were."""
+    counts: dict[str, int] = {}
+    for entry in experiment.metadata.get(IGOR_SKIPPED_WAVES_KEY, []):
+        reason = str(entry.get("reason", "")) or "unreadable wave"
+        counts[reason] = counts.get(reason, 0) + 1
+    if not counts:
+        return ""
+    return "not imported: " + ", ".join(
+        f"{count} {reason}{'' if count == 1 else 's'}"
+        for reason, count in counts.items()
+    )
+
+
+def _packed_records(
+    handle: BinaryIO,
+    source: Path,
+) -> list[tuple[int, bool, int, int]]:
+    """Type, superseded flag, data offset and data size of each record.
+
+    The record headers are little- or big-endian (files from PowerPC Macs);
+    the right byte order is the one whose records end exactly at the end of
+    the file.
+    """
+    try:
+        from igor2 import packed
+    except ImportError as exc:
+        raise ImportError(
+            "Reading Igor .pxp files requires the igor2 package."
+        ) from exc
+
+    file_size = source.stat().st_size
+    for byte_order in ("<", ">"):
+        header = packed.setup_packed_file_record_header(byte_order=byte_order)
+        records: list[tuple[int, bool, int, int]] = []
+        offset = 0
+        while offset + header.size <= file_size:
+            handle.seek(offset)
+            fields = header.unpack_from(handle.read(header.size))
+            start = offset + header.size
+            size = int(fields["numDataBytes"])
+            if size < 0 or start + size > file_size:
+                break
+            record_type = int(fields["recordType"])
+            records.append(
+                (
+                    record_type & packed.PACKEDRECTYPE_MASK,
+                    bool(record_type & packed.SUPERCEDED_MASK),
+                    start,
+                    size,
+                )
+            )
+            offset = start + size
+        if records and offset == file_size:
+            return records
+    raise ValueError(
+        f"{source.name} is not an Igor packed experiment, or it is damaged."
+    )
+
+
+def _import_packed_wave(
+    experiment: Experiment,
+    data: bytes,
+    source: Path,
+    parent_id: str,
+    folder_path: str,
+    skipped: list[dict[str, str]],
+) -> None:
+    """Add a packed experiment's wave record to ``experiment``, or note in
+    ``skipped`` why it was left out."""
+    try:
+        payload = _parse_binary_wave(data)
+    except MemoryError:
+        raise
+    except Exception as exc:  # igor2 fails on some odd waves (0 x n points)
+        name = _raw_wave_name(data) or "?"
+        skipped.append(
+            {
+                "path": f"{folder_path}:{_igor_path_name(name)}",
+                "reason": "unreadable wave",
+                "detail": str(exc),
+            }
+        )
+        return
+    wave = payload["wave"]
+    name = _wave_name(data, payload) or "wave"
+    wave_path = f"{folder_path}:{_igor_path_name(name)}"
+    values = np.asarray(wave["wData"])
+    wave_type = int(wave["wave_header"].get("type", 0))
+    if wave_type == 0:
+        reason = "text wave"
+    elif wave_type & _IGOR_COMPLEX_TYPE:
+        reason = "complex wave"
+    elif not np.issubdtype(values.dtype, np.number):
+        # Types igor2 does not decode: 64-bit integers, wave references.
+        reason = "unsupported wave"
+    elif values.size == 0:
+        reason = "empty wave"
+    else:
+        reason = ""
+    if reason:
+        skipped.append({"path": wave_path, "reason": reason})
+        return
+    try:
+        if values.ndim == 1:
+            profile = _ibw_payload_to_profile(
+                source, payload, wave_name=name, igor_path=wave_path
+            )
+            experiment.add_profile(
+                profile, name=name, kind="Igor wave", parent_id=parent_id
+            )
+        else:
+            stack = _ibw_payload_to_stack(
+                source, payload, wave_name=name, igor_path=wave_path
+            )
+            experiment.add_stack(
+                stack, name=name, kind="Igor wave", parent_id=parent_id
+            )
+    except (TypeError, ValueError) as exc:
+        skipped.append(
+            {"path": wave_path, "reason": "unreadable wave", "detail": str(exc)}
+        )
+
+
+def _igor_path_name(name: str) -> str:
+    """A name as written in an Igor path: liberal names in single quotes."""
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) else f"'{name}'"
+
+
 def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load a numeric 2D to 4D Igor binary wave as an image stack.
 
@@ -179,12 +394,30 @@ def load_ibw_profile(path: str | Path, dtype=np.float64) -> xr.DataArray:
     return _ibw_payload_to_profile(source, payload, dtype=dtype)
 
 
+def load_ibw(path: str | Path) -> ImageStack | xr.DataArray:
+    """Load a numeric Igor binary wave: a 1D wave as a profile (as
+    :func:`load_ibw_profile`), a 2D to 4D wave as an image stack (as
+    :func:`load_ibw_stack`)."""
+    source = Path(path).expanduser()
+    payload = _load_binary_wave(source)
+    if np.ndim(payload["wave"]["wData"]) == 1:
+        return _ibw_payload_to_profile(source, payload)
+    return _ibw_payload_to_stack(source, payload)
+
+
 def _ibw_payload_to_stack(
     source: Path,
     payload: dict[str, Any],
     *,
     dtype=np.float32,
+    wave_name: str = "",
+    igor_path: str | None = None,
 ) -> ImageStack:
+    """An image stack from an unpacked binary wave.
+
+    ``wave_name`` and ``igor_path`` are given for a wave of a packed
+    experiment (``source``), see :func:`_ibw_metadata`.
+    """
     version = int(payload.get("version", 0))
     wave = payload["wave"]
     source_data = np.asarray(wave["wData"])
@@ -199,9 +432,16 @@ def _ibw_payload_to_stack(
             "Complex Igor binary waves can not be imported as image stacks."
         )
 
-    data = _igor_array_to_zyx(np.asarray(source_data, dtype=dtype))
+    values = _igor_array_to_zyx(source_data)
+    if values.ndim == 4 and ondemand.wants_on_demand(values.shape, dtype):
+        # Like large 4D HDF5 data: a temporary memory-mapped copy.
+        data = ondemand.fill_temporary(
+            values.shape, values.__getitem__, dtype=dtype
+        )
+    else:
+        data = np.asarray(values, dtype=dtype)
     axis_info = _ibw_axis_info(wave, source_data.shape)
-    wave_name = _ibw_wave_name(source, payload)
+    wave_name = wave_name or _ibw_wave_name(source, payload)
     metadata = _ibw_metadata(
         source,
         payload,
@@ -209,6 +449,7 @@ def _ibw_payload_to_stack(
         source_data.shape,
         wave_name,
         version,
+        igor_path=igor_path,
     )
     data_array = xr.DataArray(
         data,
@@ -229,7 +470,11 @@ def _ibw_payload_to_profile(
     payload: dict[str, Any],
     *,
     dtype=np.float64,
+    wave_name: str = "",
+    igor_path: str | None = None,
 ) -> xr.DataArray:
+    """A profile from an unpacked 1D binary wave (``wave_name`` and
+    ``igor_path`` as for :func:`_ibw_payload_to_stack`)."""
     version = int(payload.get("version", 0))
     wave = payload["wave"]
     source_data = np.asarray(wave["wData"])
@@ -241,7 +486,7 @@ def _ibw_payload_to_profile(
         raise ValueError("Complex Igor binary waves can not be imported as profiles.")
 
     axis_info = _ibw_axis_info(wave, source_data.shape)
-    wave_name = _ibw_wave_name(source, payload)
+    wave_name = wave_name or _ibw_wave_name(source, payload)
     metadata = _ibw_metadata(
         source,
         payload,
@@ -249,6 +494,7 @@ def _ibw_payload_to_profile(
         source_data.shape,
         wave_name,
         version,
+        igor_path=igor_path,
     )
     axis_meta = axis_info[0]
     data_units = _ibw_data_units(wave)
@@ -271,78 +517,105 @@ def _ibw_metadata(
     source_shape: tuple[int, ...],
     wave_name: str,
     version: int,
+    *,
+    igor_path: str | None = None,
 ) -> dict[str, Any]:
+    """Igor metadata of a wave from an ``.ibw`` file, or, with ``igor_path``
+    (``root:folder:wave``), from the packed experiment ``source``."""
     wave = payload["wave"]
     header = wave["wave_header"]
+    file_path = str(source.resolve())
+    wave_metadata = {
+        "path": file_path if igor_path is None else igor_path,
+        "version": version,
+        "wave_name": wave_name,
+        "type": int(header.get("type", 0)),
+        "npnts": int(header.get("npnts", int(np.prod(source_shape)))),
+        "nDim": [int(value) for value in header.get("nDim", [])],
+        "axis_scaling": _axis_scaling_metadata(axis_info),
+        "data_units": _ibw_data_units(wave),
+        "note": _text(wave.get("note")),
+        "formula": _text(wave.get("formula")),
+    }
+    if igor_path is not None:
+        wave_metadata["file"] = file_path
     return {
-        IGOR_SOURCE_FORMAT_KEY: "igor_ibw",
-        IGOR_WAVE_METADATA_KEY: {
-            "path": str(source.resolve()),
-            "version": version,
-            "wave_name": wave_name,
-            "type": int(header.get("type", 0)),
-            "npnts": int(header.get("npnts", int(np.prod(source_shape)))),
-            "nDim": [int(value) for value in header.get("nDim", [])],
-            "axis_scaling": _axis_scaling_metadata(axis_info),
-            "data_units": _ibw_data_units(wave),
-            "note": _text(wave.get("note")),
-            "formula": _text(wave.get("formula")),
-        },
+        IGOR_SOURCE_FORMAT_KEY: "igor_ibw" if igor_path is None else "igor_pxp",
+        IGOR_WAVE_METADATA_KEY: wave_metadata,
     }
 
 
 def _load_binary_wave(path: Path) -> dict[str, Any]:
+    data = path.read_bytes()
+    if len(data) < 2:
+        raise ValueError(f"Not a valid Igor binary wave file: {path}")
+    return _parse_binary_wave(data)
+
+
+def _parse_binary_wave(data: bytes) -> dict[str, Any]:
+    """Unpack a binary wave (an ``.ibw`` file or a packed experiment's wave
+    record) with igor2.
+
+    Version 7 (Igor Pro 8, for long wave names) is version 5 with the name
+    added at the end, which igor2 does not know.
+    """
     try:
         from igor2 import binarywave
     except ImportError as exc:
         raise ImportError(
-            "Reading Igor .ibw files requires the igor2 package."
+            "Reading Igor waves requires the igor2 package."
         ) from exc
 
-    version = _ibw_version(path)
-    if version == 7:
+    if _binary_wave_version(data) == 7:
         wave = binarywave.setup_wave(byte_order="=")
         wave._wave_versions[7] = wave._wave_versions[5]
-        with path.open("rb") as handle:
-            return wave.unpack_stream(handle)
-    return binarywave.load(str(path))
+        return wave.unpack_stream(io.BytesIO(data))
+    return binarywave.load(io.BytesIO(data))
 
 
-def _ibw_version(path: Path) -> int:
-    with path.open("rb") as handle:
-        first = handle.read(2)
-    if len(first) != 2:
-        raise ValueError(f"Not a valid Igor binary wave file: {path}")
-    byte_order = ">" if first[0] == 0 else "<"
-    return int(struct.unpack(f"{byte_order}h", first)[0])
-
-
-def _ibw_byte_order(path: Path) -> str:
-    with path.open("rb") as handle:
-        first = handle.read(2)
-    if len(first) != 2:
-        raise ValueError(f"Not a valid Igor binary wave file: {path}")
-    return ">" if first[0] == 0 else "<"
+def _binary_wave_version(data: bytes) -> int:
+    if len(data) < 2:
+        raise ValueError("Not a valid Igor binary wave.")
+    byte_order = ">" if data[0] == 0 else "<"
+    return int(struct.unpack_from(f"{byte_order}h", data)[0])
 
 
 def _ibw_wave_name(path: Path, payload: dict[str, Any]) -> str:
+    data = path.read_bytes() if int(payload.get("version", 0)) == 7 else b""
+    return _wave_name(data, payload) or path.stem
+
+
+def _wave_name(data: bytes, payload: dict[str, Any]) -> str:
+    """A binary wave's name: the long name of version 7, else the header's."""
     if int(payload.get("version", 0)) == 7:
-        long_name = _ibw_long_wave_name(path)
+        long_name = _long_wave_name(data)
         if long_name:
             return long_name
-    wave = payload["wave"]
-    return _text(wave["wave_header"].get("bname")) or path.stem
+    return _text(payload["wave"]["wave_header"].get("bname"))
 
 
-def _ibw_long_wave_name(path: Path) -> str:
-    byte_order = _ibw_byte_order(path)
-    data = path.read_bytes()
+def _long_wave_name(data: bytes) -> str:
+    """The name at the end of a version 7 binary wave; the 16-bit field at
+    byte 56 of the binary header gives its size."""
     if len(data) < 58:
         return ""
+    byte_order = ">" if data[0] == 0 else "<"
     size = int(struct.unpack_from(f"{byte_order}H", data, 56)[0])
     if size <= 0 or size > len(data):
         return ""
     return data[-size:].decode("utf-8", errors="replace").split("\0", 1)[0]
+
+
+def _raw_wave_name(data: bytes) -> str:
+    """The name of a version 5 or 7 binary wave, read from its headers
+    without igor2 (for a wave igor2 can not unpack)."""
+    if len(data) < 124:
+        return ""
+    version = _binary_wave_version(data)
+    if version == 7:
+        return _long_wave_name(data)
+    # WaveHeader5.bname: 28 bytes into the header after the 64-byte BinHeader5.
+    return _text(data[92:124]) if version == 5 else ""
 
 
 def _ibw_axis_info(
@@ -350,8 +623,13 @@ def _ibw_axis_info(
     shape: tuple[int, ...],
 ) -> list[dict[str, Any]]:
     header = wave["wave_header"]
-    deltas = np.asarray(header.get("sfA", []), dtype=np.float64)
-    starts = np.asarray(header.get("sfB", []), dtype=np.float64)
+    if "sfA" in header:
+        deltas = np.asarray(header.get("sfA", []), dtype=np.float64)
+        starts = np.asarray(header.get("sfB", []), dtype=np.float64)
+    else:
+        # Versions 1 to 3 are 1D: x = hsA * point + hsB.
+        deltas = np.asarray([header.get("hsA", 1.0)], dtype=np.float64)
+        starts = np.asarray([header.get("hsB", 0.0)], dtype=np.float64)
     units = _ibw_dimension_units(wave)
     labels = _ibw_dimension_labels(wave)
     result: list[dict[str, Any]] = []
@@ -374,6 +652,9 @@ def _ibw_axis_info(
 
 def _ibw_dimension_units(wave: dict[str, Any]) -> list[str]:
     header = wave["wave_header"]
+    if "dimUnits" not in header:
+        # Versions 1 to 3: the x units only.
+        return [_text(header.get("xUnits")), "", "", ""]
     short_units = _string_vector(header.get("dimUnits"), 4)
     sizes = [int(value) for value in wave["bin_header"].get("dimEUnitsSize", [])]
     extended = _split_optional_strings(wave.get("dimension_units"), sizes)

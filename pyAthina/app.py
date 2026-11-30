@@ -149,7 +149,8 @@ from pyAthina.particle_analysis import (
 from pyAthina.igor_io import (
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
-    load_ibw_profile,
+    load_ibw,
+    skipped_waves_summary,
 )
 from pyAthina.io import (
     list_dat_files_in_folder,
@@ -4266,10 +4267,10 @@ class MainWindow(QMainWindow):
             "Browse experiments",
             initial,
             "All files (*);;"
-            "Browsable experiments (*.h5 *.hdf5 *.hdf *.ptyr *.h5xp);;"
+            "Browsable experiments (*.h5 *.hdf5 *.hdf *.ptyr *.h5xp *.pxp);;"
             "pyAthina experiments (*.h5 *.hdf5);;"
             "PtyPy reconstructions (*.ptyr);;"
-            "Igor Pro experiments (*.h5xp)",
+            "Igor Pro experiments (*.h5xp *.pxp)",
         )
         self.browse_experiment_paths(paths)
 
@@ -4301,8 +4302,10 @@ class MainWindow(QMainWindow):
                 "experiment/import_last_directory",
                 str(path.parent),
             )
+            skipped = skipped_waves_summary(imported)
             self.statusBar().showMessage(
                 f"Browsing experiment {path.name}"
+                + (f" ({skipped})" if skipped else "")
             )
 
     def import_experiment_nodes(
@@ -5136,7 +5139,7 @@ class MainWindow(QMainWindow):
                         ("stack", stack) for stack in load_all_stacks_from_h5(path)
                     )
                 elif self._is_igor_binary_wave_path(path):
-                    loaded_items.append(("ibw", self._load_ibw_stack_or_profile(path)))
+                    loaded_items.append(("ibw", load_ibw(path)))
                 else:
                     loaded_items.append(
                         (
@@ -5399,16 +5402,6 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _is_igor_binary_wave_path(path: str | Path) -> bool:
         return Path(path).suffix.lower() == ".ibw"
-
-    @staticmethod
-    def _load_ibw_stack_or_profile(path: str | Path) -> ImageStack | xr.DataArray:
-        try:
-            return load_stack_auto(path)
-        except ValueError as exc:
-            message = str(exc)
-            if "Only 2D or 3D numeric Igor binary waves" not in message:
-                raise
-            return load_ibw_profile(path)
 
     @staticmethod
     def _list_hdf5_files_in_folder(folder: str | Path) -> list[Path]:

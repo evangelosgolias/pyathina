@@ -1,20 +1,28 @@
 from __future__ import annotations
 
+import os
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
 
+from pyAthina import ondemand
 from pyAthina.igor_io import (
+    IGOR_SKIPPED_WAVES_KEY,
+    IGOR_SOURCE_FORMAT_KEY,
     IGOR_WAVE_METADATA_KEY,
     load_browsable_experiment,
     load_h5xp_experiment,
     load_h5xp_packed_data_experiment,
+    load_ibw,
     load_ibw_profile,
     load_ibw_stack,
+    load_pxp_experiment,
+    skipped_waves_summary,
 )
 from pyAthina.io import load_stack_auto
 
@@ -28,17 +36,24 @@ def _igor_unit(value: str) -> bytes:
     return _igor_c_string(value, 4)
 
 
+_IBW_TYPE_CODES = {
+    np.dtype("float32"): 2,
+    np.dtype("float64"): 4,
+    np.dtype("complex64"): 3,
+    np.dtype("complex128"): 5,
+}
+
+
 def _ibw_type_code(data: np.ndarray) -> int:
     dtype = np.dtype(data.dtype)
-    if dtype == np.dtype("float32"):
-        return 2
-    if dtype == np.dtype("float64"):
-        return 4
-    raise TypeError(f"Unsupported test dtype: {dtype}")
+    if dtype.kind in {"S", "U"}:
+        return 0  # text wave
+    if dtype not in _IBW_TYPE_CODES:
+        raise TypeError(f"Unsupported test dtype: {dtype}")
+    return _IBW_TYPE_CODES[dtype]
 
 
-def _write_test_ibw(
-    path: Path,
+def _test_ibw_bytes(
     data,
     *,
     name: str = "wave",
@@ -47,53 +62,124 @@ def _write_test_ibw(
     sf_a=(),
     sf_b=(),
     dim_units=(),
+    dim_labels=(),
     data_units: str = "",
     note: str = "",
-) -> None:
+    byte_order: str = "<",
+) -> bytes:
+    """A version 5 Igor binary wave, or version 7 with ``long_name``."""
     array = np.asarray(data)
     if array.ndim > 4:
         raise ValueError("Igor waves support up to four dimensions.")
-    wave_data = array.tobytes(order="F")
+    if array.dtype.kind in {"S", "U"}:
+        # Text: the strings back to back, then the end offset of each.
+        strings = [str(value).encode("utf-8") for value in array.ravel(order="F")]
+        wave_data = b"".join(strings)
+        string_indices = struct.pack(
+            f"{byte_order}{len(strings)}l",
+            *np.cumsum([len(value) for value in strings]).tolist(),
+        )
+    else:
+        wave_data = array.astype(array.dtype.newbyteorder(byte_order)).tobytes(
+            order="F"
+        )
+        string_indices = b""
     note_data = note.encode("utf-8")
     long_name_data = long_name.encode("utf-8") if version == 7 else b""
+    labels = list(dim_labels) + [""] * (4 - len(dim_labels))
+    label_data = [_igor_c_string(label, 32) if label else b"" for label in labels]
     n_dim = list(array.shape) + [0] * (4 - array.ndim)
     deltas = list(sf_a) + [1.0] * (4 - len(sf_a))
     starts = list(sf_b) + [0.0] * (4 - len(sf_b))
     dim_units = list(dim_units) + [""] * (4 - len(dim_units))
-    options_size1 = len(long_name_data) if version == 7 else 0
     bin_header = struct.pack(
-        "<2h15l",
+        f"{byte_order}2h15l",
         version,
-        0,
-        320 + len(wave_data),
-        0,
+        0,  # checksum
+        320 + len(wave_data),  # wfmSize
+        0,  # formulaSize
         len(note_data),
+        0,  # dataEUnitsSize
+        0,  # dimEUnitsSize[4]
         0,
         0,
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        options_size1,
+        *(len(label) for label in label_data),  # dimLabelsSize[4]
+        len(string_indices),  # sIndicesSize
+        len(long_name_data),  # optionsSize1: the long name in version 7
         0,
     )
     wave_header = bytearray(320)
-    struct.pack_into("<l", wave_header, 12, int(array.size))
-    struct.pack_into("<h", wave_header, 16, _ibw_type_code(array))
-    struct.pack_into("<h", wave_header, 26, 1)
+    struct.pack_into(f"{byte_order}l", wave_header, 12, int(array.size))
+    struct.pack_into(f"{byte_order}h", wave_header, 16, _ibw_type_code(array))
+    struct.pack_into(f"{byte_order}h", wave_header, 26, 1)
     wave_header[28:60] = _igor_c_string(name, 32)
-    struct.pack_into("<4l", wave_header, 68, *n_dim)
-    struct.pack_into("<4d", wave_header, 84, *deltas[:4])
-    struct.pack_into("<4d", wave_header, 116, *starts[:4])
+    struct.pack_into(f"{byte_order}4l", wave_header, 68, *n_dim)
+    struct.pack_into(f"{byte_order}4d", wave_header, 84, *deltas[:4])
+    struct.pack_into(f"{byte_order}4d", wave_header, 116, *starts[:4])
     wave_header[148:152] = _igor_unit(data_units)
     for index, unit in enumerate(dim_units[:4]):
         start = 152 + index * 4
         wave_header[start:start + 4] = _igor_unit(unit)
-    path.write_bytes(bin_header + wave_header + wave_data + note_data + long_name_data)
+    return (
+        bin_header
+        + bytes(wave_header)
+        + wave_data
+        + note_data
+        + b"".join(label_data)
+        + string_indices
+        + long_name_data
+    )
+
+
+def _write_test_ibw(path: Path, data, **kwargs) -> None:
+    path.write_bytes(_test_ibw_bytes(data, **kwargs))
+
+
+def _test_ibw_v2_bytes(
+    data,
+    *,
+    name: str,
+    hs_a: float = 1.0,
+    hs_b: float = 0.0,
+    x_units: str = "",
+    byte_order: str = "<",
+) -> bytes:
+    """A version 2 Igor binary wave: 1D float32, as Igor 2 to 6 saved them."""
+    array = np.asarray(data, dtype=np.float32)
+    wave_data = array.astype(array.dtype.newbyteorder(byte_order)).tobytes()
+    wave_header = bytearray(110)  # WaveHeader2
+    struct.pack_into(f"{byte_order}h", wave_header, 0, 2)  # type: float32
+    wave_header[6:26] = _igor_c_string(name, 20)  # bname
+    wave_header[38:42] = _igor_unit(x_units)  # xUnits
+    struct.pack_into(f"{byte_order}l", wave_header, 42, int(array.size))
+    struct.pack_into(f"{byte_order}2d", wave_header, 48, hs_a, hs_b)
+    # version, wfmSize (header, data, 16 bytes of padding), noteSize,
+    # pictSize, checksum.
+    bin_header = struct.pack(
+        f"{byte_order}h3lh", 2, 110 + len(wave_data) + 16, 0, 0, 0
+    )
+    return bin_header + bytes(wave_header) + wave_data + b"\0" * 16
+
+
+# Packed experiment record types (Igor Technical Note PTN003).
+_PXP_VARIABLES = 1
+_PXP_HISTORY = 2
+_PXP_WAVE = 3
+_PXP_FOLDER_START = 9
+_PXP_FOLDER_END = 10
+_PXP_SUPERSEDED = 0x8000
+
+
+def _write_test_pxp(path: Path, records, *, byte_order: str = "<") -> None:
+    """A packed experiment of ``(record type, data)`` records; a wave
+    record's data is a binary wave, a folder start record's the name."""
+    path.write_bytes(
+        b"".join(
+            struct.pack(f"{byte_order}Hhl", record_type, 0, len(data)) + data
+            for record_type, data in records
+        )
+    )
 
 
 class IgorIOTests(unittest.TestCase):
@@ -215,6 +301,27 @@ class IgorIOTests(unittest.TestCase):
             np.testing.assert_allclose(stack.y_coords, [-2.0, -1.0, 0.0, 1.0])
             np.testing.assert_allclose(stack.z_coords, [100.0, 105.0])
             self.assertEqual(stack.axis_units("z"), "eV")
+
+    def test_ibw_load_returns_profile_or_stack_by_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            line = Path(directory) / "line.ibw"
+            image = Path(directory) / "image.ibw"
+            text = Path(directory) / "text.ibw"
+            _write_test_ibw(line, np.array([1.0, 2.0], np.float32), name="line")
+            _write_test_ibw(image, np.ones((2, 3), np.float32), name="image")
+            _write_test_ibw(text, np.array(["a", "b"]), name="text")
+
+            profile = load_ibw(line)
+            stack = load_ibw(image)
+
+            self.assertEqual(profile.name, "line")
+            self.assertEqual(profile.dims, ("x",))
+            self.assertEqual(stack.name, "image")
+            self.assertEqual(stack.axes, ("z", "y", "x"))
+            self.assertEqual(stack.data.shape, (1, 3, 2))
+            # The reason a wave can not be loaded is kept.
+            with self.assertRaisesRegex(ValueError, "Text Igor binary waves"):
+                load_ibw(text)
 
     def test_ibw_imports_version7_long_wave_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -405,6 +512,295 @@ class IgorIOTests(unittest.TestCase):
             items = experiment.items()
             self.assertEqual([item.name for item in items], ["inside_wave"])
             np.testing.assert_array_equal(items[0].stack.data[0], inside.T)
+
+
+class IgorPackedExperimentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self._directory.name)
+
+    def tearDown(self) -> None:
+        self._directory.cleanup()
+
+    def test_pxp_imports_folders_profiles_and_calibrated_waves(self) -> None:
+        path = self.directory / "experiment.pxp"
+        spectrum = np.array([2.0, 3.5, 7.0, 11.0], dtype=np.float32)
+        volume = np.arange(3 * 4 * 2, dtype=np.float64).reshape(3, 4, 2)  # x, y, z
+        hyper = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)
+        _write_test_pxp(
+            path,
+            [
+                # Records other than waves and data folders are not read.
+                (_PXP_VARIABLES, b"variables igor2 can not parse"),
+                (_PXP_HISTORY, b"Make/N=4 spectrum"),
+                (
+                    _PXP_WAVE,
+                    _test_ibw_bytes(
+                        spectrum,
+                        name="spectrum",
+                        sf_a=[0.2],
+                        sf_b=[40.0],
+                        dim_units=["eV"],
+                        data_units="ct",
+                        note="XPS line",
+                    ),
+                ),
+                (_PXP_FOLDER_START, b"Sample A\0"),
+                (
+                    _PXP_WAVE,
+                    _test_ibw_bytes(
+                        volume,
+                        name="volume",
+                        sf_a=[0.25, 1.0, 5.0],
+                        sf_b=[1.0, -2.0, 100.0],
+                        dim_units=["um", "um", "eV"],
+                        dim_labels=["", "", "energy"],
+                        note="energy=42\rmode=XPEEM",
+                    ),
+                ),
+                (_PXP_FOLDER_START, b"Maps"),
+                (
+                    _PXP_WAVE,
+                    _test_ibw_bytes(
+                        hyper,
+                        name="hyper",
+                        sf_a=[0.5, 1.0, 10.0, 2.0],
+                        sf_b=[0.0, 0.0, 700.0, 100.0],
+                        dim_units=["um", "um", "eV", "s"],
+                    ),
+                ),
+                (_PXP_FOLDER_END, b""),
+                (_PXP_FOLDER_END, b""),
+                # A folder of text waves only is left out.
+                (_PXP_FOLDER_START, b"Lists"),
+                (_PXP_WAVE, _test_ibw_bytes(np.array(["a", "bc"]), name="names")),
+                (_PXP_FOLDER_END, b""),
+            ],
+        )
+
+        experiment = load_pxp_experiment(path)
+
+        root_id = experiment.root_folder_id
+        self.assertEqual(
+            [folder.name for folder in experiment.folders()],
+            ["root", "Sample A", "Maps"],
+        )
+        sample = experiment.folders(root_id)[0]
+        maps = experiment.folders(sample.folder_id)[0]
+
+        spectrum_item = experiment.items(root_id)[0]
+        self.assertEqual(spectrum_item.name, "spectrum")
+        self.assertEqual(spectrum_item.kind, "Igor wave")
+        profile = spectrum_item.profile
+        np.testing.assert_allclose(profile.values, spectrum)
+        np.testing.assert_allclose(profile.coords["x"].values, [40.0, 40.2, 40.4, 40.6])
+        self.assertEqual(profile.coords["x"].attrs["units"], "eV")
+        self.assertEqual(profile.attrs["units"], "ct")
+        self.assertEqual(profile.attrs[IGOR_WAVE_METADATA_KEY]["note"], "XPS line")
+        self.assertEqual(profile.attrs[IGOR_WAVE_METADATA_KEY]["path"], "root:spectrum")
+
+        volume_item = experiment.items(sample.folder_id)[0]
+        self.assertEqual(volume_item.name, "volume")
+        stack = volume_item.stack
+        np.testing.assert_array_equal(stack.data, volume.transpose(2, 1, 0))
+        np.testing.assert_allclose(stack.x_coords, [1.0, 1.25, 1.5])
+        np.testing.assert_allclose(stack.y_coords, [-2.0, -1.0, 0.0, 1.0])
+        np.testing.assert_allclose(stack.z_coords, [100.0, 105.0])
+        self.assertEqual(stack.axis_units("x"), "um")
+        self.assertEqual(stack.axis_label("z"), "energy (eV)")
+        self.assertEqual(stack.source_path, str(path.resolve()))
+        attrs = stack.data_array.attrs
+        self.assertEqual(attrs[IGOR_SOURCE_FORMAT_KEY], "igor_pxp")
+        wave_metadata = attrs[IGOR_WAVE_METADATA_KEY]
+        self.assertEqual(wave_metadata["path"], "root:'Sample A':volume")
+        self.assertEqual(wave_metadata["file"], str(path.resolve()))
+        self.assertEqual(wave_metadata["note"], "energy=42\rmode=XPEEM")
+        self.assertEqual(
+            wave_metadata["axis_scaling"][2],
+            {
+                "start": 100.0,
+                "delta": 5.0,
+                "end": 105.0,
+                "size": 2,
+                "label": "energy",
+                "units": "eV",
+            },
+        )
+
+        hyper_item = experiment.items(maps.folder_id)[0]
+        self.assertTrue(hyper_item.is_4d)
+        hyper_stack = hyper_item.full_stack
+        self.assertEqual(hyper_stack.axes, ("t", "z", "y", "x"))
+        np.testing.assert_array_equal(hyper_stack.data, hyper.transpose(3, 2, 1, 0))
+        np.testing.assert_allclose(hyper_stack.t_coords, [100.0, 102.0, 104.0, 106.0, 108.0])
+        np.testing.assert_allclose(hyper_stack.z_coords, [700.0, 710.0])
+        self.assertEqual(hyper_stack.axis_units("t"), "s")
+
+        self.assertEqual(
+            experiment.metadata[IGOR_SKIPPED_WAVES_KEY],
+            [{"path": "root:Lists:names", "reason": "text wave"}],
+        )
+        self.assertEqual(
+            skipped_waves_summary(experiment), "not imported: 1 text wave"
+        )
+
+    def test_pxp_long_names_and_waves_left_out(self) -> None:
+        path = self.directory / "igor8.pxp"
+        image = np.arange(2 * 3, dtype=np.float32).reshape(2, 3)
+        long_name = "PES P2p hv=180 SV=45 CA30 SAA100"
+        _write_test_pxp(
+            path,
+            [
+                # Igor 8 and later write long wave names as version 7.
+                (
+                    _PXP_WAVE,
+                    _test_ibw_bytes(
+                        image,
+                        version=7,
+                        name=":wave name too long:",
+                        long_name=long_name,
+                    ),
+                ),
+                # A superseded record is an old copy of a later one.
+                (
+                    _PXP_WAVE | _PXP_SUPERSEDED,
+                    _test_ibw_bytes(image + 1, name="image"),
+                ),
+                (_PXP_WAVE, _test_ibw_bytes(image + 2, name="image")),
+                (_PXP_WAVE, _test_ibw_bytes(np.ones(3, np.complex64), name="fft")),
+                (_PXP_WAVE, _test_ibw_bytes(np.zeros(0, np.float32), name="empty")),
+                (_PXP_WAVE, _test_ibw_bytes(np.array(["x"]), name="labels")),
+            ],
+        )
+
+        experiment = load_pxp_experiment(path)
+
+        items = experiment.items()
+        self.assertEqual([item.name for item in items], [long_name, "image"])
+        np.testing.assert_array_equal(items[0].stack.data[0], image.T)
+        np.testing.assert_array_equal(items[1].stack.data[0], (image + 2).T)
+        self.assertEqual(
+            items[0].stack.data_array.attrs[IGOR_WAVE_METADATA_KEY]["path"],
+            f"root:'{long_name}'",
+        )
+        self.assertEqual(
+            experiment.metadata[IGOR_SKIPPED_WAVES_KEY],
+            [
+                {"path": "root:fft", "reason": "complex wave"},
+                {"path": "root:empty", "reason": "empty wave"},
+                {"path": "root:labels", "reason": "text wave"},
+            ],
+        )
+        self.assertEqual(
+            skipped_waves_summary(experiment),
+            "not imported: 1 complex wave, 1 empty wave, 1 text wave",
+        )
+
+    def test_pxp_big_endian_file_and_version_2_wave(self) -> None:
+        # Igor on PowerPC Macs wrote big-endian files; Igor 2 to 6 saved 1D
+        # waves as version 2, with the x scaling in hsA and hsB.
+        path = self.directory / "powerpc.pxp"
+        trace = np.array([1.0, 4.0, 9.0], dtype=np.float32)
+        image = np.arange(2 * 3, dtype=np.float32).reshape(2, 3)
+        _write_test_pxp(
+            path,
+            [
+                (_PXP_FOLDER_START, b"old"),
+                (
+                    _PXP_WAVE,
+                    _test_ibw_v2_bytes(
+                        trace,
+                        name="trace",
+                        hs_a=0.5,
+                        hs_b=-1.0,
+                        x_units="s",
+                        byte_order=">",
+                    ),
+                ),
+                (
+                    _PXP_WAVE,
+                    _test_ibw_bytes(
+                        image,
+                        name="image",
+                        sf_a=[2.0, 3.0],
+                        sf_b=[10.0, 20.0],
+                        byte_order=">",
+                    ),
+                ),
+                (_PXP_FOLDER_END, b""),
+            ],
+            byte_order=">",
+        )
+
+        experiment = load_pxp_experiment(path)
+
+        folder = experiment.folders(experiment.root_folder_id)[0]
+        self.assertEqual(folder.name, "old")
+        trace_item, image_item = experiment.items(folder.folder_id)
+        np.testing.assert_allclose(trace_item.profile.values, trace)
+        np.testing.assert_allclose(
+            trace_item.profile.coords["x"].values, [-1.0, -0.5, 0.0]
+        )
+        self.assertEqual(trace_item.profile.coords["x"].attrs["units"], "s")
+        np.testing.assert_array_equal(image_item.stack.data[0], image.T)
+        np.testing.assert_allclose(image_item.stack.x_coords, [10.0, 12.0])
+        np.testing.assert_allclose(image_item.stack.y_coords, [20.0, 23.0, 26.0])
+
+    def test_browsable_experiment_opens_pxp(self) -> None:
+        path = self.directory / "browse.pxp"
+        image = np.ones((2, 3), dtype=np.float32)
+        _write_test_pxp(
+            path,
+            [
+                (_PXP_FOLDER_START, b"data"),
+                (_PXP_WAVE, _test_ibw_bytes(image, name="image")),
+                (_PXP_FOLDER_END, b""),
+            ],
+        )
+
+        experiment = load_browsable_experiment(path)
+
+        self.assertEqual(
+            [experiment.item_path(item.item_id) for item in experiment.items()],
+            ["root/data/image"],
+        )
+
+    def test_pxp_without_numeric_waves_or_records_is_an_error(self) -> None:
+        text_only = self.directory / "text.pxp"
+        _write_test_pxp(
+            text_only,
+            [(_PXP_WAVE, _test_ibw_bytes(np.array(["a"]), name="names"))],
+        )
+        with self.assertRaisesRegex(ValueError, r"not imported: 1 text wave"):
+            load_pxp_experiment(text_only)
+
+        not_packed = self.directory / "notes.pxp"
+        not_packed.write_bytes(b"These are notes, not an Igor experiment.\n")
+        with self.assertRaisesRegex(ValueError, "not an Igor packed experiment"):
+            load_pxp_experiment(not_packed)
+
+        truncated = self.directory / "truncated.pxp"
+        whole = _test_ibw_bytes(np.ones((2, 3), np.float32), name="image")
+        _write_test_pxp(truncated, [(_PXP_WAVE, whole)])
+        truncated.write_bytes(truncated.read_bytes()[:-10])
+        with self.assertRaisesRegex(ValueError, "or it is damaged"):
+            load_pxp_experiment(truncated)
+
+    def test_pxp_large_4d_wave_is_read_on_demand(self) -> None:
+        path = self.directory / "hyper.pxp"
+        hyper = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)
+        _write_test_pxp(path, [(_PXP_WAVE, _test_ibw_bytes(hyper, name="hyper"))])
+        environment = {
+            "PYATHINA_ON_DEMAND_BYTES": "1",
+            "PYATHINA_TEMP_DIR": str(self.directory),
+        }
+        with patch.dict(os.environ, environment):
+            experiment = load_pxp_experiment(path)
+
+        values = experiment.items()[0].full_stack.data
+        self.assertTrue(ondemand.is_on_demand(values))
+        np.testing.assert_array_equal(values, hyper.transpose(3, 2, 1, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

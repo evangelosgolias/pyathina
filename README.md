@@ -278,13 +278,15 @@ the uncentered default, input requirements and current limitations.
 
 ### Igor Pro experiments
 
-**Browse experiment** also opens Igor Pro `.h5xp` experiments in a separate
-read-only tree. Numeric 2D and 3D waves can be
-dragged, individually or by data folder, into the main Data Browser.
+**Browse experiment** also opens Igor Pro `.h5xp` experiments and packed
+`.pxp` experiments in a separate read-only tree. Numeric waves can be
+dragged, individually or by data folder, into the main Data Browser; from a
+`.pxp`, 1D waves come as profiles, and text, complex and empty waves are left
+out (the status bar says how many).
 
-Igor wave dimensions are converted from `(x, y[, z])` to pyAthina's
-`(z, y, x)` representation. Dimension scaling, units, labels, wave notes, and
-available HDF5 attributes are retained in the xarray coordinates and
+Igor wave dimensions are converted from `(x, y[, z[, t]])` to pyAthina's
+`([t,] z, y, x)` representation. Dimension scaling, units, labels, wave notes,
+and available HDF5 attributes are retained in the xarray coordinates and
 `igor_wave` metadata.
 Commented debug snippets remain in the codebase so synthetic data can be re-enabled temporarily when needed.
 

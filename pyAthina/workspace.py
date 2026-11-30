@@ -164,6 +164,7 @@ SUPPORTED_FILE_PATTERNS = (
     "*.hdf",
     "*.ptyr",
     "*.h5xp",
+    "*.pxp",
     "*.tif",
     "*.tiff",
     "*.ibw",
@@ -174,10 +175,10 @@ IMPORTABLE_SUFFIXES = frozenset(
 )
 # Files the Import window can open in an experiment browser (Browse…).
 BROWSABLE_SUFFIXES = frozenset(
-    {".h5", ".hdf5", ".hdf", ".ptyr", ".h5xp", ".ibw"}
+    {".h5", ".hdf5", ".hdf", ".ptyr", ".h5xp", ".pxp", ".ibw"}
 )
 # Files that can only be browsed, not loaded as an image stack.
-BROWSE_ONLY_SUFFIXES = frozenset({".h5xp"})
+BROWSE_ONLY_SUFFIXES = frozenset({".h5xp", ".pxp"})
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
 # New image windows open with square pixels unless more elongated than this.
@@ -2779,6 +2780,7 @@ IMPORT_FILE_KINDS = {
     ".hdf": "HDF5",
     ".ptyr": "Ptychography (ptyr)",
     ".h5xp": "Igor experiment",
+    ".pxp": "Igor experiment",
     ".ibw": "Igor wave",
 }
 
@@ -3246,9 +3248,9 @@ class WorkspaceDock(QWidget):
         )
         self.btn_browse_experiment = QPushButton("Browse…")
         self.btn_browse_experiment.setToolTip(
-            "Browse the selected experiment file (.h5, .hdf5, .h5xp, .ptyr, "
-            ".ibw) in a separate browser. Drag its datasets or folders into "
-            "the Data Browser."
+            "Browse the selected experiment file (.h5, .hdf5, .h5xp, .pxp, "
+            ".ptyr, .ibw) in a separate browser. Drag its datasets or folders "
+            "into the Data Browser."
         )
         for button in (
             self.btn_load_selected,
@@ -3331,7 +3333,7 @@ class WorkspaceDock(QWidget):
             "Load ID: search only the current root directory for files named "
             "*-ID-* and combine them as wID.\n"
             "Browse: open the selected experiment file (.h5, .hdf5, .h5xp, "
-            ".ptyr) in a separate window; drag its "
+            ".pxp, .ptyr) in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
             "Double-click a single file to load it; double-click folders only "
             "to expand or collapse them."

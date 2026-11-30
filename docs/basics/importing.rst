@@ -16,9 +16,10 @@ Bring files from disk into your experiment.
    format, and **Size** matches the Data Browser.
 3. **Load** — every selected file becomes its own dataset.
 4. **Load as stack** — compatible files become the layers of one stack.
-5. **Browse…** — select an experiment file (``.h5``, ``.h5xp``, ``.ptyr``,
-   ``.ibw``) to open it in a separate browser, then drag datasets or folders
-   into your Data Browser.
+5. **Browse…** — select an experiment file (``.h5``, ``.h5xp``, ``.pxp``,
+   ``.ptyr``, ``.ibw``) to open it in a separate browser, then drag datasets
+   or folders into your Data Browser. **Load** or a double-click on an Igor
+   experiment (``.h5xp``, ``.pxp``) browses it too.
 
 Steps
 -----
@@ -38,13 +39,16 @@ Browser. The files are copied into the experiment; nothing is moved.
 * One file is imported right away. Several files, or a folder, ask:
   **Import as separate datasets** or **Import as one stack**.
 * A pyAthina experiment asks: **Open this experiment** or **Browse its
-  datasets…**. Igor experiments (``.h5xp``) open in a browser.
+  datasets…**. Igor experiments (``.h5xp``, ``.pxp``) open in a browser.
 
 Good to know
 ------------
 
-* **Formats:** TIFF, Elmitec DAT, NumPy NPY, HDF5, Igor IBW. Details in
-  :doc:`../file_formats`.
+* **Formats:** TIFF, Elmitec DAT, NumPy NPY, HDF5, Igor IBW, Igor
+  experiments (H5XP, PXP). Details in :doc:`../file_formats`.
+* **Igor packed experiments (.pxp):** the browser shows their data folders,
+  with 1D waves as profiles. Text, complex and empty waves are left out; the
+  status bar says how many.
 * **Selected folders** contribute their DAT files.
 * **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
   ``wID`` stack.

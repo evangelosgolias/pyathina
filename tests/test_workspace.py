@@ -3060,6 +3060,41 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(self.window.workspace.import_window.isVisible())
             self.window.workspace.import_window.close()
 
+    def test_load_igor_binary_waves_adds_profile_and_image(self) -> None:
+        from tests.test_igor_io import _write_test_ibw
+
+        with tempfile.TemporaryDirectory() as directory:
+            line = Path(directory) / "line.ibw"
+            image = Path(directory) / "image.ibw"
+            image_data = np.arange(6, dtype=np.float32).reshape(2, 3)
+            _write_test_ibw(
+                line,
+                np.array([1.0, 4.0, 9.0], np.float32),
+                name="line",
+                sf_a=[0.5],
+                sf_b=[2.0],
+                dim_units=["eV"],
+            )
+            _write_test_ibw(image, image_data, name="image")
+
+            with patch("pyAthina.app.QMessageBox.critical") as error:
+                self.window.load_workspace_paths([str(line), str(image)])
+
+            error.assert_not_called()
+            profile_item, image_item = self.window.experiment.items()
+            self.assertEqual(profile_item.name, "line")
+            self.assertEqual(profile_item.kind, "Igor wave")
+            np.testing.assert_allclose(profile_item.profile.values, [1.0, 4.0, 9.0])
+            np.testing.assert_allclose(
+                profile_item.profile.coords["x"].values, [2.0, 2.5, 3.0]
+            )
+            self.assertEqual(image_item.name, "image")
+            np.testing.assert_array_equal(image_item.stack.data[0], image_data.T)
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "Added 1 dataset(s) and 1 profile(s) separately",
+            )
+
     def test_load_selected_hdf5_without_active_profile_imports_whole_file(
         self,
     ) -> None:
@@ -3403,6 +3438,72 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertEqual(imported.stack.source_path, str(path.resolve()))
             self.assertNotIn("ParentExperiment", imported.metadata)
+
+    def test_load_pxp_browses_it_and_drops_igor_wave_into_data_browser(
+        self,
+    ) -> None:
+        from tests.test_igor_io import (
+            _PXP_FOLDER_END,
+            _PXP_FOLDER_START,
+            _PXP_WAVE,
+            _test_ibw_bytes,
+            _write_test_pxp,
+        )
+
+        workspace = self.window.workspace
+        self.assertIn("*.pxp", workspace.file_model.nameFilters())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "igor.pxp"
+            source_data = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
+            _write_test_pxp(
+                path,
+                [
+                    (_PXP_FOLDER_START, b"Igor folder"),
+                    (
+                        _PXP_WAVE,
+                        _test_ibw_bytes(
+                            source_data,
+                            name="wave",
+                            sf_a=[0.5, 2.0],
+                            sf_b=[10.0, -4.0],
+                            dim_units=["um", "um"],
+                        ),
+                    ),
+                    (_PXP_WAVE, _test_ibw_bytes(np.array(["a"]), name="names")),
+                    (_PXP_FOLDER_END, b""),
+                ],
+            )
+
+            # Load, like a double-click, browses an Igor experiment.
+            with patch.object(
+                workspace, "_selected_paths", return_value=[str(path)]
+            ):
+                workspace._update_loader_selection_actions()
+                self.assertTrue(workspace.btn_browse_experiment.isEnabled())
+                workspace.btn_load_selected.click()
+
+            self.assertEqual(self.window.experiment.items(), [])
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "Browsing experiment igor.pxp (not imported: 1 text wave)",
+            )
+            browser = self.window.experiment_browser_windows[0]
+            root = browser.tree.topLevelItem(0)
+            source_folder = root.child(0)
+            self.assertEqual(source_folder.text(0), "Igor folder")
+            source_wave = source_folder.child(0)
+            node = source_wave.data(0, Qt.ItemDataRole.UserRole)
+            self.window.import_experiment_nodes(
+                {"source_path": str(path), "nodes": [node]},
+                self.window.experiment.root_folder_id,
+            )
+
+            imported = self.window.experiment.items()[0]
+            self.assertEqual(imported.name, "wave")
+            np.testing.assert_array_equal(imported.stack.data[0], source_data.T)
+            np.testing.assert_allclose(imported.stack.x_coords, [10.0, 10.5, 11.0])
+            self.assertEqual(imported.stack.axis_units("y"), "um")
+            self.assertEqual(imported.stack.source_path, str(path.resolve()))
 
     def test_browse_hdf5_file_and_import_selected_dataset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

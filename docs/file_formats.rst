@@ -29,6 +29,16 @@ Imported image formats
    Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
    notes, and available HDF5 attributes.
 
+``.pxp``
+   Igor Pro packed experiments, browsed with their data folders. 1D waves
+   become profiles; waves of two to four dimensions become image datasets
+   (Igor's chunks become ``t``). Scaling, units, dimension labels, wave
+   notes and long wave names (Igor Pro 8 and later) are kept. Text, complex
+   and empty waves are left out: the status bar counts them and the browsed
+   experiment's ``igor_skipped_waves`` metadata lists them. Variables,
+   procedures, notebooks and the history are not read. Experiments from
+   older Igor versions and from PowerPC Macs open too.
+
 ``.tif``, ``.tiff``
    Single images and stacks, and hyperstacks with time frames and slices
    (ImageJ ``TZYX``) as 4D data. Exporting a 4D dataset as TIFF writes all
