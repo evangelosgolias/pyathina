@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.qt_exit import install_application_event_filter
 from pyAthina.settings import app_settings
 
 GEOMETRY_SETTINGS_PREFIX = "window_geometry"
@@ -326,4 +327,4 @@ def install_dialog_placement(app: QApplication | None = None) -> None:
     if app is None or _dialog_filter is not None:
         return
     _dialog_filter = DialogPlacementFilter(app)
-    app.installEventFilter(_dialog_filter)
+    install_application_event_filter(_dialog_filter, app)

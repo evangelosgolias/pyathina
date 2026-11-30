@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyAthina.qt_exit import install_application_event_filter
+
 LOGGER = logging.getLogger(__name__)
 
 # Rendered width floor and oversampling, so pasted figures stay sharp when
@@ -266,6 +268,6 @@ def install_figure_copy_shortcut(app: QApplication | None = None) -> FigureCopyS
     if existing is not None:
         return existing
     handler = FigureCopyShortcut(app)
-    app.installEventFilter(handler)
+    install_application_event_filter(handler, app)
     setattr(app, _FILTER_PROPERTY, handler)
     return handler

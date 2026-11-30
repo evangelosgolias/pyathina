@@ -39,6 +39,8 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
+from pyAthina.qt_exit import install_application_event_filter
+
 HISTORY_DEPTH = 50
 # Wheel zooms closer together than this count as one step of history.
 WHEEL_HISTORY_GAP_S = 0.8
@@ -378,9 +380,7 @@ class _ShortcutDispatcher(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._controllers: list[weakref.ref] = []
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
+        install_application_event_filter(self)
 
     def register(self, controller: MarqueeController) -> None:
         self._controllers.append(weakref.ref(controller))

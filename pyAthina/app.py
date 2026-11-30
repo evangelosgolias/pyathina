@@ -121,6 +121,7 @@ from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
 from pyAthina.figure_clipboard import install_figure_copy_shortcut
+from pyAthina.qt_exit import install_application_event_filter
 from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.autosave import AutosaveManager, delete_recovery, find_recoverable
@@ -608,7 +609,7 @@ class MainWindow(QMainWindow):
         # a new window can never be mistaken for an old one).
         self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
         self._spaces_orphan_update_pending = False
-        QApplication.instance().installEventFilter(self)
+        install_application_event_filter(self)
         self._connect_spaces_panel()
         self._connect_workspace()
         # Menu bar order: File, Edit, Operations, Utilities.
