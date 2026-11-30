@@ -33,6 +33,8 @@ I want to…
      - :doc:`basics/plane_profile`
    * - Calculate XMCD / XMLD
      - :doc:`basics/xmcd`
+   * - Work with a series of stacks (4D: time, temperature…)
+     - :doc:`basics/four_d`
    * - Tidy many windows
      - :doc:`basics/spaces`
    * - Save, autosave, recover after a crash
@@ -65,6 +67,7 @@ I want to…
    basics/line_profile
    basics/plane_profile
    basics/xmcd
+   basics/four_d
    basics/spaces
    basics/saving
    basics/shortcuts

@@ -50,6 +50,10 @@ Sorting
 ``Make stack``
    Combines compatible selected images into a stack.
 
+``Combine into 4D…`` (right-click)
+   Joins selected stacks of one size into a 4D dataset, one chunk each
+   (:doc:`basics/four_d`).
+
 ``Show metadata``
    Opens a searchable metadata table and the dataset note.
 
@@ -332,6 +336,34 @@ Processing operations
 
 ``Set Rectangular ROI``
    Shows the ROI used for ROI-based operations.
+
+4D data processing
+------------------
+
+Opened with **Operations > 4D data processing**. It acts on the 4D dataset in
+the front image window (:doc:`basics/four_d`); the processing operations above
+work on the chunk shown, or on every chunk with **All chunks** in the image
+window.
+
+``Extract chunk`` and ``Split to folder``
+   Copy chunks into a new dataset, or every chunk into its own stack in a
+   new folder.
+
+``Remove chunks``
+   Removes chunks; a backup is kept.
+
+``Swap z ↔ t``
+   Exchanges layers and chunks.
+
+``Average chunks`` and ``Sum chunks``
+   The mean or sum of all chunks, point by point, as a new stack.
+
+``t profile`` and ``t–z map``
+   The mean (or sum) of the selected region for every chunk, on the layer
+   shown, or for every layer and chunk as one image.
+
+``Combine stacks → 4D``
+   Joins the stacks selected in the Data Browser into a 4D dataset.
 
 Explore
 -------

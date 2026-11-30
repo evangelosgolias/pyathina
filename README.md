@@ -156,6 +156,20 @@ When file metadata is missing, pyAthina falls back to:
 
 HDF5 metadata parsing helpers are included, but the final mapping of file metadata into domain-specific xarray attrs is intentionally left as a placeholder for user customization.
 
+## 4D data (chunks)
+
+A series of stacks, one per time step, temperature or field, is a 4D dataset
+with dims `(t, z, y, x)`: one 3D stack per chunk (Igor's fourth dimension).
+It loads from HDF5, NumPy, TIFF hyperstacks and Igor waves, or is made from
+stacks with **Combine into 4D…** in the Data Browser. The image window gets a
+**Chunk** slider above the layer slider; every stack tool works on the chunk
+shown, or on every chunk with **All chunks**. The **4D data processing**
+panel (**Operations > 4D data processing**) extracts, splits, removes and
+swaps chunks, averages them, and plots the t profile and t–z map of a
+region. Large 4D files (1 GB or more)
+are read on demand instead of loaded into memory. See the manual's *4D data*
+page.
+
 For 3D datasets, **Image operations > Rotate axes** supports every permutation
 of X, Y, and Z. The selected original axes become the new displayed X, Y, and
 layer Z axes, while coordinate values, labels, units, source information, and

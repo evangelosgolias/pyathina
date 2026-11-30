@@ -15,7 +15,7 @@ Panels
 Processing, Explore, Magnetism); each tab also opens on its own from the
 **Operations** menu (**Profilers**, **Drift correction**, **Image processing**,
 **Explore datasets**, **Magnetism**). **Operations > 1D Operations** holds the
-curve tools.
+curve tools, and **Operations > 4D data processing** the tools for 4D data.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
@@ -93,6 +93,10 @@ the output before the next step. Check **History** to confirm what was applied.
    * - Reduce or reorder
      - **Average stack** combines layers; **Flip stack** reverses their order.
        **Rotate axes** changes which axis is treated as the stack direction.
+   * - Work with 4D data (a series of stacks)
+     - The **Chunk** slider and **All chunks** in the image window, and the
+       **4D data processing** panel: extract, split, remove, swap z ↔ t,
+       average, t profile, t–z map (:doc:`basics/four_d`).
    * - Crop or resize
      - Draw a marquee (or a rectangle ROI), then **Partition wave** or
        **Partition layer**; or use **Partition region** in the marquee menu.

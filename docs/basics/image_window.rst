@@ -20,7 +20,8 @@ menu.
 3. **1:1** and **Tight** (**t**) — see below; highlighted while on.
 4. **Layers** — the slider under the toolbar. Drag, type a layer number, or
    scroll over the image. Layers count from 0: the last of 21 layers reads
-   **20/20**.
+   **20/20**. 4D data have a **Chunk** slider above it
+   (:doc:`four_d`).
 5. **Marquee** — drag to draw. Click inside for its menu.
 6. **ROI** — the region used by profiles and ROI-based operations.
 
@@ -49,6 +50,8 @@ The mouse
      - Change layer / zoom.
    * - ← / → (⇧ for 10)
      - Previous / next layer.
+   * - ↑ / ↓ (⇧ for 10)
+     - Next / previous chunk of 4D data.
    * - Double-click empty space, or ⌘A
      - Autoscale (fit the image). The **A** button that appears in the top-left
        corner does the same.

@@ -72,13 +72,15 @@ _IGOR_RULES = (
     Section(
         "Dimensions and points",
         "Rows are pyAthina's x axis, columns its y axis, layers its z axis "
-        "(often energy). A single image is 2D, a profile 1D.",
+        "(often energy) and chunks the t axis of 4D data (often time). A "
+        "single image is 2D, a profile 1D.",
         rules=(
-            Rule("w[row][column][layer]", "point numbers, from 0"),
-            Rule("w(x)(y)(z)", "scaled values (SetScale); 1D waves interpolate, others take the nearest point"),
-            Rule("p  q  r", "row, column and layer of the point being set"),
-            Rule("x  y  z", "the same in scaled units of the destination"),
-            Rule("dest = w", "a wave on the right gives its value at the same p, q, r"),
+            Rule("w[row][column][layer][chunk]", "point numbers, from 0"),
+            Rule("w(x)(y)(z)(t)", "scaled values (SetScale); 1D waves interpolate, others take the nearest point"),
+            Rule("p  q  r  s", "row, column, layer and chunk of the point being set"),
+            Rule("x  y  z  t", "the same in scaled units of the destination"),
+            Rule("dest = w", "a wave on the right gives its value at the same p, q, r, s"),
+            Rule("Make/N=(256,256,40,12) ts", "a 4D wave: 12 chunks of 40 layers (one chunk is a 3D wave)"),
         ),
     ),
     Section(
@@ -126,13 +128,13 @@ _IGOR_OPERATIONS = (
         "Flags follow the name: Make/O/N=(10,20). Expressions in flags need "
         "parentheses: /N=(2*n).",
         entries=(
-            Entry("Make", "Make [/O /N=n or (rows,cols,layers) /D /I /W /B /U] name [= expr or {list}], …",
+            Entry("Make", "Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U] name [= expr or {list}], …",
                   "new waves (single precision, 128 points by default); /O overwrites", "Make/O/N=100 "),
             Entry("Duplicate", "Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …",
                   "copy a wave or part of it", "Duplicate/O "),
-            Entry("Redimension", "Redimension [/N=n or (rows,cols,layers) /D /S /I /W /B /U /E=1] wave, …",
+            Entry("Redimension", "Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /E=1] wave, …",
                   "new size or number type, keeping the data; /N=-1 keeps a size"),
-            Entry("SetScale", 'SetScale [/P /I] x|y|z|d, start, delta or end [, "units"], wave, …',
+            Entry("SetScale", 'SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …',
                   "scaling and units of a dimension (/P start and delta, /I start and end; d: data units)",
                   "SetScale/P x "),
             Entry("CopyScales", "CopyScales [/P /I] src, wave, …", "copy scaling and units"),
@@ -140,11 +142,12 @@ _IGOR_OPERATIONS = (
             Entry("Rename", "Rename old, new", "rename a wave or variable"),
             Entry("MoveWave", "MoveWave wave, folder:[newName]", "move a wave to another data folder"),
             Entry("InsertPoints", "InsertPoints [/M=dim /V=value] before, count, wave, …",
-                  "insert rows (/M=1 columns, /M=2 layers)"),
+                  "insert rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
             Entry("DeletePoints", "DeletePoints [/M=dim] start, count, wave, …",
-                  "delete rows (/M=1 columns, /M=2 layers)"),
+                  "delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
             Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
-                  "join waves; waves of one size become a new dimension unless /NP", "Concatenate/O {"),
+                  "join waves; waves of one size become a new dimension unless /NP "
+                  "(3D waves become the chunks of a 4D wave)", "Concatenate/O {"),
             Entry("Note", 'Note [/K /NOCR] wave [, "text"]', "add to the wave note (the dataset note); /K clears it"),
         ),
     ),
@@ -187,9 +190,10 @@ _IGOR_OPERATIONS = (
             Entry("ImageStats", "ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image",
                   "statistics of a layer → V_avg …; /BEAM: average, min, max of every layer in the ROI "
                   "→ W_ISBeamAvg, W_ISBeamMin, W_ISBeamMax (ROI pixels are 0)"),
-            Entry("ImageTransform", "ImageTransform [/P=layer /G=n /BEAM={row,col} /METH=m /O] keyword image",
+            Entry("ImageTransform", "ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image",
                   "getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, "
-                  "sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol"),
+                  "sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; "
+                  "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave)"),
             Entry("MatrixFilter", "MatrixFilter [/N=n /P=passes] filter image",
                   "n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian "
                   "on every layer", "MatrixFilter/N=3 gauss "),
@@ -198,7 +202,7 @@ _IGOR_OPERATIONS = (
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
             Entry("MatrixOp", "MatrixOp [/O] dest = expression",
                   "whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, "
-                  "row, col", "MatrixOp/O "),
+                  "row, col, chunk(w,n) and layerStack(w,n) of 4D waves", "MatrixOp/O "),
             Entry("FastOp", "FastOp dest = expression", "the same as the assignment"),
             Entry("MultiThread", "MultiThread dest = expression", "the same as the assignment"),
         ),
@@ -326,7 +330,7 @@ _IGOR_EXTRAS = (
     ),
     Section(
         "Not available",
-        "Text and complex waves, a fourth dimension, := dependencies, user "
+        "Text and complex waves, := dependencies, user "
         "functions, macros and flow control (procedures only in Igor), graph and "
         "layout commands, CurveFit, Resample, Interpolate2 and Convolve.",
     ),
@@ -344,7 +348,7 @@ _PYTHON_SECTIONS = (
         rules=(
             Rule("xmcd = (cp - cm) / (cp + cm)", "a new wave from waves in the current folder"),
             Rule("w1 *= 2", "changes w1 (Undo() reverts)"),
-            Rule("w1[0] = 0", "numpy indexing: w1[layer, row, column] (row is y)"),
+            Rule("w1[0] = 0", "numpy indexing: w1[layer, row, column] (row is y); 4D: w[chunk, layer, row, column]"),
             Rule("w2 = Smooth(w1, 5)", "commands return a new wave"),
             Rule("W('source [bin]')", "a name that is not Python (or its alias source_bin)"),
             Rule("_tmp = w1 * 0", "names starting with _ are not stored"),
@@ -353,7 +357,8 @@ _PYTHON_SECTIONS = (
     ),
     Section(
         "Wave commands",
-        "Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2).",
+        "Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). "
+        "On 4D waves they work on every chunk.",
         entries=(
             Entry("Smooth", 'Smooth(w, size=3, method="gaussian", passes=1, sigma=1.0)',
                   'image smoothing: "gaussian", "average", "median", "bilateral" or "unsharp"'),
@@ -372,7 +377,8 @@ _PYTHON_SECTIONS = (
         "Waves and folders",
         entries=(
             Entry("Duplicate", 'Duplicate(w, "new name")', "copy a wave (overwrites that name)"),
-            Entry("Make", 'Make("w", 100) or Make("img", (z, y, x), value=0)', "a new wave filled with a value"),
+            Entry("Make", 'Make("w", 100), Make("img", (z, y, x), value=0) or Make("ts", (t, z, y, x))',
+                  "a new wave filled with a value"),
             Entry("KillWaves", "KillWaves(w1, w2, …)", "remove waves"),
             Entry("Rename", 'Rename(w, "new name")', "rename a wave"),
             Entry("Display", "Display(w1, …)", "open a viewer for each wave"),

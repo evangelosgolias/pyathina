@@ -23,11 +23,14 @@ from pyAthina.experiment import (
     ExperimentNotebook,
 )
 from pyAthina.hdf5_parallel import read_array, write_compressed
-from pyAthina.models import ImageStack
+from pyAthina.models import AXES_3D, AXES_4D, ImageStack
 
 
 PROJECT_FORMAT = "pyAthina experiment"
 PROJECT_VERSION = 2
+# Written only when the experiment holds 4D data (a chunk axis t), so that
+# other projects stay readable by pyAthina versions before 4D support.
+PROJECT_VERSION_4D = 3
 _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
 
 
@@ -176,7 +179,7 @@ def _write_stack(
         if progress is not None:
             progress(np.asarray(data_array.data).nbytes)
     coords_group = group.create_group("coords", track_order=True)
-    for axis in ("z", "y", "x"):
+    for axis in stack.axes:
         coord = data_array.coords[axis]
         axis_group = coords_group.create_group(axis)
         axis_group.create_dataset("values", data=np.asarray(coord.values))
@@ -184,8 +187,9 @@ def _write_stack(
 
 
 def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageStack:
+    axes = AXES_4D if "t" in group["coords"] else AXES_3D
     coords = {}
-    for axis in ("z", "y", "x"):
+    for axis in axes:
         axis_group = group["coords"][axis]
         coords[axis] = xr.DataArray(
             np.asarray(axis_group["values"]),
@@ -194,7 +198,7 @@ def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageSta
         )
     data_array = xr.DataArray(
         read_array(group["data"]) if values is None else values,
-        dims=("z", "y", "x"),
+        dims=axes,
         coords=coords,
         attrs=_read_json(group, "attrs"),
         name=_read_json(group, "data_array_name"),
@@ -264,7 +268,7 @@ def _payload_nbytes(item: ExperimentItem) -> int:
         return int(item.profile.values.nbytes)
     return sum(
         int(np.asarray(stack.data).nbytes)
-        for stack in (item.stack, item.original_stack)
+        for stack in (item.full_stack, item.original_stack)
         if stack is not None
     )
 
@@ -322,7 +326,15 @@ def save_experiment_hdf5(
     try:
         with h5py.File(temporary, "w", track_order=True) as h5:
             h5.attrs["pyathina_format"] = PROJECT_FORMAT
-            h5.attrs["format_version"] = PROJECT_VERSION
+            h5.attrs["format_version"] = (
+                PROJECT_VERSION_4D
+                if any(
+                    stack is not None and stack.is_4d
+                    for item in experiment.items()
+                    for stack in (item.full_stack, item.original_stack)
+                )
+                else PROJECT_VERSION
+            )
             h5.attrs["current_folder_id"] = experiment.current_folder_id
             _write_json(h5, "metadata", experiment.metadata)
 
@@ -362,18 +374,21 @@ def save_experiment_hdf5(
                         check=check_cancelled,
                     )
                 else:
-                    assert item.stack is not None
+                    stack = item.full_stack
+                    assert stack is not None
                     assert item.original_stack is not None
                     group.attrs["item_type"] = "image"
+                    if stack.is_4d:
+                        group.attrs["chunk_index"] = int(item.current_chunk)
                     current_group = group.create_group("current")
                     _write_stack(
-                        current_group, item.stack,
+                        current_group, stack,
                         progress=advance, check=check_cancelled,
                     )
                     original_group = group.create_group("original")
                     shared_data = (
                         current_group["data"]
-                        if _same_data(item.stack, item.original_stack)
+                        if _same_data(stack, item.original_stack)
                         else None
                     )
                     _write_stack(
@@ -399,7 +414,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
         if file_format != PROJECT_FORMAT:
             raise ValueError("This is not a pyAthina experiment file.")
         version = int(h5.attrs.get("format_version", 0))
-        if version not in {1, PROJECT_VERSION}:
+        if version not in {1, PROJECT_VERSION, PROJECT_VERSION_4D}:
             raise ValueError(
                 f"Unsupported pyAthina experiment version: {version}."
             )
@@ -446,15 +461,22 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                 continue
             current_data = group["current"]["data"]
             values = read_array(current_data)
-            stack = _read_stack(group["current"], values)
             original_data = group["original"]["data"]
-            original_stack = _read_stack(
-                group["original"],
+            if original_data == current_data and values.ndim == 4:
+                # Unchanged 4D data are shared, read-only, by the dataset and
+                # its original instead of held twice (processing builds new
+                # arrays; a stray in-place write fails instead of changing
+                # the original).
+                values.flags.writeable = False
+                original_values = values
+            elif original_data == current_data:
                 # An unchanged dataset stores its data once (hard link):
                 # copy it instead of decompressing it again.
-                values.copy() if original_data == current_data
-                else read_array(original_data),
-            )
+                original_values = values.copy()
+            else:
+                original_values = read_array(original_data)
+            stack = _read_stack(group["current"], values)
+            original_stack = _read_stack(group["original"], original_values)
             stack.name = name
             items.append(
                 ExperimentItem(
@@ -470,6 +492,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                     modified_utc=_attr_text(
                         group.attrs.get("modified_utc", "")
                     ),
+                    chunk_index=int(group.attrs.get("chunk_index", 0)),
                 )
             )
         current_folder_id = _attr_text(

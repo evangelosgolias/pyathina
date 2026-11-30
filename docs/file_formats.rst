@@ -8,6 +8,11 @@ The native project format stores folder hierarchy, datasets, coordinate
 arrays, xarray attributes, backups, profiles, notes, notebooks, and
 experiment metadata. See :mod:`pyAthina.project_io`.
 
+A project that holds 4D data (a chunk axis ``t``) is written as format
+version 3, which needs pyAthina 1.3 or later; other projects stay version 2
+and open in earlier versions too. The chunk shown is saved with each 4D
+dataset.
+
 Imported image formats
 ----------------------
 
@@ -16,17 +21,25 @@ Imported image formats
    metadata.
 
 ``.h5``, ``.hdf5``, ``.hdf``
-   Numeric two- or three-dimensional HDF5 datasets.
+   Numeric two- to four-dimensional HDF5 datasets; a 4D dataset is
+   ``(t, z, y, x)``, one stack per chunk. An HDF5 import profile can map a
+   ``t`` axis like the others.
 
 ``.h5xp``
    Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
    notes, and available HDF5 attributes.
 
 ``.tif``, ``.tiff``
-   Single images and stacks.
+   Single images and stacks, and hyperstacks with time frames and slices
+   (ImageJ ``TZYX``) as 4D data. Exporting a 4D dataset as TIFF writes all
+   chunks (axes ``TZYX``).
 
 ``.npy``
-   NumPy arrays normalized to the canonical ``(z, y, x)`` representation.
+   NumPy arrays normalized to the canonical ``(z, y, x)`` representation, or
+   ``(t, z, y, x)`` for 4D arrays.
+
+``.ibw``
+   Igor binary waves of two to four dimensions; Igor's chunks become ``t``.
 
 Igor axis conversion
 --------------------
@@ -38,4 +51,7 @@ coordinate as:
 
    stop = start + (N - 1) \times delta
 
-and converts Igor ``(x, y[, z])`` arrays to pyAthina ``(z, y, x)`` arrays.
+and converts Igor ``(x, y[, z[, t]])`` arrays to pyAthina ``([t,] z, y, x)``
+arrays.
+
+Large 4D files (1 GB or more) are read on demand; see the data model.

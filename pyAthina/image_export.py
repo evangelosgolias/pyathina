@@ -45,6 +45,7 @@ def _export_metadata(
         "source_path": stack.source_path,
         "scope": scope,
         "frame_index": int(frame_index),
+        "chunk_index": int(item.current_chunk) if item.is_4d else None,
         "format": format_name,
         "resolution_dpi": int(dpi),
         "attrs": _metadata_value(dict(data_array.attrs)),

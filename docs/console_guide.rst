@@ -25,7 +25,7 @@ Real Python. Datasets in the current data folder are variables; assigning to the
    * - ``w1 *= 2``
      - changes w1 (Undo() reverts)
    * - ``w1[0] = 0``
-     - numpy indexing: w1[layer, row, column] (row is y)
+     - numpy indexing: w1[layer, row, column] (row is y); 4D: w[chunk, layer, row, column]
    * - ``w2 = Smooth(w1, 5)``
      - commands return a new wave
    * - ``W('source [bin]')``
@@ -36,7 +36,7 @@ Real Python. Datasets in the current data folder are variables; assigning to the
 Wave commands
 ~~~~~~~~~~~~~
 
-Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2).
+Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they work on every chunk.
 
 .. list-table::
    :widths: 45 55
@@ -70,7 +70,7 @@ Waves and folders
 
    * - ``Duplicate(w, "new name")``
      - copy a wave (overwrites that name)
-   * - ``Make("w", 100) or Make("img", (z, y, x), value=0)``
+   * - ``Make("w", 100), Make("img", (z, y, x), value=0) or Make("ts", (t, z, y, x))``
      - a new wave filled with a value
    * - ``KillWaves(w1, w2, …)``
      - remove waves
@@ -162,21 +162,23 @@ Igor Pro's command line: one line, commands separated by ;, // starts a comment.
 Dimensions and points
 ~~~~~~~~~~~~~~~~~~~~~
 
-Rows are pyAthina's x axis, columns its y axis, layers its z axis (often energy). A single image is 2D, a profile 1D.
+Rows are pyAthina's x axis, columns its y axis, layers its z axis (often energy) and chunks the t axis of 4D data (often time). A single image is 2D, a profile 1D.
 
 .. list-table::
    :widths: 45 55
 
-   * - ``w[row][column][layer]``
+   * - ``w[row][column][layer][chunk]``
      - point numbers, from 0
-   * - ``w(x)(y)(z)``
+   * - ``w(x)(y)(z)(t)``
      - scaled values (SetScale); 1D waves interpolate, others take the nearest point
-   * - ``p  q  r``
-     - row, column and layer of the point being set
-   * - ``x  y  z``
+   * - ``p  q  r  s``
+     - row, column, layer and chunk of the point being set
+   * - ``x  y  z  t``
      - the same in scaled units of the destination
    * - ``dest = w``
-     - a wave on the right gives its value at the same p, q, r
+     - a wave on the right gives its value at the same p, q, r, s
+   * - ``Make/N=(256,256,40,12) ts``
+     - a 4D wave: 12 chunks of 40 layers (one chunk is a 3D wave)
 
 Subranges (left side)
 ~~~~~~~~~~~~~~~~~~~~~
@@ -249,13 +251,13 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
 .. list-table::
    :widths: 45 55
 
-   * - ``Make [/O /N=n or (rows,cols,layers) /D /I /W /B /U] name [= expr or {list}], …``
+   * - ``Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U] name [= expr or {list}], …``
      - new waves (single precision, 128 points by default); /O overwrites
    * - ``Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …``
      - copy a wave or part of it
-   * - ``Redimension [/N=n or (rows,cols,layers) /D /S /I /W /B /U /E=1] wave, …``
+   * - ``Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /E=1] wave, …``
      - new size or number type, keeping the data; /N=-1 keeps a size
-   * - ``SetScale [/P /I] x|y|z|d, start, delta or end [, "units"], wave, …``
+   * - ``SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …``
      - scaling and units of a dimension (/P start and delta, /I start and end; d: data units)
    * - ``CopyScales [/P /I] src, wave, …``
      - copy scaling and units
@@ -266,11 +268,11 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``MoveWave wave, folder:[newName]``
      - move a wave to another data folder
    * - ``InsertPoints [/M=dim /V=value] before, count, wave, …``
-     - insert rows (/M=1 columns, /M=2 layers)
+     - insert rows (/M=1 columns, /M=2 layers, /M=3 chunks)
    * - ``DeletePoints [/M=dim] start, count, wave, …``
-     - delete rows (/M=1 columns, /M=2 layers)
+     - delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)
    * - ``Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest``
-     - join waves; waves of one size become a new dimension unless /NP
+     - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave)
    * - ``Note [/K /NOCR] wave [, "text"]``
      - add to the wave note (the dataset note); /K clears it
 
@@ -321,8 +323,8 @@ Operations: images and stacks
 
    * - ``ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image``
      - statistics of a layer → V\_avg …; /BEAM: average, min, max of every layer in the ROI → W\_ISBeamAvg, W\_ISBeamMin, W\_ISBeamMax (ROI pixels are 0)
-   * - ``ImageTransform [/P=layer /G=n /BEAM={row,col} /METH=m /O] keyword image``
-     - getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol
+   * - ``ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image``
+     - getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; 4D waves: getChunk (→ M\_Chunk), setChunk and insertChunk (/D=3D wave)
    * - ``MatrixFilter [/N=n /P=passes] filter image``
      - n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian on every layer
    * - ``ImageFilter [/N=n /P=passes] filter image``
@@ -330,7 +332,7 @@ Operations: images and stacks
    * - ``MatrixTranspose [/DEST=d] matrix``
      - swap rows and columns
    * - ``MatrixOp [/O] dest = expression``
-     - whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col
+     - whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col, chunk(w,n) and layerStack(w,n) of 4D waves
    * - ``FastOp dest = expression``
      - the same as the assignment
    * - ``MultiThread dest = expression``
@@ -788,4 +790,4 @@ pyAthina additions
 Not available
 ~~~~~~~~~~~~~
 
-Text and complex waves, a fourth dimension, := dependencies, user functions, macros and flow control (procedures only in Igor), graph and layout commands, CurveFit, Resample, Interpolate2 and Convolve.
+Text and complex waves, := dependencies, user functions, macros and flow control (procedures only in Igor), graph and layout commands, CurveFit, Resample, Interpolate2 and Convolve.

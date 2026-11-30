@@ -1,0 +1,761 @@
+"""4D datasets: the chunk axis t in the model, files, console and tools."""
+
+from __future__ import annotations
+
+import os
+import struct
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyAthina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import h5py
+import numpy as np
+import tifffile
+from PyQt6.QtCore import QCoreApplication, QEvent
+from PyQt6.QtWidgets import QApplication, QInputDialog
+
+from pyAthina import chunks, ondemand
+from pyAthina.experiment import Experiment
+from pyAthina.io import load_stack_auto, load_stacks_from_files
+from pyAthina.models import ImageStack
+from pyAthina.project_io import (
+    PROJECT_VERSION,
+    PROJECT_VERSION_4D,
+    load_experiment_hdf5,
+    save_experiment_hdf5,
+)
+from pyAthina.scripting import PyAthinaSession
+from pyAthina.tiff_export import export_image_item_tiff
+from pyAthina.wave_console import WaveConsole
+
+
+def hyper(nt=3, nz=4, ny=5, nx=6, dtype=np.float32) -> np.ndarray:
+    """Values t*1000 + z*100 + y*10 + x: each point says where it is."""
+    t, z, y, x = np.meshgrid(
+        np.arange(nt), np.arange(nz), np.arange(ny), np.arange(nx), indexing="ij"
+    )
+    return (t * 1000 + z * 100 + y * 10 + x).astype(dtype)
+
+
+def hyper_stack(name="hs", **sizes) -> ImageStack:
+    return ImageStack(hyper(**sizes), name=name).with_linear_axis_ranges(
+        t_range=(0.0, 1.0 * (sizes.get("nt", 3) - 1)),
+        axis_labels={"t": "time"},
+        axis_units={"t": "s"},
+    )
+
+
+class ModelTests(unittest.TestCase):
+    def test_axes_sizes_and_chunk_views(self) -> None:
+        stack = hyper_stack()
+        self.assertTrue(stack.is_4d)
+        self.assertEqual(stack.axes, ("t", "z", "y", "x"))
+        self.assertEqual((stack.n_chunks, stack.n_images, stack.shape2d), (3, 4, (5, 6)))
+        view = stack.chunk(2)
+        self.assertFalse(view.is_4d)
+        np.testing.assert_array_equal(view.data, hyper()[2])
+        self.assertTrue(np.shares_memory(view.data, stack.data))
+        self.assertIs(view.data_array.attrs, stack.data_array.attrs)
+        self.assertEqual(view.chunk_info.index, 2)
+        self.assertEqual(view.chunk_info.value_text(), "2 s")
+        view.data_array.attrs["note"] = "shared"
+        self.assertEqual(stack.data_array.attrs["note"], "shared")
+        with self.assertRaises(IndexError):
+            stack.chunk(3)
+
+    def test_with_chunk_copies_and_widens(self) -> None:
+        stack = ImageStack(hyper(dtype=np.uint16), name="ints")
+        new = ImageStack(np.full((4, 5, 6), 0.5))
+        result = stack.with_chunk(1, new)
+        self.assertEqual(result.data.dtype, np.float64)
+        np.testing.assert_array_equal(result.data[1], 0.5)
+        np.testing.assert_array_equal(result.data[0], hyper()[0])
+        np.testing.assert_array_equal(stack.data[1], hyper()[1])  # unchanged
+        with self.assertRaisesRegex(ValueError, "all chunks"):
+            stack.with_chunk(0, ImageStack(np.zeros((4, 5, 5))))
+
+    def test_map_chunks_runs_primary_first_and_checks_sizes(self) -> None:
+        stack = hyper_stack()
+        order = []
+
+        def double(chunk):
+            order.append(chunk.chunk_info.index)
+            return ImageStack(np.asarray(chunk.data)[:, :2] * 2)
+
+        result = stack.map_chunks(double, primary=1)
+        self.assertEqual(order, [1, 0, 2])
+        np.testing.assert_array_equal(result.data, hyper()[:, :, :2] * 2)
+        np.testing.assert_array_equal(result.t_coords, [0, 1, 2])
+        self.assertEqual(result.axis_units("t"), "s")
+        with self.assertRaisesRegex(ValueError, "one size"):
+            stack.map_chunks(lambda c: ImageStack(np.zeros((1, 1, c.chunk_info.index + 1))))
+
+    def test_single_chunk_is_3d_and_from_chunks(self) -> None:
+        self.assertEqual(ImageStack(np.zeros((1, 2, 3, 4))).axes, ("z", "y", "x"))
+        stack = hyper_stack()
+        joined = ImageStack.from_chunks(
+            [stack.chunk(2), stack.chunk(0)], t_values=[5.0, 7.0], t_units="K"
+        )
+        np.testing.assert_array_equal(joined.data, hyper()[[2, 0]])
+        np.testing.assert_array_equal(joined.t_coords, [5.0, 7.0])
+        self.assertEqual(joined.axis_units("t"), "K")
+
+    def test_owned_copy_shares_only_read_only_values(self) -> None:
+        values = hyper()
+        self.assertFalse(np.shares_memory(ImageStack(values).owned_copy().data, values))
+        values.flags.writeable = False
+        copy = ImageStack(values).owned_copy()
+        self.assertTrue(np.shares_memory(copy.data, values))
+        copy.data_array.attrs["x"] = 1
+        self.assertNotIn("x", ImageStack(values).data_array.attrs)
+
+
+class ExperimentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.experiment = Experiment()
+        self.item = self.experiment.add_stack(hyper_stack())
+
+    def test_stack_is_the_current_chunk(self) -> None:
+        item = self.item
+        self.assertTrue(item.is_4d)
+        self.assertEqual(item.stack.data.shape, (4, 5, 6))
+        self.assertIs(item.stack, item.stack)
+        item.chunk_index = 2
+        np.testing.assert_array_equal(item.stack.data, hyper()[2])
+        item.chunk_index = 9
+        self.assertEqual(item.current_chunk, 2)
+
+    def test_three_d_results_replace_the_current_chunk(self) -> None:
+        item = self.item
+        item.chunk_index = 1
+        signature = item.change_signature()
+        item.chunk_index = 0
+        self.assertEqual(signature, item.change_signature())  # moving is no change
+        item.chunk_index = 1
+        self.experiment.update_stack(item.item_id, ImageStack(np.zeros((4, 5, 6))), update_name=False)
+        np.testing.assert_array_equal(item.full_stack.data[1], 0)
+        np.testing.assert_array_equal(item.full_stack.data[2], hyper()[2])
+        np.testing.assert_array_equal(item.original_stack.data, hyper())
+        self.assertNotEqual(signature, item.change_signature())
+        with self.assertRaises(ValueError):
+            item.stack = ImageStack(np.zeros((4, 5, 5)))
+        self.experiment.update_stack(item.item_id, ImageStack(np.ones((2, 2, 2))), update_name=False, whole=True)
+        self.assertFalse(item.is_4d)
+
+    def test_copies_backups_snapshots_and_names_keep_all_chunks(self) -> None:
+        item = self.item
+        item.chunk_index = 2
+        self.experiment.rename_item(item.item_id, "renamed")
+        self.assertEqual((item.full_stack.name, item.stack.name), ("renamed", "renamed"))
+        self.assertTrue(self.experiment.make_copy(item.item_id).is_4d)
+        self.assertTrue(self.experiment.create_backup(item.item_id).full_stack.is_4d)
+        snapshot = self.experiment.snapshot().get(item.item_id)
+        self.assertEqual(snapshot.full_stack.data.shape, (3, 4, 5, 6))
+        self.assertEqual(snapshot.chunk_index, 2)
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self._directory.name)
+        self._environment = dict(os.environ)
+        os.environ["PYATHINA_TEMP_DIR"] = str(self.directory)
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._environment)
+        self._directory.cleanup()
+
+    def test_hdf5_in_memory_and_on_demand(self) -> None:
+        values = hyper()
+        path = self.directory / "data.h5"
+        with h5py.File(path, "w") as h5:
+            h5["plain"] = values
+            h5.create_dataset("packed", data=values, compression="gzip", chunks=(1, 4, 5, 6))
+            h5["counts"] = values.astype(np.uint16)
+        stack = load_stack_auto(path, dataset_path="/plain")
+        self.assertEqual(stack.axes, ("t", "z", "y", "x"))
+        self.assertFalse(ondemand.is_on_demand(stack.data))
+        os.environ["PYATHINA_ON_DEMAND_BYTES"] = "1"
+        for name in ("plain", "packed", "counts"):
+            with self.subTest(name):
+                stack = load_stack_auto(path, dataset_path=f"/{name}")
+                self.assertTrue(ondemand.is_on_demand(stack.data))
+                self.assertFalse(stack.data.flags.writeable)
+                self.assertEqual(stack.data.dtype, np.float32)
+                np.testing.assert_array_equal(stack.data, values)
+        # Converted copies are temporary files that are already deleted.
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["data.h5"])
+
+    def test_on_demand_data_are_shared_not_copied(self) -> None:
+        path = self.directory / "data.npy"
+        np.save(path, hyper())
+        os.environ["PYATHINA_ON_DEMAND_BYTES"] = "1"
+        experiment = Experiment()
+        item = experiment.add_stack(load_stack_auto(path))
+        self.assertTrue(ondemand.is_on_demand(item.full_stack.data))
+        self.assertTrue(np.shares_memory(item.full_stack.data, item.original_stack.data))
+        snapshot = experiment.snapshot().get(item.item_id)
+        self.assertTrue(np.shares_memory(snapshot.full_stack.data, item.full_stack.data))
+        item.stack = ImageStack(np.zeros((4, 5, 6), np.float32))  # a tool result
+        self.assertFalse(ondemand.is_on_demand(item.full_stack.data))
+        np.testing.assert_array_equal(item.original_stack.data, hyper())
+
+    def test_small_numpy_files_are_copied(self) -> None:
+        path = self.directory / "small.npy"
+        np.save(path, hyper())
+        stack = load_stack_auto(path)
+        self.assertTrue(stack.data.flags.writeable)
+        self.assertFalse(ondemand.is_on_demand(stack.data))
+
+    def test_numpy_files_are_never_memory_mapped(self) -> None:
+        values = hyper().astype(">f8")  # another byte order and type
+        path = self.directory / "big.npy"
+        np.save(path, values)
+        os.environ["PYATHINA_ON_DEMAND_BYTES"] = "1"
+        real_load, real_map = np.load, ondemand.map_file
+        mapped = []
+
+        def load_without_mapping(*args, **kwargs):
+            self.assertIsNone(kwargs.get("mmap_mode"))
+            return real_load(*args, **kwargs)
+
+        def map_file(file_path, *args, **kwargs):
+            mapped.append(Path(file_path).name)
+            return real_map(file_path, *args, **kwargs)
+
+        with patch("numpy.load", side_effect=load_without_mapping), patch.object(
+            ondemand, "map_file", side_effect=map_file
+        ):
+            stack = load_stack_auto(path)
+        self.assertTrue(ondemand.is_on_demand(stack.data))
+        np.testing.assert_array_equal(stack.data, values.astype(np.float32))
+        self.assertEqual(len(mapped), 1)  # the temporary copy only
+        self.assertNotEqual(mapped[0], "big.npy")
+        fortran = self.directory / "fortran.npy"
+        np.save(fortran, np.asfortranarray(hyper()))
+        stack = load_stack_auto(fortran)  # read in memory instead
+        self.assertFalse(ondemand.is_on_demand(stack.data))
+        np.testing.assert_array_equal(stack.data, hyper())
+        truncated = self.directory / "truncated.npy"
+        truncated.write_bytes(path.read_bytes()[:-8])
+        with self.assertRaises(ValueError):
+            load_stack_auto(truncated)
+        self.assertEqual(
+            sorted(p.name for p in self.directory.iterdir()),
+            ["big.npy", "fortran.npy", "truncated.npy"],
+        )
+
+    def test_tiff_hyperstacks_and_export(self) -> None:
+        values = hyper()
+        imagej = self.directory / "imagej.tif"
+        tifffile.imwrite(imagej, values, imagej=True, metadata={"axes": "TZYX"})
+        np.testing.assert_array_equal(load_stack_auto(imagej).data, values)
+        os.environ["PYATHINA_ON_DEMAND_BYTES"] = "1"
+        stack = load_stack_auto(imagej)
+        self.assertTrue(ondemand.is_on_demand(stack.data))
+        np.testing.assert_array_equal(stack.data, values)
+        del os.environ["PYATHINA_ON_DEMAND_BYTES"]
+        experiment = Experiment()
+        item = experiment.add_stack(hyper_stack())
+        item.chunk_index = 1
+        exported = export_image_item_tiff(item, self.directory / "all.tif")
+        with tifffile.TiffFile(exported) as tiff:
+            self.assertEqual(tiff.series[0].axes, "TZYX")
+        np.testing.assert_array_equal(load_stack_auto(exported).data, values)
+        frame = export_image_item_tiff(item, self.directory / "one.tif", frame_index=2)
+        np.testing.assert_array_equal(tifffile.imread(frame), values[1, 2])
+
+    def test_igor_binary_wave_with_chunks(self) -> None:
+        wave = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)  # x, y, z, t
+        path = self.directory / "hyper.ibw"
+        _write_ibw(path, wave, sf_a=[0.5, 1, 10, 2], sf_b=[0, 0, 700, 100], units=["um", "um", "eV", "s"])
+        stack = load_stack_auto(path)
+        np.testing.assert_array_equal(stack.data, wave.transpose(3, 2, 1, 0))
+        np.testing.assert_allclose(stack.t_coords, [100, 102, 104, 106, 108])
+        self.assertEqual(stack.axis_units("t"), "s")
+
+    def test_igor_hdf5_experiment_wave_with_chunks(self) -> None:
+        from pyAthina.igor_io import load_h5xp_experiment
+
+        wave = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)  # x, y, z, t
+        path = self.directory / "igor.h5xp"
+        with h5py.File(path, "w") as h5:
+            dataset = h5.create_dataset("hyper", data=wave)
+            dataset.attrs["IGORWaveScaling"] = [
+                [0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [10.0, 700.0], [0.5, 2.0],
+            ]
+            dataset.attrs["IGORWaveUnits"] = ["um", "um", "eV", "s"]
+        item = load_h5xp_experiment(path).items()[0]
+        np.testing.assert_array_equal(item.full_stack.data, wave.transpose(3, 2, 1, 0))
+        np.testing.assert_allclose(item.full_stack.t_coords, [2.0, 2.5, 3.0, 3.5, 4.0])
+        self.assertEqual(item.full_stack.axis_units("t"), "s")
+
+    def test_four_d_files_are_not_joined_with_others(self) -> None:
+        first = self.directory / "a.npy"
+        second = self.directory / "b.npy"
+        np.save(first, hyper())
+        np.save(second, hyper())
+        with self.assertRaisesRegex(ValueError, "4D"):
+            load_stacks_from_files([first, second])
+
+    def test_project_round_trip_and_version(self) -> None:
+        experiment = Experiment()
+        plain = experiment.add_stack(ImageStack(np.zeros((2, 3, 4)), name="plain"))
+        path = self.directory / "three.h5"
+        save_experiment_hdf5(experiment, path)
+        with h5py.File(path, "r") as h5:
+            self.assertEqual(int(h5.attrs["format_version"]), PROJECT_VERSION)
+        item = experiment.add_stack(hyper_stack())
+        item.chunk_index = 2
+        path = self.directory / "four.h5"
+        save_experiment_hdf5(experiment, path)
+        with h5py.File(path, "r") as h5:
+            self.assertEqual(int(h5.attrs["format_version"]), PROJECT_VERSION_4D)
+        restored = load_experiment_hdf5(path).get(item.item_id)
+        np.testing.assert_array_equal(restored.full_stack.data, hyper())
+        np.testing.assert_array_equal(restored.full_stack.t_coords, [0, 1, 2])
+        self.assertEqual(restored.full_stack.axis_units("t"), "s")
+        self.assertEqual(restored.chunk_index, 2)
+        # Unchanged 4D data are held once, read-only.
+        self.assertTrue(np.shares_memory(restored.full_stack.data, restored.original_stack.data))
+        self.assertFalse(restored.full_stack.data.flags.writeable)
+        self.assertEqual(load_experiment_hdf5(path).get(plain.item_id).full_stack.data.shape, (2, 3, 4))
+
+
+class ChunkOperationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stack = hyper_stack()
+        self.mask = np.zeros((5, 6), bool)
+        self.mask[1:3, 2:4] = True
+
+    def test_extract_split_remove(self) -> None:
+        one = chunks.extract_chunks(self.stack, [1])
+        self.assertFalse(one.is_4d)
+        np.testing.assert_array_equal(one.data, hyper()[1])
+        two = chunks.extract_chunks(self.stack, [0, 2])
+        np.testing.assert_array_equal(two.t_coords, [0, 2])
+        self.assertEqual([s.name for s in chunks.split_chunks(self.stack)], ["hs_t000", "hs_t001", "hs_t002"])
+        left = chunks.remove_chunks(self.stack, [0])
+        np.testing.assert_array_equal(left.data, hyper()[1:])
+        self.assertEqual(left.data_array.attrs[chunks.CHUNKS_METADATA_KEY][-1]["removed_chunks"], [0])
+        with self.assertRaises(ValueError):
+            chunks.remove_chunks(self.stack, [0, 1, 2])
+
+    def test_swap_and_reduce(self) -> None:
+        swapped = chunks.swap_z_and_t(self.stack)
+        self.assertEqual(swapped.data.shape, (4, 3, 5, 6))
+        np.testing.assert_array_equal(swapped.data[3, 1], hyper()[1, 3])
+        self.assertEqual(swapped.axis_units("z"), "s")
+        np.testing.assert_array_equal(chunks.swap_z_and_t(swapped).data, hyper())
+        mean = chunks.reduce_chunks(self.stack, "mean")
+        np.testing.assert_allclose(mean.data, hyper().mean(axis=0))
+        total = chunks.reduce_chunks(self.stack, "sum", [0, 2])
+        np.testing.assert_allclose(total.data, hyper()[[0, 2]].sum(axis=0))
+        one_layer = ImageStack(hyper(nz=1)[:, :1])
+        self.assertEqual(chunks.swap_z_and_t(ImageStack(hyper()[:, :1])).axes, ("z", "y", "x"))
+        del one_layer
+
+    def test_t_profile_and_tz_map(self) -> None:
+        profile = chunks.t_profile(self.stack, self.mask, layer=2)
+        np.testing.assert_allclose(profile, hyper()[:, 2][:, self.mask].mean(axis=1))
+        image = chunks.tz_map(self.stack, self.mask)
+        self.assertEqual(image.data.shape, (1, 3, 4))
+        np.testing.assert_allclose(image.data[0], hyper()[:, :, self.mask].mean(axis=2))
+        np.testing.assert_array_equal(image.y_coords, [0, 1, 2])
+
+    def test_combine_stacks(self) -> None:
+        a, b = self.stack.chunk(0), self.stack.chunk(2)
+        joined = chunks.combine_stacks([a, b], name="joined", t_values=[1.0, 3.0], t_units="s")
+        np.testing.assert_array_equal(joined.data, hyper()[[0, 2]])
+        with self.assertRaisesRegex(ValueError, "one size"):
+            chunks.combine_stacks([a, ImageStack(np.zeros((4, 5, 5)))], name="bad")
+        self.assertEqual(chunks.parse_chunk_selection("0, 2-3", 4), [0, 2, 3])
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.experiment = Experiment()
+        self.session = PyAthinaSession(self.experiment)
+        self.console = WaveConsole(self.session, mode="igor")
+
+    def run_lines(self, *lines: str) -> list[str]:
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            for line in lines:
+                self.console.push(line)
+        return [line.strip() for line in stream.getvalue().splitlines()]
+
+    def item(self, name):
+        return next(item for item in self.experiment.items() if item.name == name)
+
+    def test_igor_four_d_waves(self) -> None:
+        out = self.run_lines(
+            "Make/N=(6,5,4,3) hs",
+            "hs = p + 10*q + 100*r + 1000*s",
+            "Print WaveDims(hs), DimSize(hs,3), numpnts(hs), hs[1][2][3][2]",
+            'SetScale/P t 10, 2, "s", hs',
+            "Print DimOffset(hs,3), DimDelta(hs,3), WaveUnits(hs,3)",
+        )
+        self.assertEqual(out, ["4  3  360  2321", "10  2  s"])
+        np.testing.assert_array_equal(self.item("hs").full_stack.data, hyper())
+        out = self.run_lines("hs = t", "Print hs[0][0][0][2], hs(0)(0)(0)(12)")
+        self.assertEqual(out, ["14  12"])
+
+    def test_igor_chunk_operations(self) -> None:
+        self.run_lines("Make/N=(2,2,2,3) m4 = s")
+        out = self.run_lines(
+            "ImageTransform/CHIX=2 getChunk m4",
+            "Print WaveDims(M_Chunk), M_Chunk[0][0][0]",
+            "M_Chunk = -1",
+            "ImageTransform/CHIX=0/D=M_Chunk setChunk m4",
+            "ImageTransform/CHIX=1/D=M_Chunk insertChunk m4",
+            "Print DimSize(m4,3), m4[0][0][0][0], m4[0][0][0][1], m4[0][0][0][2]",
+            "MatrixOp/O c1 = chunk(m4, 3)",
+            "MatrixOp/O ls = layerStack(m4, 0)",
+            "Print c1[0][0][0], DimSize(ls,2)",
+            "WaveStats/Q m4",
+            "Print V_maxChunkLoc",
+        )
+        self.assertEqual(out, ["3  2", "4  -1  -1  1", "2  4", "3"])
+        out = self.run_lines(
+            "Make/O/N=(2,2,2) a=1, b=2",
+            "Concatenate/O {a, b}, ab",
+            "Print WaveDims(ab), DimSize(ab,3)",
+            "InsertPoints/M=3 0, 2, ab",
+            "DeletePoints/M=3 0, 3, ab",
+            "Print WaveDims(ab)",
+            "Make/O/N=(2,2,2,1) one",
+            "Print WaveDims(one)",
+        )
+        self.assertEqual(out, ["4  2", "3", "3"])
+
+    def test_python_four_d_waves(self) -> None:
+        self.console.set_mode("python")
+        self.experiment.add_stack(hyper_stack())
+        self.run_lines("b = Bin(hs, x=2, y=1)", "Make('z4', (2, 3, 4, 4), 1.0)")
+        self.assertEqual(self.item("b").full_stack.data.shape, (3, 4, 5, 3))
+        self.assertEqual(self.item("z4").full_stack.data.shape, (2, 3, 4, 4))
+        self.run_lines("hs = hs * 2")
+        np.testing.assert_array_equal(self.item("hs").full_stack.data, hyper() * 2)
+        self.run_lines("Undo()")
+        np.testing.assert_array_equal(self.item("hs").full_stack.data, hyper())
+
+    def test_read_only_waves_copy_on_change(self) -> None:
+        self.console.set_mode("python")
+        values = hyper()
+        values.flags.writeable = False
+        self.experiment.add_stack(ImageStack(values, name="ro"))
+        self.run_lines("w = W('ro')", "w[0, 0, 0, 0] = -1", "ro = w")
+        stored = self.item("ro").full_stack.data
+        self.assertEqual(stored[0, 0, 0, 0], -1)
+        self.assertEqual(values[0, 0, 0, 0], 0)
+
+
+class AppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        from pyAthina.app import MainWindow
+
+        self.window = MainWindow()
+        self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
+        self.window.display_experiment_item(self.item_id)
+        self.window._set_active_window(self.item_id)
+        self.item = self.window.experiment.get(self.item_id)
+
+    def tearDown(self) -> None:
+        self.window._suppress_close_save_prompt = True
+        for _key, display in list(self.window._all_stack_display_entries()):
+            display.close()
+        self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def test_tools_use_the_current_chunk_or_all_chunks(self) -> None:
+        reverse = lambda stack: ImageStack(np.asarray(stack.data)[::-1])  # noqa: E731
+        self.window.set_item_chunk(self.item_id, 2)
+        np.testing.assert_array_equal(self.window._per_chunk(self.item, reverse).data, hyper()[2][::-1])
+        self.item.all_chunks = True
+        result = self.window._per_chunk(self.item, reverse)
+        np.testing.assert_array_equal(result.data, hyper()[:, ::-1])
+        self.item.all_chunks = False
+        # A smaller result cannot replace one chunk: every chunk is cut.
+        result = self.window._per_chunk(
+            self.item, lambda stack: ImageStack(np.asarray(stack.data)[:2]), in_place=True
+        )
+        np.testing.assert_array_equal(result.data, hyper()[:, :2])
+
+    def test_chunk_switch_updates_windows(self) -> None:
+        display = self.window.stack_display_windows[self.item_id]
+        display.set_frame(3)
+        self.window.set_item_chunk(self.item_id, 1)
+        self.assertEqual(self.item.current_chunk, 1)
+        np.testing.assert_array_equal(display.stack.data, hyper()[1])
+        self.assertEqual(display.current_index, 3)
+
+    def test_remove_images_from_every_chunk(self) -> None:
+        with (
+            patch.object(QInputDialog, "getText", return_value=("1,2", True)),
+            patch("pyAthina.app.QMessageBox.warning", side_effect=AssertionError),
+        ):
+            self.window.remove_active_images()
+        full = self.item.full_stack
+        np.testing.assert_array_equal(full.data, hyper()[:, [0, 3]])
+        record = full.data_array.attrs["pyathina_image_operations"][-1]
+        self.assertEqual(record["chunks"], "all")
+
+    def _run_alignment(self):
+        worker = MagicMock()
+        thread = MagicMock()
+        return (
+            patch("pyAthina.app.AlignmentWorker", return_value=worker),
+            patch("pyAthina.app.create_alignment_thread", return_value=thread),
+        )
+
+    def test_drift_correction_returns_to_its_chunk(self) -> None:
+        self.window.set_item_chunk(self.item_id, 1)
+        first, second = self._run_alignment()
+        with first, second:
+            self.window.run_alignment()
+        self.window.set_item_chunk(self.item_id, 2)  # moving on meanwhile
+        aligned = hyper()[1] + 0.5
+        self.window._on_alignment_finished(
+            aligned, np.zeros((4, 2)), np.repeat(np.eye(3)[None], 4, axis=0), ["translation"] * 4
+        )
+        full = self.item.full_stack
+        np.testing.assert_array_equal(full.data[1], aligned)
+        np.testing.assert_array_equal(full.data[2], hyper()[2])
+        record = full.data_array.attrs["pyathina_image_operations"][-1]
+        self.assertEqual(record["chunks"], [1])
+
+    def test_drift_correction_of_all_chunks(self) -> None:
+        self.window.set_item_all_chunks(self.item_id, True)
+        first, second = self._run_alignment()
+        with first as worker_class, second:
+            self.window.run_alignment()
+            for step in range(3):
+                data = worker_class.call_args.kwargs["stack"]
+                self.window._on_alignment_finished(
+                    np.asarray(data) + 0.25,
+                    np.full((4, 2), float(step)),
+                    np.repeat(np.eye(3)[None], 4, axis=0),
+                    ["translation"] * 4,
+                )
+                self.app.processEvents()
+        self.assertEqual(worker_class.call_count, 3)
+        full = self.item.full_stack
+        np.testing.assert_allclose(full.data, hyper() + 0.25)
+        self.assertEqual(full.data_array.attrs["alignment_shifts"].shape, (3, 4, 2))
+        self.assertFalse(self.window._alignment_running)
+
+
+class AppUITests(unittest.TestCase):
+    """The image window's chunk row and the 4D data processing panel."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        from pyAthina.app import MainWindow
+
+        self.window = MainWindow()
+        self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
+        self.window.display_experiment_item(self.item_id)
+        self.window._set_active_window(self.item_id)
+        self.item = self.window.experiment.get(self.item_id)
+        self.display = self.window.stack_display_windows[self.item_id]
+        self.warnings = patch("pyAthina.app.QMessageBox.warning", side_effect=AssertionError)
+        self.warnings.start()
+
+    def tearDown(self) -> None:
+        self.warnings.stop()
+        self.window._suppress_close_save_prompt = True
+        for popup in (self.window.t_profile_window, self.window.z_profile_window):
+            if popup is not None:
+                popup.close()
+        for _key, display in list(self.window._all_stack_display_entries()):
+            display.close()
+        self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def items_named(self, name):
+        return [item for item in self.window.experiment.items() if item.name == name]
+
+    def test_chunk_row_shows_and_moves_the_chunk(self) -> None:
+        display = self.display
+        self.assertFalse(display.chunk_controls.isHidden())
+        self.assertFalse(display.lbl_layer_caption.isHidden())
+        self.assertEqual(display.spin_chunk.suffix(), "/2")
+        self.assertEqual(display.lbl_chunk_info.text(), "0 s")
+        display.set_frame(2)
+        display.chunk_slider.setValue(2)
+        self.assertEqual(self.item.current_chunk, 2)
+        np.testing.assert_array_equal(display.stack.data, hyper()[2])
+        self.assertEqual(display.current_index, 2)
+        self.assertEqual(display.lbl_chunk_info.text(), "2 s")
+        display.step_chunk(-1)
+        self.assertEqual(self.item.current_chunk, 1)
+        self.assertEqual(display.spin_chunk.value(), 1)
+        plain_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="plain"))
+        self.window.display_experiment_item(plain_id)
+        plain = self.window.stack_display_windows[plain_id]
+        self.assertTrue(plain.chunk_controls.isHidden())
+        self.assertTrue(plain.lbl_layer_caption.isHidden())
+
+    def test_all_chunks_switch(self) -> None:
+        self.display.btn_all_chunks.click()
+        self.assertTrue(self.item.all_chunks)
+        self.window.set_item_all_chunks(self.item_id, False)
+        self.assertFalse(self.display.btn_all_chunks.isChecked())
+
+    def test_four_d_panel_is_its_own_window(self) -> None:
+        window = self.window
+        processing = window.processing
+        texts = [action.text() for action in window.window_menu.actions()]
+        self.assertEqual(texts[texts.index("1D Operations") + 1], "4D data processing")
+        self.assertNotIn("4D data processing", processing.tab_pages)
+        self.assertNotIn("four_d", processing.tab_pages)
+        page = processing.four_d_page
+        processing_page, _title = processing.tab_pages["image_processing"]
+        for button in (*processing.chunk_buttons, processing.btn_combine_chunks):
+            self.assertTrue(page.isAncestorOf(button), button.text())
+            self.assertFalse(processing_page.isAncestorOf(button), button.text())
+        panel = window.four_d_processing_window
+        self.assertFalse(panel.isVisible())
+        window.action_show_4d_processing.trigger()
+        self.assertTrue(panel.isVisible())
+        self.assertIs(panel.centralWidget(), page)
+        self.assertEqual(panel.windowTitle(), "pyAthina 4D data processing Panel")
+        self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 0/2 (time = 0 s)")
+        window.set_item_chunk(self.item_id, 2)
+        self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 2/2 (time = 2 s)")
+        self.assertTrue(window._current_workspace_layout_state()["four_d_processing_visible"])
+        self.assertIn("four_d_processing", dict(window._space_window_entries()))
+        panel.close()  # hides; the panel stays for the next time
+        self.assertFalse(panel.isVisible())
+        self.assertFalse(window._current_workspace_layout_state()["four_d_processing_visible"])
+        window.action_show_4d_processing.trigger()
+        self.assertTrue(panel.isVisible())
+        emitted = MagicMock()
+        processing.extract_chunks_requested.connect(emitted)
+        with patch.object(QInputDialog, "getText", return_value=("", False)) as ask:
+            processing.btn_extract_chunks.click()
+        emitted.assert_called_once()
+        ask.assert_called_once()  # the app's Extract chunk asked, then was cancelled
+        plain_id = window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="plain"))
+        window.display_experiment_item(plain_id)
+        window._set_active_window(plain_id)
+        self.assertEqual(processing.lbl_four_d_target.text(), "Target: plain (not 4D data)")
+
+    def test_chunk_buttons_follow_the_active_dataset(self) -> None:
+        panel = self.window.processing
+        self.assertTrue(all(button.isEnabled() for button in panel.chunk_buttons))
+        plain_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="plain"))
+        self.window.display_experiment_item(plain_id)
+        self.window._set_active_window(plain_id)
+        self.assertFalse(any(button.isEnabled() for button in panel.chunk_buttons))
+        self.assertTrue(panel.btn_combine_chunks.isEnabled())
+
+    def test_extract_split_and_reduce(self) -> None:
+        with patch.object(QInputDialog, "getText", return_value=("0, 2", True)):
+            self.window.extract_active_chunks()
+        (extracted,) = self.items_named("hs_chunks")
+        np.testing.assert_array_equal(extracted.full_stack.data, hyper()[[0, 2]])
+        self.window.split_active_chunks_to_folder()
+        folder = next(f for f in self.window.experiment.folders() if f.name == "hs_chunks")
+        self.assertEqual(
+            [item.name for item in self.window.experiment.items(folder.folder_id)],
+            ["hs_t000", "hs_t001", "hs_t002"],
+        )
+        self.window.reduce_active_chunks("mean")
+        (mean,) = self.items_named("hs_tavg")
+        np.testing.assert_allclose(mean.full_stack.data, hyper().mean(axis=0))
+        self.window.reduce_active_chunks("sum")
+        np.testing.assert_allclose(self.items_named("hs_tsum")[0].full_stack.data, hyper().sum(axis=0))
+
+    def test_remove_and_swap_in_place_with_backup(self) -> None:
+        self.window.set_item_chunk(self.item_id, 2)
+        with patch.object(QInputDialog, "getText", return_value=("0", True)):
+            self.window.remove_active_chunks()
+        np.testing.assert_array_equal(self.item.full_stack.data, hyper()[1:])
+        self.assertEqual(self.item.current_chunk, 1)  # still the same chunk
+        np.testing.assert_array_equal(self.display.stack.data, hyper()[2])
+        self.assertIsNotNone(self.window.experiment.backup_for(self.item_id))
+        self.display.set_frame(3)
+        self.window.swap_active_layers_and_chunks()
+        np.testing.assert_array_equal(self.item.full_stack.data, np.swapaxes(hyper()[1:], 0, 1))
+        # The same image is still shown: chunk 1 layer 3 → chunk 3 layer 1.
+        np.testing.assert_array_equal(self.display.stack.data[self.display.current_index], hyper()[2, 3])
+
+    def test_t_profile_and_tz_map_of_the_region(self) -> None:
+        self.display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
+        self.display.show_roi(True)
+        self.display.set_frame(2)
+        self.window.plot_t_profile(bring_to_front=False)
+        window = self.window.t_profile_window
+        mask = self.display.viewer.selection_mask()
+        np.testing.assert_allclose(window._y, chunks.t_profile(self.item.full_stack, mask, 2))
+        np.testing.assert_array_equal(window._x, [0, 1, 2])
+        window.layer_change_requested.emit(2)  # dragging the marker
+        self.assertEqual(self.item.current_chunk, 2)
+        self.window.save_t_profile()
+        (saved,) = self.items_named("hs_tprof")
+        self.assertEqual(saved.profile.dims, ("t",))
+        self.window.make_active_tz_map()
+        (image,) = self.items_named("hs_tz")
+        self.assertEqual(image.full_stack.data.shape, (1, 3, 4))
+
+    def test_combine_selected_stacks(self) -> None:
+        first = self.window.add_stack_to_experiment(ImageStack(hyper()[0], name="a"))
+        second = self.window.add_stack_to_experiment(ImageStack(hyper()[1], name="b"))
+        dialog = MagicMock()
+        dialog.exec.return_value = 1
+        dialog.settings.return_value = {
+            "name": "ab", "label": "time", "units": "s", "start": 10.0, "step": 5.0,
+        }
+        with patch("pyAthina.app.CombineChunksDialog", return_value=dialog):
+            self.window.combine_stacks_to_4d([first, second])
+        (combined,) = self.items_named("ab")
+        np.testing.assert_array_equal(combined.full_stack.data, hyper()[:2])
+        np.testing.assert_array_equal(combined.full_stack.t_coords, [10.0, 15.0])
+        self.assertEqual(combined.full_stack.axis_label("t"), "time (s)")
+
+
+def _write_ibw(path: Path, data: np.ndarray, *, sf_a, sf_b, units) -> None:
+    """A minimal version-5 Igor binary wave (as in test_igor_io)."""
+    array = np.asarray(data, dtype=np.float32)
+    wave_data = array.tobytes(order="F")
+    n_dim = list(array.shape) + [0] * (4 - array.ndim)
+    bin_header = struct.pack("<2h15l", 5, 0, 320 + len(wave_data), *([0] * 14))
+    header = bytearray(320)
+    struct.pack_into("<l", header, 12, int(array.size))
+    struct.pack_into("<h", header, 16, 2)  # float32
+    struct.pack_into("<h", header, 26, 1)
+    header[28:33] = b"wave\0"
+    struct.pack_into("<4l", header, 68, *n_dim)
+    struct.pack_into("<4d", header, 84, *sf_a)
+    struct.pack_into("<4d", header, 116, *sf_b)
+    for index, unit in enumerate(units):
+        encoded = unit.encode()[:3]
+        header[152 + index * 4 : 152 + index * 4 + len(encoded)] = encoded
+    path.write_bytes(bin_header + header + wave_data)
+
+
+if __name__ == "__main__":
+    unittest.main()

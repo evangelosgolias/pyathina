@@ -20,6 +20,52 @@ Coordinate arrays carry labels and units in their xarray attributes. When a
 source file does not provide calibration, pyAthina uses pixel indices for
 ``x`` and ``y`` and layer indices for ``z``.
 
+4D datasets (chunks)
+--------------------
+
+A 4D dataset adds an outer axis ``t``, Igor's fourth dimension ("chunks"):
+the array is ``(t, z, y, x)``, one 3D stack per chunk, for example one energy
+stack per time step. ``t`` has its own values, label and units, like the
+other axes (Set Dataset Scaling, or ``SetScale t`` in the console). A dataset
+with a single chunk is stored as an ordinary 3D stack.
+
+``ImageStack.chunk(i)``
+   One chunk as a 3D stack, without copying: its values are a view of the
+   4D array and its metadata is the 4D dataset's own dictionary.
+
+``ImageStack.with_chunk(i, stack)``
+   A new 4D dataset with one chunk replaced (the others are copied; all
+   chunks keep one size).
+
+``ImageStack.map_chunks(operation)``
+   A 3D operation applied to every chunk, assembled into a 4D result.
+
+``ImageStack.from_chunks(stacks)``
+   3D stacks of one size joined into a 4D dataset.
+
+In an experiment, ``ExperimentItem.full_stack`` holds the whole dataset and
+``ExperimentItem.stack`` the current chunk (``chunk_index``) as a 3D stack.
+Every 3D tool therefore works on the chunk shown; assigning a 3D result to
+``item.stack`` replaces that chunk, and ``Experiment.update_stack(...,
+whole=True)`` replaces the whole dataset. :mod:`pyAthina.chunks` holds the
+operations on the chunk axis itself (extract, split, remove, swap layers and
+chunks, average or sum of chunks, t profile, t–z map, combine stacks).
+
+Large 4D files
+~~~~~~~~~~~~~~
+
+A 4D file of 1 GB or more (as single-precision values) is not loaded into
+memory. It is copied once, a chunk at a time, into a private temporary file
+on the local disk, which is memory-mapped read-only: the operating system
+reads the parts in use, such as the chunk on screen, and frees them when
+memory runs short. The temporary file is deleted when the data are no
+longer used. The source file itself is never mapped, so a file on a network
+or cloud drive can change or disconnect safely.
+
+These values are read-only. Processing makes new arrays as usual, so results
+are in memory. Copies made for the original, backups and autosave share the
+read-only values instead of duplicating them. See :mod:`pyAthina.ondemand`.
+
 Experiments
 -----------
 

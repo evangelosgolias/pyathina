@@ -48,10 +48,12 @@ def export_image_item_tiff(
     if item.stack is None:
         raise ValueError("The selected dataset is not an image stack.")
     destination = Path(path).expanduser()
-    stack = item.stack
+    # The whole dataset: all chunks of 4D data (axes TZYX). One frame comes
+    # from the current chunk.
+    stack = item.full_stack if frame_index is None else item.stack
     data_array = stack.data_array
     data = np.asarray(stack.data)
-    axes = "ZYX"
+    axes = "TZYX" if stack.is_4d else "ZYX"
     if frame_index is not None:
         index = max(0, min(int(frame_index), stack.n_images - 1))
         data = data[index]
@@ -61,6 +63,11 @@ def export_image_item_tiff(
         "pyathina_tiff_export": TIFF_EXPORT_VERSION,
         "exported_frame_index": (
             None if frame_index is None else int(frame_index)
+        ),
+        "exported_chunk_index": (
+            int(item.current_chunk)
+            if item.is_4d and frame_index is not None
+            else None
         ),
         "resolution_dpi": int(dpi),
         "name": item.name,
@@ -77,7 +84,7 @@ def export_image_item_tiff(
                     dict(data_array.coords[axis].attrs)
                 ),
             }
-            for axis in ("z", "y", "x")
+            for axis in stack.axes
         },
     }
     tifffile.imwrite(

@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import Callable
 
 import numpy as np
 import xarray as xr
@@ -159,7 +160,10 @@ from pyAthina.io import (
 )
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.lineslice import LineSliceWindow
-from pyAthina.models import ImageStack
+from pyAthina import chunks as chunk_ops
+from pyAthina import ondemand
+from pyAthina.chunks import ChunkRunCancelled
+from pyAthina.models import ImageStack, format_axis_value
 from pyAthina.xpsprofile import (
     XPSProfileWindow,
     metadata_number,
@@ -231,6 +235,7 @@ from pyAthina.workspace import (
     SaveProgressDialog,
     BackgroundRemovalDialog,
     BinningDialog,
+    CombineChunksDialog,
     DatasetScalingDialog,
     DatasetImageExportDialog,
     DomainSegmentationDialog,
@@ -246,6 +251,7 @@ from pyAthina.workspace import (
     NotebookWindow,
     OneDOperationsPanel,
     OneDOperationsWindow,
+    FourDProcessingWindow,
     ProcessingPanel,
     ProcessingWindow,
     ResamplingDialog,
@@ -275,7 +281,7 @@ from pyAthina.xmld import (
     parse_initial_guesses,
 )
 from pyAthina.xps_periodic_table import XPSPeriodicTableWindow
-from pyAthina.zprofile import ZProfileWindow
+from pyAthina.zprofile import TProfileWindow, ZProfileWindow
 
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
@@ -290,6 +296,7 @@ PINNED_SPACE_TAG = "__pinned__"
 SPACE_UTILITY_WINDOW_KEYS = {
     "operations",
     "one_d_operations",
+    "four_d_processing",
     "tasks",
 }
 # Operations menu names of the tabs that open as their own windows.
@@ -478,6 +485,7 @@ class MainWindow(QMainWindow):
         self.active_window_id: str | None = None
 
         self.z_profile_window: ZProfileWindow | None = None
+        self.t_profile_window: TProfileWindow | None = None
         self.line_profile_window: LineProfileWindow | None = None
         self.xps_profile_window: XPSProfileWindow | None = None
         self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
@@ -493,6 +501,12 @@ class MainWindow(QMainWindow):
         self._alignment_worker = None
         self._alignment_target_id: str | None = None
         self._alignment_running = False
+        # 4D drift correction: the source data and chunk, and the queue of
+        # chunks when every chunk is corrected.
+        self._alignment_source_full: ImageStack | None = None
+        self._alignment_source_chunk = 0
+        self._alignment_chunk_run: dict | None = None
+        self._alignment_chunk_item_id: str | None = None
         self._alignment_operation_details: dict = {}
         self._alignment_reference_target_id: str | None = None
         self._alignment_reference_user_set = False
@@ -579,6 +593,11 @@ class MainWindow(QMainWindow):
         self._one_d_operations_user_hidden = False
         self._one_d_operations_target = None
         self._one_d_operations_profile_type = "line"
+        # 4D data processing: its own panel, built by the Operations panel.
+        self.four_d_processing_window = FourDProcessingWindow(
+            self.processing.four_d_page,
+            self,
+        )
         self.individual_processing_windows: dict[
             str,
             IndividualProcessingWindow,
@@ -665,6 +684,12 @@ class MainWindow(QMainWindow):
         show_processing.triggered.connect(self._show_processing_window)
         show_1d_operations = window_menu.addAction("1D Operations")
         show_1d_operations.triggered.connect(self._show_1d_operations_window)
+        self.action_show_4d_processing = window_menu.addAction(
+            "4D data processing"
+        )
+        self.action_show_4d_processing.triggered.connect(
+            self._show_4d_processing_window
+        )
         window_menu.addSeparator()
         # Each operations tab can open as its own panel, listed directly.
         self.individual_panel_actions = []
@@ -1000,6 +1025,7 @@ class MainWindow(QMainWindow):
         self.workspace.make_copy_requested.connect(
             self.make_experiment_copy
         )
+        self.workspace.combine_4d_requested.connect(self.combine_stacks_to_4d)
         self.workspace.make_stack_requested.connect(
             self.make_stack_from_selected
         )
@@ -1072,6 +1098,21 @@ class MainWindow(QMainWindow):
             self.average_and_delete_active_stack
         )
         self.processing.flip_stack_requested.connect(self.flip_active_stack)
+        self.processing.extract_chunks_requested.connect(self.extract_active_chunks)
+        self.processing.split_chunks_requested.connect(self.split_active_chunks_to_folder)
+        self.processing.remove_chunks_requested.connect(self.remove_active_chunks)
+        self.processing.swap_chunks_requested.connect(self.swap_active_layers_and_chunks)
+        self.processing.average_chunks_requested.connect(
+            lambda: self.reduce_active_chunks("mean")
+        )
+        self.processing.sum_chunks_requested.connect(
+            lambda: self.reduce_active_chunks("sum")
+        )
+        self.processing.t_profile_requested.connect(self.plot_t_profile)
+        self.processing.tz_map_requested.connect(self.make_active_tz_map)
+        self.processing.combine_chunks_requested.connect(
+            lambda: self.combine_stacks_to_4d(self.workspace.selected_item_ids())
+        )
         self.processing.rotate_axes_requested.connect(self.rotate_active_axes)
         self.processing.bin_image_requested.connect(self.bin_active_image)
         self.processing.resample_image_requested.connect(
@@ -1112,6 +1153,11 @@ class MainWindow(QMainWindow):
         )
         self.one_d_operations_window.user_hidden.connect(
             self._one_d_operations_window_user_hidden
+        )
+        self.four_d_processing_window.user_hidden.connect(
+            lambda: self._mark_experiment_layout_dirty(
+                "four_d_processing_hidden"
+            )
         )
         self.processing.filter_image_requested.connect(
             self.filter_active_image
@@ -1302,6 +1348,7 @@ class MainWindow(QMainWindow):
         entries = [
             ("operations", self.processing_window),
             ("one_d_operations", self.one_d_operations_window),
+            ("four_d_processing", self.four_d_processing_window),
             ("tasks", self.task_center),
         ]
         if self.python_console_window is not None:
@@ -1337,6 +1384,7 @@ class MainWindow(QMainWindow):
         )
         for key, attribute in (
             ("live_profile:z", "z_profile_window"),
+            ("live_profile:t", "t_profile_window"),
             ("live_profile:line", "line_profile_window"),
             ("live_profile:plane", "line_slice_window"),
         ):
@@ -2119,6 +2167,14 @@ class MainWindow(QMainWindow):
             self,
         )
 
+    def _show_4d_processing_window(self, _checked: bool = False) -> None:
+        """Operations > 4D data processing."""
+        show_remembered(
+            self.four_d_processing_window,
+            "operations_4d_panel",
+            self,
+        )
+
     def _one_d_operations_window_user_hidden(self) -> None:
         self._one_d_operations_user_hidden = True
         self._mark_experiment_layout_dirty("one_d_operations_hidden")
@@ -2886,6 +2942,11 @@ class MainWindow(QMainWindow):
             lambda: self._active_histogram_target() is not None
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
+
+        def has_active_4d() -> bool:
+            context = self._active_context(show_message=False)
+            return context is not None and context[0].is_4d
+
         # Interactive XMCD needs exactly two datasets selected in the browser.
         two_selected = lambda: len(self.workspace.selected_item_ids()) == 2
         # Data Browser shortcuts act only while the browser has focus, so
@@ -2929,6 +2990,32 @@ class MainWindow(QMainWindow):
                 self.rotate_active_axes,
                 "Image processing",
                 has_active,
+            ),
+            *(
+                UserCommand(
+                    command_id,
+                    label,
+                    callback,
+                    "4D data processing",
+                    has_active_4d,
+                )
+                for command_id, label, callback in (
+                    ("chunks_extract", "Extract chunk", self.extract_active_chunks),
+                    ("chunks_split", "Split chunks to folder", self.split_active_chunks_to_folder),
+                    ("chunks_remove", "Remove chunks", self.remove_active_chunks),
+                    ("chunks_swap", "Swap layers and chunks (z ↔ t)", self.swap_active_layers_and_chunks),
+                    ("chunks_average", "Average chunks", lambda: self.reduce_active_chunks("mean")),
+                    ("chunks_sum", "Sum chunks", lambda: self.reduce_active_chunks("sum")),
+                    ("chunks_t_profile", "t profile", self.plot_t_profile),
+                    ("chunks_tz_map", "t–z map", self.make_active_tz_map),
+                )
+            ),
+            UserCommand(
+                "chunks_combine",
+                "Combine selected stacks into 4D",
+                lambda: self.combine_stacks_to_4d(self.workspace.selected_item_ids()),
+                "4D data processing",
+                lambda: len(self.workspace.selected_item_ids()) >= 2,
             ),
             UserCommand(
                 "bin",
@@ -3584,6 +3671,12 @@ class MainWindow(QMainWindow):
             "one_d_operations_geometry": self._geometry_text(
                 self.one_d_operations_window
             ),
+            "four_d_processing_visible": (
+                self.four_d_processing_window.isVisible()
+            ),
+            "four_d_processing_geometry": self._geometry_text(
+                self.four_d_processing_window
+            ),
             "individual_processing_panels": {
                 panel_id: {
                     "visible": window.isVisible(),
@@ -3646,6 +3739,14 @@ class MainWindow(QMainWindow):
                 layout.get("one_d_operations_geometry"),
             )
         self.one_d_operations_window.hide()
+        if layout.get("four_d_processing_visible", False):
+            self._show_4d_processing_window()
+            self._restore_geometry_text(
+                self.four_d_processing_window,
+                layout.get("four_d_processing_geometry"),
+            )
+        else:
+            self.four_d_processing_window.hide()
         panel_states = layout.get("individual_processing_panels", {})
         if isinstance(panel_states, dict):
             for panel_id, state in panel_states.items():
@@ -4374,7 +4475,7 @@ class MainWindow(QMainWindow):
             item = self.experiment.get(item_id)
             if item is None or item.stack is None:
                 continue
-            for stack in (item.stack, item.original_stack):
+            for stack in (item.full_stack, item.original_stack):
                 if stack is None:
                     continue
                 for key in (BACKUP_METADATA_KEY, COPY_METADATA_KEY):
@@ -4869,7 +4970,7 @@ class MainWindow(QMainWindow):
                 continue
             assert item.stack is not None
             assert item.original_stack is not None
-            for stack in (item.stack, item.original_stack):
+            for stack in (item.full_stack, item.original_stack):
                 if stack.source_path:
                     path = Path(stack.source_path).expanduser()
                     if path.suffix.lower() in source_suffixes:
@@ -4978,6 +5079,7 @@ class MainWindow(QMainWindow):
         self.xmld_inspection_windows.clear()
         for attribute in (
             "z_profile_window",
+            "t_profile_window",
             "line_profile_window",
             "xps_profile_window",
             "line_slice_window",
@@ -5938,7 +6040,7 @@ class MainWindow(QMainWindow):
                     item.metadata,
                 )
             )
-            for stack in (item.stack, item.original_stack):
+            for stack in (item.full_stack, item.original_stack):
                 if stack is None:
                     add_json(None)
                     continue
@@ -6078,20 +6180,22 @@ class MainWindow(QMainWindow):
         item = self.experiment.get(item_id)
         if item is None or item.kind == "backup":
             return
-        dataset = item.stack if item.stack is not None else item.profile
+        # 4D data: all four axes (the chunk axis t too).
+        dataset = item.full_stack if item.full_stack is not None else item.profile
         if dataset is None:
             return
         dialog = DatasetScalingDialog(dataset, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         ranges, labels, units = dialog.scaling()
-        if item.stack is not None:
-            scaled_stack = item.stack.with_linear_axis_ranges(
+        if item.full_stack is not None:
+            scaled_stack = item.full_stack.with_linear_axis_ranges(
                 x_range=ranges["x"],
                 y_range=ranges["y"],
                 z_range=ranges["z"],
                 axis_labels=labels,
                 axis_units=units,
+                t_range=ranges.get("t"),
             )
             self._record_image_operation(
                 scaled_stack,
@@ -6106,6 +6210,7 @@ class MainWindow(QMainWindow):
                 item.item_id,
                 scaled_stack,
                 update_name=False,
+                whole=True,
             )
             display = self.stack_display_windows.get(item.item_id)
             if display is not None:
@@ -6360,7 +6465,11 @@ class MainWindow(QMainWindow):
             return
         assert item.stack is not None
         labels = layer_labels(item.stack, source_name=item.name)
-        result = average_stack(item.stack)
+        result = self._per_chunk(
+            item,
+            lambda stack: average_stack(stack),
+            all_chunks=True,
+        )
         self._record_image_operation(
             result,
             item,
@@ -6406,7 +6515,10 @@ class MainWindow(QMainWindow):
         item, _display = context
         assert item.stack is not None
         try:
-            result = rgb_stack_to_grayscale(item.stack)
+            result = self._per_chunk(
+                item,
+                lambda stack: rgb_stack_to_grayscale(stack),
+            )
         except ValueError as exc:
             QMessageBox.information(self, "RGB to grayscale", str(exc))
             return
@@ -6479,7 +6591,10 @@ class MainWindow(QMainWindow):
         if item.stack.n_images <= 1:
             return
         labels = layer_labels(item.stack, source_name=item.name)
-        result = average_stack(item.stack)
+        result = self._per_chunk(
+            item,
+            lambda stack: average_stack(stack),
+        )
         self._record_image_operation(
             result,
             item,
@@ -6509,7 +6624,11 @@ class MainWindow(QMainWindow):
                 "The active dataset contains only one image.",
             )
             return
-        result = reverse_stack(item.stack, source_name=item.name)
+        result = self._per_chunk(
+            item,
+            lambda stack: reverse_stack(stack, source_name=item.name),
+            in_place=True,
+        )
         self._record_image_operation(
             result,
             item,
@@ -6567,7 +6686,11 @@ class MainWindow(QMainWindow):
             for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS)
             if key in item.stack.data_array.attrs
         }
-        result = rotate_axes(item.stack, permutation)
+        result = self._per_chunk(
+            item,
+            lambda stack: rotate_axes(stack, permutation),
+            in_place=True,
+        )
         self._record_image_operation(
             result,
             item,
@@ -6598,8 +6721,16 @@ class MainWindow(QMainWindow):
         if self._metadata_rotation_can_undo(item):
             self.restore_experiment_backup(item.item_id)
             return
+        rotations: list[float] = []
+
+        def rotate(stack: ImageStack) -> ImageStack:
+            rotated, angle = rotate_image_from_metadata(stack)
+            rotations.append(angle)
+            return rotated
+
         try:
-            result, applied_rotation = rotate_image_from_metadata(item.stack)
+            result = self._per_chunk(item, rotate, in_place=True)
+            applied_rotation = rotations[0]
         except ValueError as exc:
             QMessageBox.warning(
                 self,
@@ -6969,10 +7100,13 @@ class MainWindow(QMainWindow):
             return
         factors = dialog.factors()
         try:
-            result = bin_stack(
-                item.stack,
-                factors,
-                source_name=item.name,
+            result = self._per_chunk(
+                item,
+                lambda stack: bin_stack(
+                    stack,
+                    factors,
+                    source_name=item.name,
+                ),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot bin image", str(exc))
@@ -7017,11 +7151,14 @@ class MainWindow(QMainWindow):
         target_shape = dialog.target_shape()
         method = dialog.interpolation_method()
         try:
-            result = resample_stack(
-                item.stack,
-                target_shape,
-                method=method,
-                source_name=item.name,
+            result = self._per_chunk(
+                item,
+                lambda stack: resample_stack(
+                    stack,
+                    target_shape,
+                    method=method,
+                    source_name=item.name,
+                ),
             )
         except (RuntimeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot resample image", str(exc))
@@ -7095,7 +7232,10 @@ class MainWindow(QMainWindow):
         assert item.stack is not None
         assert reference.stack is not None
         try:
-            result = normalize_stack_by_image(item.stack, reference.stack)
+            result = self._per_chunk(
+                item,
+                lambda stack: normalize_stack_by_image(stack, reference.stack),
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot normalise by image", str(exc))
             return
@@ -7151,7 +7291,10 @@ class MainWindow(QMainWindow):
         assert item.stack is not None
         try:
             values = self._line_normalization_values(reference)
-            result = normalize_stack_by_line(item.stack, values)
+            result = self._per_chunk(
+                item,
+                lambda stack: normalize_stack_by_line(stack, values),
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot normalise by line", str(exc))
             return
@@ -7276,14 +7419,18 @@ class MainWindow(QMainWindow):
             )
 
         try:
-            result = remove_background(
-                item.stack,
-                method=method,
-                order=order,
-                line_points=line_points,
-                apply_all_layers=apply_all,
-                current_index=display.current_index,
-                fit_roi=fit_roi_pixel,
+            result = self._per_chunk(
+                item,
+                lambda stack: remove_background(
+                    stack,
+                    method=method,
+                    order=order,
+                    line_points=line_points,
+                    apply_all_layers=apply_all,
+                    current_index=display.current_index,
+                    fit_roi=fit_roi_pixel,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(
@@ -7342,13 +7489,17 @@ class MainWindow(QMainWindow):
         method = dialog.flattening_method()
         apply_all = dialog.apply_all_layers()
         try:
-            result = remove_background_by_flattening(
-                item.stack,
-                size=size,
-                passes=passes,
-                method=method,
-                apply_all_layers=apply_all,
-                current_index=display.current_index,
+            result = self._per_chunk(
+                item,
+                lambda stack: remove_background_by_flattening(
+                    stack,
+                    size=size,
+                    passes=passes,
+                    method=method,
+                    apply_all_layers=apply_all,
+                    current_index=display.current_index,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(
@@ -7625,14 +7776,18 @@ class MainWindow(QMainWindow):
         sigma = dialog.sigma()
         apply_all = dialog.apply_all_layers()
         try:
-            result = apply_image_filter(
-                item.stack,
-                method=method,
-                size=size,
-                passes=passes,
-                sigma=sigma,
-                apply_all_layers=apply_all,
-                current_index=display.current_index,
+            result = self._per_chunk(
+                item,
+                lambda stack: apply_image_filter(
+                    stack,
+                    method=method,
+                    size=size,
+                    passes=passes,
+                    sigma=sigma,
+                    apply_all_layers=apply_all,
+                    current_index=display.current_index,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot filter image", str(exc))
@@ -7673,14 +7828,18 @@ class MainWindow(QMainWindow):
         output = dialog.output_mode()
         apply_all = dialog.apply_all_layers()
         try:
-            result = threshold_image_stack(
-                item.stack,
-                method=method,
-                threshold=threshold,
-                polarity=polarity,
-                output=output,
-                apply_all_layers=apply_all,
-                current_index=display.current_index,
+            result = self._per_chunk(
+                item,
+                lambda stack: threshold_image_stack(
+                    stack,
+                    method=method,
+                    threshold=threshold,
+                    polarity=polarity,
+                    output=output,
+                    apply_all_layers=apply_all,
+                    current_index=display.current_index,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot threshold image", str(exc))
@@ -7787,15 +7946,19 @@ class MainWindow(QMainWindow):
         low, high = dialog.thresholds()
         apply_all = dialog.apply_all_layers()
         try:
-            result = detect_image_edges(
-                item.stack,
-                method=method,
-                size=size,
-                passes=passes,
-                threshold_low=low,
-                threshold_high=high,
-                apply_all_layers=apply_all,
-                current_index=display.current_index,
+            result = self._per_chunk(
+                item,
+                lambda stack: detect_image_edges(
+                    stack,
+                    method=method,
+                    size=size,
+                    passes=passes,
+                    threshold_low=low,
+                    threshold_high=high,
+                    apply_all_layers=apply_all,
+                    current_index=display.current_index,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot detect edges", str(exc))
@@ -7834,6 +7997,14 @@ class MainWindow(QMainWindow):
             return
         target, display = context
         assert target.stack is not None
+        if target.is_4d:
+            QMessageBox.information(
+                self,
+                "Add images",
+                f"{target.name} is 4D data: images cannot be added to its "
+                "chunks. Extract a chunk first (Image ▸ Chunks).",
+            )
+            return
         selected = []
         for item_id in self.workspace.selected_item_ids():
             if item_id == target.item_id:
@@ -8106,12 +8277,92 @@ class MainWindow(QMainWindow):
         )
         return True
 
+    # ------------------------------------------------------------ 4D chunks
+    def _per_chunk(
+        self,
+        item: ExperimentItem,
+        operation: Callable[[ImageStack], ImageStack],
+        *,
+        in_place: bool = False,
+        all_chunks: bool | None = None,
+    ) -> ImageStack:
+        """Run a 3D image operation on a dataset.
+
+        3D data go to ``operation`` as they are. For 4D data it gets the
+        current chunk, or every chunk (a 4D result) when the dataset's "All
+        chunks" switch is on or ``all_chunks`` says so. A result of another
+        size cannot replace one chunk in place (all chunks share one size),
+        so such an in-place operation runs on every chunk. Cancelling the
+        progress dialog raises :class:`ChunkRunCancelled` (a ValueError).
+        """
+        full = item.full_stack
+        if full is None or not full.is_4d:
+            return operation(item.stack)
+        every = item.all_chunks if all_chunks is None else bool(all_chunks)
+        first = None
+        if not every:
+            result = operation(item.stack)
+            if not in_place or result.data.shape == item.stack.data.shape:
+                return result
+            first = result
+        return self._map_chunks_with_progress(
+            full, operation, primary=item.current_chunk, first=first
+        )
+
+    def _map_chunks_with_progress(
+        self,
+        full: ImageStack,
+        operation: Callable[[ImageStack], ImageStack],
+        *,
+        primary: int = 0,
+        first: ImageStack | None = None,
+    ) -> ImageStack:
+        """``full.map_chunks`` with a progress dialog that can cancel."""
+        total = full.n_chunks
+        dialog = QProgressDialog(
+            f"Processing {total} chunks of {full.name}…",
+            "Cancel",
+            0,
+            total,
+            self,
+        )
+        dialog.setWindowTitle("All chunks")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(400)
+        dialog.setValue(0)
+
+        def progress(done: int, count: int) -> None:
+            dialog.setValue(done)
+            QApplication.processEvents()
+            if dialog.wasCanceled():
+                raise ChunkRunCancelled(
+                    f"Cancelled after {done} of {count} chunks; "
+                    f"{full.name} is unchanged."
+                )
+
+        def run(chunk: ImageStack) -> ImageStack:
+            if first is not None and chunk.chunk_info is not None and chunk.chunk_info.index == primary:
+                return first
+            return operation(chunk)
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return full.map_chunks(run, primary=primary, progress=progress)
+        finally:
+            QApplication.restoreOverrideCursor()
+            dialog.close()
+            dialog.deleteLater()
+
     def _replace_active_processed_stack(
         self,
         item: ExperimentItem,
         display: StackDisplayWindow,
         result: ImageStack,
+        *,
+        whole: bool = False,
     ) -> None:
+        """Store a processing result; ``whole`` replaces a 4D dataset with
+        ``result`` (whatever its dimensions) instead of one chunk."""
         if item.item_id in self._interactive_xmcd_items:
             item.stack = result
             display.set_stack(result, item.name)
@@ -8125,9 +8376,13 @@ class MainWindow(QMainWindow):
             item.item_id,
             result,
             update_name=False,
+            whole=whole,
         )
         updated.kind = "processed"
         display.set_stack(updated.stack, updated.name)
+        for other in self._stack_displays_for_item(updated.item_id):
+            if other is not display:
+                other.set_stack(updated.stack, updated.name)
         self._refresh_browser(select_id=updated.item_id)
         self._sync_processing_target()
 
@@ -8155,10 +8410,14 @@ class MainWindow(QMainWindow):
             )
             labels = layer_labels(item.stack, source_name=item.name)
             removed_names = [labels[index] for index in indices]
-            result = remove_stack_layers(
-                item.stack,
-                indices,
-                source_name=item.name,
+            result = self._per_chunk(
+                item,
+                lambda stack: remove_stack_layers(
+                    stack,
+                    indices,
+                    source_name=item.name,
+                ),
+                in_place=True,
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot remove image(s)", str(exc))
@@ -8200,10 +8459,13 @@ class MainWindow(QMainWindow):
         try:
             indices = parse_layer_selection(value, item.stack.n_images)
             labels = layer_labels(item.stack, source_name=item.name)
-            result = select_stack_layers(
-                item.stack,
-                indices,
-                source_name=item.name,
+            result = self._per_chunk(
+                item,
+                lambda stack: select_stack_layers(
+                    stack,
+                    indices,
+                    source_name=item.name,
+                ),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot extract images", str(exc))
@@ -8408,6 +8670,12 @@ class MainWindow(QMainWindow):
                 **details,
             }
         )
+        if source_item.is_4d:
+            # Which chunks of the 4D source the operation used.
+            history[-1].setdefault(
+                "chunks",
+                "all" if stack.is_4d else [int(source_item.current_chunk)],
+            )
         attrs[IMAGE_OPERATIONS_METADATA_KEY] = history
         stack.data_array.attrs = attrs
 
@@ -8477,11 +8745,14 @@ class MainWindow(QMainWindow):
         if source.stack is None or source.stack.n_images != 2:
             return False
         result_name = f"{source.name}_xmcd"
-        result = calculate_averaged_xmcd(
-            source.stack,
-            [0],
-            [1],
-            name=result_name,
+        result = self._per_chunk(
+            source,
+            lambda stack: calculate_averaged_xmcd(
+                stack,
+                [0],
+                [1],
+                name=result_name,
+            ),
         )
         self._record_image_operation(
             result,
@@ -8690,11 +8961,14 @@ class MainWindow(QMainWindow):
         w1_indices, w2_indices = split_stack_xmcd_indices(
             source.stack.n_images
         )
-        result = calculate_averaged_xmcd(
-            source.stack,
-            w1_indices,
-            w2_indices,
-            name=f"{source.name}_split_xmcd",
+        result = self._per_chunk(
+            source,
+            lambda stack: calculate_averaged_xmcd(
+                stack,
+                w1_indices,
+                w2_indices,
+                name=f"{source.name}_split_xmcd",
+            ),
         )
         self._record_image_operation(
             result,
@@ -8743,11 +9017,14 @@ class MainWindow(QMainWindow):
             sample_size,
         )
         overlap = sorted(set(w1_indices).intersection(w2_indices))
-        result = calculate_averaged_xmcd(
-            source.stack,
-            w1_indices,
-            w2_indices,
-            name=f"{source.name}_random_xmcd",
+        result = self._per_chunk(
+            source,
+            lambda stack: calculate_averaged_xmcd(
+                stack,
+                w1_indices,
+                w2_indices,
+                name=f"{source.name}_random_xmcd",
+            ),
         )
         self._record_image_operation(
             result,
@@ -8817,9 +9094,12 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        result = calculate_xmcd_combinations(
-            source.stack,
-            name="xmcdcomb3d",
+        result = self._per_chunk(
+            source,
+            lambda stack: calculate_xmcd_combinations(
+                stack,
+                name="xmcdcomb3d",
+            ),
         )
         self._record_image_operation(
             result,
@@ -9989,6 +10269,10 @@ class MainWindow(QMainWindow):
         window.set_combination_metadata_visible(
             self._combination_metadata_visible
         )
+        # 4D data: the chunk row asks the dataset to show another chunk.
+        window.chunk_changed.connect(self.set_item_chunk)
+        window.all_chunks_toggled.connect(self.set_item_all_chunks)
+        window.set_all_chunks(item.all_chunks)
         window.apply_display_defaults(self._image_display_defaults())
         analysis_metadata_value = get_analysis_metadata(item)
         annotation = (
@@ -11017,12 +11301,15 @@ class MainWindow(QMainWindow):
             )
             return
         signature_box = [item.change_signature()]
+        # 4D data: the editor shows (and Apply writes) the current chunk.
+        chunk = item.current_chunk if item.is_4d else None
+        title = item.name if chunk is None else f"{item.name} (chunk {chunk})"
         editor = DataEditorWindow(
-            item.name,
+            title,
             values,
             coordinates,
-            lambda edited, changed, key=item.item_id, box=signature_box: (
-                self._apply_data_edits(key, edited, changed, box)
+            lambda edited, changed, key=item.item_id, box=signature_box, chunk=chunk: (
+                self._apply_data_edits(key, edited, changed, box, chunk=chunk)
             ),
             start_layer=start_layer,
             parent=self,
@@ -11050,6 +11337,8 @@ class MainWindow(QMainWindow):
         values: np.ndarray,
         changed: int,
         signature_box: list,
+        *,
+        chunk: int | None = None,
     ) -> bool:
         """Write the editor's values to the dataset (Apply).
 
@@ -11077,8 +11366,11 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
+        target_stack = item.stack
+        if chunk is not None and item.is_4d and chunk < item.full_stack.n_chunks:
+            target_stack = item.full_stack.chunk(chunk)
         current_shape = (
-            item.stack.data.shape if item.stack is not None else item.profile.shape
+            target_stack.data.shape if target_stack is not None else item.profile.shape
         )
         if tuple(values.shape) != tuple(current_shape):
             QMessageBox.warning(
@@ -11092,11 +11384,11 @@ class MainWindow(QMainWindow):
             )
             return False
         changed = int(changed)
-        if item.stack is not None:
+        if target_stack is not None:
             result = ImageStack.from_xarray(
-                item.stack.data_array.copy(deep=True, data=values),
+                target_stack.data_array.copy(deep=True, data=values),
                 name=item.name,
-                source_path=item.stack.source_path,
+                source_path=target_stack.source_path,
             )
             self._record_image_operation(
                 result,
@@ -11104,8 +11396,17 @@ class MainWindow(QMainWindow):
                 "edit_data",
                 function_name="edit_data",
                 changed_values=changed,
+                **({"chunks": [int(chunk)]} if target_stack.chunk_info is not None else {}),
             )
-            self.experiment.update_stack(item.item_id, result, update_name=False)
+            if target_stack.chunk_info is not None:
+                self.experiment.update_stack(
+                    item.item_id,
+                    item.full_stack.with_chunk(target_stack.chunk_info.index, result),
+                    update_name=False,
+                    whole=True,
+                )
+            else:
+                self.experiment.update_stack(item.item_id, result, update_name=False)
         else:
             edited = item.profile.copy(deep=True, data=values)
             edited.attrs = append_operation_name(dict(edited.attrs), "edit_data")
@@ -11780,6 +12081,7 @@ class MainWindow(QMainWindow):
             setattr(window, "_source_display_id", "")
 
         close_window("live_profile:z", self.z_profile_window)
+        close_window("live_profile:t", self.t_profile_window)
         close_window("live_profile:line", self.line_profile_window)
         close_window("live_profile:plane", self.line_slice_window)
 
@@ -13027,13 +13329,16 @@ class MainWindow(QMainWindow):
         item, _display = target
         region = self._rect_tuple(rect)
         try:
-            result = partition_stack(
-                item.stack,
-                region,
-                source_name=item.name,
-                even=even,
-                square=square,
-                layer=layer,
+            result = self._per_chunk(
+                item,
+                lambda stack: partition_stack(
+                    stack,
+                    region,
+                    source_name=item.name,
+                    even=even,
+                    square=square,
+                    layer=layer,
+                ),
             )
             region_pixel = region_pixels(item.stack, region)
         except ValueError as exc:
@@ -14605,6 +14910,487 @@ class MainWindow(QMainWindow):
                 window = self.saved_profile_overview_windows.pop(source_id)
                 window.close()
 
+    def set_item_chunk(self, item_id: str, index: int) -> None:
+        """Show chunk ``index`` of a 4D dataset in all its windows.
+
+        The 3D tools then work on that chunk (``item.stack``); the layer
+        shown stays the same. Profiles of the dataset follow.
+        """
+        item = self.experiment.get(str(item_id))
+        if item is None or not item.is_4d:
+            return
+        full = item.full_stack
+        index = min(max(int(index), 0), full.n_chunks - 1)
+        if index == item.current_chunk:
+            return
+        item.chunk_index = index
+        for window in self._stack_displays_for_item(item.item_id):
+            window.set_stack(item.stack, item.name)
+        if item.item_id != self.active_window_id:
+            return
+        self._sync_processing_target()
+        # Profiles of the shown chunk follow (line profiles follow the frame
+        # change that set_stack sends).
+        if self.z_profile_window is not None and self.z_profile_window.isVisible():
+            self.plot_z_profile(show_errors=False, bring_to_front=False)
+        if self.line_slice_window is not None and self.line_slice_window.isVisible():
+            self.plot_line_slice(show_errors=False, bring_to_front=False)
+        t_window = getattr(self, "t_profile_window", None)
+        if t_window is not None and t_window.isVisible():
+            t_window.set_current_frame(
+                index, raw_value=full.t_value(index)
+            )
+
+    # ------------------------------- 4D: the 4D data processing panel
+    def _active_4d_context(self, title: str):
+        """The active 4D dataset and its window, or None (with a message)."""
+        context = self._active_context()
+        if context is None:
+            return None
+        item, display = context
+        if not item.is_4d:
+            QMessageBox.information(
+                self,
+                title,
+                f"{item.name} has no chunks: this needs 4D data.",
+            )
+            return None
+        return item, display
+
+    def _ask_chunks(self, item: ExperimentItem, title: str, prompt: str) -> list[int] | None:
+        full = item.full_stack
+        value, accepted = QInputDialog.getText(
+            self,
+            title,
+            f"{prompt} (0-based chunks or ranges such as 0,3,5-8; "
+            f"0–{full.n_chunks - 1}):",
+            text=str(item.current_chunk),
+        )
+        if not accepted:
+            return None
+        try:
+            return chunk_ops.parse_chunk_selection(value, full.n_chunks)
+        except ValueError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return None
+
+    def extract_active_chunks(self) -> None:
+        """4D data processing ▸ Extract chunk: chunks of a 4D dataset as a
+        new dataset."""
+        context = self._active_4d_context("Extract chunk")
+        if context is None:
+            return
+        item, _display = context
+        indices = self._ask_chunks(item, "Extract chunk", "Chunks to copy")
+        if indices is None:
+            return
+        result = chunk_ops.extract_chunks(item.full_stack, indices)
+        self._record_image_operation(
+            result,
+            item,
+            "extract_chunks",
+            function_name="extract_chunks",
+            chunks=list(indices),
+        )
+        name = (
+            f"{item.name}_chunk{indices[0]}"
+            if len(indices) == 1
+            else f"{item.name}_chunks"
+        )
+        saved = self._save_derived_image(result, name=name, kind="extracted chunks")
+        self.statusBar().showMessage(
+            f"Extracted {len(indices)} chunk(s) of {item.name} as {saved.name}."
+        )
+
+    def split_active_chunks_to_folder(self) -> None:
+        """4D data processing ▸ Split to folder: every chunk as a 3D stack in
+        a folder."""
+        context = self._active_4d_context("Split to folder")
+        if context is None:
+            return
+        item, _display = context
+        folder = self.experiment.create_folder(
+            self._unique_child_folder_name(item.parent_id, f"{item.name}_chunks"),
+            parent_id=item.parent_id,
+        )
+        saved_items = []
+        for index, chunk in enumerate(chunk_ops.split_chunks(item.full_stack)):
+            self._record_image_operation(
+                chunk,
+                item,
+                "split_chunks",
+                function_name="split_chunks",
+                chunks=[index],
+                split_folder=folder.name,
+            )
+            saved_items.append(
+                self.experiment.add_stack(
+                    chunk,
+                    name=chunk.name,
+                    kind="extracted chunk",
+                    parent_id=folder.folder_id,
+                )
+            )
+        self._refresh_browser(select_id=saved_items[0].item_id if saved_items else folder.folder_id)
+        self._mark_experiment_dirty("split_chunks")
+        self.statusBar().showMessage(
+            f"Split {item.name} into {len(saved_items)} stacks in {folder.name}."
+        )
+
+    def remove_active_chunks(self) -> None:
+        """4D data processing ▸ Remove chunks (in place, with a backup)."""
+        context = self._active_4d_context("Remove chunks")
+        if context is None:
+            return
+        item, display = context
+        indices = self._ask_chunks(item, "Remove chunks", "Chunks to remove")
+        if indices is None:
+            return
+        try:
+            result = chunk_ops.remove_chunks(item.full_stack, indices)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Remove chunks", str(exc))
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "remove_chunks",
+            function_name="remove_chunks",
+            removed_chunks=list(indices),
+            chunks="all",
+        )
+        if item.current_chunk in indices:
+            item.chunk_index = 0
+        else:
+            item.chunk_index = item.current_chunk - sum(1 for i in indices if i < item.current_chunk)
+        self._replace_active_processed_stack(item, display, result, whole=True)
+        self.statusBar().showMessage(
+            f"Removed {len(indices)} chunk(s) from {item.name}; backup retained."
+        )
+
+    def swap_active_layers_and_chunks(self) -> None:
+        """4D data processing ▸ Swap z ↔ t (in place, with a backup)."""
+        context = self._active_4d_context("Swap z ↔ t")
+        if context is None:
+            return
+        item, display = context
+        result = chunk_ops.swap_z_and_t(item.full_stack)
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._record_image_operation(
+            result,
+            item,
+            "swap_z_and_t",
+            function_name="swap_z_and_t",
+            chunks="all",
+        )
+        # The same image stays on screen: chunk c, layer l → chunk l, layer c.
+        chunk, layer = item.current_chunk, display.current_index
+        item.chunk_index = layer
+        for window in self._stack_displays_for_item(item.item_id):
+            window.current_index = chunk
+        self._replace_active_processed_stack(item, display, result, whole=True)
+        self.statusBar().showMessage(
+            f"Swapped layers and chunks of {item.name}; backup retained."
+        )
+
+    def reduce_active_chunks(self, how: str) -> None:
+        """4D data processing ▸ Average / Sum chunks: a new 3D stack."""
+        title = "Average chunks" if how == "mean" else "Sum chunks"
+        context = self._active_4d_context(title)
+        if context is None:
+            return
+        item, _display = context
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = chunk_ops.reduce_chunks(item.full_stack, how)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._record_image_operation(
+            result,
+            item,
+            f"{how}_of_chunks",
+            function_name="reduce_chunks",
+            statistic=how,
+            chunks="all",
+        )
+        suffix = "tavg" if how == "mean" else "tsum"
+        saved = self._save_derived_image(
+            result, name=f"{item.name}_{suffix}", kind=title.lower()
+        )
+        self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}.")
+
+    def _selection_region(
+        self, item: ExperimentItem, display, title: str, *, quiet: bool = False
+    ):
+        """(mask, geometry metadata, physical bounds) of the image window's
+        selection, or None (with a message unless ``quiet``)."""
+        selection_type = display.viewer.active_selection_type()
+        if selection_type not in {"point", "rectangle", "circle", "ellipse", "polygon"}:
+            if not quiet:
+                QMessageBox.information(
+                    self,
+                    title,
+                    "Draw a region (or a point) in the image window first.",
+                )
+            return None
+        geometry = display.viewer.selection_geometry()
+        mask = display.viewer.selection_mask()
+        if geometry is None or not np.any(mask):
+            if not quiet:
+                QMessageBox.information(self, title, "The selection contains no pixels.")
+            return None
+        if selection_type == "rectangle":
+            roi_phys = display.viewer.get_roi_bounds()
+            roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+            geometry_metadata = rectangular_roi_metadata(item, roi_phys, roi_px)
+        else:
+            if "bounds" in geometry:
+                roi_phys = tuple(float(v) for v in geometry["bounds"])
+            elif "point" in geometry:
+                x, y = geometry["point"]
+                roi_phys = (float(x), float(y), 0.0, 0.0)
+            else:
+                vertices = np.asarray(geometry["points"], dtype=float)
+                x0, y0 = np.min(vertices, axis=0)
+                x1, y1 = np.max(vertices, axis=0)
+                roi_phys = (float(x0), float(y0), float(x1 - x0), float(y1 - y0))
+            geometry_metadata = {
+                **geometry,
+                "coordinate_space": "physical",
+                "pixel_count": int(np.count_nonzero(mask)),
+                "axis_units": {
+                    "x": item.stack.axis_units("x"),
+                    "y": item.stack.axis_units("y"),
+                },
+            }
+        return mask, geometry_metadata, roi_phys
+
+    def _ensure_t_profile_window(self) -> TProfileWindow:
+        if self.t_profile_window is None:
+            self.t_profile_window = TProfileWindow(self)
+            self.t_profile_window.save_requested.connect(self.save_t_profile)
+            self.t_profile_window.layer_change_requested.connect(
+                self._set_t_profile_source_chunk
+            )
+            self._place_window_on_available_screen(
+                self.t_profile_window,
+                force=True,
+            )
+        return self.t_profile_window
+
+    def _set_t_profile_source_chunk(self, index: int) -> None:
+        """Dragging the t profile's marker shows that chunk."""
+        window = self.t_profile_window
+        if window is None:
+            return
+        display = self._display_for_profile_window(window)
+        if display is None or not isinstance(display, StackDisplayWindow):
+            display = self._active_stack_display_window
+        if display is not None:
+            self.set_item_chunk(display.item_id, int(index))
+
+    def plot_t_profile(self, *, show_errors: bool = True, bring_to_front: bool = True) -> None:
+        """4D data processing ▸ t profile: the region's mean (or sum) on the
+        layer shown, for every chunk."""
+        context = self._active_context(show_message=show_errors)
+        if context is None:
+            return
+        item, display = context
+        if not item.is_4d:
+            if show_errors:
+                QMessageBox.information(
+                    self, "t profile", f"{item.name} has no chunks: a t profile needs 4D data."
+                )
+            return
+        region = self._selection_region(
+            item, display, "t profile", quiet=not show_errors
+        )
+        if region is None:
+            return
+        mask, geometry_metadata, roi_phys = region
+        full = item.full_stack
+        layer = int(display.current_index)
+        mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
+        values = chunk_ops.t_profile(full, mask, layer, statistic=mode)
+        if mode == "mean":
+            y_label, statistic, export_name = "Mean value", "mean value", "mean_value"
+        else:
+            y_label, statistic, export_name = "Summed ROI intensity", "summed intensity", "summed_roi_intensity"
+        layer_text = format_axis_value(full.z_value(layer), full.axis_units("z"))
+        metadata = analysis_metadata(
+            "t_profile",
+            item,
+            geometry_metadata,
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "statistic": mode,
+                "statistic_label": statistic,
+                "layer": layer,
+                "layer_value": float(full.z_value(layer)),
+            },
+            result={
+                "x_label": full.axis_label("t"),
+                "y_label": y_label,
+                "data_name": export_name,
+                "t_axis_attrs": dict(full.data_array.coords["t"].attrs),
+            },
+        )
+        window = self._ensure_t_profile_window()
+        window.set_profile(
+            values,
+            full.t_coords,
+            roi_phys,
+            item.name,
+            x_label=full.axis_label("t"),
+            y_label=y_label,
+            title=f"{y_label} vs t (layer {layer}, {layer_text})",
+            statistic_text=statistic,
+            export_column_name=export_name,
+            source_name=item.original_stack.name,
+            analysis_metadata=metadata,
+        )
+        window.set_current_frame(item.current_chunk, raw_value=full.t_value(item.current_chunk))
+        if bring_to_front:
+            self._show_graph_linked_window(window, display)
+
+    def save_t_profile(self) -> None:
+        window = self.t_profile_window
+        if (
+            window is None
+            or window._x.size == 0
+            or not isinstance(window._analysis_metadata, dict)
+        ):
+            return
+        metadata = window._analysis_metadata
+        profile = xr.DataArray(
+            np.asarray(window._y, dtype=np.float64),
+            dims=("t",),
+            coords={
+                "t": xr.DataArray(
+                    np.asarray(window._x, dtype=np.float64),
+                    dims=("t",),
+                    attrs=deepcopy(metadata["result"].get("t_axis_attrs", {})),
+                )
+            },
+            attrs={
+                "analysis_type": "t_profile",
+                ANALYSIS_METADATA_KEY: deepcopy(metadata),
+            },
+            name="signal",
+        )
+        item = self._save_line_analysis(
+            profile,
+            name=f"{window._source_name}_tprof",
+            kind="t profile",
+        )
+        metadata = self._annotate_saved_analysis(item)
+        self._refresh_profile_overview_for_metadata(metadata)
+
+    def make_active_tz_map(self) -> None:
+        """4D data processing ▸ t–z map: the region's mean (or sum) for every
+        layer and chunk, as an image (x: z, y: t)."""
+        context = self._active_4d_context("t–z map")
+        if context is None:
+            return
+        item, display = context
+        region = self._selection_region(item, display, "t–z map")
+        if region is None:
+            return
+        mask, geometry_metadata, _roi = region
+        mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = chunk_ops.tz_map(item.full_stack, mask, statistic=mode)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._record_image_operation(
+            result,
+            item,
+            "tz_map",
+            function_name="tz_map",
+            statistic=mode,
+            region=geometry_metadata,
+            chunks="all",
+        )
+        saved = self._save_derived_image(result, name=f"{item.name}_tz", kind="t-z map")
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}.")
+
+    def combine_stacks_to_4d(self, item_ids) -> None:
+        """Data Browser ▸ Combine into 4D… / 4D data processing ▸ Combine
+        stacks → 4D."""
+        items = [self.experiment.get(str(item_id)) for item_id in item_ids]
+        items = [item for item in items if item is not None and item.is_image]
+        if len(items) < 2:
+            QMessageBox.information(
+                self,
+                "Combine into 4D",
+                "Select two or more image stacks of one size in the Data Browser.",
+            )
+            return
+        if any(item.is_4d or item.kind == "backup" for item in items):
+            QMessageBox.information(
+                self,
+                "Combine into 4D",
+                "Select 3D stacks only (no 4D datasets or backups).",
+            )
+            return
+        dialog = CombineChunksDialog([item.name for item in items], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        settings = dialog.settings()
+        count = len(items)
+        try:
+            result = chunk_ops.combine_stacks(
+                [item.stack for item in items],
+                name=settings["name"],
+                t_values=[settings["start"] + settings["step"] * i for i in range(count)],
+                t_units=settings["units"],
+                t_label=settings["label"],
+                source_names=[item.name for item in items],
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Combine into 4D", str(exc))
+            return
+        self._record_image_operation(
+            result,
+            items[0],
+            "combine_stacks",
+            function_name="combine_stacks",
+            sources=[
+                source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
+                for item in items
+            ],
+            chunks="all",
+        )
+        result.name = settings["name"]
+        saved = self.experiment.add_stack(
+            result,
+            name=settings["name"],
+            kind="4D",
+            parent_id=items[0].parent_id,
+        )
+        self._refresh_browser(select_id=saved.item_id)
+        self._mark_experiment_dirty("combine_stacks")
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Combined {count} stacks into the 4D dataset {saved.name}."
+        )
+
+    def set_item_all_chunks(self, item_id: str, enabled: bool) -> None:
+        """Switch whether processing of a 4D dataset applies to every chunk."""
+        item = self.experiment.get(str(item_id))
+        if item is None:
+            return
+        item.all_chunks = bool(enabled) and item.is_4d
+        for window in self._stack_displays_for_item(item.item_id):
+            setter = getattr(window, "set_all_chunks", None)
+            if setter is not None:
+                setter(item.all_chunks)
+
     def _on_display_frame_changed(
         self,
         item_id: str,
@@ -14627,6 +15413,13 @@ class MainWindow(QMainWindow):
                 index,
                 raw_value=item.stack.z_value(index),
             )
+        if (
+            item.is_4d
+            and self.t_profile_window is not None
+            and self.t_profile_window.isVisible()
+        ):
+            # The t profile is of the layer shown.
+            self.plot_t_profile(show_errors=False, bring_to_front=False)
         if (
             self.line_slice_window is not None
             and self.line_slice_window.isVisible()
@@ -14697,6 +15490,12 @@ class MainWindow(QMainWindow):
                 show_errors=False,
                 bring_to_front=False,
             )
+        if (
+            item_id == self.active_window_id
+            and self.t_profile_window is not None
+            and self.t_profile_window.isVisible()
+        ):
+            self.plot_t_profile(show_errors=False, bring_to_front=False)
 
     def _on_display_line_changed(self, item_id: str) -> None:
         _item, display = self._target_for_id(str(item_id))
@@ -15650,8 +16449,11 @@ class MainWindow(QMainWindow):
         self.processing.set_alignment_running(True)
         # The result is only applied if the dataset is still this exact stack.
         self._alignment_source_stack = item.stack
-        self._alignment_worker = AlignmentWorker(
-            stack=item.stack.data,
+        # 4D data: the chunk being corrected, or (All chunks) every chunk in
+        # turn, the shown one first.
+        self._alignment_source_full = item.full_stack if item.is_4d else None
+        self._alignment_source_chunk = item.current_chunk
+        worker_options = dict(
             reference_index=reference_index,
             roi=roi,
             method=alignment_method,
@@ -15664,18 +16466,23 @@ class MainWindow(QMainWindow):
             interpolation_order=Preferences.load(self.settings).interpolation_order,
             reference_mode=self._current_alignment_reference_mode(),
         )
-        self._alignment_thread = create_alignment_thread(
-            self._alignment_worker
-        )
-        self._alignment_worker.progress.connect(self._on_alignment_progress)
-        self._alignment_worker.finished.connect(self._on_alignment_finished)
-        self._alignment_worker.failed.connect(self._on_alignment_failed)
-        self._alignment_worker.finished.connect(self._cleanup_alignment_thread)
-        self._alignment_worker.failed.connect(self._cleanup_alignment_thread)
-        self._alignment_thread.finished.connect(
-            self._alignment_thread.deleteLater
-        )
-        self._alignment_thread.start()
+        if item.is_4d and item.all_chunks:
+            current = item.current_chunk
+            self._alignment_chunk_run = {
+                "order": [current] + [
+                    index
+                    for index in range(item.full_stack.n_chunks)
+                    if index != current
+                ],
+                "results": {},
+                "options": worker_options,
+            }
+            self._alignment_operation_details["chunks"] = "all"
+        else:
+            self._alignment_chunk_run = None
+            if item.is_4d:
+                self._alignment_operation_details["chunks"] = [item.current_chunk]
+        self._start_alignment_worker(item.stack.data, worker_options)
         self.task_center.update_task(
             "alignment",
             f"Drift correction: {item.name}",
@@ -15689,6 +16496,41 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(
             f"Drift correction started for {item.name}{worker_note}."
+        )
+
+    def _start_alignment_worker(self, data, options: dict) -> None:
+        self._alignment_worker = AlignmentWorker(stack=data, **options)
+        self._alignment_thread = create_alignment_thread(
+            self._alignment_worker
+        )
+        self._alignment_worker.progress.connect(self._on_alignment_progress)
+        self._alignment_worker.finished.connect(self._on_alignment_finished)
+        self._alignment_worker.failed.connect(self._on_alignment_failed)
+        self._alignment_worker.finished.connect(self._cleanup_alignment_thread)
+        self._alignment_worker.failed.connect(self._cleanup_alignment_thread)
+        self._alignment_thread.finished.connect(
+            self._alignment_thread.deleteLater
+        )
+        self._alignment_thread.start()
+
+    def _start_next_alignment_chunk(self) -> None:
+        """All chunks: correct the next chunk, unless the data changed."""
+        run = self._alignment_chunk_run
+        source_full = self._alignment_source_full
+        item = self.experiment.get(self._alignment_chunk_item_id or "")
+        if run is None or source_full is None:
+            return
+        if item is None or item.full_stack is not source_full:
+            self._alignment_chunk_run = None
+            self._on_alignment_failed(
+                "The dataset was changed or removed while its chunks were "
+                "being drift corrected; it was left as it is."
+            )
+            return
+        index = run["order"][len(run["results"])]
+        self._alignment_target_id = item.item_id
+        self._start_alignment_worker(
+            source_full.chunk(index).data, run["options"]
         )
 
     def _bounded_alignment_workers(
@@ -15734,10 +16576,12 @@ class MainWindow(QMainWindow):
         seen: set[tuple[int, int]] = set()
         total = 0
         for item in self.experiment.items():
-            for stack in (item.stack, item.original_stack):
+            for stack in (item.full_stack, item.original_stack):
                 if stack is None:
                     continue
                 array = np.asarray(stack.data)
+                if ondemand.is_on_demand(stack.data):
+                    continue  # in a file, read on demand: not in memory
                 root = array
                 while isinstance(root.base, np.ndarray):
                     root = root.base
@@ -15769,17 +16613,23 @@ class MainWindow(QMainWindow):
         percent = int(round(100 * done / total)) if total else 0
         self.processing.progress_align.setValue(percent)
         item = self.experiment.get(self._alignment_target_id or "")
+        run = self._alignment_chunk_run
+        chunk_text = (
+            f" (chunk {len(run['results']) + 1} of {len(run['order'])})"
+            if run is not None
+            else ""
+        )
         self.task_center.update_task(
             "alignment",
             (
-                f"Drift correction: {item.name}"
+                f"Drift correction: {item.name}{chunk_text}"
                 if item is not None
-                else "Drift correction"
+                else f"Drift correction{chunk_text}"
             ),
             done,
             total,
         )
-        self.statusBar().showMessage(f"Drift correction: {done}/{total}")
+        self.statusBar().showMessage(f"Drift correction{chunk_text}: {done}/{total}")
 
     def _on_alignment_finished(
         self,
@@ -15788,6 +16638,40 @@ class MainWindow(QMainWindow):
         transforms,
         transform_models,
     ) -> None:
+        run = getattr(self, "_alignment_chunk_run", None)
+        if run is not None:
+            index = run["order"][len(run["results"])]
+            values = np.asarray(aligned_data)
+            if "aligned" not in run:
+                # One 4D result, filled chunk by chunk (no second copy).
+                run["aligned"] = np.empty(
+                    (len(run["order"]), *values.shape), dtype=values.dtype
+                )
+            run["aligned"][index] = values
+            del values, aligned_data
+            run["results"][index] = (
+                np.asarray(shifts),
+                np.asarray(transforms),
+                list(transform_models),
+            )
+            if len(run["results"]) < len(run["order"]):
+                # After this worker's thread is cleaned up.
+                self._alignment_chunk_item_id = self._alignment_target_id
+                done = len(run["results"])
+                self.statusBar().showMessage(
+                    f"Drift correction: chunk {done + 1} of {len(run['order'])}"
+                )
+                QTimer.singleShot(0, self._start_next_alignment_chunk)
+                return
+            self._alignment_chunk_run = None
+            order = sorted(run["results"])
+            aligned_data = run["aligned"]
+            self._alignment_operation_details["chunk_shifts_yx"] = [
+                run["results"][i][0].tolist() for i in order
+            ]
+            shifts = np.stack([run["results"][i][0] for i in order])
+            transforms = np.stack([run["results"][i][1] for i in order])
+            transform_models = [run["results"][i][2] for i in order]
         try:
             self._apply_alignment_result(
                 aligned_data,
@@ -15805,6 +16689,7 @@ class MainWindow(QMainWindow):
             )
         finally:
             self._alignment_source_stack = None
+            self._alignment_source_full = None
             self._alignment_running = False
             self._sync_processing_target()
             self.processing.set_alignment_running(False)
@@ -15819,20 +16704,42 @@ class MainWindow(QMainWindow):
         item_id = self._alignment_target_id
         item = self.experiment.get(item_id or "")
         source = getattr(self, "_alignment_source_stack", None)
-        changed_meanwhile = (
-            item is not None
-            and source is not None
-            and item.stack is not source
-        )
-        if changed_meanwhile:
+        source_full = getattr(self, "_alignment_source_full", None)
+        all_chunks = np.ndim(aligned_data) == 4
+        if item is not None and source_full is not None:
+            # 4D data: moving to another chunk meanwhile is no change.
+            changed_meanwhile = item.full_stack is not source_full
+            if all_chunks:
+                source = source_full
+        else:
+            changed_meanwhile = (
+                item is not None
+                and source is not None
+                and item.stack is not source
+            )
+        if changed_meanwhile or all_chunks:
             # The dataset was edited while drift ran: keep the edit and
             # store the drift result separately instead of overwriting it.
+            # (Every chunk corrected: the 4D data it came from.)
             base_stack = source
         else:
             base_stack = item.stack if item is not None else None
         if item is not None and base_stack is not None:
             attrs = dict(base_stack.data_array.attrs)
-            if self.processing.chk_save_drift_metadata.isChecked():
+            if all_chunks:
+                # One correction per chunk: kept per chunk, not as a saved
+                # drift that could be applied to another 3D stack.
+                for key in (
+                    "alignment_shifts",
+                    "alignment_transforms",
+                    "alignment_models",
+                    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+                ):
+                    attrs.pop(key, None)
+                if self.processing.chk_save_drift_metadata.isChecked():
+                    attrs["alignment_shifts"] = np.asarray(shifts)
+                    attrs["alignment_models"] = [list(models) for models in transform_models]
+            elif self.processing.chk_save_drift_metadata.isChecked():
                 attrs["alignment_shifts"] = np.asarray(shifts)
                 attrs["alignment_transforms"] = np.asarray(transforms)
                 attrs["alignment_models"] = list(transform_models)
@@ -15915,15 +16822,27 @@ class MainWindow(QMainWindow):
                 )
                 self._finish_alignment_feedback(fallback_layers)
                 return
-            item = self.experiment.update_stack(
-                item.item_id,
-                aligned_stack,
-                update_name=False,
-            )
+            if source_full is not None and not aligned_stack.is_4d:
+                # Back into the chunk it came from, whichever is shown now.
+                item = self.experiment.update_stack(
+                    item.item_id,
+                    source_full.with_chunk(
+                        self._alignment_source_chunk, aligned_stack
+                    ),
+                    update_name=False,
+                    whole=True,
+                )
+            else:
+                item = self.experiment.update_stack(
+                    item.item_id,
+                    aligned_stack,
+                    update_name=False,
+                    whole=aligned_stack.is_4d,
+                )
             item.kind = "processed"
-            display = self.stack_display_windows.get(item.item_id)
-            if display is not None:
+            for display in self._stack_displays_for_item(item.item_id):
                 display.set_stack(item.stack, item.name)
+            display = self.stack_display_windows.get(item.item_id)
             self._refresh_browser(select_id=item.item_id)
             self._update_saved_drift_selection()
             if self.active_window_id == item.item_id and display is not None:
@@ -15961,6 +16880,8 @@ class MainWindow(QMainWindow):
         self.notify("Drift correction finished.")
 
     def _on_alignment_failed(self, message: str) -> None:
+        self._alignment_chunk_run = None
+        self._alignment_source_full = None
         self._alignment_running = False
         self._sync_processing_target()
         self.processing.set_alignment_running(False)
@@ -16078,6 +16999,7 @@ class MainWindow(QMainWindow):
         for window in self.individual_processing_windows.values():
             window.shutdown()
         self.one_d_operations_window.shutdown()
+        self.four_d_processing_window.shutdown()
         self.processing_window.shutdown()
         self.jupyter_kernel.stop()
         # A clean quit: the user saved or chose to discard the changes.

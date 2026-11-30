@@ -53,6 +53,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -953,6 +954,8 @@ def _item_shape_text(item: ExperimentItem) -> str:
         return f"{item.profile.size} points"
     assert item.stack is not None
     ny, nx = item.stack.shape2d
+    if item.is_4d:
+        return f"{item.full_stack.n_chunks}×{item.stack.n_images}×{ny}×{nx}"
     return f"{item.stack.n_images}×{ny}×{nx}"
 
 
@@ -1030,6 +1033,8 @@ def _item_type_text(item: ExperimentItem) -> str:
     if item.profile is not None:
         return "line"
     assert item.stack is not None
+    if item.is_4d:
+        return "4D"
     return "stack" if item.stack.n_images > 1 else "image"
 
 
@@ -1146,7 +1151,7 @@ def _metadata_dict(item: ExperimentItem) -> dict:
             ),
         }
         return metadata
-    stack = item.stack
+    stack = item.full_stack
     assert stack is not None
     da = stack.data_array
     metadata = {
@@ -1163,7 +1168,7 @@ def _metadata_dict(item: ExperimentItem) -> dict:
                 "size": int(da.coords[axis].size),
                 "attrs": dict(da.coords[axis].attrs),
             }
-            for axis in ("z", "y", "x")
+            for axis in stack.axes
         },
         "attrs": _summarize_metadata_value(dict(da.attrs)),
     }
@@ -1356,7 +1361,7 @@ class DatasetScalingDialog(QDialog):
         if isinstance(dataset, ImageStack):
             data_array = dataset.data_array
             dataset_name = dataset.name
-            axes = ("x", "y", "z")
+            axes = ("x", "y", "z", "t") if dataset.is_4d else ("x", "y", "z")
         elif isinstance(dataset, xr.DataArray):
             data_array = dataset
             dataset_name = str(dataset.name or "dataset")
@@ -2122,6 +2127,60 @@ class DomainSegmentationDialog(QDialog):
 
     def _update_method_controls(self) -> None:
         self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+
+
+class CombineChunksDialog(QDialog):
+    """Name and chunk axis of 3D stacks combined into a 4D dataset."""
+
+    def __init__(self, names: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Combine into 4D")
+        layout = QVBoxLayout(self)
+        shown = ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
+        intro = QLabel(
+            f"{len(names)} stacks become the chunks of one 4D dataset, in "
+            f"this order: {shown}."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        form = QFormLayout()
+        self.edit_name = QLineEdit(f"{names[0]}_4D" if names else "4D")
+        self.edit_label = QLineEdit("t")
+        self.edit_label.setPlaceholderText("t, time, temperature…")
+        self.edit_units = QLineEdit("index")
+        self.spin_start = QDoubleSpinBox()
+        self.spin_step = QDoubleSpinBox()
+        for spin, value in ((self.spin_start, 0.0), (self.spin_step, 1.0)):
+            spin.setRange(-1e12, 1e12)
+            spin.setDecimals(6)
+            spin.setValue(value)
+        form.addRow("Name", self.edit_name)
+        form.addRow("Chunk axis label", self.edit_label)
+        form.addRow("Units", self.edit_units)
+        form.addRow("First value", self.spin_start)
+        form.addRow("Step", self.spin_step)
+        layout.addLayout(form)
+        hint = QLabel(
+            "The axis can be changed later with Set dataset scaling."
+        )
+        set_label_role(hint, "hint")
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def settings(self) -> dict:
+        return {
+            "name": self.edit_name.text().strip() or "4D",
+            "label": self.edit_label.text().strip() or "t",
+            "units": self.edit_units.text().strip(),
+            "start": float(self.spin_start.value()),
+            "step": float(self.spin_step.value()),
+        }
 
 
 class XMCDSourceDialog(QDialog):
@@ -3045,6 +3104,7 @@ class WorkspaceDock(QWidget):
     restore_backup_requested = pyqtSignal(str)
     make_copy_requested = pyqtSignal(str)
     make_stack_requested = pyqtSignal(list)
+    combine_4d_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
     root_changed = pyqtSignal(str)
@@ -4049,7 +4109,11 @@ class WorkspaceDock(QWidget):
             return item.stack.n_images if item.stack is not None else None
         if self._sort_mode == "shape":
             if item.stack is not None:
-                return (item.stack.n_images, *item.stack.shape2d)
+                return (
+                    item.full_stack.n_chunks,
+                    item.stack.n_images,
+                    *item.stack.shape2d,
+                )
             return (1, 1, item.profile.size) if item.profile is not None else None
         if self._sort_mode == "dimensions":
             return item.stack.shape2d if item.stack is not None else None
@@ -4282,9 +4346,14 @@ class WorkspaceDock(QWidget):
             return
         assert item.stack is not None
         self.thumbnail.set_preview(stack_thumbnail(item.stack))
+        chunks = (
+            f"{item.full_stack.n_chunks} chunks of "
+            if item.is_4d
+            else ""
+        )
         self.preview_details.setText(
             f"{item.name}\n"
-            f"{item.stack.n_images} frame(s), {item.stack.shape2d[0]} x "
+            f"{chunks}{item.stack.n_images} frame(s), {item.stack.shape2d[0]} x "
             f"{item.stack.shape2d[1]} pixels\n{source}"
         )
 
@@ -4540,6 +4609,11 @@ class WorkspaceDock(QWidget):
         if len(item_ids) >= 2:
             self.make_transient_stack_requested.emit(item_ids)
 
+    def _emit_combine_4d_selected(self) -> None:
+        item_ids = self.selected_item_ids()
+        if len(item_ids) >= 2:
+            self.combine_4d_requested.emit(item_ids)
+
     def _emit_remove_selected(self) -> None:
         selected = self.selected_node()
         if selected is None:
@@ -4788,6 +4862,18 @@ class WorkspaceDock(QWidget):
                         enabled=self.btn_make_stack.isEnabled(),
                     ),
                     DataBrowserMenuAction(
+                        "Combine into 4D…",
+                        self._emit_combine_4d_selected,
+                        enabled=self.btn_make_stack.isEnabled()
+                        and not any(
+                            item is not None and item.is_4d
+                            for item in (
+                                self._experiment.get(item_id)
+                                for item_id in self.selected_item_ids()
+                            )
+                        ),
+                    ),
+                    DataBrowserMenuAction(
                         "Average stack",
                         lambda: self.average_item_requested.emit(node_id),
                         enabled=(
@@ -4872,6 +4958,16 @@ class ProcessingPanel(QWidget):
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
+    # 4D data (Chunks group).
+    extract_chunks_requested = pyqtSignal()
+    split_chunks_requested = pyqtSignal()
+    remove_chunks_requested = pyqtSignal()
+    swap_chunks_requested = pyqtSignal()
+    average_chunks_requested = pyqtSignal()
+    sum_chunks_requested = pyqtSignal()
+    t_profile_requested = pyqtSignal()
+    tz_map_requested = pyqtSignal()
+    combine_chunks_requested = pyqtSignal()
     rotate_axes_requested = pyqtSignal()
     bin_image_requested = pyqtSignal()
     resample_image_requested = pyqtSignal()
@@ -4959,6 +5055,16 @@ class ProcessingPanel(QWidget):
             panel_id: (self._scrollable_page(content), title)
             for panel_id, (content, title, _tooltip) in content_pages.items()
         }
+        # The 4D data processing panel has its own window (Operations > 4D
+        # data processing; FourDProcessingWindow), not a tab. It is built here
+        # so that it follows the same active target as the tabs.
+        self.four_d_page = self._scrollable_page(self._build_four_d_panel())
+        self.four_d_page.setToolTip(
+            "Operations on the chunks (t) of the 4D dataset in the front "
+            "image window. Chunk lists use 0-based entries such as 0,3,5-8. "
+            "Combine stacks → 4D joins the 3D stacks selected in the Data "
+            "Browser."
+        )
         self.tab_tooltips = {
             panel_id: tooltip
             for panel_id, (_content, _title, tooltip) in content_pages.items()
@@ -5038,6 +5144,36 @@ class ProcessingPanel(QWidget):
         button.setMinimumHeight(24)
         button.setMaximumHeight(32)
         return button
+
+    def _compact_group(
+        self,
+        title: str,
+        rows: list[tuple[QWidget, ...]],
+    ) -> QGroupBox:
+        """A titled group of compact buttons, two per row (one alone spans
+        the row)."""
+        group = QGroupBox(title)
+        group_layout = QGridLayout(group)
+        group_layout.setContentsMargins(8, 6, 8, 8)
+        group_layout.setHorizontalSpacing(8)
+        group_layout.setVerticalSpacing(6)
+        group_layout.setColumnStretch(0, 1)
+        group_layout.setColumnStretch(1, 1)
+        for row_widgets in rows:
+            row_index = group_layout.rowCount()
+            visible_widgets = row_widgets[:2]
+            for column, widget in enumerate(visible_widgets):
+                if isinstance(widget, QPushButton):
+                    self._compact_action_button(widget, expand=True)
+                column_span = 2 if len(visible_widgets) == 1 else 1
+                group_layout.addWidget(
+                    widget,
+                    row_index,
+                    column,
+                    1,
+                    column_span,
+                )
+        return group
 
     @staticmethod
     def _button_role(button: QPushButton, role: str | None) -> None:
@@ -5667,29 +5803,7 @@ class ProcessingPanel(QWidget):
         self.btn_partition_image.setToolTip(
             "Like Partition wave, but only the layer shown in the image window."
         )
-        def compact_group(title: str, rows: list[tuple[QWidget, ...]]) -> QGroupBox:
-            group = QGroupBox(title)
-            group_layout = QGridLayout(group)
-            group_layout.setContentsMargins(8, 6, 8, 8)
-            group_layout.setHorizontalSpacing(8)
-            group_layout.setVerticalSpacing(6)
-            group_layout.setColumnStretch(0, 1)
-            group_layout.setColumnStretch(1, 1)
-            for row_widgets in rows:
-                row_index = group_layout.rowCount()
-                visible_widgets = row_widgets[:2]
-                for column, widget in enumerate(visible_widgets):
-                    if isinstance(widget, QPushButton):
-                        self._compact_action_button(widget, expand=True)
-                    column_span = 2 if len(visible_widgets) == 1 else 1
-                    group_layout.addWidget(
-                        widget,
-                        row_index,
-                        column,
-                        1,
-                        column_span,
-                    )
-            return group
+        compact_group = self._compact_group
 
         layout.setSpacing(6)
         layout.addWidget(self.lbl_operations_target)
@@ -5811,6 +5925,137 @@ class ProcessingPanel(QWidget):
             self.partition_image_requested
         )
         return tab
+
+    def _build_four_d_panel(self) -> QWidget:
+        """The 4D data processing panel: operations on the chunk axis ``t``."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        title = QLabel("4D data processing")
+        set_label_role(title, "title")
+        self.lbl_four_d_target = QLabel("Target: no active image window")
+        self.lbl_four_d_target.setWordWrap(True)
+        set_label_role(self.lbl_four_d_target, "heading")
+        self.btn_extract_chunks = QPushButton("Extract chunk")
+        self.btn_extract_chunks.setToolTip(
+            "Copy chunks into a new dataset: one chunk gives a 3D stack, "
+            "several a 4D dataset."
+        )
+        self.btn_split_chunks = QPushButton("Split to folder")
+        self.btn_split_chunks.setToolTip(
+            "Every chunk as its own 3D stack, in a new folder."
+        )
+        self.btn_remove_chunks = QPushButton("Remove chunks")
+        self.btn_remove_chunks.setToolTip(
+            "Remove chunks from the dataset (a backup is kept)."
+        )
+        self.btn_swap_chunks = QPushButton("Swap z ↔ t")
+        self.btn_swap_chunks.setToolTip(
+            "Exchange layers and chunks: layer k of chunk n becomes layer n "
+            "of chunk k. One layer per chunk gives a 3D stack along t."
+        )
+        self.btn_average_chunks = QPushButton("Average chunks")
+        self.btn_average_chunks.setToolTip(
+            "The mean of all chunks, point by point, as a new 3D stack."
+        )
+        self.btn_sum_chunks = QPushButton("Sum chunks")
+        self.btn_sum_chunks.setToolTip(
+            "The sum of all chunks, point by point, as a new 3D stack."
+        )
+        self.btn_t_profile = QPushButton("t profile")
+        self.btn_t_profile.setToolTip(
+            "Mean (or sum, as for the z profile) of the selected region on "
+            "the layer shown, for every chunk."
+        )
+        self.btn_tz_map = QPushButton("t–z map")
+        self.btn_tz_map.setToolTip(
+            "Mean (or sum) of the selected region for every layer and "
+            "chunk, as an image: x is z, y is t."
+        )
+        self.btn_combine_chunks = QPushButton("Combine stacks → 4D")
+        self.btn_combine_chunks.setToolTip(
+            "Join the 3D stacks selected in the Data Browser (one size) into "
+            "a 4D dataset, one chunk each, in the order they were selected."
+        )
+        # Enabled for a 4D dataset in front; Combine uses the Data Browser.
+        self.chunk_buttons = (
+            self.btn_extract_chunks,
+            self.btn_split_chunks,
+            self.btn_remove_chunks,
+            self.btn_swap_chunks,
+            self.btn_average_chunks,
+            self.btn_sum_chunks,
+            self.btn_t_profile,
+            self.btn_tz_map,
+        )
+        note = QLabel(
+            "Other operations work on the chunk shown, or on every chunk "
+            "with All chunks in the image window."
+        )
+        note.setWordWrap(True)
+        set_label_role(note, "hint")
+
+        layout.setSpacing(6)
+        layout.addWidget(title)
+        layout.addWidget(self.lbl_four_d_target)
+        layout.addWidget(
+            self._compact_group(
+                "Chunks",
+                [
+                    (self.btn_extract_chunks, self.btn_split_chunks),
+                    (self.btn_remove_chunks, self.btn_swap_chunks),
+                ],
+            )
+        )
+        layout.addWidget(
+            self._compact_group(
+                "Average / sum",
+                [(self.btn_average_chunks, self.btn_sum_chunks)],
+            )
+        )
+        layout.addWidget(
+            self._compact_group(
+                "Profiles along t",
+                [(self.btn_t_profile, self.btn_tz_map)],
+            )
+        )
+        layout.addWidget(
+            self._compact_group(
+                "Make 4D data",
+                [(self.btn_combine_chunks,)],
+            )
+        )
+        layout.addStretch()
+        layout.addWidget(note)
+
+        for button, signal in (
+            (self.btn_extract_chunks, self.extract_chunks_requested),
+            (self.btn_split_chunks, self.split_chunks_requested),
+            (self.btn_remove_chunks, self.remove_chunks_requested),
+            (self.btn_swap_chunks, self.swap_chunks_requested),
+            (self.btn_average_chunks, self.average_chunks_requested),
+            (self.btn_sum_chunks, self.sum_chunks_requested),
+            (self.btn_t_profile, self.t_profile_requested),
+            (self.btn_tz_map, self.tz_map_requested),
+            (self.btn_combine_chunks, self.combine_chunks_requested),
+        ):
+            button.clicked.connect(signal)
+        return tab
+
+    @staticmethod
+    def _four_d_target_text(item: ExperimentItem | None) -> str:
+        """The 4D panel's target line: the dataset and the chunk shown."""
+        if item is None:
+            return "Target: no active image window"
+        if not item.is_4d:
+            return f"Target: {item.name} (not 4D data)"
+        info = getattr(item.stack, "chunk_info", None)
+        if info is None:
+            return f"Target: {item.name}"
+        text = f"Target: {item.name}, {info.text()}"
+        value = info.value_text()
+        if value:
+            text += f" ({info.label} = {value})"
+        return text
 
     def _build_explore_images_tab(self) -> QWidget:
         tab = QWidget()
@@ -6273,6 +6518,7 @@ class ProcessingPanel(QWidget):
         self.lbl_profile_target.setText(text)
         self.lbl_drift_target.setText(text)
         self.lbl_operations_target.setText(text)
+        self.lbl_four_d_target.setText(self._four_d_target_text(item))
         self.spin_reference.setMaximum(frame_max)
         if current_frame is not None:
             self.spin_reference.blockSignals(True)
@@ -6364,6 +6610,11 @@ class ProcessingPanel(QWidget):
         self.btn_average_delete_stack.setEnabled(enabled and frame_max > 0)
         self.btn_flip_stack.setEnabled(enabled and frame_max > 0)
         self.btn_rotate_axes.setEnabled(enabled and frame_max > 0)
+        is_4d = bool(enabled and item is not None and item.is_4d)
+        for button in self.chunk_buttons:
+            button.setEnabled(is_4d and not interactive_preview)
+        # Uses the Data Browser selection, whatever is in front.
+        self.btn_combine_chunks.setEnabled(True)
         self.btn_restore.setEnabled(enabled and self._backup_available)
         self.btn_operations_restore.setEnabled(
             enabled and self._backup_available
@@ -7284,6 +7535,33 @@ class OneDOperationsWindow(_MonitorAwarePanelWindow):
         self.close()
 
 
+class FourDProcessingWindow(_MonitorAwarePanelWindow):
+    """Persistent standalone window for the 4D data processing panel
+    (:attr:`ProcessingPanel.four_d_page`)."""
+
+    user_hidden = pyqtSignal()
+
+    def __init__(self, panel: QWidget, parent=None) -> None:
+        super().__init__(parent)
+        self._allow_close = False
+        self.setWindowTitle("pyAthina 4D data processing Panel")
+        self.setCentralWidget(panel)
+        self._preferred_panel_size = QSize(380, 440)
+        self.resize(self._preferred_panel_size)
+
+    def closeEvent(self, event) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+            return
+        self.hide()
+        self.user_hidden.emit()
+        event.ignore()
+
+    def shutdown(self) -> None:
+        self._allow_close = True
+        self.close()
+
+
 class IndividualProcessingWindow(_MonitorAwarePanelWindow):
     reattach_requested = pyqtSignal(str)
 
@@ -7610,6 +7888,9 @@ class StackDisplayWindow(QMainWindow):
     closed = pyqtSignal(str)
     activated = pyqtSignal(str)
     frame_changed = pyqtSignal(str, int)
+    # 4D data: another chunk asked for, and the All chunks switch.
+    chunk_changed = pyqtSignal(str, int)
+    all_chunks_toggled = pyqtSignal(str, bool)
     roi_changed = pyqtSignal(str)
     line_roi_changed = pyqtSignal(str)
     line_roi_finished = pyqtSignal(str)
@@ -7874,16 +8155,61 @@ class StackDisplayWindow(QMainWindow):
         self.layer_controls = QWidget()
         slider_row = QHBoxLayout(self.layer_controls)
         slider_row.setContentsMargins(0, 0, 0, 0)
+        # 4D data: a chunk row above the layer row; both rows are labelled
+        # then. Hidden for 3D data.
+        self.lbl_layer_caption = QLabel("Layer")
+        self.lbl_chunk_caption = QLabel("Chunk")
+        caption_width = 4 + max(
+            self.lbl_layer_caption.fontMetrics().horizontalAdvance(text)
+            for text in ("Layer", "Chunk")
+        )
+        for caption in (self.lbl_layer_caption, self.lbl_chunk_caption):
+            set_label_role(caption, "hint")
+            caption.setFixedWidth(caption_width)
+        self.lbl_layer_caption.hide()
+        slider_row.addWidget(self.lbl_layer_caption)
         slider_row.addWidget(self.slider, stretch=1)
         slider_row.addSpacing(6)
         slider_row.addWidget(self.spin_layer)
         slider_row.addWidget(self.lbl_layer_info)
+        self.chunk_slider = QSlider(Qt.Orientation.Horizontal)
+        self.chunk_slider.setTracking(True)
+        self.spin_chunk = QSpinBox()
+        self.spin_chunk.setToolTip(
+            "Displayed chunk (0-based) / number of chunks (↑/↓)"
+        )
+        self.spin_chunk.setFixedWidth(96)
+        self.lbl_chunk_info = QLabel()
+        self.lbl_chunk_info.setToolTip("Chunk axis value")
+        set_label_role(self.lbl_chunk_info, "hint")
+        tabular_digits(self.lbl_chunk_info)
+        tabular_digits(self.spin_chunk)
+        self.btn_all_chunks = QPushButton("All chunks")
+        self.btn_all_chunks.setCheckable(True)
+        set_button_role(self.btn_all_chunks, "toggle")
+        self.btn_all_chunks.setToolTip(
+            "On: processing (filters, background, normalising, binning, "
+            "XMCD, drift correction…) applies to every chunk of this 4D "
+            "dataset. Off: only to the chunk shown. Operations that change "
+            "the image size always apply to every chunk."
+        )
+        self.chunk_controls = QWidget()
+        chunk_row = QHBoxLayout(self.chunk_controls)
+        chunk_row.setContentsMargins(0, 0, 0, 0)
+        chunk_row.addWidget(self.lbl_chunk_caption)
+        chunk_row.addWidget(self.chunk_slider, stretch=1)
+        chunk_row.addSpacing(6)
+        chunk_row.addWidget(self.spin_chunk)
+        chunk_row.addWidget(self.lbl_chunk_info)
+        chunk_row.addWidget(self.btn_all_chunks)
+        self.chunk_controls.hide()
         self.lbl_combination_pair = QLabel()
         set_label_role(self.lbl_combination_pair, "heading")
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
         layout.addLayout(toolbar_row)
         layout.addWidget(self.histogram_row)
+        layout.addWidget(self.chunk_controls)  # 4D only: the chunk slider
         layout.addWidget(self.layer_controls)  # the layer slider, on top
         layout.addWidget(self.viewer, stretch=1)
         layout.addWidget(self.lbl_combination_pair)
@@ -7896,6 +8222,16 @@ class StackDisplayWindow(QMainWindow):
                 lambda step=step: self.step_layer(step)
             )
         self.spin_layer.valueChanged.connect(self.set_frame)
+        self.chunk_slider.valueChanged.connect(self._request_chunk)
+        self.spin_chunk.valueChanged.connect(self._request_chunk)
+        self.btn_all_chunks.toggled.connect(
+            lambda enabled: self.all_chunks_toggled.emit(self.item_id, enabled)
+        )
+        # ↑/↓ step through the chunks of 4D data, ⇧ by 10.
+        for keys, step in (("Up", 1), ("Down", -1), ("Shift+Up", 10), ("Shift+Down", -10)):
+            QShortcut(QKeySequence(keys), self).activated.connect(
+                lambda step=step: self.step_chunk(step)
+            )
         self.btn_auto_contrast.clicked.connect(self.auto_contrast)
         self.btn_hist_mean_sigma.clicked.connect(
             self.histogram_mean_3sigma
@@ -7935,6 +8271,7 @@ class StackDisplayWindow(QMainWindow):
         self._load_scale_bar()
         self.viewer.set_measurement_annotation_layer(self.current_index)
         self._update_layer_controls()
+        self._update_chunk_controls()
 
     def display_defaults(self) -> dict:
         """Return user-level display preferences for image windows."""
@@ -8955,11 +9292,68 @@ class StackDisplayWindow(QMainWindow):
         if title is not None:
             self.setWindowTitle(title)
         self._update_layer_controls()
+        self._update_chunk_controls()
         self.set_frame(self.current_index)
         self._load_scale_bar()
 
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)
+
+    # ---------------------------------------------------------- 4D chunks
+    def _update_chunk_controls(self) -> None:
+        """Show the chunk row for one chunk of 4D data (``stack.chunk_info``)."""
+        info = getattr(self.stack, "chunk_info", None)
+        chunked = info is not None and info.count > 1
+        self.chunk_controls.setVisible(chunked)
+        self.lbl_layer_caption.setVisible(chunked)
+        if not chunked:
+            return
+        for control in (self.chunk_slider, self.spin_chunk):
+            control.blockSignals(True)
+            control.setRange(0, info.count - 1)
+            control.setValue(info.index)
+            control.blockSignals(False)
+        # 0-based on both sides, as for layers.
+        self.spin_chunk.setSuffix(f"/{info.count - 1}")
+        text = info.value_text()
+        self.lbl_chunk_info.setText(text)
+        self.lbl_chunk_info.setVisible(bool(text))
+
+    @property
+    def current_chunk(self) -> int:
+        info = getattr(self.stack, "chunk_info", None)
+        return int(info.index) if info is not None else 0
+
+    def _request_chunk(self, index: int) -> None:
+        """Ask for another chunk; the stack shown changes when the owner
+        answers with :meth:`set_stack`."""
+        info = getattr(self.stack, "chunk_info", None)
+        if info is None:
+            return
+        index = max(0, min(int(index), info.count - 1))
+        if index != info.index:
+            self.chunk_changed.emit(self.item_id, index)
+
+    def step_chunk(self, step: int) -> None:
+        """Move ``step`` chunks (↑/↓); a focused number box keeps the keys."""
+        focus = QApplication.focusWidget()
+        if (
+            isinstance(focus, QAbstractSpinBox)
+            and focus is not self.spin_chunk
+            and self.isAncestorOf(focus)
+        ):
+            focus.stepBy(1 if step > 0 else -1)
+            return
+        info = getattr(self.stack, "chunk_info", None)
+        if info is None or info.count <= 1:
+            return
+        self._request_chunk(info.index + int(step))
+
+    def set_all_chunks(self, enabled: bool) -> None:
+        """Show the All chunks switch state (without signalling)."""
+        self.btn_all_chunks.blockSignals(True)
+        self.btn_all_chunks.setChecked(bool(enabled))
+        self.btn_all_chunks.blockSignals(False)
 
     def _layer_info_text(self, z_value: float) -> str:
         """Layer axis value such as '706 eV'; empty for plain layer indices."""

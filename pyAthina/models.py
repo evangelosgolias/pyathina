@@ -2,21 +2,34 @@
 
 The :class:`ImageStack` class defines pyAthina's canonical ``(z, y, x)``
 representation and calibrated coordinate-to-pixel geometry helpers.
+
+A four-dimensional dataset adds an outer chunk axis ``t`` (Igor's fourth
+dimension, "chunks"): ``(t, z, y, x)``, one 3D stack per chunk, for example
+one energy stack per time step. :meth:`ImageStack.chunk` returns one chunk as
+an ordinary 3D stack without copying, so every 3D tool works on it;
+:meth:`ImageStack.with_chunk` and :meth:`ImageStack.map_chunks` build the 4D
+result. A stack with a single chunk is stored as 3D.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
 from typing import Tuple
 
 import numpy as np
 import xarray as xr
 
 
+AXES_3D = ("z", "y", "x")
+AXES_4D = ("t", "z", "y", "x")
+
 DEFAULT_AXIS_UNITS = {
     "x": "px",
     "y": "px",
     "z": "index",
+    "t": "index",
 }
 
 
@@ -36,6 +49,56 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
 
 
+def _shape_text(shape) -> str:
+    """'40 x 512 x 512' for a shape."""
+    return " x ".join(str(int(size)) for size in shape)
+
+
+def _share_attrs(data_array: xr.DataArray, attrs: dict) -> None:
+    """Make ``data_array.attrs`` the very dictionary ``attrs``.
+
+    A chunk view edits its 4D dataset's metadata in place this way. xarray
+    copies a dictionary given to its constructor or ``attrs`` setter, so the
+    variable's own slot is set; should that ever stop working, the view gets
+    a copy instead.
+    """
+    try:
+        data_array.variable._attrs = attrs
+    except AttributeError:
+        pass
+    if data_array.attrs is not attrs:
+        data_array.attrs = attrs
+
+
+def format_axis_value(value: float, units: str = "") -> str:
+    """'1.5 s' for a calibrated axis value; the plain number for indices."""
+    text = f"{float(value):.6g}"
+    units = str(units or "").strip()
+    return text if units in {"", "index"} else f"{text} {units}"
+
+
+@dataclass(frozen=True)
+class ChunkInfo:
+    """Where a 3D chunk view sits in its 4D dataset."""
+
+    index: int
+    count: int
+    value: float
+    units: str = ""
+    label: str = "t"
+
+    def text(self) -> str:
+        """Chunk position for windows and messages, e.g. 'chunk 2/11'."""
+        return f"chunk {self.index}/{max(0, self.count - 1)}"
+
+    def value_text(self) -> str:
+        """The chunk's t value, e.g. '1.5 s' (empty for a plain index)."""
+        units = str(self.units or "").strip()
+        if units in {"", "index"} and float(self.value) == float(self.index):
+            return ""
+        return format_axis_value(self.value, units)
+
+
 @dataclass
 class ImageStack:
     """Container for an image stack backed by an xarray data array.
@@ -43,62 +106,81 @@ class ImageStack:
     Parameters
     ----------
     data
-        Numeric array with shape ``(nz, ny, nx)``.
+        Numeric array with shape ``(nz, ny, nx)``, or ``(nt, nz, ny, nx)``
+        for a 4D dataset (one 3D stack per chunk ``t``).
     name
         User-facing dataset name.
     source_path
         Optional path of the imported source data.
     data_array
         Existing xarray representation. Dimensions are normalized to
-        ``("z", "y", "x")`` and missing coordinates receive safe defaults.
+        ``("z", "y", "x")`` or ``("t", "z", "y", "x")`` and missing
+        coordinates receive safe defaults. A single chunk is stored as 3D.
 
     Notes
     -----
     ``data`` exposes the underlying NumPy array for processing code. Metadata
-    and calibrated coordinates live on :attr:`data_array`.
+    and calibrated coordinates live on :attr:`data_array`. Processing builds
+    new arrays rather than changing ``data`` in place: originals, backups and
+    chunk views may share it.
     """
 
     data: np.ndarray
     name: str = "Untitled"
     source_path: str | None = None
     data_array: xr.DataArray | None = None
+    # Set on the 3D view of one chunk of a 4D dataset (see chunk()).
+    chunk_info: ChunkInfo | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.data_array is None:
             arr = np.asarray(self.data)
-            if arr.ndim != 3:
-                raise ValueError("ImageStack.data must have shape (n_images, ny, nx)")
+            if arr.ndim not in (3, 4):
+                raise ValueError(
+                    "ImageStack.data must have shape (n_images, ny, nx) "
+                    "or (n_chunks, n_images, ny, nx)"
+                )
             if not np.issubdtype(arr.dtype, np.number):
                 raise TypeError("ImageStack.data must be numeric")
             self.data_array = self._build_default_data_array(arr)
         else:
-            if tuple(self.data_array.dims) != ("z", "y", "x"):
-                self.data_array = self.data_array.transpose("z", "y", "x")
-            arr = np.asarray(self.data_array.data)
-            if arr.ndim != 3:
-                raise ValueError("ImageStack.data_array must have dims ('z', 'y', 'x')")
+            data_array = self.data_array
+            if data_array.ndim not in (3, 4):
+                raise ValueError(
+                    "ImageStack.data_array must have dims ('z', 'y', 'x') "
+                    "or ('t', 'z', 'y', 'x')"
+                )
+            axes = AXES_4D if data_array.ndim == 4 else AXES_3D
+            if tuple(data_array.dims) != axes:
+                data_array = data_array.transpose(*axes)
+            arr = np.asarray(data_array.data)
             if not np.issubdtype(arr.dtype, np.number):
                 raise TypeError("ImageStack.data_array must be numeric")
-            self.data_array = self._ensure_coords_and_attrs(self.data_array)
+            self.data_array = self._ensure_coords_and_attrs(data_array)
+        if self.data_array.ndim == 4 and self.data_array.sizes["t"] == 1:
+            # A single chunk is an ordinary stack.
+            self.data_array = self.data_array.isel(t=0, drop=True)
         self.data = np.asarray(self.data_array.data)
 
     @classmethod
     def _build_default_data_array(cls, arr: np.ndarray) -> xr.DataArray:
+        axes = AXES_4D if arr.ndim == 4 else AXES_3D
         coords = {
             axis: xr.DataArray(
                 _default_coord(axis, arr.shape[i]),
                 dims=(axis,),
                 attrs={"units": DEFAULT_AXIS_UNITS[axis]},
             )
-            for i, axis in enumerate(("z", "y", "x"))
+            for i, axis in enumerate(axes)
         }
-        return xr.DataArray(arr, dims=("z", "y", "x"), coords=coords, attrs={})
+        return xr.DataArray(arr, dims=axes, coords=coords, attrs={})
 
     @classmethod
     def _ensure_coords_and_attrs(cls, da: xr.DataArray) -> xr.DataArray:
         da = da.copy(deep=False)
+        axes = AXES_4D if da.ndim == 4 else AXES_3D
         coords = {}
-        for i, axis in enumerate(("z", "y", "x")):
+        for axis in axes:
             if axis in da.coords and da.coords[axis].size == da.sizes[axis]:
                 vals = np.asarray(da.coords[axis].values, dtype=np.float64)
                 attrs = dict(da.coords[axis].attrs)
@@ -107,7 +189,7 @@ class ImageStack:
                 attrs = {}
             attrs.setdefault("units", DEFAULT_AXIS_UNITS[axis])
             coords[axis] = xr.DataArray(vals, dims=(axis,), attrs=attrs)
-        return xr.DataArray(np.asarray(da.data), dims=("z", "y", "x"), coords=coords, attrs=dict(da.attrs))
+        return xr.DataArray(np.asarray(da.data), dims=axes, coords=coords, attrs=dict(da.attrs))
 
     @classmethod
     def from_xarray(cls, data_array: xr.DataArray, name: str = "Untitled", source_path: str | None = None) -> "ImageStack":
@@ -119,6 +201,28 @@ class ImageStack:
         da = self.data_array.copy(deep=deep)
         return ImageStack.from_xarray(da, name=self.name, source_path=self.source_path)
 
+    def owned_copy(self) -> "ImageStack":
+        """A copy for a new owner (a dataset, backup or saved snapshot).
+
+        Values are copied unless they are read-only, as for a large file
+        read on demand: those cannot change, so the copy shares them and
+        stays out of memory. Metadata and coordinates are always copied.
+        """
+        values = np.asarray(self.data)
+        if values.flags.writeable:
+            return self.copy(deep=True)
+        da = self.data_array
+        data_array = xr.DataArray(
+            values,
+            dims=da.dims,
+            coords={axis: da.coords[axis].copy(deep=True) for axis in da.dims},
+            attrs=deepcopy(dict(da.attrs)),
+            name=da.name,
+        )
+        return ImageStack.from_xarray(
+            data_array, name=self.name, source_path=self.source_path
+        )
+
     def remove_frame(self, index: int) -> "ImageStack | None":
         """Return a copy without one z layer, or ``None`` for one image."""
         if self.n_images <= 1:
@@ -129,12 +233,27 @@ class ImageStack:
         return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
 
     @property
+    def axes(self) -> tuple[str, ...]:
+        """Dimension names: ``('z', 'y', 'x')`` or ``('t', 'z', 'y', 'x')``."""
+        return AXES_4D if self.data.ndim == 4 else AXES_3D
+
+    @property
+    def is_4d(self) -> bool:
+        return self.data.ndim == 4
+
+    @property
+    def n_chunks(self) -> int:
+        """Number of chunks (t values); 1 for a 3D stack."""
+        return int(self.data.shape[0]) if self.data.ndim == 4 else 1
+
+    @property
     def n_images(self) -> int:
-        return int(self.data.shape[0])
+        """Number of layers (z values) in each chunk."""
+        return int(self.data.shape[-3])
 
     @property
     def shape2d(self) -> Tuple[int, int]:
-        return int(self.data.shape[1]), int(self.data.shape[2])
+        return int(self.data.shape[-2]), int(self.data.shape[-1])
 
     @property
     def x_coords(self) -> np.ndarray:
@@ -147,6 +266,227 @@ class ImageStack:
     @property
     def z_coords(self) -> np.ndarray:
         return np.asarray(self.data_array.coords["z"].values, dtype=np.float64)
+
+    @property
+    def t_coords(self) -> np.ndarray:
+        """Chunk axis values; ``[0.0]`` for a 3D stack."""
+        if not self.is_4d:
+            return np.zeros(1, dtype=np.float64)
+        return np.asarray(self.data_array.coords["t"].values, dtype=np.float64)
+
+    def t_value(self, index: int) -> float:
+        return float(self.t_coords[int(index)])
+
+    # ---------------------------------------------------------- chunks (4D)
+    def _chunk_position(self, index: int) -> int:
+        count = self.n_chunks
+        position = int(index)
+        if position < 0:
+            position += count
+        if not 0 <= position < count:
+            raise IndexError(
+                f"Chunk {int(index)} is outside 0..{count - 1} of {self.name}."
+            )
+        return position
+
+    def chunk(self, index: int) -> "ImageStack":
+        """One chunk of a 4D dataset as a 3D stack, without copying.
+
+        The view's values are a view of the 4D array, and its ``attrs`` are
+        the 4D dataset's own dictionary, so metadata written to the view is
+        the dataset's. A changed chunk goes back through :meth:`with_chunk`.
+        A 3D stack is its own only chunk.
+        """
+        position = self._chunk_position(index)
+        if not self.is_4d:
+            return self
+        da = self.data_array
+        view_da = xr.DataArray(
+            np.asarray(da.data)[position],
+            dims=AXES_3D,
+            coords={axis: da.coords[axis] for axis in AXES_3D},
+            name=da.name,
+        )
+        view = ImageStack.from_xarray(
+            view_da, name=self.name, source_path=self.source_path
+        )
+        _share_attrs(view.data_array, da.attrs)
+        coord = da.coords["t"]
+        view.chunk_info = ChunkInfo(
+            index=position,
+            count=self.n_chunks,
+            value=float(coord.values[position]),
+            units=str(coord.attrs.get("units", "")),
+            label=str(coord.attrs.get("long_name", "t")),
+        )
+        return view
+
+    def _from_chunk_values(
+        self, values: np.ndarray, template: "ImageStack"
+    ) -> "ImageStack":
+        """A 4D stack: this stack's t axis, the template's other axes and
+        metadata, and ``values`` (t, z, y, x)."""
+        t_coord = self.data_array.coords["t"]
+        coords = {
+            "t": xr.DataArray(
+                np.asarray(t_coord.values, dtype=np.float64).copy(),
+                dims=("t",),
+                attrs=dict(t_coord.attrs),
+            )
+        }
+        for axis in AXES_3D:
+            coord = template.data_array.coords[axis]
+            coords[axis] = xr.DataArray(
+                np.asarray(coord.values, dtype=np.float64).copy(),
+                dims=(axis,),
+                attrs=dict(coord.attrs),
+            )
+        data_array = xr.DataArray(
+            values,
+            dims=AXES_4D,
+            coords=coords,
+            attrs=dict(template.data_array.attrs),
+            name=self.data_array.name,
+        )
+        return ImageStack.from_xarray(
+            data_array, name=self.name, source_path=self.source_path
+        )
+
+    def with_chunk(self, index: int, stack: "ImageStack") -> "ImageStack":
+        """A new 4D dataset with chunk ``index`` replaced by a 3D ``stack``.
+
+        The other chunks are copied (this stack stays unchanged, as undo,
+        backups and originals expect). The replacement must have the chunk's
+        size; its z, y and x coordinates and its metadata become the
+        dataset's, since all chunks share them. The number type widens when
+        needed (integer data that a tool turned into floats).
+        """
+        if not self.is_4d:
+            raise ValueError(f"{self.name} has no chunks.")
+        if stack.is_4d:
+            raise ValueError("A chunk must be a 3D stack.")
+        position = self._chunk_position(index)
+        current = np.asarray(self.data)
+        values = np.asarray(stack.data)
+        if values.shape != current.shape[1:]:
+            raise ValueError(
+                f"Chunk {position} of {self.name} holds "
+                f"{_shape_text(current.shape[1:])} images, the new data "
+                f"{_shape_text(values.shape)}. An operation that changes "
+                "the image size must be applied to all chunks."
+            )
+        dtype = np.result_type(current.dtype, values.dtype)
+        result = np.array(current, dtype=dtype, copy=True)
+        result[position] = values
+        return self._from_chunk_values(result, stack)
+
+    def map_chunks(
+        self,
+        function: Callable[["ImageStack"], "ImageStack"],
+        *,
+        primary: int = 0,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> "ImageStack":
+        """Apply a 3D operation to every chunk and assemble the 4D result.
+
+        ``function`` takes and returns a 3D stack. All results must have one
+        size. Coordinates and metadata come from the result for chunk
+        ``primary`` (the displayed chunk), which runs first; all chunks
+        share them. ``progress(done, total)`` follows each chunk and may
+        raise to cancel. A 3D stack is passed to ``function`` as it is.
+        """
+        if not self.is_4d:
+            return function(self)
+        count = self.n_chunks
+        first_index = self._chunk_position(primary)
+        order = [first_index] + [i for i in range(count) if i != first_index]
+        output: np.ndarray | None = None
+        template: ImageStack | None = None
+        for done, position in enumerate(order, start=1):
+            result = function(self.chunk(position))
+            if result.is_4d:
+                raise ValueError("A chunk operation must return a 3D stack.")
+            values = np.asarray(result.data)
+            if output is None:
+                template = result
+                output = np.empty((count, *values.shape), dtype=values.dtype)
+            elif values.shape != output.shape[1:]:
+                raise ValueError(
+                    f"Chunk {position} gave {_shape_text(values.shape)} "
+                    f"images and chunk {first_index} "
+                    f"{_shape_text(output.shape[1:])}: all chunks must keep "
+                    "one size."
+                )
+            elif values.dtype != output.dtype:
+                dtype = np.result_type(output.dtype, values.dtype)
+                if dtype != output.dtype:
+                    output = output.astype(dtype)
+            output[position] = values
+            if progress is not None:
+                progress(done, count)
+        assert output is not None and template is not None
+        return self._from_chunk_values(output, template)
+
+    @classmethod
+    def from_chunks(
+        cls,
+        stacks: Sequence["ImageStack"],
+        *,
+        name: str | None = None,
+        t_values: Sequence[float] | None = None,
+        t_units: str = "index",
+        t_label: str = "t",
+        attrs: dict | None = None,
+    ) -> "ImageStack":
+        """Join 3D stacks of one size into a 4D dataset, one chunk each.
+
+        The first stack gives the z, y and x coordinates (and, unless
+        ``attrs`` is given, the metadata). One stack gives a 3D copy.
+        """
+        stacks = list(stacks)
+        if not stacks:
+            raise ValueError("Give at least one stack.")
+        first = stacks[0]
+        for stack in stacks:
+            if stack.is_4d:
+                raise ValueError(f"{stack.name} is already 4D.")
+            if stack.data.shape != first.data.shape:
+                raise ValueError(
+                    f"{stack.name} holds {_shape_text(stack.data.shape)} "
+                    f"images and {first.name} {_shape_text(first.data.shape)}: "
+                    "chunks must have one size."
+                )
+        values = np.stack([np.asarray(stack.data) for stack in stacks])
+        count = len(stacks)
+        if t_values is None:
+            t_array = np.arange(count, dtype=np.float64)
+        else:
+            t_array = np.asarray(list(t_values), dtype=np.float64)
+            if t_array.shape != (count,):
+                raise ValueError(f"Give {count} t values, one per chunk.")
+        coords = {
+            "t": xr.DataArray(
+                t_array,
+                dims=("t",),
+                attrs={"units": str(t_units), "long_name": str(t_label)},
+            )
+        }
+        for axis in AXES_3D:
+            coord = first.data_array.coords[axis]
+            coords[axis] = xr.DataArray(
+                np.asarray(coord.values, dtype=np.float64).copy(),
+                dims=(axis,),
+                attrs=dict(coord.attrs),
+            )
+        data_array = xr.DataArray(
+            values,
+            dims=AXES_4D,
+            coords=coords,
+            attrs=deepcopy(dict(first.data_array.attrs if attrs is None else attrs)),
+        )
+        return cls.from_xarray(
+            data_array, name=name or first.name, source_path=first.source_path
+        )
 
     def axis_units(self, axis: str) -> str:
         """Return the unit string attached to an axis coordinate."""
@@ -326,6 +666,7 @@ class ImageStack:
         z_range: tuple[float, float] | None = None,
         axis_labels: dict[str, str] | None = None,
         axis_units: dict[str, str] | None = None,
+        t_range: tuple[float, float] | None = None,
     ) -> "ImageStack":
         """Return a copy of the stack with linearly redefined axis coordinates.
 
@@ -338,9 +679,9 @@ class ImageStack:
         da = self.data_array
         assert da is not None
 
-        requested = {"x": x_range, "y": y_range, "z": z_range}
+        requested = {"x": x_range, "y": y_range, "z": z_range, "t": t_range}
         coords = {}
-        for axis in ("z", "y", "x"):
+        for axis in self.axes:
             coord = da.coords[axis]
             attrs = dict(coord.attrs)
             if axis_labels is not None and axis in axis_labels:

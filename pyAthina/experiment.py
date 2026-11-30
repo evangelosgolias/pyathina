@@ -95,6 +95,12 @@ class ExperimentItem:
 
     The immutable ``item_id`` is used by provenance records. The user-facing
     name may change and is unique only inside its parent folder.
+
+    A 4D dataset keeps all chunks in :attr:`full_stack`; :attr:`stack` is the
+    current chunk (``chunk_index``) as a 3D stack, which is what the 3D tools
+    and image windows use. Assigning a 3D stack to :attr:`stack` replaces
+    that chunk; assigning a 4D stack (or to :attr:`full_stack`) replaces the
+    whole dataset.
     """
     item_id: str
     name: str
@@ -106,18 +112,36 @@ class ExperimentItem:
     added_utc: str = field(default_factory=_utc_now_iso)
     # Last change of the data or its metadata ("" = never since added).
     modified_utc: str = ""
+    # 4D datasets: the chunk the tools and windows work on, and whether
+    # processing applies to every chunk instead.
+    chunk_index: int = 0
+    all_chunks: bool = False
 
     @property
     def last_modified_utc(self) -> str:
         return self.modified_utc or self.added_utc
 
+    @property
+    def is_4d(self) -> bool:
+        full = self.full_stack
+        return full is not None and full.is_4d
+
+    @property
+    def current_chunk(self) -> int:
+        """``chunk_index`` within the dataset's chunks (0 for 3D data)."""
+        full = self.full_stack
+        if full is None or not full.is_4d:
+            return 0
+        return min(max(int(self.chunk_index), 0), full.n_chunks - 1)
+
     def change_signature(self) -> ChangeSignature:
         """Identity of the current data and metadata objects.
 
         Processing replaces these objects (new stack, new attrs dict), so a
-        different signature means the dataset changed.
+        different signature means the dataset changed. For 4D data this is
+        the whole dataset: moving to another chunk changes nothing.
         """
-        stack = self.stack
+        stack = self.full_stack
         data_array = stack.data_array if stack is not None else None
         profile = self.profile
         return ChangeSignature(
@@ -134,8 +158,8 @@ class ExperimentItem:
     def metadata(self) -> dict:
         if self.profile is not None:
             return self.profile.attrs
-        if self.stack is not None:
-            return self.stack.data_array.attrs
+        if self.full_stack is not None:
+            return self.full_stack.data_array.attrs
         return {}
 
     @property
@@ -145,6 +169,68 @@ class ExperimentItem:
     @property
     def is_line_profile(self) -> bool:
         return self.profile is not None and self.profile.ndim == 1
+
+
+def _item_stack(item: ExperimentItem) -> ImageStack | None:
+    full = item.__dict__.get("_full_stack")
+    if full is None or not full.is_4d:
+        return full
+    index = item.current_chunk
+    cached = item.__dict__.get("_chunk_view")
+    if (
+        cached is not None
+        and cached[0] is full
+        and cached[1] is full.data_array
+        and cached[2] == index
+    ):
+        view = cached[3]
+    else:
+        view = full.chunk(index)
+        item.__dict__["_chunk_view"] = (full, full.data_array, index, view)
+    view.name = full.name
+    return view
+
+
+def _set_item_stack(item: ExperimentItem, stack: ImageStack | None) -> None:
+    full = item.__dict__.get("_full_stack")
+    if (
+        stack is not None
+        and full is not None
+        and full.is_4d
+        and not stack.is_4d
+    ):
+        cached = item.__dict__.get("_chunk_view")
+        if cached is not None and cached[0] is full and stack is cached[3]:
+            return  # the current chunk itself: nothing changed
+        stack = full.with_chunk(item.current_chunk, stack)
+    item.__dict__["_full_stack"] = stack
+    item.__dict__.pop("_chunk_view", None)
+
+
+def _item_full_stack(item: ExperimentItem) -> ImageStack | None:
+    return item.__dict__.get("_full_stack")
+
+
+def _set_item_full_stack(item: ExperimentItem, stack: ImageStack | None) -> None:
+    item.__dict__["_full_stack"] = stack
+    item.__dict__.pop("_chunk_view", None)
+
+
+# Properties added after the dataclass is built: its __init__ assigns
+# ``self.stack``, which then goes through the setter.
+ExperimentItem.stack = property(
+    _item_stack,
+    _set_item_stack,
+    doc=(
+        "The image stack as 3D tools see it: for a 4D dataset the current "
+        "chunk (a view); assigning a 3D stack replaces that chunk."
+    ),
+)
+ExperimentItem.full_stack = property(
+    _item_full_stack,
+    _set_item_full_stack,
+    doc="The stored stack: 3D, or 4D with all chunks.",
+)
 
 
 @dataclass
@@ -162,12 +248,13 @@ def dataset_nbytes(item: ExperimentItem) -> int:
     separate copy."""
     if item.profile is not None:
         return int(item.profile.values.nbytes)
-    if item.stack is None:
+    stack = item.full_stack
+    if stack is None:
         return 0
-    current = np.asarray(item.stack.data)
+    current = np.asarray(stack.data)
     size = int(current.nbytes)
     original = item.original_stack
-    if original is not None and original is not item.stack:
+    if original is not None and original is not stack:
         data = np.asarray(original.data)
         if not np.may_share_memory(data, current):
             size += int(data.nbytes)
@@ -178,9 +265,10 @@ def data_nbytes(item: ExperimentItem) -> int:
     """Size of the dataset's own values (the wave), without copies."""
     if item.profile is not None:
         return int(item.profile.values.nbytes)
-    if item.stack is None:
+    stack = item.full_stack
+    if stack is None:
         return 0
-    return int(np.asarray(item.stack.data).nbytes)
+    return int(np.asarray(stack.data).nbytes)
 
 
 def format_size(nbytes: int) -> str:
@@ -233,7 +321,9 @@ class Experiment:
         """
 
         def copied_stack(stack: ImageStack) -> ImageStack:
-            result = stack.copy(deep=copy_arrays)
+            # Read-only values (read on demand from a file) cannot change:
+            # owned_copy shares them.
+            result = stack.owned_copy() if copy_arrays else stack.copy(deep=False)
             if not copy_arrays:
                 result.data_array.attrs = deepcopy(result.data_array.attrs)
             return result
@@ -255,14 +345,15 @@ class Experiment:
             (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
         )
         for key, item in self._items.items():
-            stack = copied_stack(item.stack) if item.stack is not None else None
+            full = item.full_stack
+            stack = copied_stack(full) if full is not None else None
             original = None
             if item.original_stack is not None:
-                shared = item.stack is not None and (
-                    item.original_stack is item.stack
+                shared = full is not None and (
+                    item.original_stack is full
                     or np.may_share_memory(
                         np.asarray(item.original_stack.data),
-                        np.asarray(item.stack.data),
+                        np.asarray(full.data),
                     )
                 )
                 original = stack if shared else copied_stack(item.original_stack)
@@ -276,6 +367,7 @@ class Experiment:
                 profile=copied_profile(item.profile) if item.profile is not None else None,
                 added_utc=item.added_utc,
                 modified_utc=item.modified_utc,
+                chunk_index=item.chunk_index,
             )
         return copy
 
@@ -506,8 +598,8 @@ class Experiment:
             parent_id=target.folder_id,
         )
         item.parent_id = target.folder_id
-        if item.stack is not None:
-            item.stack.name = item.name
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
         return item
 
     def add_stack(
@@ -523,13 +615,13 @@ class Experiment:
             name or stack.name,
             parent_id=parent.folder_id,
         )
-        owned_stack = stack.copy(deep=True)
+        owned_stack = stack.owned_copy()
         owned_stack.name = item_name
         item = ExperimentItem(
             item_id=uuid4().hex,
             name=item_name,
             stack=owned_stack,
-            original_stack=owned_stack.copy(deep=True),
+            original_stack=owned_stack.owned_copy(),
             parent_id=parent.folder_id,
             kind=str(kind),
         )
@@ -702,8 +794,8 @@ class Experiment:
                 f"A dataset named '{item_name}' already exists here."
             )
         item.name = item_name
-        if item.stack is not None:
-            item.stack.name = item_name
+        if item.full_stack is not None:
+            item.full_stack.name = item_name
         if item.original_stack is not None:
             item.original_stack.name = item_name
         return item
@@ -714,7 +806,14 @@ class Experiment:
         stack: ImageStack,
         *,
         update_name: bool = True,
+        whole: bool = False,
     ) -> ExperimentItem:
+        """Store new data for an image dataset.
+
+        For a 4D dataset a 3D ``stack`` replaces the current chunk (what 3D
+        tools return); ``whole=True`` replaces the whole dataset with
+        ``stack``, whatever its dimensions (the console and scripts).
+        """
         item = self._items[str(item_id)]
         if not item.is_image:
             raise ValueError("Only image datasets can be replaced with a stack.")
@@ -726,7 +825,10 @@ class Experiment:
             stack.data_array.attrs[USER_NOTE_METADATA_KEY] = deepcopy(
                 user_note
             )
-        item.stack = stack
+        if whole:
+            item.full_stack = stack
+        else:
+            item.stack = stack
         self.touch(item.item_id)
         if update_name:
             item.name = self._unique_name(
@@ -735,10 +837,12 @@ class Experiment:
                 exclude_id=item.item_id,
             )
         stack.name = item.name
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
         return item
 
     def replace_original(self, item_id: str, stack: ImageStack) -> None:
-        self._items[str(item_id)].original_stack = stack.copy(deep=True)
+        self._items[str(item_id)].original_stack = stack.owned_copy()
 
     def backup_for(self, item_id: str) -> ExperimentItem | None:
         source = self.get(item_id)
@@ -785,8 +889,8 @@ class Experiment:
             raise ValueError(
                 f"A dataset named '{expected_name}' already exists here."
             )
-        assert source.stack is not None
-        backup_stack = source.stack.copy(deep=True)
+        assert source.full_stack is not None
+        backup_stack = source.full_stack.owned_copy()
         backup_stack.data_array.attrs[BACKUP_METADATA_KEY] = {
             "source_item_id": source.item_id,
             "source_name": source.name,
@@ -798,7 +902,7 @@ class Experiment:
         preserved_original.name = source.name
         preserved_original.data_array.attrs = {
             key: deepcopy(value)
-            for key, value in source.stack.data_array.attrs.items()
+            for key, value in source.full_stack.data_array.attrs.items()
         }
         source.original_stack = preserved_original
 
@@ -826,8 +930,8 @@ class Experiment:
             backup = self.backup_for(source.item_id)
         if source is None or backup is None:
             raise ValueError("No matching exact-name backup exists.")
-        assert backup.stack is not None
-        restored = backup.stack.copy(deep=True)
+        assert backup.full_stack is not None
+        restored = backup.full_stack.owned_copy()
         backup_metadata = restored.data_array.attrs.pop(
             BACKUP_METADATA_KEY,
             {},
@@ -856,8 +960,8 @@ class Experiment:
             "source_item_id": source.item_id,
             "source_name": source.name,
         }
-        if source.stack is not None:
-            copied_stack = source.stack.copy(deep=True)
+        if source.full_stack is not None:
+            copied_stack = source.full_stack.owned_copy()
             copied_stack.data_array.attrs[COPY_METADATA_KEY] = copy_metadata
             return self.add_stack(
                 copied_stack,
@@ -887,8 +991,8 @@ class Experiment:
         if self.get_folder(item.parent_id) is None:
             item.parent_id = ROOT_FOLDER_ID
         item.name = self._unique_name(item.name, parent_id=item.parent_id)
-        if item.stack is not None:
-            item.stack.name = item.name
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
         self._items[item.item_id] = item
         return item
 
@@ -1119,9 +1223,9 @@ class Experiment:
 
     @staticmethod
     def _backup_source_id(item: ExperimentItem) -> str | None:
-        if item.stack is None:
+        if item.full_stack is None:
             return None
-        metadata = item.stack.data_array.attrs.get(BACKUP_METADATA_KEY)
+        metadata = item.full_stack.data_array.attrs.get(BACKUP_METADATA_KEY)
         if not isinstance(metadata, dict):
             return None
         source_id = metadata.get("source_item_id")

@@ -97,6 +97,8 @@ Images and graphs
      - Change layer / zoom
    * - **← / →** (⇧ for 10)
      - Previous / next layer
+   * - **↑ / ↓** (⇧ for 10)
+     - Next / previous chunk (4D data)
 
 On Windows and Linux, read **Ctrl** for ⌘ and **Alt** for Option.
 

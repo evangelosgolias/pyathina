@@ -11,7 +11,8 @@ import numpy as np
 import tifffile
 import xarray as xr
 
-from pyAthina.models import DEFAULT_AXIS_UNITS, ImageStack
+from pyAthina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
+from pyAthina import ondemand
 from pyAthina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -63,7 +64,7 @@ _PREFERRED_H5_DATASET_PATHS = (
 
 
 def _is_numeric_image_dataset(obj) -> bool:
-    return isinstance(obj, h5py.Dataset) and obj.ndim in {2, 3} and np.issubdtype(obj.dtype, np.number)
+    return isinstance(obj, h5py.Dataset) and obj.ndim in {2, 3, 4} and np.issubdtype(obj.dtype, np.number)
 
 
 def _is_complex_dataset(obj) -> bool:
@@ -96,10 +97,31 @@ def _read_h5_image_data(
     HDF5 can not convert complex compounds to floats while reading, so complex
     data are read natively and reduced to one real component in NumPy.
     """
-    if np.issubdtype(ds.dtype, np.complexfloating):
-        component = complex_component or COMPLEX_IMAGE_COMPONENTS[0]
+    is_complex = np.issubdtype(ds.dtype, np.complexfloating)
+    component = (complex_component or COMPLEX_IMAGE_COMPONENTS[0]) if is_complex else None
+    if ondemand.wants_on_demand(ds.shape, dtype):
+        return _read_h5_on_demand(ds, dtype, component), component
+    if is_complex:
         return np.asarray(_complex_to_real(ds[()], component), dtype=dtype), component
     return np.asarray(ds, dtype=dtype), None
+
+
+def _read_h5_on_demand(ds: h5py.Dataset, dtype, component: str | None) -> np.ndarray:
+    """A large 4D dataset, read chunk by chunk into a private temporary
+    file that is memory-mapped instead of held in memory.
+
+    The source file itself is never mapped: a source on a network or cloud
+    drive that changes or disconnects would otherwise crash the program.
+    """
+    dtype = np.dtype(dtype)
+
+    def read_chunk(index: int) -> np.ndarray:
+        values = ds[index]
+        if component is not None:
+            values = _complex_to_real(values, component)
+        return np.asarray(values, dtype=dtype)
+
+    return ondemand.fill_temporary(ds.shape, read_chunk, dtype=dtype)
 
 
 def _decode_h5_value(value: Any) -> Any:
@@ -146,7 +168,7 @@ def _collect_h5_scalar_and_string_datasets(h5: h5py.File) -> Dict[str, Any]:
     return items
 
 
-def _default_pixel_index_axis_info(shape: tuple[int, int, int]) -> dict[str, dict[str, Any]]:
+def _default_pixel_index_axis_info(shape: tuple[int, ...]) -> dict[str, dict[str, Any]]:
     """Return the safe fallback axis metadata.
 
     Fallback behavior requested by the user:
@@ -155,10 +177,11 @@ def _default_pixel_index_axis_info(shape: tuple[int, int, int]) -> dict[str, dic
     - z axis: layer number 0 .. nz-1, units='index'
 
     These defaults are used whenever the HDF5 file does not provide readable axis
-    ranges/coordinates for one or more dimensions.
+    ranges/coordinates for one or more dimensions. A 4D shape
+    ``(t, z, y, x)`` adds the chunk axis t: chunk number 0 .. nt-1.
     """
-    nz, ny, nx = shape
-    return {
+    nz, ny, nx = shape[-3:]
+    info = {
         "z": {
             "values": np.arange(nz, dtype=np.float64),
             "label": "layer",
@@ -175,6 +198,13 @@ def _default_pixel_index_axis_info(shape: tuple[int, int, int]) -> dict[str, dic
             "units": "px",
         },
     }
+    if len(shape) == 4:
+        info["t"] = {
+            "values": np.arange(shape[0], dtype=np.float64),
+            "label": "t",
+            "units": "index",
+        }
+    return info
 
 
 def _as_float_1d_array(value: Any, expected_size: int | None = None) -> np.ndarray | None:
@@ -247,8 +277,9 @@ def _h5_axis_info_from_import_profile(
         return None
 
     axis_info = _default_pixel_index_axis_info(shape)
-    expected_sizes = {"z": shape[0], "y": shape[1], "x": shape[2]}
-    for axis in ("z", "y", "x"):
+    axis_names = AXES_4D if len(shape) == 4 else AXES_3D
+    expected_sizes = dict(zip(axis_names, shape))
+    for axis in axis_names:
         mapping = axes.get(axis)
         if not isinstance(mapping, dict):
             continue
@@ -457,11 +488,11 @@ def _apply_ptypy_axis_info(
         axis_info["z"]["label"] = "layer"
 
 
-def _build_coords_from_axis_info(shape: tuple[int, int, int], axis_info: dict[str, dict[str, Any]]) -> dict[str, xr.DataArray]:
+def _build_coords_from_axis_info(shape: tuple[int, ...], axis_info: dict[str, dict[str, Any]]) -> dict[str, xr.DataArray]:
     defaults = _default_pixel_index_axis_info(shape)
     coords: dict[str, xr.DataArray] = {}
 
-    for axis, size in zip(("z", "y", "x"), shape):
+    for axis, size in zip(AXES_4D if len(shape) == 4 else AXES_3D, shape):
         meta = dict(defaults[axis])
         meta.update(axis_info.get(axis, {}))
 
@@ -485,10 +516,12 @@ def _normalize_image_array(data: np.ndarray) -> np.ndarray:
     arr = np.asarray(data)
     if arr.ndim == 2:
         return arr[np.newaxis, :, :]
-    if arr.ndim == 3:
+    if arr.ndim in (3, 4):
         return arr
     raise ValueError(
-        "Unsupported image shape. Expected a 2D image or 3D stack with shape (ny, nx) or (n_images, ny, nx)."
+        "Unsupported image shape. Expected a 2D image, a 3D stack or 4D "
+        "data with shape (ny, nx), (n_images, ny, nx) or "
+        "(n_chunks, n_images, ny, nx)."
     )
 
 
@@ -558,11 +591,12 @@ def _build_xarray_from_numpy(
     attrs = dict(metadata or {})
     if include_signal_name:
         attrs.setdefault("signal_name", name)
-    return xr.DataArray(arr, dims=("z", "y", "x"), coords=coord_map, attrs=attrs, name=name)
+    dims = AXES_4D if arr.ndim == 4 else AXES_3D
+    return xr.DataArray(arr, dims=dims, coords=coord_map, attrs=attrs, name=name)
 
 
 def list_h5_image_datasets(path: str | Path) -> List[str]:
-    """List numeric two- and three-dimensional HDF5 datasets."""
+    """List numeric two- to four-dimensional HDF5 datasets."""
     path = Path(path)
     dataset_paths: List[str] = []
     with h5py.File(path, "r") as h5:
@@ -612,15 +646,17 @@ def choose_h5_dataset(path: str | Path) -> str:
 
         if not candidates:
             raise ValueError(
-                "No numeric 2D or 3D image datasets were found in this HDF5 file. "
-                "Expected TVIPS data at /root/entry/instrument/tvips/data."
+                "No numeric 2D, 3D or 4D image datasets were found in this "
+                "HDF5 file. Expected TVIPS data at "
+                "/root/entry/instrument/tvips/data."
             )
         if len(candidates) == 1:
             return candidates[0]
 
         def sort_key(name: str) -> tuple[int, int]:
+            # Stacks before single images; 3D and 4D data by size.
             ds = h5[name]
-            return (int(ds.ndim), int(np.prod(ds.shape)))
+            return (min(int(ds.ndim), 3), int(np.prod(ds.shape)))
 
         return max(candidates, key=sort_key)
 
@@ -634,10 +670,7 @@ def _read_h5_metadata_template(
         ds = h5[dataset_path]
         parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
         shape = (1, *ds.shape) if ds.ndim == 2 else tuple(ds.shape)
-        axis_info = (
-            _h5_axis_info_from_import_profile(h5, shape, import_profile)
-            or _extract_h5_axis_info_for_user_tags(h5, dataset_path, shape)
-        )
+        axis_info = _h5_axis_info(h5, dataset_path, shape, import_profile)
         mapped_metadata = _h5_metadata_from_import_profile(h5, import_profile)
         return {
             "h5_dataset_path": dataset_path,
@@ -687,10 +720,7 @@ def load_stack_from_h5(
         ds = h5[chosen_dataset]
         data, component = _read_h5_image_data(ds, dtype, complex_component)
         arr = _normalize_image_array(data)
-        axis_info = (
-            _h5_axis_info_from_import_profile(h5, arr.shape, import_profile)
-            or _extract_h5_axis_info_for_user_tags(h5, chosen_dataset, arr.shape)
-        )
+        axis_info = _h5_axis_info(h5, chosen_dataset, arr.shape, import_profile)
         coords = _build_coords_from_axis_info(arr.shape, axis_info)
     metadata = _read_h5_metadata_template(path, chosen_dataset, import_profile)
     stack_name = f"{path.name}:{chosen_dataset}"
@@ -704,6 +734,26 @@ def load_stack_from_h5(
         coords=coords,
     )
     return ImageStack.from_xarray(data_array, name=stack_name, source_path=str(path))
+
+
+def _h5_axis_info(
+    h5: h5py.File,
+    dataset_path: str,
+    shape: tuple[int, ...],
+    import_profile: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Axis values for a (z, y, x) or (t, z, y, x) dataset.
+
+    An import profile can map all four axes. The user-tag hook works on the
+    z, y and x axes; the chunk axis t then counts chunks.
+    """
+    from_profile = _h5_axis_info_from_import_profile(h5, shape, import_profile)
+    if from_profile is not None:
+        return from_profile
+    axis_info = _extract_h5_axis_info_for_user_tags(h5, dataset_path, tuple(shape[-3:]))
+    if len(shape) == 4:
+        axis_info["t"] = _default_pixel_index_axis_info(shape)["t"]
+    return axis_info
 
 
 def h5_dataset_is_complex(path: str | Path, dataset_path: str) -> bool:
@@ -741,7 +791,7 @@ def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageSta
     dataset_paths = list_h5_image_datasets(path)
     if not dataset_paths:
         raise ValueError(
-            "No numeric 2D or 3D image datasets were found in this HDF5 file."
+            "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file."
         )
     stacks: list[ImageStack] = []
     for dataset_path in dataset_paths:
@@ -749,26 +799,99 @@ def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageSta
     return stacks
 
 
+def _read_npy_chunks_on_demand(path: Path, dtype) -> np.ndarray | None:
+    """A large 4D ``.npy`` array copied chunk by chunk, with plain reads,
+    into a temporary file read on demand; ``None`` if it is not one.
+
+    The file itself is never memory-mapped (see :mod:`pyAthina.ondemand`).
+    """
+    with open(path, "rb") as handle:
+        try:
+            version = np.lib.format.read_magic(handle)
+            if version == (1, 0):
+                header = np.lib.format.read_array_header_1_0(handle)
+            elif version == (2, 0):
+                header = np.lib.format.read_array_header_2_0(handle)
+            else:
+                return None
+        except ValueError:
+            return None
+        shape, fortran_order, stored = header
+        stored = np.dtype(stored)
+        if (
+            fortran_order
+            or stored.hasobject
+            or not ondemand.wants_on_demand(shape, dtype)
+        ):
+            return None
+        offset = handle.tell()
+        chunk_shape = tuple(int(size) for size in shape[1:])
+        chunk_bytes = int(np.prod(chunk_shape, dtype=np.int64)) * stored.itemsize
+
+        def read_chunk(index: int) -> np.ndarray:
+            handle.seek(offset + index * chunk_bytes)
+            raw = handle.read(chunk_bytes)
+            if len(raw) != chunk_bytes:
+                raise ValueError(f"{path.name} ends before chunk {index}.")
+            return np.frombuffer(raw, dtype=stored).reshape(chunk_shape)
+
+        return ondemand.fill_temporary(shape, read_chunk, dtype=dtype)
+
+
 def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
-    """Load a NumPy array as an image stack."""
+    """Load a NumPy array as an image stack (2D to 4D).
+
+    Large 4D arrays are read on demand (see :mod:`pyAthina.ondemand`).
+    """
     path = Path(path)
-    data = np.asarray(np.load(path), dtype=dtype)
+    data = _read_npy_chunks_on_demand(path, dtype)
+    if data is None:
+        data = np.asarray(np.load(path), dtype=dtype)  # in memory, writable
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata={"user_metadata": {}})
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
 
 
 def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
-    """Load a TIFF image or stack."""
+    """Load a TIFF image or stack.
+
+    A hyperstack with time frames and slices (ImageJ ``TZYX``, or pyAthina's
+    own 4D export) gives 4D data, one chunk per frame. Large ones are read
+    on demand, one frame at a time.
+    """
     path = Path(path)
     with tifffile.TiffFile(path) as tiff:
         series = tiff.series[0]
-        raw = series.asarray()
-        data, color_metadata = _normalize_tiff_image_array(
-            raw,
-            getattr(series, "axes", ""),
-            str(getattr(tiff.pages[0].photometric, "name", "")),
-        )
-    data = np.asarray(data, dtype=dtype)
+        axes = str(getattr(series, "axes", "") or "").upper()
+        layout = _tiff_chunk_layout(series.shape, axes)
+        chunked, frames_first = layout if layout is not None else (None, True)
+        if (
+            chunked is not None
+            and frames_first
+            and ondemand.wants_on_demand(chunked, dtype)
+        ):
+            per_chunk = int(chunked[1])
+            data = ondemand.fill_temporary(
+                chunked,
+                lambda index: np.asarray(
+                    tiff.asarray(
+                        key=range(index * per_chunk, (index + 1) * per_chunk),
+                        series=0,
+                    ),
+                    dtype=dtype,
+                ).reshape(chunked[1:]),
+                dtype=dtype,
+            )
+            color_metadata = {}
+        else:
+            raw = np.asarray(series.asarray())
+            if chunked is not None and not frames_first:
+                raw = raw.transpose(1, 0, 2, 3)  # slices first in the file
+            data, color_metadata = _normalize_tiff_image_array(
+                raw,
+                "" if chunked is not None else axes,
+                str(getattr(tiff.pages[0].photometric, "name", "")),
+            )
+            data = np.asarray(data, dtype=dtype)
     metadata = {
         "user_metadata": {},
         "source_format": "tiff",
@@ -776,6 +899,25 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
+
+
+def _tiff_chunk_layout(shape, axes: str) -> tuple[tuple[int, int, int, int], bool] | None:
+    """(t, z, y, x) for a TIFF series with time frames and slices, and
+    whether frames come first in the file; None for other series (a plain
+    stack, colour samples)."""
+    shape = tuple(int(size) for size in shape)
+    axes = str(axes or "").upper()
+    if len(shape) != 4 or len(axes) != 4 or not axes.endswith("YX"):
+        return None
+    leading = axes[:2]
+    if "T" not in leading or any(axis not in "TZIQ" for axis in leading):
+        return None  # colour channels (C, S) or other dimensions
+    sizes = dict(zip(axes, shape))
+    other = leading.replace("T", "", 1) or "T"
+    frames_first = leading[0] == "T"
+    t_size = shape[0] if frames_first else shape[1]
+    z_size = shape[1] if frames_first else shape[0]
+    return (t_size, z_size, sizes["Y"], sizes["X"]), frames_first
 
 
 def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
@@ -902,6 +1044,13 @@ def load_stacks_from_files(
         load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)
         for path in ordered_paths
     ]
+    if len(stacks) > 1:
+        for path, stack in zip(ordered_paths, stacks):
+            if stack.is_4d:
+                raise ValueError(
+                    f"{path.name} holds 4D data, which cannot be joined "
+                    "with other files into one stack. Open it on its own."
+                )
     if len(stacks) == 1:
         stack = stacks[0]
         if name is not None:
@@ -1008,5 +1157,5 @@ def save_image_tiff(path: str | Path, image: np.ndarray) -> None:
 
 
 def save_stack_tiff(path: str | Path, stack: np.ndarray) -> None:
-    """Write an image stack to multi-page TIFF."""
+    """Write an image stack (or 4D data, frame by frame) to multi-page TIFF."""
     tifffile.imwrite(str(path), np.asarray(stack))

@@ -12,7 +12,7 @@ import xarray as xr
 
 from pyAthina.experiment import Experiment
 from pyAthina.io import load_h5_dataset_stacks
-from pyAthina.models import ImageStack
+from pyAthina.models import AXES_3D, AXES_4D, ImageStack
 
 
 IGOR_SOURCE_FORMAT_KEY = "source_format"
@@ -163,7 +163,10 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
 
 
 def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
-    """Load a numeric 2D or 3D Igor binary wave as an image stack."""
+    """Load a numeric 2D to 4D Igor binary wave as an image stack.
+
+    Igor's chunks (dimension 3) become pyAthina's chunk axis t.
+    """
     source = Path(path).expanduser()
     payload = _load_binary_wave(source)
     return _ibw_payload_to_stack(source, payload, dtype=dtype)
@@ -185,9 +188,9 @@ def _ibw_payload_to_stack(
     version = int(payload.get("version", 0))
     wave = payload["wave"]
     source_data = np.asarray(wave["wData"])
-    if source_data.ndim not in {2, 3}:
+    if source_data.ndim not in {2, 3, 4}:
         raise ValueError(
-            "Only 2D or 3D numeric Igor binary waves can be imported as images."
+            "Only 2D, 3D or 4D numeric Igor binary waves can be imported as images."
         )
     if not np.issubdtype(source_data.dtype, np.number):
         raise ValueError("Text Igor binary waves can not be imported as images.")
@@ -209,7 +212,7 @@ def _ibw_payload_to_stack(
     )
     data_array = xr.DataArray(
         data,
-        dims=("z", "y", "x"),
+        dims=AXES_4D if data.ndim == 4 else AXES_3D,
         coords=_coords_from_source_axes(axis_info, source_data.shape),
         attrs=metadata,
         name="intensity",
@@ -468,7 +471,7 @@ def _is_numeric_wave(obj: Any) -> bool:
     if _is_dimension_scale(obj):
         return False
     return (
-        obj.ndim in {2, 3}
+        obj.ndim in {2, 3, 4}
         and np.issubdtype(obj.dtype, np.number)
     )
 
@@ -503,7 +506,7 @@ def _h5_wave_to_stack(
     }
     data_array = xr.DataArray(
         data,
-        dims=("z", "y", "x"),
+        dims=AXES_4D if data.ndim == 4 else AXES_3D,
         coords=_coords_from_source_axes(axis_info, source_data.shape),
         attrs=metadata,
         name="intensity",
@@ -597,11 +600,14 @@ def _attached_dimension_scale(
 
 
 def _igor_array_to_zyx(data: np.ndarray) -> np.ndarray:
+    """Igor's (rows, columns, layers, chunks) order to (t,) z, y, x."""
     if data.ndim == 2:
         return np.asarray(data).T[np.newaxis, :, :]
     if data.ndim == 3:
         return np.asarray(data).transpose(2, 1, 0)
-    raise ValueError("Igor waves must be two-dimensional or three-dimensional.")
+    if data.ndim == 4:
+        return np.asarray(data).transpose(3, 2, 1, 0)
+    raise ValueError("Igor waves must have two to four dimensions.")
 
 
 def _coords_from_source_axes(
@@ -610,15 +616,18 @@ def _coords_from_source_axes(
 ) -> dict[str, xr.DataArray]:
     x_meta = axis_info[0]
     y_meta = axis_info[1]
-    if len(source_shape) == 3:
+    if len(source_shape) >= 3:
         z_meta = axis_info[2]
     else:
         z_meta = {"values": np.array([0.0]), "units": "index", "label": "layer"}
-    return {
+    coords = {
         "z": _coord("z", z_meta, "layer", "index"),
         "y": _coord("y", y_meta, "y", ""),
         "x": _coord("x", x_meta, "x", ""),
     }
+    if len(source_shape) == 4:
+        coords = {"t": _coord("t", axis_info[3], "t", "index"), **coords}
+    return coords
 
 
 def _coord(

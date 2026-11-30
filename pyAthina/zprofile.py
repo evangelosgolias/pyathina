@@ -1000,3 +1000,38 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def set_annotation_color(self, color: str) -> None:
         self._profile_graph_set_target_color("main", str(color))
+
+
+class TProfileWindow(ZProfileWindow):
+    """The z profile's counterpart for 4D data: a region's mean (or sum) on
+    the layer shown, for every chunk, so values along the chunk axis t.
+
+    The marker is the chunk shown; dragging it asks for another chunk
+    (``layer_change_requested`` carries the chunk number). Comparison,
+    presets and curve operations belong to the z profile and are hidden.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("t profile")
+        for widget in (
+            self.btn_parameter_menu,
+            self.chk_compare_profile,
+            self.btn_curve_menu,
+        ):
+            widget.hide()
+        self.info_label.setText(
+            "No t profile yet: draw a region on a 4D image and plot its "
+            "t profile."
+        )
+        self._update_z_scale_note()
+
+    def _scale_note_text(self) -> str:
+        return super()._scale_note_text().replace("Z scale", "t scale", 1)
+
+    def _update_z_scale_note(self) -> None:
+        super()._update_z_scale_note()
+        self.btn_set_z_scale.setToolTip(
+            self._scale_note_text()
+            + "\nThe displayed t axis only; the dataset is unchanged."
+        )

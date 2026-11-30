@@ -4,17 +4,20 @@
 :mod:`pyAthina.igor_syntax` with Igor's rules:
 
 * a wave assignment evaluates the right side once for every point of the
-  destination (here: all points at once, with numpy), with ``p q r`` the
-  row, column and layer of each point and ``x y z`` their scaled values;
+  destination (here: all points at once, with numpy), with ``p q r s`` the
+  row, column, layer and chunk of each point and ``x y z t`` their scaled
+  values;
 * waves named on the right side return their value at the destination's
-  ``p q r``; ``w[i][j][k]`` indexes points (rows first) and ``w(x)(y)``
+  ``p q r s``; ``w[i][j][k][l]`` indexes points (rows first) and ``w(x)(y)``
   scaled values, interpolating linearly in 1D waves; indices past the ends
   stop at the first or last point;
 * the destination keeps its size, number type and scaling.
 
 Dimensions follow Igor: dimension 0 (rows, ``p``, ``x``) is pyAthina's x
-axis, dimension 1 (columns, ``q``, ``y``) its y axis and dimension 2
-(layers, ``r``, ``z``) its z axis. A single image (one layer) is a 2D wave.
+axis, dimension 1 (columns, ``q``, ``y``) its y axis, dimension 2 (layers,
+``r``, ``z``) its z axis and dimension 3 (chunks, ``s``, ``t``) the chunk
+axis t of 4D data. A single image (one layer) is a 2D wave, a stack with
+one chunk a 3D wave.
 """
 
 from __future__ import annotations
@@ -59,8 +62,8 @@ class IgorError(Exception):
 INDEX_SYMBOLS = {"p": 0, "q": 1, "r": 2, "s": 3}
 SCALED_SYMBOLS = {"x": 0, "y": 1, "z": 2, "t": 3}
 SYMBOLS = {**INDEX_SYMBOLS, **SCALED_SYMBOLS}
-# x and p can also be used as variables, as in Igor; t and s too (pyAthina
-# has no fourth dimension). The others always mean the destination's point.
+# x and p can also be used as variables, as in Igor; t and s too, outside
+# assignments to 4D waves. The others always mean the destination's point.
 STORABLE_SYMBOLS = {"x", "p", "t", "s"}
 RESERVED_SYMBOLS = {"y", "z", "q", "r"}
 
@@ -83,7 +86,8 @@ SEQUENTIAL_LIMIT = 200_000
 class Dims:
     """Igor's view of a dataset: dimension 0 (rows) is the last numpy axis.
 
-    pyAthina stacks are (z, y, x); a stack with one layer is a 2D wave.
+    pyAthina stacks are (z, y, x), or (t, z, y, x) with chunks; a stack with
+    one layer is a 2D wave.
     """
 
     def __init__(self, data: xr.DataArray) -> None:
@@ -95,8 +99,10 @@ class Dims:
             axes = (1, 0)
         elif data.ndim == 3:
             axes = (2, 1) if shape[0] == 1 else (2, 1, 0)
+        elif data.ndim == 4:
+            axes = (3, 2, 1, 0)
         else:
-            raise IgorError("pyAthina waves have one to three dimensions")
+            raise IgorError("pyAthina waves have one to four dimensions")
         self.axes = axes
         self.ndims = len(axes)
         self.sizes = tuple(shape[axis] for axis in axes)
@@ -582,7 +588,7 @@ class IgorRuntime:
             return live
         wave = self._reads.get(item.item_id)
         if wave is None:
-            data = item.stack.data_array if item.stack is not None else item.profile
+            data = item.full_stack.data_array if item.full_stack is not None else item.profile
             wave = Wave(data, name=item.name, item_id=item.item_id)
             self._reads[item.item_id] = wave
         if item.item_id not in self.console._accessed:
@@ -709,7 +715,8 @@ class IgorRuntime:
             if key in STORABLE_SYMBOLS:
                 return None  # a variable called x or p, if any
             return None
-        if key in ("t", "s"):
+        if key in ("t", "s") and dest.dims.ndims < 4:
+            # No chunks: 0, unless a variable has the name.
             if self.variable_key(key) is not None:
                 return None
             return 0.0 if key == "t" else 0
@@ -756,7 +763,7 @@ class IgorRuntime:
             if dim is None:
                 index.append(0)
                 continue
-            grid = dest.grids["pqrs"[dim]] if dim < 3 else 0
+            grid = dest.grids["pqrs"[dim]] if dim < 4 else 0
             index.append(self._clip(grid, values.shape[axis], wave.name))
         return values[tuple(index)]
 
@@ -1272,21 +1279,21 @@ class IgorRuntime:
         dest = Destination(item, wave.name, dims, vectors, full)
         ndim = len(dims.shape)
         grids: dict[str, Any] = {}
-        for dim in range(3):
+        for dim in range(4):
             if dim < dims.ndims:
                 axis = dims.axes[dim]
                 shape = [1] * ndim
                 shape[axis] = -1
                 vector = vectors[dim]
-                grids["pqr"[dim]] = vector.reshape(shape)
-                grids["xyz"[dim]] = dims.to_scale(dim, vector).reshape(shape)
+                grids["pqrs"[dim]] = vector.reshape(shape)
+                grids["xyzt"[dim]] = dims.to_scale(dim, vector).reshape(shape)
             else:
-                grids["pqr"[dim]] = np.int64(0)
+                grids["pqrs"[dim]] = np.int64(0)
                 scale = 0.0
                 if dim == 2 and ndim == 3:
                     z = np.asarray(wave.xr.coords["z"].values) if "z" in wave.xr.coords else np.array([0.0])
                     scale = float(z[0]) if z.size else 0.0
-                grids["xyz"[dim]] = np.float64(scale)
+                grids["xyzt"[dim]] = np.float64(scale)
         dest.grids = grids
         region = []
         for axis in range(ndim):
@@ -1393,10 +1400,10 @@ class IgorRuntime:
         count = len(per_dim[0])
         dest = Destination(item, wave.name, dims, [np.arange(count)], False)
         grids: dict[str, Any] = {}
-        for dim in range(3):
+        for dim in range(4):
             vector = symbols_from[dim] if dim < len(symbols_from) else np.zeros(count, dtype=np.int64)
-            grids["pqr"[dim]] = vector
-            grids["xyz"[dim]] = dims.to_scale(dim, vector) if dim < dims.ndims else np.zeros(count)
+            grids["pqrs"[dim]] = vector
+            grids["xyzt"[dim]] = dims.to_scale(dim, vector) if dim < dims.ndims else np.zeros(count)
         dest.grids = grids
         dest.region_shape = (count,)
         rhs = Ctx(item.parent_id, dest)
@@ -1475,8 +1482,9 @@ class IgorRuntime:
             indices = np.stack(np.meshgrid(*[np.ravel(axis) for axis in region], indexing="ij"), -1).reshape(-1, values.ndim)
             scales = [dims.to_scale(dim, np.arange(dims.sizes[dim])) for dim in range(dims.ndims)]
             grids: dict[str, Any] = {
-                "p": 0, "q": 0, "r": 0,
+                "p": 0, "q": 0, "r": 0, "s": 0,
                 "x": dest.grids["x"], "y": dest.grids["y"], "z": dest.grids["z"],
+                "t": dest.grids["t"],
             }
             point_dest = Destination(item, wave.name, dims, dest.vectors, False, grids, (1,))
             point_ctx = Ctx(rhs.folder_id, point_dest)
@@ -1485,8 +1493,8 @@ class IgorRuntime:
             for numpy_point in indices.tolist():
                 for dim, axis in enumerate(axes):
                     index = numpy_point[axis]
-                    grids["pqr"[dim]] = index
-                    grids["xyz"[dim]] = float(scales[dim][index])
+                    grids["pqrs"[dim]] = index
+                    grids["xyzt"[dim]] = float(scales[dim][index])
                 result = self.numeric(self.eval(statement.value, point_ctx), point_ctx)
                 if np.ndim(result) != 0:
                     result = np.asarray(result).ravel()[0]
@@ -1511,7 +1519,7 @@ class IgorRuntime:
             self.replace_shape(item, wave, data)
             return
         block_igor = block.T if block.ndim == 2 else block  # Igor order (rows, columns)
-        block_sizes = list(block_igor.shape) + [1] * 3
+        block_sizes = list(block_igor.shape) + [1] * 4
         starts, steps = [], []
         for dim in range(max(dims.ndims, block_igor.ndim, len(specs))):
             if dim < len(specs):
@@ -1617,8 +1625,8 @@ class IgorRuntime:
         existing = self.find_wave(name, folder_id, alias=False)
         if not isinstance(data, xr.DataArray):
             array = np.asarray(data)
-            if array.ndim == 0 or array.ndim > 3:
-                raise IgorError("a wave needs one to three dimensions")
+            if array.ndim == 0 or array.ndim > 4:
+                raise IgorError("a wave needs one to four dimensions")
             data = self.new_data(array.shape[::-1] if array.ndim > 1 else array.shape, array.dtype, values=array)
         if existing is not None:
             if not overwrite:
@@ -1628,14 +1636,18 @@ class IgorRuntime:
 
     def new_data(self, igor_shape, dtype=np.float32, *, values=None) -> xr.DataArray:
         """A new wave's data: point scaling, blank units; ``igor_shape`` is
-        (rows, columns, layers). ``values`` is in numpy order."""
+        (rows, columns, layers, chunks). ``values`` is in numpy order."""
         igor_shape = [int(n) for n in igor_shape]
         while len(igor_shape) > 1 and igor_shape[-1] == 0:
             igor_shape.pop()
         if any(n < 0 for n in igor_shape):
             raise IgorError("the number of points cannot be negative")
-        if len(igor_shape) > 3:
-            raise IgorError("pyAthina waves have up to three dimensions (rows, columns, layers)")
+        if len(igor_shape) > 4:
+            raise IgorError("pyAthina waves have up to four dimensions (rows, columns, layers, chunks)")
+        if len(igor_shape) == 4 and igor_shape[3] == 1:
+            igor_shape.pop()  # one chunk: a 3D wave
+        if len(igor_shape) == 4 and igor_shape[2] == 0:
+            raise IgorError("a wave with chunks needs at least one layer")
         dtype = np.dtype(dtype)
         if len(igor_shape) == 1:
             shape = (igor_shape[0],)
@@ -1643,9 +1655,12 @@ class IgorRuntime:
         elif len(igor_shape) == 2:
             shape = (1, igor_shape[1], igor_shape[0])
             dims = ("z", "y", "x")
-        else:
+        elif len(igor_shape) == 3:
             shape = (igor_shape[2], igor_shape[1], igor_shape[0])
             dims = ("z", "y", "x")
+        else:
+            shape = (igor_shape[3], igor_shape[2], igor_shape[1], igor_shape[0])
+            dims = ("t", "z", "y", "x")
         if values is None:
             array = np.zeros(shape, dtype=dtype)
         else:
@@ -1702,9 +1717,16 @@ class IgorRuntime:
             columns = [((), values)]
         elif values.ndim == 2:
             columns = [((c,), values[:, c]) for c in range(values.shape[1])]
-        else:
+        elif values.ndim == 3:
             columns = [
                 ((c, layer), values[:, c, layer])
+                for layer in range(values.shape[2])
+                for c in range(values.shape[1])
+            ]
+        else:
+            columns = [
+                ((c, layer, chunk), values[:, c, layer, chunk])
+                for chunk in range(values.shape[3])
                 for layer in range(values.shape[2])
                 for c in range(values.shape[1])
             ]
@@ -1793,7 +1815,7 @@ def _is_identity_index(node: Index) -> bool:
         if len(suffix.spans) != 1 or suffix.spans[0].is_range:
             return False
         start = suffix.spans[0].start
-        expected = ("pqr" if suffix.kind == "[" else "xyz")[dim] if dim < 3 else ""
+        expected = ("pqrs" if suffix.kind == "[" else "xyzt")[dim] if dim < 4 else ""
         if not (isinstance(start, Ref) and start.name.casefold() == expected and not start.folder):
             return False
     return True
@@ -1830,22 +1852,26 @@ def _to_int(value):
 
 
 def _to_igor_array(values: np.ndarray, dims: Dims) -> np.ndarray:
-    """numpy (z, y, x) values → Igor order (rows, columns[, layers])."""
+    """numpy ((t,) z, y, x) values → Igor order (rows, columns[, layers[, chunks]])."""
     if values.ndim == 1:
         return values
     if values.ndim == 2:
         return values.T
+    if values.ndim == 4:
+        return values.transpose(3, 2, 1, 0)
     if dims.ndims == 2:
         return values[0].T
     return values.transpose(2, 1, 0)
 
 
 def _from_igor_array(values: np.ndarray) -> np.ndarray:
-    """Igor order (rows, columns[, layers]) → numpy order."""
+    """Igor order (rows, columns[, layers[, chunks]]) → numpy order."""
     if values.ndim == 1:
         return values
     if values.ndim == 2:
         return values.T[np.newaxis]
+    if values.ndim == 4:
+        return values.transpose(3, 2, 1, 0)
     return values.transpose(2, 1, 0)
 
 
@@ -1857,6 +1883,8 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
         dims_names = (data.dims[0],) if data.ndim == 1 else ("x",)
     elif values.ndim == 3:
         dims_names = ("z", "y", "x")
+    elif values.ndim == 4:
+        dims_names = ("t", "z", "y", "x")
     else:
         raise IgorError("unexpected array shape")
     coords = {}

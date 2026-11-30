@@ -27,7 +27,7 @@ from pyAthina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
-from pyAthina.models import ImageStack
+from pyAthina.models import AXES_3D, AXES_4D, ImageStack
 from pyAthina.project_io import save_experiment_hdf5
 
 
@@ -93,12 +93,12 @@ def _keep_calibration(item: ExperimentItem, data):
     """
     if not isinstance(data, np.ndarray):
         return data
-    current = item.profile if item.profile is not None else item.stack.data_array
+    current = item.profile if item.profile is not None else item.full_stack.data_array
     values = np.asarray(data)
     if values.shape == current.shape:
         return current.copy(deep=True, data=values.copy())
     if (
-        item.stack is not None
+        item.full_stack is not None
         and values.ndim == 2
         and current.shape[0] == 1
         and values.shape == current.shape[1:]
@@ -147,8 +147,8 @@ class PyAthinaSession:
                 "path": self.experiment.item_path(item.item_id),
                 "kind": item.kind,
                 "shape": tuple(
-                    item.stack.data.shape
-                    if item.stack is not None
+                    item.full_stack.data.shape
+                    if item.full_stack is not None
                     else item.profile.shape
                 ),
             }
@@ -189,11 +189,12 @@ class PyAthinaSession:
     ) -> xr.DataArray:
         """Return a dataset as an xarray data array.
 
-        A deep copy is returned unless ``copy`` is false.
+        A deep copy is returned unless ``copy`` is false. 4D data come with
+        all chunks, dims ``(t, z, y, x)``.
         """
         item = self.resolve(reference)
         data_array = (
-            item.stack.data_array if item.stack is not None else item.profile
+            item.full_stack.data_array if item.full_stack is not None else item.profile
         )
         assert data_array is not None
         return data_array.copy(deep=True) if copy else data_array
@@ -269,15 +270,20 @@ class PyAthinaSession:
         parent_id: str | None = None,
         **parameters: Any,
     ) -> ExperimentItem:
-        """Apply a registered operation and add the derived dataset."""
+        """Apply a registered operation and add the derived dataset.
+
+        4D data are processed chunk by chunk (every chunk).
+        """
         source_item = self.resolve(source)
-        if source_item.stack is None:
+        if source_item.full_stack is None:
             raise ValueError("Image operations require an image dataset.")
-        result = self._run_operation(
-            operation,
-            source_item.stack.copy(deep=True),
-            source_name=source_item.name,
-            parameters=parameters,
+        result = source_item.full_stack.map_chunks(
+            lambda chunk: self._run_operation(
+                operation,
+                chunk.copy(deep=True),
+                source_name=source_item.name,
+                parameters=parameters,
+            )
         )
         output_name = name or f"{source_item.name} [{operation}]"
         return self.add(
@@ -323,8 +329,8 @@ class PyAthinaSession:
             else:
                 if _as_profile(data) is not None:
                     raise ValueError(
-                        f"'{item.name}' is an image; assign two- or "
-                        "three-dimensional data."
+                        f"'{item.name}' is an image; assign two- to "
+                        "four-dimensional data."
                     )
                 stack = self._as_stack(data, name=item.name)
                 self._record_provenance(
@@ -333,8 +339,9 @@ class PyAthinaSession:
                     operation=operation,
                     parameters=parameters or {},
                 )
+                # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
-                    item.item_id, stack, update_name=False
+                    item.item_id, stack, update_name=False, whole=True
                 )
         self._notify_changed(item)
         return item
@@ -397,9 +404,9 @@ class PyAthinaSession:
     def _source_paths(self) -> set[Path]:
         paths: set[Path] = set()
         for item in self.experiment.items():
-            if item.stack is None:
+            if item.full_stack is None:
                 continue
-            for stack in (item.stack, item.original_stack):
+            for stack in (item.full_stack, item.original_stack):
                 if stack is not None and stack.source_path:
                     paths.add(Path(stack.source_path).expanduser().resolve())
         return paths
@@ -437,14 +444,17 @@ class PyAthinaSession:
             array = data
             if array.ndim == 2:
                 array = array.expand_dims(z=[0.0])
-            if array.ndim != 3:
-                raise ValueError("Added image data must be two- or three-dimensional.")
-            if set(array.dims) == {"z", "y", "x"}:
-                array = array.transpose("z", "y", "x")
-            elif tuple(array.dims) != ("z", "y", "x"):
+            if array.ndim not in (3, 4):
+                raise ValueError(
+                    "Added image data must have two to four dimensions."
+                )
+            axes = AXES_4D if array.ndim == 4 else AXES_3D
+            if set(array.dims) == set(axes):
+                array = array.transpose(*axes)
+            elif tuple(array.dims) != axes:
                 array = xr.DataArray(
                     np.asarray(array.data),
-                    dims=("z", "y", "x"),
+                    dims=axes,
                     attrs=deepcopy(dict(array.attrs)),
                     name=array.name,
                 )

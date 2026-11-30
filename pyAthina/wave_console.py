@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import builtins
 import code
+import functools
 import keyword
 import re
 from collections.abc import Callable
 from contextlib import contextmanager
+from copy import deepcopy
 from typing import Any
 
 import numpy as np
@@ -197,6 +199,9 @@ class Wave(NDArrayOperatorsMixin):
 
     def __setitem__(self, key, value) -> None:
         value = _unwrap(value)
+        if not self._da.values.flags.writeable:
+            # Values read on demand from a file: copy them at the first change.
+            self._da = self._da.copy(deep=True)
         if np.issubdtype(self._da.dtype, np.integer) and (
             np.result_type(self._da.dtype, np.asarray(value).dtype) != self._da.dtype
         ):
@@ -278,7 +283,7 @@ def _storable(value):
         data = value
     else:
         return None
-    if not 1 <= data.ndim <= 3:
+    if not 1 <= data.ndim <= 4:
         return None
     if not (
         np.issubdtype(data.dtype, np.number) or data.dtype == np.bool_
@@ -470,8 +475,15 @@ class WaveConsole(code.InteractiveConsole):
         cached = self._cache.get(item.item_id)
         if cached is not None:
             return cached
-        data = item.stack.data_array if item.stack is not None else item.profile
-        wave = Wave(data.copy(deep=True), name=item.name, item_id=item.item_id)
+        data = item.full_stack.data_array if item.full_stack is not None else item.profile
+        if np.asarray(data.values).flags.writeable:
+            data = data.copy(deep=True)
+        else:
+            # Read-only values (a large file read on demand) are shared until
+            # the first change (Wave.__setitem__ copies them then).
+            data = data.copy(deep=False)
+            data.attrs = deepcopy(dict(data.attrs))
+        wave = Wave(data, name=item.name, item_id=item.item_id)
         self._cache[item.item_id] = wave
         if item.item_id not in self._accessed:
             self._accessed.append(item.item_id)
@@ -518,7 +530,7 @@ class WaveConsole(code.InteractiveConsole):
         return True
 
     def _replace(self, item: ExperimentItem, data) -> None:
-        previous = item.stack if item.stack is not None else item.profile
+        previous = item.full_stack if item.full_stack is not None else item.profile
         self.session.replace(
             item,
             data,
@@ -561,7 +573,7 @@ class WaveConsole(code.InteractiveConsole):
             item = self.experiment.get(item_id)
             if item is None:
                 continue
-            stored = item.stack.data_array if item.stack is not None else item.profile
+            stored = item.full_stack.data_array if item.full_stack is not None else item.profile
             if stored.shape == wave.shape and np.array_equal(
                 np.asarray(stored.values), wave.values, equal_nan=True
             ):
@@ -734,7 +746,7 @@ class WaveConsole(code.InteractiveConsole):
             return console._store(str(name), wave)
 
         def Make(name, shape, value=0.0):
-            """Make("w", 100) or Make("img", (z, y, x)): new wave filled with value."""
+            """Make("w", 100), Make("img", (z, y, x)) or Make("hs", (t, z, y, x)): new wave filled with value."""
             dims = (int(shape),) if np.isscalar(shape) else tuple(int(s) for s in shape)
             return console._store(str(name), np.full(dims, value, dtype=np.float64))
 
@@ -780,7 +792,7 @@ class WaveConsole(code.InteractiveConsole):
             for folder in console.experiment.folders(folder_id):
                 print(f"  {folder.name}/")
             for item in console.experiment.items(folder_id):
-                data = item.stack.data_array if item.stack is not None else item.profile
+                data = item.full_stack.data_array if item.full_stack is not None else item.profile
                 alias = wave_alias(item.name)
                 shown = item.name if alias == item.name else f"{item.name}  (as {alias})"
                 print(f"  {shown:40s} {'×'.join(str(n) for n in data.shape)}")
@@ -839,9 +851,32 @@ class WaveConsole(code.InteractiveConsole):
             """Print(...) / print x: print values."""
             print(*values)
 
+        def per_chunk(transform):
+            """4D waves: the transform runs on every chunk; the chunks are
+            joined again."""
+
+            @functools.wraps(transform)
+            def run(wave, *args, **kwargs):
+                if not isinstance(wave, Wave) and args and isinstance(args[0], Wave):
+                    wave, args = args[0], (wave, *args[1:])  # Smooth 5, w
+                if not isinstance(wave, Wave) or wave.ndim != 4:
+                    return transform(wave, *args, **kwargs)
+                stack = console._stack_of(wave)
+                result = stack.map_chunks(
+                    lambda chunk: console._stack_of(
+                        transform(Wave(chunk.data_array, name=wave.name), *args, **kwargs)
+                    )
+                )
+                return console._result(result, wave)
+
+            return run
+
         transforms = [
-            Smooth, Bin, Crop, Resample, Average, Reverse,
-            SelectLayers, RemoveLayers, RotateAxes, Edges,
+            per_chunk(transform)
+            for transform in (
+                Smooth, Bin, Crop, Resample, Average, Reverse,
+                SelectLayers, RemoveLayers, RotateAxes, Edges,
+            )
         ]
         actions = [
             Duplicate, Make, KillWaves, Rename, Display, WaveList,
@@ -866,7 +901,9 @@ class WaveConsole(code.InteractiveConsole):
                 if item is None:
                     continue
                 if isinstance(previous, ImageStack):
-                    self.experiment.update_stack(item_id, previous, update_name=False)
+                    self.experiment.update_stack(
+                        item_id, previous, update_name=False, whole=True
+                    )
                 else:
                     item.profile = previous
                 session._notify_changed(item)

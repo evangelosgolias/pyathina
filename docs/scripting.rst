@@ -56,8 +56,8 @@ Python
 
 Commands are ordinary functions, so they take parentheses, and names and paths
 are given as text (all of them are in :doc:`console_guide`). Indexing follows numpy: a stack is ``w1[layer, row,
-column]`` and a single image is a stack with one layer. Comments start with
-``#``.
+column]``, 4D data ``w[chunk, layer, row, column]``, and a single image is a
+stack with one layer. Comments start with ``#``.
 
 .. code-block:: python
 
@@ -133,12 +133,25 @@ Igor's dimensions are pyAthina's axes:
      - ``r``
      - ``z``
      - z (stack layers, often energy)
+   * - 3
+     - chunks
+     - ``s``
+     - ``t``
+     - t (chunks of 4D data, often time)
 
-A single image (one layer) is a 2D wave; profiles are 1D. Elements are
-``w[row][column][layer]``, so ``stack[100][200][p]`` is the spectrum at
-x index 100, y index 200, and ``Make/N=(rows, columns, layers)`` sizes a new
-wave the same way. Scaling (``SetScale``, ``DimOffset``, ``DimDelta``) is the
-pyAthina axis calibration.
+A single image (one layer) is a 2D wave and a stack with one chunk a 3D wave;
+profiles are 1D. Elements are ``w[row][column][layer][chunk]``, so
+``stack[100][200][p]`` is the spectrum at x index 100, y index 200, and
+``Make/N=(rows, columns, layers, chunks)`` sizes a new wave the same way.
+Scaling (``SetScale``, ``DimOffset``, ``DimDelta``) is the pyAthina axis
+calibration.
+
+4D waves work as in Igor: ``ts = s`` numbers the chunks, ``SetScale/P t 0,
+0.5, "s", ts`` calibrates them, ``DimSize(ts, 3)`` counts them and
+``Concatenate {stack1, stack2}, ts`` joins 3D waves of one size into chunks.
+``ImageTransform/CHIX=n getChunk ts`` extracts a chunk as ``M_Chunk``;
+``setChunk`` and ``insertChunk`` (with ``/D=wave``) put one back, and
+``MatrixOp`` has ``chunk(w, n)`` and ``layerStack(w, n)``.
 
 Wave assignments
 ^^^^^^^^^^^^^^^^
@@ -179,9 +192,9 @@ values.
   Igor.
 * ``x``, ``p``, ``y``, ``z``, ``q`` and ``r`` mean the destination's point.
   ``x`` and ``p`` can also be variables outside wave assignments, as in Igor;
-  ``y z q r`` cannot. ``t`` and ``s`` (Igor's fourth dimension) are 0 unless
-  you make variables with these names. A wave with one of these names is
-  ``'x'``.
+  ``y z q r`` cannot. ``t`` and ``s`` are the chunk of a 4D destination; for
+  waves without chunks they are 0 unless you make variables with these
+  names. A wave with one of these names is ``'x'``.
 * The right side is evaluated in the destination's data folder.
 
 Operators
@@ -337,7 +350,8 @@ pyAthina additions
   Igor would need ``Make``, ``Duplicate`` or ``Variable`` first.
 * ``Bin``, ``Crop``, ``Average``, ``SelectLayers``, ``RemoveLayers``,
   ``RotateAxes`` and ``Edges`` work as operations (``Bin w1, 2`` changes
-  ``w1``) and as functions (``w2 = Bin(w1, 2)`` makes ``w2``).
+  ``w1``) and as functions (``w2 = Bin(w1, 2)`` makes ``w2``). On 4D waves
+  they work on every chunk.
 * ``Undo`` reverts the last command line; ``ls`` lists the folder with sizes
   and aliases; ``Commands`` lists operations and functions.
 * Outside wave assignments, ``stack[][][5]`` returns that part as a new wave
@@ -350,9 +364,10 @@ pyAthina additions
 Differences from Igor Pro
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* pyAthina waves are numeric and real with one to three dimensions: no text
-  or complex waves (complex variables work), no fourth dimension. A single
-  image counts as 2D even if it came from a 3D wave.
+* pyAthina waves are numeric and real with one to four dimensions: no text
+  or complex waves (complex variables work). A single image counts as 2D even
+  if it came from a 3D wave, and one chunk as 3D (``Make/N=(10,10,5,1)`` is a
+  3D wave).
 * No dependency formulas (``:=``), user functions, macros or flow control
   (Igor allows those only in procedures, not on the command line).
 * Graph, table and layout commands (``ModifyGraph``, ``SetAxis``, ``Label``…)

@@ -99,12 +99,14 @@ def _no_text_or_complex(flags, name: str) -> None:
 
 
 def _igor_numpy_shape(igor_shape) -> tuple:
-    """(rows, columns, layers) → numpy (layers, columns, rows)."""
+    """(rows, columns, layers[, chunks]) → numpy ([chunks,] layers, columns, rows)."""
     igor_shape = list(igor_shape)
     if len(igor_shape) == 1:
         return (igor_shape[0],)
     if len(igor_shape) == 2:
         return (1, igor_shape[1], igor_shape[0])
+    if len(igor_shape) == 4 and igor_shape[3] != 1:
+        return (igor_shape[3], igor_shape[2], igor_shape[1], igor_shape[0])
     return (igor_shape[2], igor_shape[1], igor_shape[0])
 
 
@@ -149,7 +151,7 @@ def _result_dtype(dtype):
 # ------------------------------------------------------------ waves
 
 
-@operation("Make", summary="Make [/O/N=n or (rows,cols,layers)/D/I/W/B/U] name [= expr or {list}], …")
+@operation("Make", summary="Make [/O/N=n or (rows,cols,layers,chunks)/D/I/W/B/U] name [= expr or {list}], …")
 def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
     flags = cursor.flags()
     _no_text_or_complex(flags, "Make")
@@ -157,10 +159,10 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
     sizes = flags.numbers("N")
     if sizes is None:
         sizes = [128]
-    if len(sizes) > 3:
-        if any(s for s in sizes[3:]):
-            raise IgorError("Make: pyAthina waves have up to three dimensions")
-        sizes = sizes[:3]
+    if len(sizes) > 4:
+        if any(s for s in sizes[4:]):
+            raise IgorError("Make: pyAthina waves have up to four dimensions")
+        sizes = sizes[:4]
     sizes = [int(s) for s in sizes]
     overwrite = "O" in flags
     while True:
@@ -280,7 +282,7 @@ def op_movewave(runtime, cursor, name) -> None:
     runtime.session._notify_changed(item)
 
 
-@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers) /D/S/I/W/B/U /E=1] wave, …")
+@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /E=1] wave, …")
 def op_redimension(runtime, cursor, name) -> None:
     flags = cursor.flags()
     _no_text_or_complex(flags, "Redimension")
@@ -303,8 +305,8 @@ def op_redimension(runtime, cursor, name) -> None:
                 new_shape.append(size)
             while len(new_shape) > 1 and new_shape[-1] == 0:
                 new_shape.pop()
-            if len(new_shape) > 3:
-                raise IgorError("Redimension: pyAthina waves have up to three dimensions")
+            if len(new_shape) > 4:
+                raise IgorError("Redimension: pyAthina waves have up to four dimensions")
             numpy_shape = _igor_numpy_shape(new_shape)
             if reshape or dims.ndims == 1 or len(new_shape) == 1:
                 flat = values.ravel()  # Igor's memory order
@@ -314,7 +316,11 @@ def op_redimension(runtime, cursor, name) -> None:
                 result = result.reshape(numpy_shape)
             else:
                 result = np.zeros(numpy_shape, dtype=values.dtype)
-                old = values if values.ndim == 3 else values[np.newaxis]
+                old = values
+                while old.ndim < len(numpy_shape):
+                    old = old[np.newaxis]  # gains layers or chunks
+                while old.ndim > len(numpy_shape):
+                    old = old[0]  # keeps chunk 0
                 region = tuple(slice(0, min(a, b)) for a, b in zip(old.shape, numpy_shape))
                 result[region] = old[region]
         else:
@@ -355,8 +361,6 @@ def op_setscale(runtime, cursor, name) -> None:
             _store(runtime, item, new)
             continue
         dim = "xyzt".index(which)
-        if dim == 3:
-            raise IgorError("SetScale t: pyAthina waves have no fourth dimension")
         if dim >= dims.ndims:
             if dim == 2 and data.ndim == 3:
                 # A single image: set the z value of its one layer.
@@ -447,10 +451,10 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
         wave = runtime.read(item)
         dims = dims_of(wave)
         values = _to_igor_array(np.asarray(wave.values), dims)
+        if dim > 3:
+            raise IgorError("pyAthina waves have up to four dimensions")
         while values.ndim <= dim:
             values = values[..., np.newaxis]
-        if dim > 2:
-            raise IgorError("pyAthina waves have up to three dimensions")
         size = values.shape[dim]
         first = int(max(start, 0))
         number = int(max(count, 0))
@@ -514,7 +518,7 @@ def op_concatenate(runtime, cursor, name) -> None:
         result = np.concatenate(arrays, axis=dim)
     else:
         shapes = [a.shape for a in arrays]
-        if all(s == shapes[0] for s in shapes) and len(shapes[0]) < 3:
+        if all(s == shapes[0] for s in shapes) and len(shapes[0]) < 4:
             result = np.stack(arrays, axis=len(shapes[0]))
         else:
             shared = 0
@@ -523,8 +527,8 @@ def op_concatenate(runtime, cursor, name) -> None:
                 shared += 1
             pieces = [np.reshape(a, a.shape[:shared] + (-1,), order="F") for a in arrays]
             result = np.concatenate(pieces, axis=shared)
-    if result.ndim > 3:
-        raise IgorError("Concatenate: the result would have more than three dimensions")
+    if result.ndim > 4:
+        raise IgorError("Concatenate: the result would have more than four dimensions")
     template = waves[0].xr
     data = _with_values(template, result)
     runtime.create_wave(folder, dest_name, data, overwrite=True)
@@ -943,7 +947,7 @@ def op_wavestats(runtime, cursor, name) -> None:
             stats[f"V_{prefix}loc"] = float(loc_dims.to_scale(0, igor_index[0]))
             stats[f"V_{prefix}RowLoc"] = float(igor_index[0])
             continue
-        for dim, label in enumerate(("Row", "Col", "Layer")[: loc_dims.ndims]):
+        for dim, label in enumerate(("Row", "Col", "Layer", "Chunk")[: loc_dims.ndims]):
             value = igor_index[dim] if point_scale else float(loc_dims.to_scale(dim, igor_index[dim]))
             stats[f"V_{prefix}{label}Loc"] = float(value)
         stats[f"V_{prefix}loc"] = float(loc_dims.to_scale(0, igor_index[0]))
@@ -1099,7 +1103,7 @@ def _new_wave(runtime, name: str, values_igor: np.ndarray, template: xr.DataArra
     return runtime.create_wave(runtime.current_folder(), name, data, overwrite=True)
 
 
-@operation("ImageTransform", summary="ImageTransform [/P=layer /G=n /BEAM={row,col} /METH=m /O] keyword image")
+@operation("ImageTransform", summary="ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image")
 def op_imagetransform(runtime, cursor, name) -> None:
     flags = cursor.flags()
     keyword = cursor.word("a keyword (getPlane, getBeam, sumPlanes, …)")
@@ -1113,6 +1117,8 @@ def op_imagetransform(runtime, cursor, name) -> None:
     plane = int(flags.number("P", 0) or 0)
 
     def layer_of(index: int) -> np.ndarray:
+        if igor.ndim == 4:
+            raise IgorError(f"ImageTransform {keyword}: needs a 2D or 3D wave (getChunk takes one chunk of a 4D wave)")
         if igor.ndim == 2:
             if index != 0:
                 raise IgorError(f"ImageTransform: '{item.name}' has one layer")
@@ -1128,7 +1134,47 @@ def op_imagetransform(runtime, cursor, name) -> None:
     def in_place(values) -> None:
         _store(runtime, item, _with_values(data, values))
 
-    if key == "getplane":
+    def chunk_index(count: int, *, insert: bool = False) -> int:
+        index = int(flags.number("CHIX", 0) or 0)
+        if not 0 <= index < count + (1 if insert else 0):
+            raise IgorError(f"ImageTransform {keyword}: /CHIX={index} is outside 0..{count - (0 if insert else 1)}")
+        return index
+
+    def chunk_data(value_dtype) -> np.ndarray:
+        node = flags.name_node("D")
+        if node is None:
+            raise IgorError(f"ImageTransform {keyword}: give the 3D chunk with /D=wave")
+        source = runtime.read(cursor.wave(node))
+        chunk = _to_igor_array(np.asarray(source.values), dims_of(source))
+        if chunk.ndim == 2:
+            chunk = chunk[:, :, np.newaxis]
+        if chunk.ndim != 3 or chunk.shape != igor.shape[:3]:
+            raise IgorError(
+                f"ImageTransform {keyword}: /D needs a wave of {igor.shape[0]} x {igor.shape[1]} x {igor.shape[2]} points"
+            )
+        if chunk.dtype != value_dtype:
+            raise IgorError(f"ImageTransform {keyword}: /D must have the same number type as the image")
+        return chunk
+
+    if key == "getchunk":
+        if igor.ndim != 4:
+            raise IgorError(f"ImageTransform getChunk: '{item.name}' has no chunks (a 4D wave is needed)")
+        _new_wave(runtime, "M_Chunk", igor[:, :, :, chunk_index(igor.shape[3])], data, (0, 1, 2))
+    elif key == "setchunk":
+        if igor.ndim != 4:
+            raise IgorError(f"ImageTransform setChunk: '{item.name}' has no chunks (a 4D wave is needed)")
+        index = chunk_index(igor.shape[3])
+        updated = igor.copy()
+        updated[:, :, :, index] = chunk_data(igor.dtype)
+        in_place(updated)
+    elif key == "insertchunk":
+        if igor.ndim == 2:
+            raise IgorError("ImageTransform insertChunk: needs a 3D or 4D wave")
+        stack = igor if igor.ndim == 4 else igor[:, :, :, np.newaxis]
+        index = chunk_index(stack.shape[3], insert=True)
+        chunk = chunk_data(stack.dtype)
+        in_place(np.concatenate([stack[..., :index], chunk[..., np.newaxis], stack[..., index:]], axis=3))
+    elif key == "getplane":
         _new_wave(runtime, "M_ImagePlane", layer_of(plane), data, (0, 1))
     elif key == "getbeam":
         need_3d()
@@ -1204,7 +1250,8 @@ def op_imagetransform(runtime, cursor, name) -> None:
         raise IgorError(
             f"ImageTransform {keyword} is not available in pyAthina (available: getPlane, getBeam, "
             "getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, "
-            "sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol)"
+            "sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol, "
+            "getChunk, setChunk, insertChunk)"
         )
 
 
@@ -1717,7 +1764,29 @@ def _matrixop_functions() -> dict:
         "normalize": keep(lambda a: a / np.sqrt(np.sum(a * a))),
     }
     functions = {name.casefold(): Function(name, impl, "a") for name, impl in table.items()}
-    functions["layer"] = Function("layer", lambda call, value, n: _matrix_values(value)[int(n) : int(n) + 1], "a,n")
+    def layer(call, value, n, chunk=None):
+        values = _matrix_values(value)
+        if values.ndim == 4:
+            values = values[int(chunk or 0)]  # chunk 0 unless given
+        elif chunk is not None:
+            raise IgorError("MatrixOp layer: a chunk needs a 4D wave")
+        return values[int(n) : int(n) + 1]
+
+    def chunk(call, value, n):
+        values = _matrix_values(value)
+        if values.ndim != 4:
+            raise IgorError("MatrixOp chunk: needs a 4D wave")
+        return values[int(n)]
+
+    def layer_stack(call, value, n):
+        values = _matrix_values(value)
+        if values.ndim != 4:
+            raise IgorError("MatrixOp layerStack: needs a 4D wave")
+        return values[:, int(n)]  # layer n of every chunk, as layers
+
+    functions["layer"] = Function("layer", layer, "a,n,n?")
+    functions["chunk"] = Function("chunk", chunk, "a,n")
+    functions["layerstack"] = Function("layerStack", layer_stack, "a,n")
     functions["beam"] = Function("beam", lambda call, value, row, col: _matrix_values(value)[:, int(col), int(row)], "a,n,n")
     functions["row"] = Function("row", lambda call, value, row: _matrix_values(value)[..., int(row) : int(row) + 1], "a,n")
     functions["col"] = Function("col", lambda call, value, col: _matrix_values(value)[..., int(col) : int(col) + 1, :], "a,n")

@@ -54,6 +54,9 @@ Everyday actions
    * - Combine images into a stack
      - **Actions > Make stack**
      - ⇧⌘M
+   * - Combine stacks into 4D data
+     - Right-click > **Combine into 4D…** (:doc:`four_d`)
+     -
    * - Show all metadata and a note
      - **Actions > Show metadata**
      - ⌘I
