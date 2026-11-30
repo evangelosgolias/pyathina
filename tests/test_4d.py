@@ -661,6 +661,31 @@ class AppTests(unittest.TestCase):
         record = full.data_array.attrs["pyathina_image_operations"][-1]
         self.assertEqual(record["chunks"], [1])
 
+    def test_fft_of_the_chunk_shown_or_every_chunk(self) -> None:
+        self.window.fft_active_stack()
+        shown = next(item for item in self.window.experiment.items() if item.name == "hs_fft")
+        self.assertFalse(shown.is_4d)  # the chunk shown
+        np.testing.assert_allclose(
+            shown.full_stack.data[1],
+            np.abs(np.fft.fftshift(np.fft.fft2(hyper()[0, 1].astype(np.float64)))),
+            rtol=1e-5,
+        )
+        self.window.set_item_all_chunks(self.item_id, True)
+        self.window._set_active_window(self.item_id)  # the FFT window was in front
+        self.window.fft_active_stack()
+        every = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name.startswith("hs_fft") and item.is_4d
+        )
+        self.assertEqual(every.full_stack.data.shape, hyper().shape)
+        np.testing.assert_array_equal(every.full_stack.t_coords, [0, 1, 2])
+        np.testing.assert_allclose(
+            every.full_stack.data[2, 3],
+            np.abs(np.fft.fftshift(np.fft.fft2(hyper()[2, 3].astype(np.float64)))),
+            rtol=1e-5,
+        )
+
     def test_drift_memory_check_counts_the_whole_4d_result(self) -> None:
         from pyAthina.preferences import Preferences
 

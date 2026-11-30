@@ -100,6 +100,7 @@ from pyAthina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    fft_magnitude_stack,
     insert_stack_data,
     layer_labels,
     parse_layer_selection,
@@ -122,6 +123,7 @@ from pyAthina.fft_filter import FFTFilterWindow
 from pyAthina.pca_background import PCABackgroundWindow
 from pyAthina.figure_clipboard import install_figure_copy_shortcut
 from pyAthina.qt_exit import install_application_event_filter
+from pyAthina import qt_gc
 from pyAthina.ui_features import defer_call
 from pyAthina.settings import app_settings
 from pyAthina.autosave import AutosaveManager, delete_recovery, find_recoverable
@@ -611,6 +613,8 @@ class MainWindow(QMainWindow):
         self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
         self._spaces_orphan_update_pending = False
         install_application_event_filter(self)
+        # Garbage is collected in the GUI thread only, at safe moments.
+        qt_gc.install()
         self._connect_spaces_panel()
         self._connect_workspace()
         # Menu bar order: File, Edit, Operations, Utilities.
@@ -1100,6 +1104,7 @@ class MainWindow(QMainWindow):
             self.average_and_delete_active_stack
         )
         self.processing.flip_stack_requested.connect(self.flip_active_stack)
+        self.processing.fft_requested.connect(self.fft_active_stack)
         self.processing.extract_chunks_requested.connect(self.extract_active_chunks)
         self.processing.split_chunks_requested.connect(self.split_active_chunks_to_folder)
         self.processing.remove_chunks_requested.connect(self.remove_active_chunks)
@@ -3215,12 +3220,19 @@ class MainWindow(QMainWindow):
                 "Shift+E",
             ),
             UserCommand(
+                "fft",
+                "FFT of image or stack",
+                self.fft_active_stack,
+                "Image processing",
+                has_active,
+                "Shift+F",
+            ),
+            UserCommand(
                 "fft_filter",
-                "FFT magnitude / power spectrum",
+                "FFT filtering (interactive)",
                 self.open_fft_filter,
                 "Image processing",
                 has_selection,
-                "Shift+F",
             ),
             UserCommand(
                 "linked_view",
@@ -6428,6 +6440,61 @@ class MainWindow(QMainWindow):
             return
         item, _ = context
         self.average_experiment_item(item.item_id)
+
+    def fft_active_stack(self) -> None:
+        """Stack/image operations ▸ FFT (⇧F): the magnitude of the Fourier
+        transform of the image, or of every layer of a stack, as a new
+        dataset ``<name>_fft``, opened in its own window.
+
+        With a marquee on the image, of the marked region only (as Igor
+        athina's FFT), cropped to even sizes as Partition region does; the
+        marquee stays.
+        """
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        marquee = getattr(getattr(display, "viewer", None), "marquee", None)
+        rect = marquee.marquee() if marquee is not None else None
+        region = self._rect_tuple(rect) if rect is not None else None
+
+        def transform(stack: ImageStack) -> ImageStack:
+            if region is not None:
+                stack = partition_stack(
+                    stack, region, source_name=item.name, even=True
+                )
+            return fft_magnitude_stack(stack, source_name=item.name)
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = self._per_chunk(item, transform)
+            region_pixel = (
+                region_pixels(item.stack, region) if region is not None else None
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "FFT", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        details = {}
+        if region is not None:
+            details["roi"] = rectangular_roi_metadata(item, region, region_pixel)
+            result.data_array.attrs.setdefault("fft", {})["region"] = list(region)
+        self._record_image_operation(
+            result,
+            item,
+            "fft",
+            function_name="fft_magnitude_stack",
+            output="magnitude, zero frequency in the centre",
+            **details,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_fft",
+            kind="FFT",
+        )
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}.")
 
     def average_and_delete_active_stack(self) -> None:
         context = self._active_context()
@@ -13170,18 +13237,13 @@ class MainWindow(QMainWindow):
         """Igor athina marquee items for one image window.
 
         Marquee menu: Z-profile, Save ROI, Apply saved ROI, ROI stats,
-        Partition region, Partition square region, Save current view (then
-        the window's Auto contrast here). The ROI menu repeats the region
-        items for the rectangle ROI.
+        Partition region, Partition square region (then the window's Auto
+        contrast here). The ROI menu repeats the region items for the
+        rectangle ROI. The right-click menu has Save current view, which
+        needs no marquee, and Apply saved ROI.
         """
         viewer = window.viewer
         # Registered last-to-first so they sit before the window's items.
-        viewer.marquee.add_action(
-            "Save current view",
-            lambda _rect, i=item_id: self._save_current_view(i),
-            first=True,
-            keep_marquee=True,
-        )
         for text, square in (
             ("Partition square region", True),
             ("Partition region", False),
@@ -13213,6 +13275,10 @@ class MainWindow(QMainWindow):
             "Z-profile",
             lambda i=item_id: self._z_profile_for_window(i),
             first=True,
+        )
+        viewer.add_context_action(
+            "Save current view",
+            lambda i=item_id: self._save_current_view(i),
         )
         viewer.add_context_action(
             "Apply saved ROI",

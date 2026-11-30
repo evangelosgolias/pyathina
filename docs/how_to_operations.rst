@@ -334,6 +334,18 @@ Processing operations
    The same for the layer shown in the image window only
    (``<name>_PART_L<layer>``).
 
+``FFT`` (⇧F)
+   The magnitude of the 2D Fourier transform of the image, or of every
+   layer of a stack, as a new dataset ``<name>_fft`` that opens in its own
+   window. Zero frequency is in the centre and the axes are spatial
+   frequencies kx and ky in 1/(the x and y units), so the distance of a
+   peak from the centre is one over its period. With a marquee on the
+   image, only the marked region is transformed, cropped to even sizes as
+   ``Partition region`` does; the marquee stays. As Igor athina's FFT, the
+   magnitude is not normalised; values that are not finite count as the
+   layer's mean. For 4D data: the chunk shown, or every chunk with **All
+   chunks**.
+
 ``Set Rectangular ROI``
    Shows the ROI used for ROI-based operations.
 

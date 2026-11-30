@@ -58,8 +58,9 @@ The mouse
    * - ⌘Z
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
-     - Autoscale, Previous view, Apply saved ROI, then pyqtgraph's view and
-       export options.
+     - Autoscale, Previous view, **Save current view** (the visible part as a
+       new image ``<name>_view``, all layers), Apply saved ROI, then
+       pyqtgraph's view and export options.
 
 The marquee menu
 ----------------
@@ -79,7 +80,6 @@ The marquee menu
 * **ROI stats** — Igor-style statistics of the region on this layer.
 * **Partition region** — a new image ``<name>_PART``, all layers, even sizes.
   **Partition square region** makes it square.
-* **Save current view** — the visible part as a new image ``<name>_view``.
 * **Auto contrast here** — levels from this area, held with **Lock** until
   you press **Auto**.
 
@@ -98,7 +98,8 @@ Click inside the ROI: **Z-profile**, **Save ROI**, **ROI stats**,
 Region items need a rectangle; circles, ellipses and polygons (from the
 Profilers **Draw** buttons) offer **Z-profile** and **Remove ROI**.
 
-Zooming never changes the ROI, and the ROI never changes the contrast.
+Zooming never changes the ROI, and the ROI never changes the contrast. With
+a marquee on the image, **FFT** (⇧F) transforms the marked region only.
 
 .. rst-class:: clearfix
 

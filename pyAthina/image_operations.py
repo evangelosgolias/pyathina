@@ -518,6 +518,90 @@ def _metadata_numbers(value: Any) -> list[float]:
     return []
 
 
+# Annotations made in image space; they mean nothing on a Fourier
+# transform, so fft_magnitude_stack leaves them out.
+_IMAGE_SPACE_METADATA_KEYS = (
+    "pyathina_measurements",
+    "pyathina_scale_bar",
+    "pyathina_saved_drift_corrections",
+    "pyathina_particle_analysis",
+    "alignment_shifts",
+    "alignment_transforms",
+    "alignment_models",
+)
+
+
+def _frequency_coordinate(coord: xr.DataArray, axis: str, size: int) -> xr.DataArray:
+    """Spatial frequencies of an image axis, zero in the centre (as
+    ``np.fft.fftshift``), in 1/(the axis units)."""
+    steps = np.diff(np.asarray(coord.values, dtype=np.float64))
+    steps = np.abs(steps[np.isfinite(steps)])
+    step = float(np.mean(steps)) if steps.size else 1.0
+    if not step > 0.0:
+        step = 1.0
+    units = str(coord.attrs.get("units", "") or "").strip()
+    return xr.DataArray(
+        np.fft.fftshift(np.fft.fftfreq(int(size), d=step)),
+        dims=(axis,),
+        attrs={
+            "units": f"1/{units}" if units else "1/px",
+            "long_name": f"k{axis}",
+        },
+    )
+
+
+def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
+    """The magnitude of the 2D Fourier transform of every layer.
+
+    As Igor athina's FFT (``FFT/OUT=3`` of the image made complex): the
+    full transform, ``|F|`` unnormalised, zero frequency in the centre of
+    the image (``np.fft.fftshift``). The x and y axes become spatial
+    frequencies kx and ky in 1/(their units); the layers stay as they are.
+    Values that are not finite count as the layer's mean.
+    """
+    data = np.asarray(stack.data)
+    if data.ndim != 3:
+        raise ValueError("FFT needs an image or a stack of images.")
+    nz, ny, nx = data.shape
+    dtype = np.float64 if data.dtype == np.float64 else np.float32
+    magnitude = np.empty((nz, ny, nx), dtype=dtype)
+    for index in range(nz):  # one layer at a time: bounded memory
+        layer = np.asarray(data[index], dtype=np.float64)
+        finite = np.isfinite(layer)
+        if not finite.all():
+            fill = float(layer[finite].mean()) if finite.any() else 0.0
+            layer = np.where(finite, layer, fill)
+        magnitude[index] = np.abs(np.fft.fftshift(np.fft.fft2(layer)))
+
+    da = stack.data_array
+    assert da is not None
+    attrs = deepcopy(dict(da.attrs))
+    for key in _IMAGE_SPACE_METADATA_KEYS:
+        attrs.pop(key, None)
+    attrs["signal_name"] = "FFT magnitude"
+    attrs["fft"] = {
+        "source": str(source_name),
+        "output": "magnitude |F|, unnormalised",
+        "zero_frequency": "centre (index n // 2 of each axis)",
+    }
+    result = xr.DataArray(
+        magnitude,
+        dims=("z", "y", "x"),
+        coords={
+            "z": da.coords["z"].copy(deep=True),
+            "y": _frequency_coordinate(da.coords["y"], "y", ny),
+            "x": _frequency_coordinate(da.coords["x"], "x", nx),
+        },
+        attrs=attrs,
+        name=da.name,
+    )
+    return ImageStack.from_xarray(
+        result,
+        name=f"{source_name}_fft",
+        source_path=stack.source_path,
+    )
+
+
 def bin_stack(
     stack: ImageStack,
     factors: tuple[int, int, int],

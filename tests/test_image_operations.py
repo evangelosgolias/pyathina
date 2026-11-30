@@ -12,6 +12,7 @@ from pyAthina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    fft_magnitude_stack,
     insert_stack_data,
     normalize_stack_by_image,
     normalize_stack_by_line,
@@ -31,6 +32,50 @@ from pyAthina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_fft_magnitude_of_every_layer(self):
+        values = np.random.default_rng(3).random((2, 6, 9)).astype(np.float32)
+        values[1, 2, 3] = np.nan
+        source = ImageStack(values).with_linear_axis_ranges(
+            x_range=(0.0, 0.8),
+            y_range=(0.0, 0.5),
+            z_range=(700.0, 701.0),
+            axis_units={"x": "µm", "y": "µm", "z": "eV"},
+        )
+        source.data_array.attrs.update(
+            {
+                "pyathina_measurements": [1],
+                "pyathina_scale_bar": {"length": 1.0},
+                "alignment_shifts": np.zeros((2, 2)),
+                "note": "kept",
+            }
+        )
+        result = fft_magnitude_stack(source, source_name="img")
+        self.assertEqual(result.name, "img_fft")
+        self.assertEqual(result.data.dtype, np.float32)
+        np.testing.assert_allclose(
+            result.data[0],
+            np.abs(np.fft.fftshift(np.fft.fft2(values[0].astype(np.float64)))),
+            rtol=1e-5,
+        )
+        filled = values[1].astype(np.float64)
+        filled[2, 3] = np.nanmean(values[1])  # not finite: the layer's mean
+        np.testing.assert_allclose(
+            result.data[1], np.abs(np.fft.fftshift(np.fft.fft2(filled))), rtol=1e-5
+        )
+        # Zero frequency at index n // 2 of each axis (odd and even sizes).
+        self.assertEqual(np.unravel_index(np.argmax(result.data[0]), (6, 9)), (3, 4))
+        np.testing.assert_allclose(result.x_coords, np.fft.fftshift(np.fft.fftfreq(9, d=0.1)))
+        np.testing.assert_allclose(result.y_coords, np.fft.fftshift(np.fft.fftfreq(6, d=0.1)))
+        self.assertEqual(result.axis_units("x"), "1/µm")
+        self.assertEqual(result.axis_units("y"), "1/µm")
+        np.testing.assert_array_equal(result.z_coords, source.z_coords)
+        attrs = result.data_array.attrs
+        for key in ("pyathina_measurements", "pyathina_scale_bar", "alignment_shifts"):
+            self.assertNotIn(key, attrs)  # made in image space
+        self.assertEqual(attrs["note"], "kept")
+        self.assertEqual(attrs["signal_name"], "FFT magnitude")
+        self.assertIn("pyathina_measurements", source.data_array.attrs)  # source unchanged
+
     def test_resampling_uses_nonuniform_physical_coordinates(self):
         coordinates = np.array([0., 1., 10.])
         source = ImageStack.from_xarray(xr.DataArray(

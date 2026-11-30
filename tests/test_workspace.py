@@ -89,6 +89,7 @@ from pyAthina.particle_analysis import (
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.models import ImageStack
 from pyAthina.processing import apply_warp, line_slice_from_stack
+from pyAthina.region_operations import partition_stack
 from pyAthina.profile_sampling import sample_line_profile_from_surface
 from pyAthina.profileviewer import SavedProfileWindow
 from pyAthina.project_io import save_experiment_hdf5
@@ -576,6 +577,26 @@ class WorkspaceTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertIsNone(self.window.experiment.get(item_id))
         self.assertEqual(self.window._stack_displays_for_item(item_id), [])
+
+    def test_fft_button_and_shift_f_make_name_fft(self) -> None:
+        defaults = self.window._command_default_shortcuts()
+        self.assertEqual(defaults["fft"], "Shift+F")
+        self.assertFalse(defaults.get("fft_filter"))  # it had ⇧F before
+        self.assertEqual(self.window._shortcut_to_command.get("Shift+F"), "fft")
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.default_rng(0).random((2, 4, 6)), name="ring")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.assertTrue(self.window.processing.btn_fft.isEnabled())
+        self.window.processing.btn_fft.click()
+        saved = [item for item in self.window.experiment.items() if item.name == "ring_fft"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].kind, "FFT")
+        self.assertEqual(saved[0].full_stack.data.shape, (2, 4, 6))
+        self.assertIsNotNone(self.window.stack_display_windows.get(saved[0].item_id))
+        records = saved[0].full_stack.data_array.attrs["pyathina_image_operations"]
+        self.assertEqual(records[-1]["operation"], "fft")
 
     def test_shift_x_opens_interactive_xmcd_for_two_selected_datasets(self) -> None:
         self.assertEqual(
@@ -8619,7 +8640,7 @@ class WorkspaceTests(unittest.TestCase):
         menu = marquee.build_menu()
         texts = self._menu_texts(menu)
         self.assertEqual(
-            texts[-8:],
+            texts[-7:],
             [
                 "Z-profile",
                 "Save ROI",
@@ -8627,10 +8648,10 @@ class WorkspaceTests(unittest.TestCase):
                 "ROI stats",
                 "Partition region",
                 "Partition square region",
-                "Save current view",
                 "Auto contrast here",
             ],
         )
+        self.assertNotIn("Save current view", texts)  # in the right-click menu
         self._trigger(menu, "Z-profile")
         self.app.processEvents()
         self.assertTrue(display.viewer.has_roi())
@@ -8669,11 +8690,49 @@ class WorkspaceTests(unittest.TestCase):
 
         display.viewer.plot.vb.setRange(xRange=(2.0, 6.0), yRange=(3.0, 7.0), padding=0.0)
         marquee.set_marquee(QRectF(1.0, 1.0, 2.0, 2.0))
-        self._trigger(marquee.build_menu(), "Save current view")
+        # Save current view is in the right-click menu, not the marquee's.
+        context_menu = display.viewer.plot.vb.menu
+        texts = self._menu_texts(context_menu)
+        self.assertEqual(
+            texts[: texts.index("Apply saved ROI") + 1],
+            ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
+        )
+        self._trigger(context_menu, "Save current view")
         view = next(i for i in self.window.experiment.items() if i.name == "igor-marquee_view")
         self.assertEqual(view.stack.n_images, source.stack.n_images)
         self.assertLess(view.stack.data.shape[2], source.stack.data.shape[2])
-        self.assertIsNotNone(marquee.marquee())  # the marquee stays
+        self.assertIsNotNone(marquee.marquee())  # the marquee is left alone
+
+    def test_fft_of_the_marquee_region(self) -> None:
+        item_id, display = self._marquee_test_display("fft-marquee")
+        marquee = display.viewer.marquee
+        marquee.set_marquee(QRectF(1.0, 2.0, 5.0, 3.0))
+        self.window.fft_active_stack()
+        fft = next(i for i in self.window.experiment.items() if i.name == "fft-marquee_fft")
+        # The marked region, cropped to even sizes as Partition region does.
+        part = partition_stack(
+            self.window.experiment.get(item_id).stack,
+            (1.0, 2.0, 5.0, 3.0),
+            source_name="fft-marquee",
+        )
+        self.assertEqual(fft.stack.data.shape, part.data.shape)
+        self.assertEqual([n % 2 for n in fft.stack.data.shape[1:]], [0, 0])
+        np.testing.assert_allclose(
+            fft.stack.data[2],
+            np.abs(np.fft.fftshift(np.fft.fft2(part.data[2].astype(np.float64)))),
+            rtol=1e-5,
+        )
+        self.assertEqual(fft.stack.data_array.attrs["fft"]["region"], [1.0, 2.0, 5.0, 3.0])
+        record = fft.stack.data_array.attrs["pyathina_image_operations"][-1]
+        self.assertEqual(record["operation"], "fft")
+        self.assertIn("roi", record)
+        self.assertIsNotNone(marquee.marquee())  # kept, as athina's FFT keeps it
+        # Without a marquee: the whole image.
+        marquee.clear_marquee()
+        self.window._set_active_window(item_id)
+        self.window.fft_active_stack()
+        whole = [i for i in self.window.experiment.items() if i.name.startswith("fft-marquee_fft")]
+        self.assertEqual(whole[-1].stack.data.shape, (3, 10, 10))
 
     def test_roi_stats_works_again_after_closing_its_window(self) -> None:
         item_id, display = self._marquee_test_display("stats-twice")
@@ -8717,9 +8776,12 @@ class WorkspaceTests(unittest.TestCase):
         actions = second.viewer.plot.vb.menu.actions()
         texts = [a.text() for a in actions]
         # Our commands first, then one line, then pyqtgraph's items.
-        self.assertEqual(texts[:3], ["Autoscale", "Previous view", "Apply saved ROI"])
-        self.assertTrue(actions[3].isSeparator())
-        self.assertEqual(texts[4], "View All")
+        self.assertEqual(
+            texts[:4],
+            ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
+        )
+        self.assertTrue(actions[4].isSeparator())
+        self.assertEqual(texts[5], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

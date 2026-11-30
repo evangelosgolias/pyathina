@@ -57,7 +57,7 @@ Default keys
    * - **⇧R**
      - Resampling
      - **⇧F**
-     - FFT power spectrum
+     - FFT of image or stack
    * - **⇧E**
      - Extract stack layers
      - **⇧O**

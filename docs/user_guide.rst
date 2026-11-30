@@ -112,6 +112,11 @@ the output before the next step. Check **History** to confirm what was applied.
      - **Threshold** builds masks; **Edge detection** highlights boundaries.
        These outputs represent selections/features rather than raw intensity.
 
+To see the spatial frequencies of an image or of every layer of a stack,
+press **FFT** in Stack/image operations (⇧F): ``<name>_fft`` holds the
+Fourier transform magnitude, zero frequency in the centre, with axes in
+1/(the image units). Draw a marquee first to transform only that region.
+
 For periodic noise, open **FFT filtering**, choose remove or allow selected
 frequencies, draw circles/freehand masks on the Fourier view, and **Apply
 filtering**. Inspect the image, adjust with **Undo shape / Clear mask**, then

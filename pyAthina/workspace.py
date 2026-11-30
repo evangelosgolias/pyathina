@@ -4960,6 +4960,7 @@ class ProcessingPanel(QWidget):
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
+    fft_requested = pyqtSignal()
     # 4D data (Chunks group).
     extract_chunks_requested = pyqtSignal()
     split_chunks_requested = pyqtSignal()
@@ -5801,6 +5802,12 @@ class ProcessingPanel(QWidget):
             "rectangle ROI) into a new image, trimmed to an even number of "
             "rows and columns."
         )
+        self.btn_fft = QPushButton("FFT")
+        self.btn_fft.setToolTip(
+            "FFT (⇧F): the magnitude of the Fourier transform of the image, "
+            "or of every layer of a stack, as a new dataset <name>_fft; zero "
+            "frequency in the centre, axes in 1/(x and y units)."
+        )
         self.btn_partition_image = QPushButton("Partition layer")
         self.btn_partition_image.setToolTip(
             "Like Partition wave, but only the layer shown in the image window."
@@ -5831,6 +5838,7 @@ class ProcessingPanel(QWidget):
                     (self.btn_flip_stack, self.btn_rotate_axes),
                     (self.btn_bin_image, self.btn_resample_image),
                     (self.btn_partition_stack, self.btn_partition_image),
+                    (self.btn_fft,),
                     (self.chk_operations_roi,),
                 ],
             )
@@ -5875,6 +5883,7 @@ class ProcessingPanel(QWidget):
         self.btn_append_images.clicked.connect(self.append_images_requested)
         self.btn_operations_restore.clicked.connect(self.restore_requested)
         self.btn_flip_stack.clicked.connect(self.flip_stack_requested)
+        self.btn_fft.clicked.connect(self.fft_requested)
         self.btn_rotate_axes.clicked.connect(self.rotate_axes_requested)
         self.btn_bin_image.clicked.connect(self.bin_image_requested)
         self.btn_resample_image.clicked.connect(
@@ -6605,6 +6614,7 @@ class ProcessingPanel(QWidget):
             self.btn_remove_scale_bar,
             self.btn_partition_stack,
             self.btn_partition_image,
+            self.btn_fft,
             self.chk_cumulative_alignment,
         ):
             widget.setEnabled(enabled)
