@@ -2392,7 +2392,7 @@ class WorkspaceTests(unittest.TestCase):
             entries,
             [
                 "Import...", "-",
-                "Operations", "1D Operations", "4D data processing", "-",
+                "Operations", "1D data processing", "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
                 "Explore datasets", "Magnetism", "-",
                 "Spectral PCA / clusters", "Robust PCA background",

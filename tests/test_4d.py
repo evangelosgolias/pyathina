@@ -628,7 +628,7 @@ class AppUITests(unittest.TestCase):
         window = self.window
         processing = window.processing
         texts = [action.text() for action in window.window_menu.actions()]
-        self.assertEqual(texts[texts.index("1D Operations") + 1], "4D data processing")
+        self.assertEqual(texts[texts.index("1D data processing") + 1], "4D data processing")
         self.assertNotIn("4D data processing", processing.tab_pages)
         self.assertNotIn("four_d", processing.tab_pages)
         page = processing.four_d_page

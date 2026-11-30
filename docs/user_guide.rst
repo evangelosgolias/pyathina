@@ -14,8 +14,8 @@ Panels
 **Operations > Operations** holds the image tools in tabs (Profilers, Drift,
 Processing, Explore, Magnetism); each tab also opens on its own from the
 **Operations** menu (**Profilers**, **Drift correction**, **Image processing**,
-**Explore datasets**, **Magnetism**). **Operations > 1D Operations** holds the
-curve tools, and **Operations > 4D data processing** the tools for 4D data.
+**Explore datasets**, **Magnetism**). **Operations > 1D data processing** holds
+the curve tools, and **Operations > 4D data processing** the tools for 4D data.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
@@ -44,7 +44,7 @@ Process a curve
 ----------------
 
 Activate a line, Z, XPS, or saved profile window, then open **Operations > 1D
-Operations** and check its target. Use **Expression** for arithmetic,
+data processing** and check its target. Use **Expression** for arithmetic,
 **Mean = 1 / Mean = 0** for offsets and normalisation, or the region controls
 for normalisation over a chosen range. Review the curve and press **Apply**
 in the operation controls.

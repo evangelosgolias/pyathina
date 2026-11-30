@@ -683,7 +683,7 @@ class MainWindow(QMainWindow):
         window_menu.addSeparator()
         show_processing = window_menu.addAction("Operations")
         show_processing.triggered.connect(self._show_processing_window)
-        show_1d_operations = window_menu.addAction("1D Operations")
+        show_1d_operations = window_menu.addAction("1D data processing")
         show_1d_operations.triggered.connect(self._show_1d_operations_window)
         self.action_show_4d_processing = window_menu.addAction(
             "4D data processing"

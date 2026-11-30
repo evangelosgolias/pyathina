@@ -7158,7 +7158,7 @@ class OneDOperationsPanel(QWidget):
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(6)
 
-        title = QLabel("1D operations")
+        title = QLabel("1D data processing")
         set_label_role(title, "title")
         self.lbl_target = QLabel(self._target_label_text)
         self.lbl_target.setWordWrap(True)
@@ -7510,14 +7510,14 @@ class OneDOperationsPanel(QWidget):
 
 
 class OneDOperationsWindow(_MonitorAwarePanelWindow):
-    """Persistent standalone window for one-dimensional operations."""
+    """Persistent standalone window for the 1D data processing panel."""
 
     user_hidden = pyqtSignal()
 
     def __init__(self, panel: OneDOperationsPanel, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
-        self.setWindowTitle("pyAthina 1D Operations Panel")
+        self.setWindowTitle("pyAthina 1D data processing Panel")
         self.setCentralWidget(panel)
         self._preferred_panel_size = QSize(380, 520)
         self.resize(self._preferred_panel_size)

@@ -52,6 +52,6 @@ Good to know
   Data Browser onto the graph to add more curves.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
-* Smoothing, baselines and arithmetic: **Operations > 1D Operations**.
+* Smoothing, baselines and arithmetic: **Operations > 1D data processing**.
 
 See also: :doc:`line_profile` · :doc:`plane_profile` · :doc:`../profilers`
