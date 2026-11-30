@@ -332,7 +332,7 @@ Operations: images and stacks
    * - ``MatrixTranspose [/DEST=d] matrix``
      - swap rows and columns
    * - ``MatrixOp [/O] dest = expression``
-     - whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col, chunk(w,n) and layerStack(w,n) of 4D waves
+     - whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col; for 4D waves chunk(w,n), layerStack(w,n), layer(w,n,chunk) and beam(w,row,col,chunk) (chunk 0 when left out)
    * - ``FastOp dest = expression``
      - the same as the assignment
    * - ``MultiThread dest = expression``

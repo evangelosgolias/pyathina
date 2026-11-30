@@ -1757,7 +1757,8 @@ def _matrixop_functions() -> dict:
     table = {
         "sumCols": keep(lambda a: np.sum(a, axis=-1, keepdims=True)),
         "sumRows": keep(lambda a: np.sum(a, axis=-2, keepdims=True) if a.ndim > 1 else np.sum(a)),
-        "sumBeams": keep(lambda a: np.sum(a, axis=0, keepdims=True) if a.ndim == 3 else a),
+        # The sum of the layers (of each chunk of a 4D wave).
+        "sumBeams": keep(lambda a: np.sum(a, axis=-3, keepdims=True) if a.ndim >= 3 else a),
         "maxVal": keep(lambda a: float(np.nanmax(a))),
         "minVal": keep(lambda a: float(np.nanmin(a))),
         "averageCols": keep(lambda a: np.mean(a, axis=-1, keepdims=True)),
@@ -1787,7 +1788,15 @@ def _matrixop_functions() -> dict:
     functions["layer"] = Function("layer", layer, "a,n,n?")
     functions["chunk"] = Function("chunk", chunk, "a,n")
     functions["layerstack"] = Function("layerStack", layer_stack, "a,n")
-    functions["beam"] = Function("beam", lambda call, value, row, col: _matrix_values(value)[:, int(col), int(row)], "a,n,n")
+    def beam(call, value, row, col, chunk=None):
+        values = _matrix_values(value)
+        if values.ndim == 4:
+            values = values[int(chunk or 0)]  # chunk 0 unless given
+        elif chunk is not None:
+            raise IgorError("MatrixOp beam: a chunk needs a 4D wave")
+        return values[:, int(col), int(row)]
+
+    functions["beam"] = Function("beam", beam, "a,n,n,n?")
     functions["row"] = Function("row", lambda call, value, row: _matrix_values(value)[..., int(row) : int(row) + 1], "a,n")
     functions["col"] = Function("col", lambda call, value, col: _matrix_values(value)[..., int(col) : int(col) + 1, :], "a,n")
     return functions

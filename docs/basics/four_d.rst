@@ -136,11 +136,16 @@ Saving and large files
 * **Export > TIFF** of the whole dataset writes all chunks (axes ``TZYX``,
   read back as 4D by pyAthina and tifffile); one image comes from the chunk
   shown.
-* A 4D file of 1 GB or more is not loaded into memory. pyAthina copies it
-  once, a chunk at a time, into a temporary file on the local disk (which
-  needs that much free space) and reads the parts in use from there; the
-  temporary file is deleted when no longer needed. The original file is never
-  read in place, so files on network or cloud drives are safe.
+* 4D data of 1 GB or more are not loaded into memory: from HDF5, NumPy,
+  TIFF and Igor files, and from a saved experiment when it is opened again.
+  pyAthina copies them once, a chunk at a time, into a temporary file on the
+  local disk (which needs that much free space) and reads the parts in use
+  from there; the temporary file is deleted when no longer needed. The
+  original file is never read in place, so files on network or cloud drives
+  are safe.
 * Results of processing are in memory. Changing one chunk of a large dataset
   copies the whole dataset once, so that undo, the backup and the original
-  stay as they were.
+  stay as they were; drift correction checks first that there is memory for
+  that.
+* A 4D TIFF file needs a time axis (ImageJ ``TZYX``); other four-dimensional
+  TIFF files (with channels, say) are not opened.

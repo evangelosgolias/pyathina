@@ -54,11 +54,12 @@ chunks, average or sum of chunks, t profile, t–z map, combine stacks).
 Large 4D files
 ~~~~~~~~~~~~~~
 
-A 4D file of 1 GB or more (as single-precision values) is not loaded into
-memory. It is copied once, a chunk at a time, into a private temporary file
-on the local disk, which is memory-mapped read-only: the operating system
-reads the parts in use, such as the chunk on screen, and frees them when
-memory runs short. The temporary file is deleted when the data are no
+4D data of 1 GB or more (as single-precision values) are not loaded into
+memory, whether they come from an HDF5, NumPy, TIFF or Igor file or from a
+saved experiment. They are copied once, a chunk at a time, into a private
+temporary file on the local disk, which is memory-mapped read-only: the
+operating system reads the parts in use, such as the chunk on screen, and
+frees them when memory runs short. The temporary file is deleted when the data are no
 longer used. The source file itself is never mapped, so a file on a network
 or cloud drive can change or disconnect safely.
 

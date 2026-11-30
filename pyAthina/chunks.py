@@ -10,6 +10,7 @@ All functions return new stacks and leave their input unchanged.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from copy import deepcopy
 
@@ -258,20 +259,40 @@ def reduce_chunks(
     )
 
 
-def _region_values(stack: ImageStack, mask: np.ndarray, layer: int | None) -> np.ndarray:
-    """(t, layers, pixels) values inside a (y, x) mask, or (t, pixels) for
-    one layer."""
+def _region_mask(stack: ImageStack, mask: np.ndarray) -> np.ndarray:
     mask = np.asarray(mask, dtype=bool)
     if mask.shape != stack.shape2d:
         raise ValueError("The region does not match the image size.")
     if not np.any(mask):
         raise ValueError("The region contains no pixels.")
-    data = np.asarray(stack.data)
-    if layer is None:
-        return np.stack([np.asarray(data[t][:, mask], dtype=np.float64) for t in range(stack.n_chunks)])
-    if not 0 <= int(layer) < stack.n_images:
+    return mask
+
+
+def _region_statistic(values: np.ndarray, statistic: str) -> np.ndarray:
+    """Mean (or sum) over the last axis, the region's pixels; NaN ignored
+    (an all-NaN mean is NaN)."""
+    if str(statistic).casefold() == "sum":
+        return np.nansum(values, axis=-1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN: NaN
+        return np.nanmean(values, axis=-1)
+
+
+def _region_by_chunk(
+    stack: ImageStack, mask: np.ndarray, layer: int | None, statistic: str
+) -> np.ndarray:
+    """The region's statistic for every chunk: (t, layers), or (t,) for one
+    layer. One chunk is read at a time, so data read on demand stay out of
+    memory."""
+    mask = _region_mask(stack, mask)
+    if layer is not None and not 0 <= int(layer) < stack.n_images:
         raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
-    return np.stack([np.asarray(data[t, int(layer)][mask], dtype=np.float64) for t in range(stack.n_chunks)])
+    data = np.asarray(stack.data)
+    rows = []
+    for t in range(stack.n_chunks):
+        values = data[t][:, mask] if layer is None else data[t, int(layer)][mask]
+        rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic))
+    return np.stack(rows)
 
 
 def t_profile(
@@ -283,11 +304,7 @@ def t_profile(
     """Mean (or sum) inside a region of one layer, for every chunk: the 4D
     counterpart of the z profile (values along t)."""
     _require_4d(stack)
-    values = _region_values(stack, mask, layer)
-    if str(statistic).casefold() == "sum":
-        return np.nansum(values, axis=1)
-    with np.errstate(invalid="ignore"):
-        return np.nanmean(values, axis=1)
+    return _region_by_chunk(stack, mask, int(layer), statistic)
 
 
 def tz_map(
@@ -298,12 +315,7 @@ def tz_map(
     """Mean (or sum) inside a region for every layer and chunk, as one
     image: x is the layer axis z, y the chunk axis t."""
     _require_4d(stack)
-    values = _region_values(stack, mask, None)  # (t, z, pixels)
-    if str(statistic).casefold() == "sum":
-        image = np.nansum(values, axis=2)
-    else:
-        with np.errstate(invalid="ignore"):
-            image = np.nanmean(values, axis=2)
+    image = _region_by_chunk(stack, mask, None, statistic)  # (t, z)
     da = stack.data_array
     z_coord = da.coords["z"]
     t_coord = da.coords["t"]

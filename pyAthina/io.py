@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import struct
 from typing import Any, Dict, List
 
 import h5py
@@ -654,9 +655,12 @@ def choose_h5_dataset(path: str | Path) -> str:
             return candidates[0]
 
         def sort_key(name: str) -> tuple[int, int]:
-            # Stacks before single images; 3D and 4D data by size.
+            # A stack first (as before 4D support), then 4D data, then a
+            # single image; the largest of a kind. The Import window opens
+            # any other dataset.
             ds = h5[name]
-            return (min(int(ds.ndim), 3), int(np.prod(ds.shape)))
+            rank = {3: 2, 4: 1}.get(int(ds.ndim), 0)
+            return (rank, int(np.prod(ds.shape)))
 
         return max(candidates, key=sort_key)
 
@@ -891,6 +895,28 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 "" if chunked is not None else axes,
                 str(getattr(tiff.pages[0].photometric, "name", "")),
             )
+            if chunked is None and np.ndim(data) == 4:
+                # 4D after turning colour samples into gray (TZYXS), or four
+                # axes without time frames (channels, say): which axis holds
+                # the chunks must be known, it is not guessed.
+                remaining = axes
+                if color_metadata:
+                    sample = next(
+                        index
+                        for index, name in enumerate(axes)
+                        if name in {"S", "C"} and raw.shape[index] in {3, 4}
+                    )
+                    remaining = axes[:sample] + axes[sample + 1 :]
+                layout = _tiff_chunk_layout(np.shape(data), remaining)
+                if layout is None:
+                    raise ValueError(
+                        f"{path.name} has four dimensions (axes "
+                        f"{axes or 'unknown'}) but no time axis. pyAthina "
+                        "reads 4D TIFF files as time series of stacks "
+                        "(ImageJ axes TZYX)."
+                    )
+                if not layout[1]:
+                    data = np.asarray(data).transpose(1, 0, 2, 3)
             data = np.asarray(data, dtype=dtype)
     metadata = {
         "user_metadata": {},
@@ -1029,6 +1055,49 @@ def _combined_z_axis(
     )
 
 
+def _file_holds_4d(path: Path, import_profile: dict[str, Any] | None = None) -> bool:
+    """Whether a file loads as 4D data, from its header alone (no data are
+    read). False when that can not be told; loading then decides."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".npy":
+            with open(path, "rb") as handle:
+                version = np.lib.format.read_magic(handle)
+                if version == (1, 0):
+                    shape = np.lib.format.read_array_header_1_0(handle)[0]
+                elif version == (2, 0):
+                    shape = np.lib.format.read_array_header_2_0(handle)[0]
+                else:
+                    return False
+            return len(shape) == 4 and int(shape[0]) > 1
+        if suffix in {".tif", ".tiff"}:
+            with tifffile.TiffFile(path) as tiff:
+                series = tiff.series[0]
+                layout = _tiff_chunk_layout(
+                    series.shape, str(getattr(series, "axes", "") or "")
+                )
+            return layout is not None and layout[0][0] > 1
+        if suffix == ".ibw":
+            with open(path, "rb") as handle:
+                head = handle.read(148)
+            if len(head) < 148:
+                return False
+            byte_order = ">" if head[0] == 0 else "<"
+            if struct.unpack_from(f"{byte_order}h", head, 0)[0] not in (5, 7):
+                return False
+            # WaveHeader5.nDim: rows, columns, layers, chunks.
+            n_dim = struct.unpack_from(f"{byte_order}4l", head, 132)
+            return all(size > 0 for size in n_dim) and n_dim[3] > 1
+        if suffix in HDF5_FILE_EXTENSIONS:
+            dataset_path = _h5_import_profile_data_path(import_profile) or choose_h5_dataset(path)
+            with h5py.File(path, "r") as h5:
+                dataset = h5[dataset_path]
+                return dataset.ndim == 4 and int(dataset.shape[0]) > 1
+    except Exception:
+        return False
+    return False
+
+
 def load_stacks_from_files(
     paths: list[str | Path],
     *,
@@ -1040,6 +1109,18 @@ def load_stacks_from_files(
     if not paths:
         raise ValueError("No files were selected.")
     ordered_paths = sorted((Path(path) for path in paths), key=_natural_path_key)
+
+    def refuse_4d(path: Path) -> None:
+        raise ValueError(
+            f"{path.name} holds 4D data, which cannot be joined with other "
+            "files into one stack. Open it on its own."
+        )
+
+    if len(ordered_paths) > 1:
+        # From the file headers, before any (possibly slow) loading.
+        for path in ordered_paths:
+            if _file_holds_4d(path, h5_import_profile):
+                refuse_4d(path)
     stacks = [
         load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)
         for path in ordered_paths
@@ -1047,10 +1128,7 @@ def load_stacks_from_files(
     if len(stacks) > 1:
         for path, stack in zip(ordered_paths, stacks):
             if stack.is_4d:
-                raise ValueError(
-                    f"{path.name} holds 4D data, which cannot be joined "
-                    "with other files into one stack. Open it on its own."
-                )
+                refuse_4d(path)
     if len(stacks) == 1:
         stack = stacks[0]
         if name is not None:

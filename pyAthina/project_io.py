@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import tempfile
 from datetime import date, datetime
@@ -22,8 +23,11 @@ from pyAthina.experiment import (
     ExperimentItem,
     ExperimentNotebook,
 )
+from pyAthina import ondemand
 from pyAthina.hdf5_parallel import read_array, write_compressed
 from pyAthina.models import AXES_3D, AXES_4D, ImageStack
+
+LOGGER = logging.getLogger(__name__)
 
 
 PROJECT_FORMAT = "pyAthina experiment"
@@ -184,6 +188,23 @@ def _write_stack(
         axis_group = coords_group.create_group(axis)
         axis_group.create_dataset("values", data=np.asarray(coord.values))
         _write_json(axis_group, "attrs", dict(coord.attrs))
+
+
+def _read_values(dataset: h5py.Dataset) -> np.ndarray:
+    """A stored stack's values. Large 4D data are read on demand, one chunk
+    at a time, as when the file was first imported
+    (:mod:`pyAthina.ondemand`); the rest goes into memory."""
+    if dataset.ndim == 4 and ondemand.wants_on_demand(dataset.shape, dataset.dtype):
+        try:
+            return ondemand.fill_temporary(
+                dataset.shape,
+                lambda index: read_array(dataset, index),
+                dtype=dataset.dtype,
+            )
+        except OSError as exc:
+            # No room for the temporary copy: into memory, as before.
+            LOGGER.warning("Reading %s into memory: %s", dataset.name, exc)
+    return read_array(dataset)
 
 
 def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageStack:
@@ -460,7 +481,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                 )
                 continue
             current_data = group["current"]["data"]
-            values = read_array(current_data)
+            values = _read_values(current_data)
             original_data = group["original"]["data"]
             if original_data == current_data and values.ndim == 4:
                 # Unchanged 4D data are shared, read-only, by the dataset and
@@ -474,7 +495,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                 # copy it instead of decompressing it again.
                 original_values = values.copy()
             else:
-                original_values = read_array(original_data)
+                original_values = _read_values(original_data)
             stack = _read_stack(group["current"], values)
             original_stack = _read_stack(group["original"], original_values)
             stack.name = name

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 
-from pyAthina import ondemand
+from pyAthina import igor_io, ondemand
 from pyAthina.igor_io import (
     IGOR_SKIPPED_WAVES_KEY,
     IGOR_SOURCE_FORMAT_KEY,
@@ -41,6 +41,9 @@ _IBW_TYPE_CODES = {
     np.dtype("float64"): 4,
     np.dtype("complex64"): 3,
     np.dtype("complex128"): 5,
+    np.dtype("int16"): 0x10,
+    np.dtype("uint16"): 0x50,  # 0x40: unsigned
+    np.dtype("int32"): 0x20,
 }
 
 
@@ -785,6 +788,89 @@ class IgorPackedExperimentTests(unittest.TestCase):
         truncated.write_bytes(truncated.read_bytes()[:-10])
         with self.assertRaisesRegex(ValueError, "or it is damaged"):
             load_pxp_experiment(truncated)
+
+    def test_large_4d_ibw_is_read_chunk_by_chunk(self) -> None:
+        """The wave never goes into memory whole: igor2 unpacks the headers,
+        notes and labels, and the data are copied chunk by chunk; the result
+        equals a normal read."""
+        hyper = (np.arange(3 * 4 * 2 * 5) % 251).astype(np.int16).reshape(3, 4, 2, 5)
+        environment = {"PYATHINA_TEMP_DIR": str(self.directory)}
+        for byte_order in "<>":
+            for version, long_name in ((5, ""), (7, "a long wave name")):
+                if byte_order == ">" and version == 7:
+                    continue  # Igor 8 and later write little-endian files only
+                with self.subTest(byte_order=byte_order, version=version):
+                    path = self.directory / f"hyper{version}{byte_order == '<'}.ibw"
+                    _write_test_ibw(
+                        path,
+                        hyper,
+                        name="hyper",
+                        version=version,
+                        long_name=long_name,
+                        sf_a=[0.5, 2.0, 1.5, 3.0],
+                        sf_b=[1.0, 2.0, 700.0, 10.0],
+                        dim_units=["um", "um", "eV", "s"],
+                        dim_labels=["", "", "energy", "time"],
+                        note="a note",
+                        byte_order=byte_order,
+                    )
+                    with patch.dict(os.environ, environment):
+                        expected = load_ibw_stack(path)
+                    with patch.dict(
+                        os.environ, {**environment, "PYATHINA_ON_DEMAND_BYTES": "1"}
+                    ), patch.object(
+                        igor_io,
+                        "_parse_binary_wave",
+                        side_effect=AssertionError("read whole"),
+                    ):
+                        stack = load_ibw_stack(path)
+                    self.assertTrue(ondemand.is_on_demand(stack.data))
+                    self.assertEqual(stack.name, long_name or "hyper")
+                    np.testing.assert_array_equal(stack.data, expected.data)
+                    np.testing.assert_array_equal(stack.data, hyper.transpose(3, 2, 1, 0))
+                    for axis in stack.axes:
+                        np.testing.assert_allclose(
+                            stack.data_array.coords[axis].values,
+                            expected.data_array.coords[axis].values,
+                        )
+                    self.assertEqual(stack.data_array.attrs, expected.data_array.attrs)
+        # The temporary copies are deleted (unlinked) already.
+        self.assertFalse(list(self.directory.glob("pyathina-4d-*")))
+
+    def test_pxp_large_4d_wave_is_never_read_whole(self) -> None:
+        path = self.directory / "mixed.pxp"
+        hyper = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)
+        _write_test_pxp(
+            path,
+            [
+                (_PXP_WAVE, _test_ibw_bytes(hyper, name="hyper", version=7, long_name="long hyper")),
+                (_PXP_WAVE, _test_ibw_bytes(np.arange(6.0, dtype=np.float32), name="line")),
+                (_PXP_WAVE, _test_ibw_bytes(np.array(["a", "b"]), name="labels")),
+            ],
+        )
+        parse = igor_io._parse_binary_wave
+        sizes = []
+
+        def parse_small_waves(data):
+            sizes.append(len(data))
+            return parse(data)
+
+        environment = {
+            "PYATHINA_ON_DEMAND_BYTES": "1",
+            "PYATHINA_TEMP_DIR": str(self.directory),
+        }
+        with patch.dict(os.environ, environment), patch.object(
+            igor_io, "_parse_binary_wave", side_effect=parse_small_waves
+        ):
+            experiment = load_pxp_experiment(path)
+        self.assertEqual(len(sizes), 2)  # the 1D and the text wave only
+        stack = next(item for item in experiment.items() if item.name == "long hyper")
+        self.assertTrue(ondemand.is_on_demand(stack.full_stack.data))
+        np.testing.assert_array_equal(stack.full_stack.data, hyper.transpose(3, 2, 1, 0))
+        self.assertEqual(
+            [entry["reason"] for entry in experiment.metadata[IGOR_SKIPPED_WAVES_KEY]],
+            ["text wave"],
+        )
 
     def test_pxp_large_4d_wave_is_read_on_demand(self) -> None:
         path = self.directory / "hyper.pxp"

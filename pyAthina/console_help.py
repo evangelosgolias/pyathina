@@ -202,7 +202,8 @@ _IGOR_OPERATIONS = (
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
             Entry("MatrixOp", "MatrixOp [/O] dest = expression",
                   "whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, "
-                  "row, col, chunk(w,n) and layerStack(w,n) of 4D waves", "MatrixOp/O "),
+                  "row, col; for 4D waves chunk(w,n), layerStack(w,n), layer(w,n,chunk) and "
+                  "beam(w,row,col,chunk) (chunk 0 when left out)", "MatrixOp/O "),
             Entry("FastOp", "FastOp dest = expression", "the same as the assignment"),
             Entry("MultiThread", "MultiThread dest = expression", "the same as the assignment"),
         ),

@@ -33,6 +33,11 @@ _PACKED_FOLDER_START_RECORD = 9
 _PACKED_FOLDER_END_RECORD = 10
 # Igor's number-type flag for complex waves.
 _IGOR_COMPLEX_TYPE = 0x01
+# Version 5 and 7 binary waves (Igor Technical Note TN003): a 64-byte binary
+# header and a 320-byte wave header, then the data.
+_WAVE5_HEADER_BYTES = 384
+# Payload entry for the long name of a version 7 wave (read with the wave).
+_LONG_NAME_KEY = "pyathina_long_name"
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
@@ -222,11 +227,12 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
                 if len(folders) > 1:
                     folders.pop()
             elif record_type == _PACKED_WAVE_RECORD and not superseded:
-                handle.seek(offset)
                 parent_id, parent_path = folders[-1]
                 _import_packed_wave(
                     experiment,
-                    handle.read(size),
+                    handle,
+                    offset,
+                    size,
                     source,
                     parent_id,
                     parent_path,
@@ -310,20 +316,23 @@ def _packed_records(
 
 def _import_packed_wave(
     experiment: Experiment,
-    data: bytes,
+    handle: BinaryIO,
+    offset: int,
+    size: int,
     source: Path,
     parent_id: str,
     folder_path: str,
     skipped: list[dict[str, str]],
 ) -> None:
-    """Add a packed experiment's wave record to ``experiment``, or note in
-    ``skipped`` why it was left out."""
+    """Add the wave record in bytes ``offset`` to ``offset + size`` of a
+    packed experiment to ``experiment``, or note in ``skipped`` why it was
+    left out."""
     try:
-        payload = _parse_binary_wave(data)
-    except MemoryError:
-        raise
+        payload = _read_binary_wave(handle, offset, offset + size)
+    except (MemoryError, OSError):
+        raise  # out of memory or disk space: not a fault of this wave
     except Exception as exc:  # igor2 fails on some odd waves (0 x n points)
-        name = _raw_wave_name(data) or "?"
+        name = _raw_wave_name(handle, offset, offset + size) or "?"
         skipped.append(
             {
                 "path": f"{folder_path}:{_igor_path_name(name)}",
@@ -333,7 +342,7 @@ def _import_packed_wave(
         )
         return
     wave = payload["wave"]
-    name = _wave_name(data, payload) or "wave"
+    name = _wave_name(b"", payload) or "wave"
     wave_path = f"{folder_path}:{_igor_path_name(name)}"
     values = np.asarray(wave["wData"])
     wave_type = int(wave["wave_header"].get("type", 0))
@@ -383,7 +392,7 @@ def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
     Igor's chunks (dimension 3) become pyAthina's chunk axis t.
     """
     source = Path(path).expanduser()
-    payload = _load_binary_wave(source)
+    payload = _load_binary_wave(source, dtype=dtype)
     return _ibw_payload_to_stack(source, payload, dtype=dtype)
 
 
@@ -433,7 +442,9 @@ def _ibw_payload_to_stack(
         )
 
     values = _igor_array_to_zyx(source_data)
-    if values.ndim == 4 and ondemand.wants_on_demand(values.shape, dtype):
+    if ondemand.is_on_demand(values) and values.dtype == np.dtype(dtype):
+        data = values  # read chunk by chunk from the file already
+    elif values.ndim == 4 and ondemand.wants_on_demand(values.shape, dtype):
         # Like large 4D HDF5 data: a temporary memory-mapped copy.
         data = ondemand.fill_temporary(
             values.shape, values.__getitem__, dtype=dtype
@@ -545,11 +556,160 @@ def _ibw_metadata(
     }
 
 
-def _load_binary_wave(path: Path) -> dict[str, Any]:
-    data = path.read_bytes()
-    if len(data) < 2:
+def _load_binary_wave(path: Path, *, dtype=np.float32) -> dict[str, Any]:
+    """Unpack an ``.ibw`` file (see :func:`_read_binary_wave`)."""
+    size = path.stat().st_size
+    if size < 2:
         raise ValueError(f"Not a valid Igor binary wave file: {path}")
-    return _parse_binary_wave(data)
+    with path.open("rb") as handle:
+        return _read_binary_wave(handle, 0, size, dtype=dtype)
+
+
+def _read_binary_wave(
+    handle: BinaryIO,
+    start: int,
+    end: int,
+    *,
+    dtype=np.float32,
+) -> dict[str, Any]:
+    """Unpack the binary wave in bytes ``start`` to ``end`` of ``handle``
+    (an ``.ibw`` file, or a wave record of a packed experiment).
+
+    A numeric 4D wave large enough to be read on demand (as ``dtype``
+    values) never goes into memory whole: its metadata are unpacked without
+    the data, which are then copied chunk by chunk into a temporary file
+    (:mod:`pyAthina.ondemand`). Other waves are read whole.
+    """
+    handle.seek(start)
+    head = handle.read(min(end - start, _WAVE5_HEADER_BYTES))
+    if len(head) < 2:
+        raise ValueError("Not a valid Igor binary wave.")
+    payload = None
+    layout = _on_demand_wave_layout(head, dtype)
+    if layout is not None:
+        payload = _read_wave_on_demand(handle, start, end, *layout, dtype=dtype)
+    if payload is None:
+        handle.seek(start)
+        payload = _parse_binary_wave(handle.read(end - start))
+    elif int(payload.get("version", 0)) == 7:
+        payload[_LONG_NAME_KEY] = _long_wave_name_at(handle, start, end)
+    return payload
+
+
+def _on_demand_wave_layout(
+    head: bytes, dtype
+) -> tuple[tuple[int, int, int, int], np.dtype] | None:
+    """Igor shape (rows, columns, layers, chunks) and value type of a
+    version 5 or 7 numeric 4D wave large enough to be read on demand, from
+    its first 384 bytes; None for any other wave."""
+    if len(head) < _WAVE5_HEADER_BYTES:
+        return None
+    byte_order = ">" if head[0] == 0 else "<"
+    version = struct.unpack_from(f"{byte_order}h", head, 0)[0]
+    if version not in (5, 7):
+        return None
+    wave_type = int(struct.unpack_from(f"{byte_order}h", head, 80)[0])
+    shape = tuple(int(n) for n in struct.unpack_from(f"{byte_order}4l", head, 132))
+    if wave_type & _IGOR_COMPLEX_TYPE or any(n <= 0 for n in shape):
+        return None
+    try:
+        from igor2.binarywave import TYPE_TABLE
+    except ImportError:
+        return None
+    value_type = TYPE_TABLE.get(wave_type)
+    if value_type is None:
+        return None  # text
+    value_dtype = np.dtype(value_type).newbyteorder(byte_order)
+    if value_dtype.kind not in "iuf" or not ondemand.wants_on_demand(shape, dtype):
+        return None
+    return shape, value_dtype
+
+
+class _DataSection:
+    """Where the skipped data of a binary wave are in the stream."""
+
+    def __init__(self, offset: int, size: int) -> None:
+        self.offset = int(offset)
+        self.size = int(size)
+
+
+def _parser_skipping_data():
+    """igor2's binary wave parser, but the data of version 5 and 7 waves
+    are skipped instead of read; ``wData`` is then a :class:`_DataSection`.
+
+    Raises when igor2 does not give each parser its own structures (then
+    nothing of igor2 is changed).
+    """
+    from igor2 import binarywave
+
+    wave = binarywave.setup_wave(byte_order="=")
+    wave5 = wave._wave_versions[5]
+    if wave5 is getattr(binarywave, "Wave5", None):
+        raise RuntimeError("igor2 shares its wave parser")
+    position = next(
+        index for index, field in enumerate(wave5.fields) if field.name == "wData"
+    )
+    field = wave5.fields[position]
+
+    class SkippedData(type(field)):
+        def unpack(self, stream):
+            offset = stream.tell()
+            stream.seek(int(self.data_size), io.SEEK_CUR)
+            return _DataSection(offset, int(self.data_size))
+
+    wave5.fields[position] = SkippedData(
+        field.format,
+        field.name,
+        default=field.default,
+        help=field.help,
+        count=field.count,
+        array=field.array,
+    )
+    wave5.setup()
+    wave._wave_versions[7] = wave5
+    return wave
+
+
+def _read_wave_on_demand(
+    handle: BinaryIO,
+    start: int,
+    end: int,
+    igor_shape: tuple[int, int, int, int],
+    value_dtype: np.dtype,
+    *,
+    dtype,
+) -> dict[str, Any] | None:
+    """A large 4D wave's payload with its data read on demand (see
+    :func:`_read_binary_wave`); None when igor2 can not skip the data."""
+    try:
+        parser = _parser_skipping_data()
+    except Exception:
+        return None
+    handle.seek(start)
+    payload = parser.unpack_stream(handle)
+    section = payload["wave"].get("wData")
+    if not isinstance(section, _DataSection):
+        return None
+    rows, columns, layers, chunks = igor_shape
+    chunk_bytes = rows * columns * layers * value_dtype.itemsize
+    if section.size != chunk_bytes * chunks or section.offset + section.size > end:
+        raise ValueError("The wave's data do not match its dimensions.")
+
+    def read_chunk(index: int) -> np.ndarray:
+        # Igor stores rows fastest, then columns, layers and chunks: one
+        # chunk is one block, (layers, columns, rows) in C order.
+        handle.seek(section.offset + index * chunk_bytes)
+        raw = handle.read(chunk_bytes)
+        if len(raw) != chunk_bytes:
+            raise ValueError(f"The wave ends before chunk {index}.")
+        return np.frombuffer(raw, dtype=value_dtype).reshape(layers, columns, rows)
+
+    values = ondemand.fill_temporary(
+        (chunks, layers, columns, rows), read_chunk, dtype=dtype
+    )
+    # Igor's order, as igor2 gives the data (a view: nothing is copied).
+    payload["wave"]["wData"] = values.transpose(3, 2, 1, 0)
+    return payload
 
 
 def _parse_binary_wave(data: bytes) -> dict[str, Any]:
@@ -569,7 +729,9 @@ def _parse_binary_wave(data: bytes) -> dict[str, Any]:
     if _binary_wave_version(data) == 7:
         wave = binarywave.setup_wave(byte_order="=")
         wave._wave_versions[7] = wave._wave_versions[5]
-        return wave.unpack_stream(io.BytesIO(data))
+        payload = wave.unpack_stream(io.BytesIO(data))
+        payload[_LONG_NAME_KEY] = _long_wave_name(data)
+        return payload
     return binarywave.load(io.BytesIO(data))
 
 
@@ -581,14 +743,14 @@ def _binary_wave_version(data: bytes) -> int:
 
 
 def _ibw_wave_name(path: Path, payload: dict[str, Any]) -> str:
-    data = path.read_bytes() if int(payload.get("version", 0)) == 7 else b""
-    return _wave_name(data, payload) or path.stem
+    return _wave_name(b"", payload) or path.stem
 
 
 def _wave_name(data: bytes, payload: dict[str, Any]) -> str:
-    """A binary wave's name: the long name of version 7, else the header's."""
+    """A binary wave's name: the long name of version 7 (read with the
+    wave, or from ``data``), else the header's."""
     if int(payload.get("version", 0)) == 7:
-        long_name = _long_wave_name(data)
+        long_name = payload.get(_LONG_NAME_KEY) or _long_wave_name(data)
         if long_name:
             return long_name
     return _text(payload["wave"]["wave_header"].get("bname"))
@@ -606,16 +768,34 @@ def _long_wave_name(data: bytes) -> str:
     return data[-size:].decode("utf-8", errors="replace").split("\0", 1)[0]
 
 
-def _raw_wave_name(data: bytes) -> str:
-    """The name of a version 5 or 7 binary wave, read from its headers
-    without igor2 (for a wave igor2 can not unpack)."""
-    if len(data) < 124:
+def _long_wave_name_at(handle: BinaryIO, start: int, end: int) -> str:
+    """:func:`_long_wave_name` of the wave in bytes ``start`` to ``end`` of
+    ``handle``, reading only the header and the name."""
+    if end - start < 58:
         return ""
-    version = _binary_wave_version(data)
+    handle.seek(start)
+    head = handle.read(58)
+    byte_order = ">" if head[0] == 0 else "<"
+    size = int(struct.unpack_from(f"{byte_order}H", head, 56)[0])
+    if size <= 0 or size > end - start:
+        return ""
+    handle.seek(end - size)
+    return handle.read(size).decode("utf-8", errors="replace").split("\0", 1)[0]
+
+
+def _raw_wave_name(handle: BinaryIO, start: int, end: int) -> str:
+    """The name of the version 5 or 7 binary wave in bytes ``start`` to
+    ``end`` of ``handle``, read from its headers without igor2 (for a wave
+    igor2 can not unpack)."""
+    if end - start < 124:
+        return ""
+    handle.seek(start)
+    head = handle.read(124)
+    version = _binary_wave_version(head)
     if version == 7:
-        return _long_wave_name(data)
+        return _long_wave_name_at(handle, start, end)
     # WaveHeader5.bname: 28 bytes into the header after the 64-byte BinHeader5.
-    return _text(data[92:124]) if version == 5 else ""
+    return _text(head[92:124]) if version == 5 else ""
 
 
 def _ibw_axis_info(

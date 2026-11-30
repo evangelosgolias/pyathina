@@ -177,22 +177,41 @@ def _inflate(blob: bytes, mask: int, filters: list[int], dtype: np.dtype) -> np.
     return np.frombuffer(data, dtype=dtype)
 
 
-def read_array(dataset: h5py.Dataset) -> np.ndarray:
-    """``dataset[()]``, inflating large gzip datasets in parallel."""
+def read_array(dataset: h5py.Dataset, index: int | None = None) -> np.ndarray:
+    """``dataset[()]``, or ``dataset[index]`` (one entry of the first axis,
+    such as one chunk of 4D data), inflating large gzip datasets in
+    parallel."""
     filters = _parallel_filters(dataset)
+    if index is not None:
+        index = int(index)
+        if not 0 <= index < dataset.shape[0]:
+            raise IndexError(
+                f"Index {index} is outside 0..{dataset.shape[0] - 1}."
+            )
     if filters is None:
-        return np.asarray(dataset[()])
+        return np.asarray(dataset[()] if index is None else dataset[index])
     shape, chunks, dtype = dataset.shape, dataset.chunks, dataset.dtype
-    result = np.empty(shape, dtype=dtype)
+    if index is None:
+        result = np.empty(shape, dtype=dtype)
+        first_axis = range(0, shape[0], chunks[0])
+    else:
+        result = np.empty(shape[1:], dtype=dtype)
+        first_axis = [index - index % chunks[0]]
 
     def place(offset: tuple, mask: int, blob: bytes) -> None:
         block = _inflate(blob, mask, filters, dtype).reshape(chunks)
         valid = [min(step, size - start) for step, size, start in zip(chunks, shape, offset)]
+        if index is not None:
+            block = block[index - offset[0]]
+            offset, valid = offset[1:], valid[1:]
         result[tuple(slice(start, start + n) for start, n in zip(offset, valid))] = block[
             tuple(slice(0, n) for n in valid)
         ]
 
-    offsets = itertools.product(*(range(0, size, step) for size, step in zip(shape, chunks)))
+    offsets = itertools.product(
+        first_axis,
+        *(range(0, size, step) for size, step in zip(shape[1:], chunks[1:])),
+    )
     with ThreadPoolExecutor(WORKERS, thread_name_prefix="pyathina-gunzip") as pool:
         pending: deque = deque()
         for offset in offsets:

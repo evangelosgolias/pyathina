@@ -8229,11 +8229,15 @@ class StackDisplayWindow(QMainWindow):
         self.btn_all_chunks.toggled.connect(
             lambda enabled: self.all_chunks_toggled.emit(self.item_id, enabled)
         )
-        # ↑/↓ step through the chunks of 4D data, ⇧ by 10.
+        # ↑/↓ step through the chunks of 4D data, ⇧ by 10. Only while the
+        # chunk row is shown: other windows keep the arrow keys for the
+        # focused control (the layer slider, a list).
+        self._chunk_shortcuts = []
         for keys, step in (("Up", 1), ("Down", -1), ("Shift+Up", 10), ("Shift+Down", -10)):
-            QShortcut(QKeySequence(keys), self).activated.connect(
-                lambda step=step: self.step_chunk(step)
-            )
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.activated.connect(lambda step=step: self.step_chunk(step))
+            shortcut.setEnabled(False)
+            self._chunk_shortcuts.append(shortcut)
         self.btn_auto_contrast.clicked.connect(self.auto_contrast)
         self.btn_hist_mean_sigma.clicked.connect(
             self.histogram_mean_3sigma
@@ -9308,6 +9312,8 @@ class StackDisplayWindow(QMainWindow):
         chunked = info is not None and info.count > 1
         self.chunk_controls.setVisible(chunked)
         self.lbl_layer_caption.setVisible(chunked)
+        for shortcut in getattr(self, "_chunk_shortcuts", ()):
+            shortcut.setEnabled(chunked)
         if not chunked:
             return
         for control in (self.chunk_slider, self.spin_chunk):

@@ -16540,6 +16540,12 @@ class MainWindow(QMainWindow):
 
         current_bytes = self._experiment_image_storage_bytes()
         output_bytes = int(item.stack.data.nbytes)
+        if item.is_4d:
+            # The corrected chunk goes back into the whole dataset, which is
+            # then held in memory: every corrected chunk (All chunks), or the
+            # copy of all chunks that replacing one chunk makes. Data read on
+            # demand are not in current_bytes, so this is the real cost.
+            output_bytes += int(np.asarray(item.full_stack.data).nbytes)
         frame_bytes = int(item.stack.data[0].nbytes)
         memory_budget = int(total_memory * Preferences.load(self.settings).memory_percent / 100)
         base_peak = current_bytes + output_bytes

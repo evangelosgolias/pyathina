@@ -6,6 +6,7 @@ import os
 import struct
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -25,7 +26,8 @@ from PyQt6.QtWidgets import QApplication, QInputDialog
 
 from pyAthina import chunks, ondemand
 from pyAthina.experiment import Experiment
-from pyAthina.io import load_stack_auto, load_stacks_from_files
+from pyAthina.hdf5_parallel import read_array, write_compressed
+from pyAthina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
 from pyAthina.models import ImageStack
 from pyAthina.project_io import (
     PROJECT_VERSION,
@@ -305,8 +307,91 @@ class FileTests(unittest.TestCase):
         second = self.directory / "b.npy"
         np.save(first, hyper())
         np.save(second, hyper())
-        with self.assertRaisesRegex(ValueError, "4D"):
-            load_stacks_from_files([first, second])
+        # Refused from the file headers, before anything is loaded.
+        with patch("pyAthina.io.load_stack_auto", side_effect=AssertionError("loaded")):
+            with self.assertRaisesRegex(ValueError, "a.npy holds 4D data"):
+                load_stacks_from_files([first, second])
+
+    def test_file_headers_tell_4d_data(self) -> None:
+        npy3, npy4, single = (self.directory / name for name in ("s.npy", "h.npy", "one.npy"))
+        np.save(npy3, hyper()[0])
+        np.save(npy4, hyper())
+        np.save(single, hyper()[:1])  # one chunk: an ordinary stack
+        tiff = self.directory / "h.tif"
+        tifffile.imwrite(tiff, hyper(), imagej=True, metadata={"axes": "TZYX"})
+        ibw = self.directory / "h.ibw"
+        _write_ibw(ibw, hyper().transpose(3, 2, 1, 0), sf_a=(1, 1, 1, 1), sf_b=(0, 0, 0, 0), units=("", "", "", ""))
+        h5 = self.directory / "h.h5"
+        with h5py.File(h5, "w") as handle:
+            handle["data"] = hyper()
+        for path, expected in ((npy3, False), (npy4, True), (single, False), (tiff, True), (ibw, True), (h5, True)):
+            with self.subTest(path=path.name):
+                self.assertEqual(_file_holds_4d(path), expected)
+                self.assertEqual(load_stack_auto(path).is_4d, expected)
+
+    def test_hdf5_default_dataset_prefers_a_stack(self) -> None:
+        path = self.directory / "mixed.h5"
+        with h5py.File(path, "w") as h5:
+            h5["image"] = np.zeros((50, 50))
+            h5["stack"] = np.zeros((2, 5, 6))
+            h5["cube"] = hyper()  # the largest
+        self.assertEqual(choose_h5_dataset(path), "/stack")  # as before 4D support
+        with h5py.File(path, "a") as h5:
+            del h5["stack"]
+        self.assertEqual(choose_h5_dataset(path), "/cube")  # 4D before an image
+
+    def test_tiff_with_four_axes_but_no_time_is_refused(self) -> None:
+        path = self.directory / "channels.tif"
+        tifffile.imwrite(path, hyper(nt=4, nz=2), imagej=True, metadata={"axes": "ZCYX"})
+        with self.assertRaisesRegex(ValueError, "no time axis"):
+            load_stack_auto(path)
+        # A time series of colour stacks is 4D once the colours are gray.
+        colour = self.directory / "colour.tif"
+        rgb = np.random.default_rng(1).integers(0, 255, (3, 2, 5, 6, 3), dtype=np.uint8)
+        tifffile.imwrite(colour, rgb, imagej=True, metadata={"axes": "TZYXS"})
+        stack = load_stack_auto(colour)
+        self.assertEqual(stack.data.shape, (3, 2, 5, 6))
+        self.assertEqual(stack.data_array.attrs["source_color_mode"], "RGB")
+
+    def test_read_array_reads_one_entry_of_the_first_axis(self) -> None:
+        big = np.random.default_rng(0).random((3, 4, 300, 300)).astype(np.float32)  # > 4 MB: parallel
+        path = self.directory / "chunks.h5"
+        with h5py.File(path, "w") as h5:
+            write_compressed(h5, "parallel", big)
+            h5.create_dataset("paired", data=big, chunks=(2, 1, 300, 300), compression="gzip", shuffle=True)
+            h5["small"] = hyper()
+        with h5py.File(path, "r") as h5:
+            for name in ("parallel", "paired", "small"):
+                dataset = h5[name]
+                for index in range(dataset.shape[0]):
+                    with self.subTest(name=name, index=index):
+                        np.testing.assert_array_equal(read_array(dataset, index), dataset[index])
+                np.testing.assert_array_equal(read_array(dataset), dataset[()])
+            with self.assertRaises(IndexError):
+                read_array(h5["paired"], 3)
+
+    def test_large_4d_projects_reopen_on_demand(self) -> None:
+        experiment = Experiment()
+        item = experiment.add_stack(hyper_stack())
+        changed = experiment.add_stack(hyper_stack(name="changed"))
+        changed.stack = ImageStack(np.full((4, 5, 6), -1.0, np.float32))  # chunk 0 changed
+        path = self.directory / "big.h5"
+        save_experiment_hdf5(experiment, path)
+        os.environ["PYATHINA_ON_DEMAND_BYTES"] = "1"
+        restored = load_experiment_hdf5(path)
+        same = restored.get(item.item_id)
+        self.assertTrue(ondemand.is_on_demand(same.full_stack.data))
+        np.testing.assert_array_equal(same.full_stack.data, hyper())
+        self.assertTrue(np.shares_memory(same.full_stack.data, same.original_stack.data))
+        other = restored.get(changed.item_id)
+        self.assertTrue(ondemand.is_on_demand(other.original_stack.data))
+        np.testing.assert_array_equal(other.full_stack.data[0], -1.0)
+        np.testing.assert_array_equal(other.original_stack.data, hyper())
+        # No room for the temporary copy: read into memory, as before.
+        with patch("pyAthina.ondemand.fill_temporary", side_effect=OSError("disk full")):
+            fallback = load_experiment_hdf5(path).get(item.item_id)
+        self.assertFalse(ondemand.is_on_demand(fallback.full_stack.data))
+        np.testing.assert_array_equal(fallback.full_stack.data, hyper())
 
     def test_project_round_trip_and_version(self) -> None:
         experiment = Experiment()
@@ -364,6 +449,22 @@ class ChunkOperationTests(unittest.TestCase):
         one_layer = ImageStack(hyper(nz=1)[:, :1])
         self.assertEqual(chunks.swap_z_and_t(ImageStack(hyper()[:, :1])).axes, ("z", "y", "x"))
         del one_layer
+
+    def test_region_statistics_ignore_nan_chunk_by_chunk(self) -> None:
+        values = hyper()
+        values[1, :, 0, 0] = np.nan  # one pixel of chunk 1
+        values[2] = np.nan  # all of chunk 2
+        stack = ImageStack(values)
+        mask = np.zeros((5, 6), bool)
+        mask[0, :2] = True
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no 'mean of empty slice'
+            profile = chunks.t_profile(stack, mask, layer=1)
+            image = chunks.tz_map(stack, mask, statistic="sum")
+        np.testing.assert_allclose(profile[:2], [100.5, 1101.0])  # y 0, x 0-1, layer 1
+        self.assertTrue(np.isnan(profile[2]))
+        np.testing.assert_allclose(image.data[0, :2], np.nansum(values[:2][:, :, mask], axis=2))
+        np.testing.assert_array_equal(image.data[0, 2], 0.0)  # nansum of nothing
 
     def test_t_profile_and_tz_map(self) -> None:
         profile = chunks.t_profile(self.stack, self.mask, layer=2)
@@ -438,6 +539,25 @@ class ConsoleTests(unittest.TestCase):
             "Print WaveDims(one)",
         )
         self.assertEqual(out, ["4  2", "3", "3"])
+
+    def test_matrixop_beam_and_sumbeams_of_4d_waves(self) -> None:
+        self.run_lines("Make/N=(6,5,4,3) hs", "hs = p + 10*q + 100*r + 1000*s")
+        out = self.run_lines(
+            "MatrixOp/O b0 = beam(hs, 2, 3)",
+            "MatrixOp/O b2 = beam(hs, 2, 3, 2)",
+            "Print DimSize(b0,0), b0[1], b2[1]",
+            "MatrixOp/O sb = sumBeams(hs)",
+            "Print WaveDims(sb), DimSize(sb,3), sb[0][0][0][1]",
+            "Make/O/N=(6,5,4) h3 = p + 10*q + 100*r",
+            "MatrixOp/O b3 = beam(h3, 2, 3)",
+            "Print b3[1]",
+        )
+        # beam: every layer at row 2, column 3 (chunk 0 unless given).
+        self.assertEqual(out[0], "4  132  2132")
+        # sumBeams: the layers of each chunk summed.
+        self.assertEqual(out[1], "4  3  " + str(sum(100 * r + 1000 for r in range(4))))
+        self.assertEqual(out[2], "132")
+        self.assertTrue(any("chunk needs a 4D wave" in line for line in self.run_lines("MatrixOp/O x = beam(h3, 2, 3, 1)")))
 
     def test_python_four_d_waves(self) -> None:
         self.console.set_mode("python")
@@ -541,6 +661,24 @@ class AppTests(unittest.TestCase):
         record = full.data_array.attrs["pyathina_image_operations"][-1]
         self.assertEqual(record["chunks"], [1])
 
+    def test_drift_memory_check_counts_the_whole_4d_result(self) -> None:
+        from pyAthina.preferences import Preferences
+
+        window = self.window
+        plain_id = window.add_stack_to_experiment(ImageStack(np.zeros((4, 5, 6), np.float32), name="plain"))
+        plain = window.experiment.get(plain_id)  # one chunk's size, 3D
+        current = window._experiment_image_storage_bytes()
+        chunk = int(self.item.stack.data.nbytes)
+        frame = int(self.item.stack.data[0].nbytes)
+        percent = Preferences.load(window.settings).memory_percent
+        # Room for one chunk's result and the workers, not for all chunks.
+        budget = current + chunk + 3 * frame + 16
+        total = int(budget * 100 / percent) + 1
+        with patch.object(type(window), "_total_physical_memory_bytes", staticmethod(lambda: total)):
+            window._bounded_alignment_workers(plain, 4)  # fits
+            with self.assertRaises(MemoryError):
+                window._bounded_alignment_workers(self.item, 4)
+
     def test_drift_correction_of_all_chunks(self) -> None:
         self.window.set_item_all_chunks(self.item_id, True)
         first, second = self._run_alignment()
@@ -617,6 +755,13 @@ class AppUITests(unittest.TestCase):
         plain = self.window.stack_display_windows[plain_id]
         self.assertTrue(plain.chunk_controls.isHidden())
         self.assertTrue(plain.lbl_layer_caption.isHidden())
+
+    def test_chunk_arrow_keys_only_for_4d_windows(self) -> None:
+        self.assertTrue(all(shortcut.isEnabled() for shortcut in self.display._chunk_shortcuts))
+        plain_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="plain"))
+        self.window.display_experiment_item(plain_id)
+        plain = self.window.stack_display_windows[plain_id]
+        self.assertFalse(any(shortcut.isEnabled() for shortcut in plain._chunk_shortcuts))
 
     def test_all_chunks_switch(self) -> None:
         self.display.btn_all_chunks.click()

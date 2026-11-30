@@ -23,7 +23,9 @@ Imported image formats
 ``.h5``, ``.hdf5``, ``.hdf``
    Numeric two- to four-dimensional HDF5 datasets; a 4D dataset is
    ``(t, z, y, x)``, one stack per chunk. An HDF5 import profile can map a
-   ``t`` axis like the others.
+   ``t`` axis like the others. Loading a file without choosing a dataset
+   opens its largest stack, else its largest 4D dataset, else its largest
+   image.
 
 ``.h5xp``
    Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
@@ -41,8 +43,9 @@ Imported image formats
 
 ``.tif``, ``.tiff``
    Single images and stacks, and hyperstacks with time frames and slices
-   (ImageJ ``TZYX``) as 4D data. Exporting a 4D dataset as TIFF writes all
-   chunks (axes ``TZYX``).
+   (ImageJ ``TZYX``) as 4D data. Four-dimensional files without a time axis
+   (channels, for example) are not opened. Exporting a 4D dataset as TIFF
+   writes all chunks (axes ``TZYX``).
 
 ``.npy``
    NumPy arrays normalized to the canonical ``(z, y, x)`` representation, or
