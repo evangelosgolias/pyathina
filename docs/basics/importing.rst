@@ -72,4 +72,25 @@ Good to know
 * **Importing ≠ opening.** **File > Open Experiment...** replaces your
   experiment; importing adds to it.
 
+.. _cloud-files:
+
+Files in OneDrive, iCloud Drive and other cloud drives
+------------------------------------------------------
+
+A cloud drive can keep a file *online only*: its name, size and date are on
+your computer, its contents are not, and the first read downloads it.
+
+* **Listing never downloads.** The Import list shows such folders without
+  reading any file.
+* **Loading downloads first, in the background.** The status bar says
+  **Downloading … from OneDrive** and **Background tasks** follows it;
+  Athina stays usable, and the data appear when the download is done. This
+  covers double-click, **Load**, **Load as stack**, **Load ID…**,
+  **Load files by name**, **Browse…**, drag and drop, and the **File**
+  menu's loaders.
+* **Opening an experiment** that is online only shows a progress window
+  with **Cancel**.
+* **To have a folder ready at once**, choose **Always Keep on This Device**
+  for it in Finder (Windows: **Always keep on this device** in Explorer).
+
 See also: :doc:`hdf5_profiles` · :doc:`data_browser` · :doc:`metadata`

@@ -17,6 +17,7 @@ import xarray as xr
 from PyQt6.QtCore import (
     QDir,
     QEvent,
+    QFileInfo,
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
@@ -31,6 +32,7 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QAbstractFileIconProvider,
     QAction,
     QKeySequence,
     QBrush,
@@ -62,6 +64,7 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFileIconProvider,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -2873,9 +2876,46 @@ IMPORT_FILE_KINDS = {
 }
 
 
+class NameOnlyIconProvider(QFileIconProvider):
+    """Icons and types from names alone, for the Import list.
+
+    Qt's own provider reads the start of a file whose name it does not
+    know, such as ``.dat``, to guess its type. For a file a cloud drive
+    keeps online only, that read downloads the whole file, so merely
+    listing a folder downloaded it all. Qt calls this from its file-info
+    thread, so the icons are made beforehand, in the GUI thread.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._folder_icon = super().icon(QAbstractFileIconProvider.IconType.Folder)
+        self._file_icon = super().icon(QAbstractFileIconProvider.IconType.File)
+
+    def icon(self, target):
+        if isinstance(target, QFileInfo):
+            return self._folder_icon if target.isDir() else self._file_icon
+        return super().icon(target)
+
+    def type(self, info: QFileInfo) -> str:
+        if info.isDir():
+            return "Folder"
+        suffix = info.suffix()
+        kind = IMPORT_FILE_KINDS.get("." + suffix.casefold())
+        if kind:
+            return kind
+        return f"{suffix.upper()} file" if suffix else "File"
+
+
 class ImportFileModel(QFileSystemModel):
     """The Import window's file list: readable kinds and the same decimal
-    sizes as the Data Browser."""
+    sizes as the Data Browser. Icons and types come from file names only
+    (:class:`NameOnlyIconProvider`): listing never reads a file."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        # QFileSystemModel does not own its provider: keep it here.
+        self._icon_provider = NameOnlyIconProvider()
+        self.setIconProvider(self._icon_provider)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and index.isValid():

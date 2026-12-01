@@ -236,6 +236,12 @@ from pyAthina.ui_features import (
     ToastLabel,
     UserCommand,
 )
+from pyAthina.cloud_files import (
+    BackgroundDownload,
+    cloud_name,
+    online_only_files,
+    total_size,
+)
 from pyAthina.workers import (
     AlignmentWorker,
     XMLDFitWorker,
@@ -579,6 +585,12 @@ class MainWindow(QMainWindow):
             or []
         )[:10]
         self.task_center = TaskCenterWindow(self)
+        # Downloads of online-only files before a load (cloud drives).
+        self._downloads: list[BackgroundDownload] = []
+        self._download_count = 0
+        # The last Open Experiment stopped at its download (cancelled or
+        # failed): Open Recent then keeps the file in its list.
+        self._last_open_download_stopped = False
         self.toast = ToastLabel(self)
         self.statusBar().addPermanentWidget(self.toast)
 
@@ -4235,7 +4247,10 @@ class MainWindow(QMainWindow):
             self._experiment_replace_action_for_path(candidate)
         ):
             return
-        if not self.open_experiment_file(candidate, confirm_unsaved=False):
+        if (
+            not self.open_experiment_file(candidate, confirm_unsaved=False)
+            and not self._last_open_download_stopped
+        ):
             self._forget_recent_experiment(candidate)
 
     def _rebuild_recent_experiments_menu(self) -> None:
@@ -4364,38 +4379,44 @@ class MainWindow(QMainWindow):
         self.browse_experiment_paths(paths)
 
     def browse_experiment_paths(self, paths) -> None:
-        """Open experiment files in read-only experiment browsers."""
+        """Open experiment files in read-only experiment browsers; an
+        online-only file is downloaded first, in the background."""
         for value in paths:
             path = Path(value).expanduser().resolve()
-            try:
-                imported = load_browsable_experiment(path)
-            except Exception as exc:
-                logger.exception("Browse experiment failed")
-                QMessageBox.critical(
-                    self,
-                    "Browse experiment error",
-                    f"{path.name}: {exc}",
-                )
-                continue
-            window = ExperimentBrowserWindow(imported, path, self)
-            window.closed.connect(
-                lambda closed: self.experiment_browser_windows.remove(closed)
-                if closed in self.experiment_browser_windows
-                else None
+            self._when_local(
+                [path], lambda path=path: self._browse_experiment_path(path)
             )
-            self.experiment_browser_windows.append(window)
-            place_beside(window, self._browse_anchor())
-            window.show()
-            window.raise_()
-            self.settings.setValue(
-                "experiment/import_last_directory",
-                str(path.parent),
+
+    def _browse_experiment_path(self, path: Path) -> None:
+        try:
+            imported = load_browsable_experiment(path)
+        except Exception as exc:
+            logger.exception("Browse experiment failed")
+            QMessageBox.critical(
+                self,
+                "Browse experiment error",
+                f"{path.name}: {exc}",
             )
-            skipped = skipped_waves_summary(imported)
-            self.statusBar().showMessage(
-                f"Browsing experiment {path.name}"
-                + (f" ({skipped})" if skipped else "")
-            )
+            return
+        window = ExperimentBrowserWindow(imported, path, self)
+        window.closed.connect(
+            lambda closed: self.experiment_browser_windows.remove(closed)
+            if closed in self.experiment_browser_windows
+            else None
+        )
+        self.experiment_browser_windows.append(window)
+        place_beside(window, self._browse_anchor())
+        window.show()
+        window.raise_()
+        self.settings.setValue(
+            "experiment/import_last_directory",
+            str(path.parent),
+        )
+        skipped = skipped_waves_summary(imported)
+        self.statusBar().showMessage(
+            f"Browsing experiment {path.name}"
+            + (f" ({skipped})" if skipped else "")
+        )
 
     def import_experiment_nodes(
         self,
@@ -4643,6 +4664,11 @@ class MainWindow(QMainWindow):
                 self._experiment_replace_action_for_path(path)
             )
         ):
+            return False
+        # An online-only file downloads first (a window with Cancel).
+        self._last_open_download_stopped = False
+        if not self._download_with_dialog([path], "Open experiment"):
+            self._last_open_download_stopped = True
             return False
         try:
             experiment = load_experiment_hdf5(path)
@@ -5223,9 +5249,139 @@ class MainWindow(QMainWindow):
         dialog = HDF5ImportProfileDialog(parent=self)
         dialog.exec()
 
-    def load_workspace_paths(self, paths: list[str]) -> None:
+    # ------------------------------------------- files kept in the cloud
+    @staticmethod
+    def _download_text(pending: list[Path]) -> tuple[str, str]:
+        """("Downloading X from OneDrive", "12 MB") for messages."""
+        what = pending[0].name if len(pending) == 1 else f"{len(pending)} files"
+        return (
+            f"Downloading {what} from {cloud_name(pending[0])}",
+            format_size(total_size(pending)),
+        )
+
+    def _when_local(self, paths, action) -> bool:
+        """Run ``action`` once the files are on this computer.
+
+        A file a cloud drive keeps online only (OneDrive, iCloud Drive…)
+        downloads on its first read, and a read on the GUI thread froze
+        Athina until it had. Such files are downloaded first, on a
+        background thread, with Athina usable meanwhile; then ``action``
+        runs. With every file local it runs now. True when it ran now.
+        """
+        pending = online_only_files(paths)
+        if not pending:
+            action()
+            return True
+        label, size = self._download_text(pending)
+        self._download_count += 1
+        task_id = f"download_{self._download_count}"
+        total = len(pending)
+        self.task_center.update_task(task_id, label, 0, total)
+        self.statusBar().showMessage(f"{label} ({size})…")
+
+        def progress(done: int, count: int, _name: str) -> None:
+            self.task_center.update_task(task_id, label, done, count)
+
+        def finished(error: str) -> None:
+            if self._saving:
+                # Change nothing while the experiment is being written.
+                QTimer.singleShot(250, lambda: finished(error))
+                return
+            if job in self._downloads:
+                self._downloads.remove(job)
+            job.deleteLater()
+            if error == "cancelled":
+                self.task_center.update_task(
+                    task_id, label, 0, total, state="cancelled"
+                )
+                return
+            if error:
+                self.task_center.update_task(
+                    task_id, label, 0, total, state="failed"
+                )
+                QMessageBox.critical(
+                    self,
+                    "Download error",
+                    f"Could not download from {cloud_name(pending[0])}:\n{error}",
+                )
+                return
+            self.task_center.update_task(
+                task_id, label, total, total, state="finished"
+            )
+            action()
+
+        job = BackgroundDownload(
+            pending, on_progress=progress, on_done=finished, parent=self
+        )
+        self._downloads.append(job)
+        job.start()
+        return False
+
+    def _download_with_dialog(self, paths, title: str) -> bool | None:
+        """Download online-only files before work that has to finish now
+        (opening an experiment): a progress window with Cancel while Athina
+        keeps drawing. True when every file is local, None when cancelled,
+        False when the download failed."""
+        pending = online_only_files(paths)
+        if not pending:
+            return True
+        label, size = self._download_text(pending)
+        dialog = QProgressDialog(f"{label} ({size})…", "Cancel", 0, 0, self)
+        dialog.setWindowTitle(title)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        state: dict[str, str] = {}
+        loop = QEventLoop()
+
+        def finished(error: str) -> None:
+            state.setdefault("error", error)
+            loop.quit()
+
+        job = BackgroundDownload(pending, on_done=finished, parent=self)
+        dialog.canceled.connect(loop.quit)
+        job.start()
+        dialog.show()
+        loop.exec()
+        dialog.close()
+        dialog.deleteLater()
+        if "error" not in state:
+            # The file being read finishes in the background.
+            job.cancel()
+            self.statusBar().showMessage("Download cancelled.")
+            return None
+        if state["error"]:
+            QMessageBox.critical(
+                self,
+                "Download error",
+                f"Could not download from {cloud_name(pending[0])}:\n"
+                f"{state['error']}",
+            )
+            return False
+        return True
+
+    def load_workspace_paths(self, paths: list[str], *, then=None) -> None:
+        """Load each file as its own dataset (Import: Load, double-click).
+
+        Online-only files are downloaded first, in the background
+        (:meth:`_when_local`). ``then(item_ids)`` runs after the load."""
         try:
             files = self._expand_loader_paths(paths)
+        except Exception as exc:
+            logger.exception("Load failed")
+            QMessageBox.critical(self, "Load error", str(exc))
+            return
+
+        def load() -> None:
+            added = self._load_files_separately(files)
+            if then is not None and added:
+                then(added)
+
+        self._when_local(files, load)
+
+    def _load_files_separately(self, files: list[Path]) -> list[str]:
+        try:
             profile = self._active_hdf5_import_profile()
             loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
             for path in files:
@@ -5254,8 +5410,9 @@ class MainWindow(QMainWindow):
                 "Load error",
                 str(exc),
             )
-            return
+            return []
 
+        added: list[str] = []
         last_item_id = None
         stack_count = 0
         profile_count = 0
@@ -5271,6 +5428,7 @@ class MainWindow(QMainWindow):
                 )
                 profile_count += 1
             last_item_id = item.item_id
+            added.append(item.item_id)
         self._mark_experiment_dirty("load")
         self._refresh_browser(select_id=last_item_id)
         pieces = []
@@ -5279,6 +5437,7 @@ class MainWindow(QMainWindow):
         if profile_count:
             pieces.append(f"{profile_count} profile(s)")
         self.statusBar().showMessage(f"Added {' and '.join(pieces)} separately")
+        return added
 
     # ---------------------------------------------- drag and drop import
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt API)
@@ -5358,12 +5517,14 @@ class MainWindow(QMainWindow):
             if choice is None:
                 return
             as_stack = choice == "Import as one stack"
-        before = {item.item_id for item in self.experiment.items()}
+        # After the load, which may wait for a download first.
+        def move(added: list[str]) -> None:
+            self._move_items_into(added, folder_id)
+
         if as_stack:
-            self.load_workspace_stack_paths([str(path) for path in load])
+            self.load_workspace_stack_paths([str(path) for path in load], then=move)
         else:
-            self.load_workspace_paths([str(path) for path in load])
-        self._move_new_items(before, folder_id)
+            self.load_workspace_paths([str(path) for path in load], then=move)
 
     def _choose_drop_action(self, options: list[str], position=None) -> str | None:
         menu = QMenu(self)
@@ -5374,12 +5535,13 @@ class MainWindow(QMainWindow):
         menu.deleteLater()
         return actions.get(chosen)
 
-    def _move_new_items(self, before: set[str], folder_id: str) -> None:
-        """Move datasets added since ``before`` into the folder dropped on."""
+    def _move_items_into(self, item_ids: list[str], folder_id: str) -> None:
+        """Move the datasets a drop added into the folder dropped on."""
         folder = self.experiment.get_folder(str(folder_id))
         added = [
-            item.item_id for item in self.experiment.items()
-            if item.item_id not in before
+            str(item_id)
+            for item_id in item_ids
+            if self.experiment.get(str(item_id)) is not None
         ]
         if (
             not added
@@ -5392,10 +5554,12 @@ class MainWindow(QMainWindow):
         self._mark_experiment_dirty("import_drop")
         self._refresh_browser(select_id=added[-1])
 
-    def load_workspace_stack_paths(self, paths: list[str]) -> None:
+    def load_workspace_stack_paths(self, paths: list[str], *, then=None) -> None:
+        """Load the files as one stack (Import: Load as stack); online-only
+        files are downloaded first. ``then([item_id])`` runs after."""
         selected = [Path(path) for path in paths]
         if len(selected) == 1 and selected[0].is_dir():
-            self._load_dat_folder(selected[0])
+            self._load_dat_folder(selected[0], then=then)
             return
         try:
             files = self._expand_loader_paths(paths)
@@ -5403,7 +5567,7 @@ class MainWindow(QMainWindow):
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
-        self._load_files(files)
+        self._load_files(files, then=then)
 
     def load_id_stack_from_root(self) -> None:
         """Load root-level files matching ``*-ID-*`` into a named stack."""
@@ -5441,23 +5605,26 @@ class MainWindow(QMainWindow):
                 f"directly in {root}.",
             )
             return
-        try:
-            stack = load_stacks_from_files(
-                matches,
-                name=f"w{identifier}",
+        def load() -> None:
+            try:
+                stack = load_stacks_from_files(
+                    matches,
+                    name=f"w{identifier}",
+                )
+            except Exception as exc:
+                logger.exception("Load ID to stack failed")
+                QMessageBox.critical(self, "Load ID to stack", str(exc))
+                return
+            stack.data_array.attrs["load_id"] = identifier
+            stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
+            stack.data_array.attrs["load_id_search_root"] = str(root.resolve())
+            stack.data_array.attrs["load_id_search_scope"] = "root_only"
+            self.add_stack_to_experiment(stack)
+            self.statusBar().showMessage(
+                f"Added {stack.name} from {len(matches)} matching file(s)"
             )
-        except Exception as exc:
-            logger.exception("Load ID to stack failed")
-            QMessageBox.critical(self, "Load ID to stack", str(exc))
-            return
-        stack.data_array.attrs["load_id"] = identifier
-        stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
-        stack.data_array.attrs["load_id_search_root"] = str(root.resolve())
-        stack.data_array.attrs["load_id_search_scope"] = "root_only"
-        self.add_stack_to_experiment(stack)
-        self.statusBar().showMessage(
-            f"Added {stack.name} from {len(matches)} matching file(s)"
-        )
+
+        self._when_local(matches, load)
 
     def show_pattern_loader(self) -> None:
         """Open the Import window at its "Load files by name" pattern."""
@@ -5503,30 +5670,37 @@ class MainWindow(QMainWindow):
                 f"No image files matching {pattern} were found {where} {root}.",
             )
             return None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            stack = load_stacks_from_files(
-                matches,
-                name=stack_name_from_pattern(pattern, root.name),
-            )
-        except Exception as exc:
+        added: list[str] = []
+
+        def load() -> None:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                stack = load_stacks_from_files(
+                    matches,
+                    name=stack_name_from_pattern(pattern, root.name),
+                )
+            except Exception as exc:
+                QApplication.restoreOverrideCursor()
+                logger.exception("Load files matching a pattern failed")
+                QMessageBox.critical(self, title, str(exc))
+                return
             QApplication.restoreOverrideCursor()
-            logger.exception("Load files matching a pattern failed")
-            QMessageBox.critical(self, title, str(exc))
-            return None
-        QApplication.restoreOverrideCursor()
-        stack.data_array.attrs["load_pattern"] = pattern
-        stack.data_array.attrs["load_pattern_search_root"] = str(root.resolve())
-        stack.data_array.attrs["load_pattern_search_scope"] = (
-            "subfolders" if include_subfolders else "root_only"
-        )
-        item_id = self.add_stack_to_experiment(stack)
-        item = self.experiment.get(item_id)
-        name = item.name if item is not None else stack.name
-        self.statusBar().showMessage(
-            f"Added {name} from {len(matches)} file(s) matching {pattern}"
-        )
-        return item_id
+            stack.data_array.attrs["load_pattern"] = pattern
+            stack.data_array.attrs["load_pattern_search_root"] = str(root.resolve())
+            stack.data_array.attrs["load_pattern_search_scope"] = (
+                "subfolders" if include_subfolders else "root_only"
+            )
+            item_id = self.add_stack_to_experiment(stack)
+            item = self.experiment.get(item_id)
+            name = item.name if item is not None else stack.name
+            self.statusBar().showMessage(
+                f"Added {name} from {len(matches)} file(s) matching {pattern}"
+            )
+            added.append(item_id)
+
+        # Online-only files download first: then None is returned now.
+        self._when_local(matches, load)
+        return added[0] if added else None
 
     @staticmethod
     def _expand_loader_paths(paths: list[str | Path]) -> list[Path]:
@@ -5575,9 +5749,21 @@ class MainWindow(QMainWindow):
     def _active_hdf5_import_profile(self) -> dict[str, object] | None:
         return HDF5ImportProfileDialog.active_profile(self.settings)
 
-    def _load_files(self, paths) -> None:
+    @staticmethod
+    def _after_load(item_id: str | None, then) -> None:
+        if then is not None and item_id:
+            then([item_id])
+
+    def _load_files(self, paths, *, then=None) -> None:
+        """Load files as one stack once they are local (online-only ones
+        are downloaded first, in the background)."""
+        files = [Path(path) for path in paths]
+        self._when_local(
+            files, lambda: self._after_load(self._load_files_now(files), then)
+        )
+
+    def _load_files_now(self, files: list[Path]) -> str | None:
         try:
-            files = [Path(path) for path in paths]
             profile = self._active_hdf5_import_profile()
             if profile is None and any(self._is_hdf5_path(path) for path in files):
                 raise ValueError(
@@ -5592,11 +5778,12 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
-            return
-        self.add_stack_to_experiment(stack)
+            return None
+        item_id = self.add_stack_to_experiment(stack)
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
         )
+        return item_id
 
     def _load_hdf5_folder(self, folder) -> None:
         self._full_hdf5_import([folder])
@@ -5622,6 +5809,14 @@ class MainWindow(QMainWindow):
                         files.append(candidate)
             if not files:
                 raise ValueError("No HDF5 files were selected.")
+        except Exception as exc:
+            logger.exception("Full HDF5 import failed")
+            QMessageBox.critical(self, "Full HDF5 import", str(exc))
+            return
+        self._when_local(files, lambda: self._full_hdf5_import_now(files))
+
+    def _full_hdf5_import_now(self, files: list[Path]) -> None:
+        try:
             imported = []
             for file_path in files:
                 stacks = load_all_stacks_from_h5(file_path)
@@ -5647,17 +5842,29 @@ class MainWindow(QMainWindow):
             f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
         )
 
-    def _load_dat_folder(self, folder) -> None:
+    def _load_dat_folder(self, folder, *, then=None) -> None:
+        """Load a folder's DAT files as one stack once they are local."""
+        try:
+            files = list_dat_files_in_folder(Path(folder))
+        except Exception:
+            files = []  # the load reports what is wrong
+        self._when_local(
+            files,
+            lambda: self._after_load(self._load_dat_folder_now(folder), then),
+        )
+
+    def _load_dat_folder_now(self, folder) -> str | None:
         try:
             stack = load_dat_folder(folder)
         except Exception as exc:
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
-            return
-        self.add_stack_to_experiment(stack)
+            return None
+        item_id = self.add_stack_to_experiment(stack)
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
         )
+        return item_id
 
     def add_stack_to_experiment(self, stack: ImageStack) -> str:
         item = self.experiment.add_stack(stack)

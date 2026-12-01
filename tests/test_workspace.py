@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -3112,6 +3113,109 @@ class WorkspaceTests(unittest.TestCase):
                 workspace.btn_set_root.click()
             choose_directory.assert_called_once()
             self.assertEqual(Path(workspace.root_edit.text()), root.resolve())
+
+    def _simulate_online_only(self, *names: str) -> threading.Event:
+        """Treat the files with these names as kept online only; their
+        download waits until the returned event is set."""
+        release = threading.Event()
+
+        def online_only(paths):
+            return [Path(path) for path in paths if Path(path).name in names]
+
+        def held_download(paths, *, progress=None, cancelled=None, download=None):
+            files = [Path(path) for path in paths]
+            if progress is not None:
+                progress(0, len(files), files[0])
+            release.wait(5)
+            if progress is not None:
+                progress(len(files), len(files), None)
+            return True
+
+        for target, fake in (
+            ("pyAthina.app.online_only_files", online_only),
+            ("pyAthina.cloud_files.download_files", held_download),
+        ):
+            patcher = patch(target, side_effect=fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return release
+
+    def _wait_until(self, condition, timeout: float = 5.0) -> bool:
+        end = time.monotonic() + timeout
+        while not condition() and time.monotonic() < end:
+            QTest.qWait(10)
+        return bool(condition())
+
+    def test_online_only_file_loads_after_a_background_download(self) -> None:
+        experiment = self.window.experiment
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cloud.npy"
+            np.save(path, np.ones((3, 4), dtype=np.float32))
+            release = self._simulate_online_only("cloud.npy")
+
+            self.window.load_workspace_paths([str(path)])  # double-click, Load
+
+            # Back at once: Athina stays usable while the file downloads.
+            self.assertEqual(experiment.items(), [])
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "Downloading cloud.npy from the cloud (176 B)…",
+            )
+            release.set()
+            self.assertTrue(self._wait_until(lambda: experiment.items()))
+            self.assertEqual(experiment.items()[0].name, "cloud.npy")
+            self.assertEqual(self.window._downloads, [])
+            titles = [title.text() for title, _bar in self.window.task_center._rows.values()]
+            self.assertIn("Downloading cloud.npy from the cloud · finished", titles)
+
+    def test_dropped_online_only_files_land_in_the_drop_folder(self) -> None:
+        experiment = self.window.experiment
+        folder = experiment.create_folder("Drops")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cloud.npy"
+            np.save(path, np.ones((3, 4), dtype=np.float32))
+            release = self._simulate_online_only("cloud.npy")
+            release.set()
+
+            self.window.import_dropped_files([str(path)], folder.folder_id)
+
+            self.assertTrue(self._wait_until(lambda: experiment.items()))
+            self.assertEqual(experiment.items()[0].parent_id, folder.folder_id)
+
+    def test_open_experiment_downloads_first_and_recent_keeps_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cloud.h5"
+            source = Experiment()
+            source.add_stack(ImageStack(np.ones((1, 3, 4)), name="saved"))
+            save_experiment_hdf5(source, path)
+            release = self._simulate_online_only("cloud.h5")
+            release.set()
+
+            self.assertTrue(
+                self.window.open_experiment_file(path, confirm_unsaved=False)
+            )
+            self.assertEqual(
+                [item.name for item in self.window.experiment.items()], ["saved"]
+            )
+
+            # A failed download is not a broken file: Open Recent keeps it.
+            self.window._remember_recent_experiment(path)
+            with patch(
+                "pyAthina.cloud_files.download_files",
+                side_effect=OSError("The network went away"),
+            ), patch("pyAthina.app.QMessageBox.critical") as critical, patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ):
+                self.window._open_recent_experiment(str(path))
+            critical.assert_called_once()
+            self.assertIn("The network went away", critical.call_args.args[2])
+            self.assertTrue(self.window._last_open_download_stopped)
+            self.assertIn(
+                str(path.resolve()),
+                [str(Path(p).resolve()) for p in self.window._recent_experiment_paths],
+            )
 
     def test_load_selected_imports_files_individually_and_stays_on_loader(
         self,
