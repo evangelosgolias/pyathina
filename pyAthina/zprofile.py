@@ -282,7 +282,9 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
             tooltip="Report reciprocal (1/x) distances instead of direct ones.",
         )
         self.btn_clear_measurements = ToolButton(
-            "Clear", "clear", tooltip="Remove the measurements"
+            "Clear", "clear",
+            tooltip="Remove every Mark Δ, spacing line and scale label; the "
+            "cursors go back into view.",
         )
         self._measurement_detail_buttons = (
             self.btn_measure_avg,

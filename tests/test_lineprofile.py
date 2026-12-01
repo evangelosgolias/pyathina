@@ -286,22 +286,117 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(first_crosshair["horizontal"].value(), 3.5)
         self.assertIn("Δx", self.window.measurement_label.text())
 
-    def test_clear_measurements_keeps_active_distance_crosshairs(self) -> None:
-        self.window.btn_measure.setChecked(True)
-        first_before, second_before = self.window._measure_points_raw
-        self.window.mark_distance(axis="x")
-        self.assertEqual(len(self.window._marked_measurements_raw), 1)
+    def _assert_not_on_plot(self, items) -> None:
+        plot_items = self.window.plot_widget.getPlotItem().items
+        for item in items:
+            self.assertNotIn(item, plot_items)
 
-        self.window.clear_measurements()
+    def test_clear_removes_marks_and_puts_cursors_back_in_view(self) -> None:
+        self.window.btn_measure.setChecked(True)
+        start = list(self.window._measure_points_raw)
+        self.window.mark_distance(axis="x")
+        marks = list(self.window._marked_measurement_items)
+        self.window._move_crosshair(1, 40.0, 90.0)  # far outside the data
+
+        self.window.btn_clear_measurements.click()
 
         self.assertEqual(self.window._marked_measurements_raw, [])
-        self.assertEqual(
-            self.window._measure_points_raw,
-            [first_before, second_before],
-        )
+        self.assertEqual(self.window._marked_measurement_items, [])
+        self._assert_not_on_plot(marks)
+        self.assertEqual(self.window._measure_points_raw, start)
         self.assertEqual(len(self.window._measure_crosshairs), 2)
         self.assertTrue(self.window.btn_mark_distance.isEnabled())
         self.assertIn("Cursor 1", self.window.measurement_label.text())
+
+    def test_clear_removes_spacing_lines_while_spacing_is_on(self) -> None:
+        self.window.btn_measure_avg.setChecked(True)
+        # Spacing switches Measure on as well.
+        self.assertTrue(self.window.btn_measure.isChecked())
+        for position in (0.5, 1.5, 3.0):
+            self.window._add_average_position(position)
+        spacing_lines = list(self.window._average_items)
+        self.assertEqual(len(spacing_lines), 3)
+
+        self.window.btn_clear_measurements.click()
+
+        self.assertEqual(self.window._average_positions_raw, [])
+        self.assertEqual(self.window._average_items, [])
+        self._assert_not_on_plot(spacing_lines)
+        # Still in Spacing: no cursors, and clicks start a new series.
+        self.assertEqual(self.window._measure_crosshairs, [])
+        self.assertIn(
+            "click consecutive x positions",
+            self.window.measurement_label.text(),
+        )
+        self.window._add_average_position(2.0)
+        self.assertEqual(len(self.window._average_items), 1)
+        self.window.btn_measure_avg.setChecked(False)
+        self.assertEqual(len(self.window._measure_crosshairs), 2)
+
+    def test_clear_removes_spacing_lines_after_spacing_is_finished(
+        self,
+    ) -> None:
+        self.window.btn_measure_avg.setChecked(True)
+        for position in (0.5, 1.5, 3.0):
+            self.window._add_average_position(position)
+        self.window.btn_measure_avg.setChecked(False)
+        # The finished series stays on show, with the Measure cursors.
+        self.assertTrue(self.window.btn_measure.isChecked())
+        spacing_lines = list(self.window._average_items)
+        self.assertEqual(len(spacing_lines), 3)
+
+        self.window.btn_clear_measurements.click()
+
+        self.assertEqual(self.window._average_positions_raw, [])
+        self.assertEqual(self.window._average_items, [])
+        self._assert_not_on_plot(spacing_lines)
+        self.assertEqual(len(self.window._measure_crosshairs), 2)
+        self.assertIn("Cursor 1", self.window.measurement_label.text())
+
+    def test_clear_removes_the_scale_label_and_keeps_the_calibration(
+        self,
+    ) -> None:
+        self.window.btn_measure.setChecked(True)
+        self.window.calibrate_current_measurement(2.0, 1.0)
+        self.window.show_scale_annotation()
+        label_items = list(self.window._scale_annotation_items)
+        self.assertEqual(len(label_items), 2)
+        x_scale = self.window.x_scale()
+
+        self.window.btn_clear_measurements.click()
+
+        self.assertEqual(self.window._scale_annotation_items, [])
+        self.assertIsNone(self.window._scale_annotation_raw)
+        self._assert_not_on_plot(label_items)
+        self.assertIsNotNone(self.window._scale_kind)
+        self.assertEqual(self.window.x_scale(), x_scale)
+
+    def test_measurement_overlays_do_not_widen_autoscale(self) -> None:
+        self.window.btn_measure.setChecked(True)
+        self.window.mark_distance(axis="x")
+        self.window._move_crosshair(1, 40.0, 90.0)
+        self.window.btn_measure_avg.setChecked(True)
+        for position in (0.5, 25.0):
+            self.window._add_average_position(position)
+        self.window.btn_measure_avg.setChecked(False)
+
+        # A shorter profile, as from a new line on the image.
+        self.window.set_profile(
+            np.linspace(0.0, 2.0, 5),
+            np.linspace(1.0, 3.0, 5),
+            0.0,
+            "test",
+            ((0.0, 0.0), (2.0, 0.0)),
+            1,
+        )
+
+        (x_low, x_high), (y_low, y_high) = (
+            self.window.plot_widget.getViewBox().viewRange()
+        )
+        self.assertGreater(x_low, -0.5)
+        self.assertLess(x_high, 2.5)
+        self.assertGreater(y_low, 0.5)
+        self.assertLess(y_high, 3.5)
 
 
 class LineCalibrationTests(unittest.TestCase):

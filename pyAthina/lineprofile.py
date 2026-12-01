@@ -37,6 +37,18 @@ from pyAthina.profile_measurement import (
 )
 
 
+def _starting_cursor_points(view_box) -> list[tuple[float, float]]:
+    """Where Measure puts its two cursors: 35 % and 65 % across the view."""
+    x_range, y_range = view_box.viewRange()
+    return [
+        (
+            x_range[0] + fraction * (x_range[1] - x_range[0]),
+            y_range[0] + fraction * (y_range[1] - y_range[0]),
+        )
+        for fraction in (0.35, 0.65)
+    ]
+
+
 class LineCalibrationDialog(QDialog):
     """Ask for the real distance between the two measurement cursors."""
 
@@ -301,7 +313,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             tooltip="Report reciprocal (1/x) distances instead of direct ones.",
         )
         self.btn_clear_measurements = ToolButton(
-            "Clear", "clear", tooltip="Remove the measurements"
+            "Clear", "clear",
+            tooltip="Remove every Mark Δ, spacing line and scale label; the "
+            "cursors go back into view.",
         )
         self._measurement_detail_buttons = (
             self.btn_measure_avg,
@@ -954,17 +968,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         if self._syncing_measure_buttons:
             return
         if enabled:
-            x_range, y_range = self.plot_widget.getViewBox().viewRange()
-            self._measure_points_raw = [
-                (
-                    x_range[0] + 0.35 * (x_range[1] - x_range[0]),
-                    y_range[0] + 0.35 * (y_range[1] - y_range[0]),
-                ),
-                (
-                    x_range[0] + 0.65 * (x_range[1] - x_range[0]),
-                    y_range[0] + 0.65 * (y_range[1] - y_range[0]),
-                ),
-            ]
+            self._measure_points_raw = _starting_cursor_points(
+                self.plot_widget.getViewBox()
+            )
             if not self.btn_measure_avg.isChecked():
                 self._redraw_measurement()
         else:
@@ -1152,7 +1158,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 )
             )
             for item in (vertical, horizontal, target):
-                self.plot_widget.addItem(item)
+                self.plot_widget.addItem(item, ignoreBounds=True)
                 self._measure_items.append(item)
         if len(points) < 2:
             self.measurement_label.setText(
@@ -1164,7 +1170,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         horizontal = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
         vertical = pg.PlotDataItem([x2, x2], [y1, y2], pen=pen)
         for item in (horizontal, vertical):
-            self.plot_widget.addItem(item)
+            self.plot_widget.addItem(item, ignoreBounds=True)
             self._measure_items.append(item)
             self._measure_guides.append(item)
         self._update_cursor_measurement_label()
@@ -1292,7 +1298,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         label.setPos((x1 + x2) / 2.0, y)
         for item in (line, label):
-            self.plot_widget.addItem(item)
+            self.plot_widget.addItem(item, ignoreBounds=True)
             self._scale_annotation_items.append(item)
 
     def _redraw_marked_measurements(self) -> None:
@@ -1318,7 +1324,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             )
             label.setPos(*label_position)
             for item in (marker, label):
-                self.plot_widget.addItem(item)
+                self.plot_widget.addItem(item, ignoreBounds=True)
                 self._marked_measurement_items.append(item)
 
     def _add_average_position(self, scaled_x: float) -> None:
@@ -1358,7 +1364,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 label=str(index),
                 labelOpts={"position": 0.95, "color": "#0d47a1"},
             )
-            self.plot_widget.addItem(line)
+            self.plot_widget.addItem(line, ignoreBounds=True)
             self._average_items.append(line)
 
     def _update_average_statistics(self, *, final: bool) -> None:
@@ -1399,23 +1405,32 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.measurement_label.setText(text)
 
     def clear_measurements(self) -> None:
+        """Clear: remove every Mark Δ, spacing line and scale label.
+
+        The two Measure cursors go back to where Measure puts them, inside
+        the current view; with Spacing on, clicks start a new series.
+        """
         self._marked_measurements_raw.clear()
         self._remove_items(self._marked_measurement_items)
-        if self.btn_measure.isChecked():
-            self._redraw_measurement()
-            if len(self._measure_points_raw) == 2:
-                text = self.measurement_label.text()
-            else:
-                text = "Measure active: click to anchor this crosshair."
-        elif self.btn_measure_avg.isChecked():
-            self._average_positions_raw.clear()
-            self._remove_items(self._average_items)
+        self._average_positions_raw.clear()
+        self._remove_items(self._average_items)
+        self._scale_annotation_raw = None
+        self._remove_items(self._scale_annotation_items)
+        # Spacing switches Measure on too, so test it first.
+        if self.btn_measure_avg.isChecked():
+            self._measure_points_raw = _starting_cursor_points(
+                self.plot_widget.getViewBox()
+            )
             text = "Measure avg active: click consecutive x positions."
+        elif self.btn_measure.isChecked():
+            self._measure_points_raw = _starting_cursor_points(
+                self.plot_widget.getViewBox()
+            )
+            self._redraw_measurement()
+            text = self.measurement_label.text()
         else:
             self._measure_points_raw.clear()
-            self._average_positions_raw.clear()
-            self._remove_items(self._measure_items)
-            self._remove_items(self._average_items)
+            self._redraw_measurement()
             self.btn_mark_distance.setEnabled(False)
             text = "Measurement off — enable Measure or Measure avg"
         self.measurement_label.setText(text)

@@ -56,6 +56,31 @@ class ProfileMeasurementTests(unittest.TestCase):
         window.btn_reciprocal_mode.setChecked(True)
         self.assertEqual(window.btn_reciprocal_mode.text(), "Reciprocal")
 
+    def test_z_profile_clear_removes_spacing_lines(self) -> None:
+        window = ZProfileWindow()
+        self.addCleanup(window.close)
+        window.set_profile(
+            np.arange(5, dtype=float),
+            np.arange(5, dtype=float),
+            (0.0, 0.0, 2.0, 2.0),
+            "test",
+        )
+        window.btn_measure_avg.setChecked(True)
+        for position in (1.0, 2.0, 3.5):
+            window._add_average_position(position)
+        window.btn_measure_avg.setChecked(False)
+        spacing_lines = list(window._average_items)
+        self.assertEqual(len(spacing_lines), 3)
+
+        window.btn_clear_measurements.click()
+
+        self.assertEqual(window._average_positions_raw, [])
+        self.assertEqual(window._average_items, [])
+        plot_items = window.plot_widget.getPlotItem().items
+        for line in spacing_lines:
+            self.assertNotIn(line, plot_items)
+        self.assertEqual(len(window._measure_crosshairs), 2)
+
     def test_plane_profile_has_two_colored_cursors(self) -> None:
         window = LineSliceWindow()
         self.addCleanup(window.close)

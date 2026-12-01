@@ -99,6 +99,14 @@ principles:
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.
+7. Press ``Spacing`` and click consecutive features: numbered lines mark
+   them, and the report gives the average spacing and its standard
+   deviation. Press ``Spacing`` again to finish.
+8. Press ``Clear`` to remove every ``Mark Δ`` mark, spacing line and scale
+   label. The cursors return to the middle of the view; the scale stays set.
+
+Marks, spacing lines and cursors never stretch the graph's autoscale: a new
+profile always fits its own data.
 
 When no scale has been set, the UI reports axis-referenced measurements and
 does not label them as scaled. When a scale is set, both original-axis and
