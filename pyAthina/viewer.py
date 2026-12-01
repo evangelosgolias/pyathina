@@ -1764,9 +1764,16 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         else:
             self._roi_menu_actions.append(entry)
 
-    def add_context_action(self, text: str, callback, *, enabled=None) -> None:
+    def add_context_action(
+        self, text: str, callback, *, enabled=None, update=None
+    ):
         """Add a pyAthina command to the image's right-click menu."""
-        self.marquee.add_context_action(text, callback, enabled=enabled)
+        return self.marquee.add_context_action(
+            text, callback, enabled=enabled, update=update
+        )
+
+    def add_context_separator(self) -> None:
+        self.marquee.add_context_separator()
 
     def roi_rect(self):
         """The rectangle ROI as a QRectF, or None (no ROI or another shape)."""

@@ -59,8 +59,11 @@ The mouse
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
      - Autoscale, Previous view, **Save current view** (the visible part as a
-       new image ``<name>_view``, all layers), Apply saved ROI, then
-       pyqtgraph's view and export options.
+       new image ``<name>_view``, all layers), Apply saved ROI, the two
+       remove items (:ref:`below <remove-from-window>`), then pyqtgraph's
+       view and export options.
+   * - ⌘⌫
+     - **Close and remove dataset…** (asks first).
 
 The marquee menu
 ----------------
@@ -102,6 +105,23 @@ Zooming never changes the ROI, and the ROI never changes the contrast. With
 a marquee on the image, **FFT** (⇧F) transforms the marked region only.
 
 .. rst-class:: clearfix
+
+.. _remove-from-window:
+
+Removing data from the window
+-----------------------------
+
+Right-click the image:
+
+* **Remove backup (<name>_undo, size)** — removes only the backup that
+  operations which change a dataset keep for **Restore from backup**. The
+  window and its data stay. Greyed out when there is no backup.
+* **Close and remove dataset…** (⌘⌫) — closes the dataset's windows and
+  removes it, with its backup, from the experiment. It asks first; there is
+  no undo.
+
+A backup can only restore its own dataset, so it goes with it: the Data
+Browser's **Remove** takes it along too, and says so.
 
 Good to know
 ------------

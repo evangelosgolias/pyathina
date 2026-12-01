@@ -99,6 +99,8 @@ Images and graphs
      - Previous / next layer
    * - **↑ / ↓** (⇧ for 10)
      - Next / previous chunk (4D data)
+   * - **⌘⌫** in an image window
+     - Close it and remove its dataset (asks first)
 
 On Windows and Linux, read **Ctrl** for ⌘ and **Alt** for Option.
 

@@ -4445,6 +4445,168 @@ class WorkspaceTests(unittest.TestCase):
         for item_id in item_ids:
             self.assertIsNotNone(self.window.experiment.get(item_id))
 
+    def test_data_browser_remove_takes_the_backup_along(self) -> None:
+        experiment = self.window.experiment
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="scan")
+        )
+        other_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 3, 4)), name="other")
+        )
+        yes = QMessageBox.StandardButton.Yes
+
+        # Removing the backup alone keeps its source.
+        backup = experiment.create_backup(item_id)
+        with patch("pyAthina.app.QMessageBox.question", return_value=yes):
+            self.window.remove_experiment_items([backup.item_id])
+        self.assertIsNone(experiment.get(backup.item_id))
+        self.assertIsNotNone(experiment.get(item_id))
+
+        # A backup can only restore its source: it goes with it.
+        backup = experiment.create_backup(item_id)
+        with patch(
+            "pyAthina.app.QMessageBox.question", return_value=yes
+        ) as question:
+            self.window.remove_experiment_items([item_id])
+        self.assertEqual(
+            question.call_args.args[2],
+            "Remove 'scan' from this experiment? Its backup 'scan_undo' is "
+            "removed too.",
+        )
+        self.assertIsNone(experiment.get(item_id))
+        self.assertIsNone(experiment.get(backup.item_id))
+        self.assertIsNotNone(experiment.get(other_id))
+
+        third_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="third")
+        )
+        experiment.create_backup(third_id)
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            self.window.remove_experiment_items([other_id, third_id])
+        self.assertEqual(
+            question.call_args.args[2],
+            "You are about to remove 2 datasets from this experiment, with "
+            "1 backup(s). Do you want to proceed?",
+        )
+
+    def _image_menu(self, item_id: str):
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        menu = display.viewer.marquee.view_box.menu
+        menu.aboutToShow.emit()
+        return display, menu
+
+    def test_image_menu_removes_the_backup(self) -> None:
+        experiment = self.window.experiment
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="scan")
+        )
+        _display, menu = self._image_menu(item_id)
+        actions = menu.actions()
+        entries = ["----" if a.isSeparator() else a.text() for a in actions]
+        start = entries.index("Apply saved ROI")
+        self.assertEqual(
+            entries[start + 1 : start + 4],
+            ["----", "Remove backup", "Close and remove dataset…"],
+        )
+        remove_backup, close_remove = actions[start + 2], actions[start + 3]
+        self.assertFalse(remove_backup.isEnabled())  # no backup yet
+        self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
+
+        backup = experiment.create_backup(item_id)
+        menu.aboutToShow.emit()
+        self.assertTrue(remove_backup.isEnabled())
+        self.assertEqual(remove_backup.text(), "Remove backup (scan_undo, 96 B)")
+
+        remove_backup.trigger()  # no question: only the backup goes
+
+        self.assertIsNone(experiment.get(backup.item_id))
+        self.assertIsNotNone(experiment.get(item_id))
+        self.assertIn(item_id, self.window.stack_display_windows)
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            "Removed backup scan_undo (96 B).",
+        )
+        menu.aboutToShow.emit()
+        self.assertFalse(remove_backup.isEnabled())
+
+    def test_close_and_remove_dataset_asks_and_takes_the_backup(self) -> None:
+        experiment = self.window.experiment
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="scan")
+        )
+        backup = experiment.create_backup(item_id)
+        display, menu = self._image_menu(item_id)
+        close_remove = next(
+            action
+            for action in menu.actions()
+            if action.text() == "Close and remove dataset…"
+        )
+
+        with patch.object(
+            self.window, "_confirm_removal", return_value=False
+        ) as confirm:
+            close_remove.trigger()
+        _title, text, details = confirm.call_args.args
+        self.assertEqual(
+            text, "Remove 'scan' from this experiment and close its window?"
+        )
+        self.assertIn("Its backup 'scan_undo' (96 B) is removed too", details)
+        self.assertIsNotNone(experiment.get(item_id))
+        self.assertIn(item_id, self.window.stack_display_windows)
+
+        # ⌘⌫ in the image window: a window shortcut, so the Data Browser's
+        # ⌘⌫ and Delete keep their meaning.
+        action = display.action_close_and_remove
+        self.assertEqual(action.shortcut().toString(), "Ctrl+Backspace")
+        self.assertEqual(
+            action.shortcutContext(), Qt.ShortcutContext.WindowShortcut
+        )
+        with patch.object(self.window, "_confirm_removal", return_value=True):
+            action.trigger()
+
+        self.assertIsNone(experiment.get(item_id))
+        self.assertIsNone(experiment.get(backup.item_id))
+        self.assertNotIn(item_id, self.window.stack_display_windows)
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            "Removed scan and its backup from the experiment.",
+        )
+
+    def test_cmd_backspace_in_an_image_window_asks_to_remove_it(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 8, 8)), name="scan")
+        )
+        display, _menu = self._image_menu(item_id)
+        for _attempt in range(3):
+            display.raise_()
+            display.activateWindow()
+            QTest.qWait(50)
+        if QApplication.activeWindow() is not display:
+            self.skipTest("This platform cannot bring the image window to front.")
+        display.viewer.setFocus()
+
+        with patch.object(
+            self.window, "_confirm_removal", return_value=False
+        ) as confirm, patch.object(
+            self.window.workspace, "remove_selected"
+        ) as browser_remove:
+            QTest.keyClick(
+                display.viewer,
+                Qt.Key.Key_Backspace,
+                Qt.KeyboardModifier.ControlModifier,
+            )
+            # Plain Delete stays with the image (measurement marks).
+            QTest.keyClick(display.viewer, Qt.Key.Key_Delete)
+
+        confirm.assert_called_once()
+        browser_remove.assert_not_called()
+        self.assertIsNotNone(self.window.experiment.get(item_id))
+
     def test_data_browser_type_uses_data_dimensionality(self) -> None:
         image_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((1, 3, 4)), name="image-data")
@@ -9225,8 +9387,13 @@ class WorkspaceTests(unittest.TestCase):
             texts[:4],
             ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
         )
+        # The remove items, between lines of their own.
         self.assertTrue(actions[4].isSeparator())
-        self.assertEqual(texts[5], "View All")
+        self.assertEqual(
+            texts[5:7], ["Remove backup", "Close and remove dataset…"]
+        )
+        self.assertTrue(actions[7].isSeparator())
+        self.assertEqual(texts[8], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

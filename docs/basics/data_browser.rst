@@ -168,6 +168,8 @@ Good to know
 * **Save** often: **File > Save Experiment** keeps datasets, profiles,
   metadata, notes, Spaces and window layout in one ``.h5`` file. Autosave
   can keep a recovery copy: :doc:`saving`.
-* **Remove** only affects the open experiment until you save.
+* **Remove** only affects the open experiment until you save. Removing a
+  dataset removes its backup (``<name>_undo``) too, which could only
+  restore it; the question says so.
 
 See also: :doc:`metadata` · :doc:`importing` · :doc:`spaces`

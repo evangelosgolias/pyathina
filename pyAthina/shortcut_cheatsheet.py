@@ -164,6 +164,11 @@ def general_entries() -> list[CheatsheetEntry]:
             "Previous view of an image or graph (in the Data Browser: "
             "undo the last move)",
         ),
+        (
+            "Ctrl+Backspace",
+            "In an image window: close it and remove its dataset, with its "
+            "backup (asks first)",
+        ),
         ("Ctrl+,", "Preferences (appearance, display defaults)"),
     ]
     entries = [

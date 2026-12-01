@@ -1030,6 +1030,10 @@ def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
     tree_item.setIcon(_TYPE_COLUMN, icon(name, color=theme_tokens().muted, size=14))
 
 
+# An image window's key for Close and remove dataset… (⌘⌫ on macOS), as the
+# Data Browser's Remove.
+CLOSE_AND_REMOVE_SHORTCUT = "Ctrl+Backspace"
+
 # A long folder note is cut in tooltips and the preview; the note window
 # shows all of it.
 _NOTE_PREVIEW_LINES = 12
@@ -8166,6 +8170,8 @@ class StackDisplayWindow(QMainWindow):
     measurement_annotations_changed = pyqtSignal(str, object)
     measurement_mode_changed = pyqtSignal(str, str)
     scale_bar_changed = pyqtSignal(str, object)
+    # ⌘⌫ in the window: close it and remove its dataset (the app asks).
+    close_and_remove_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -8521,6 +8527,22 @@ class StackDisplayWindow(QMainWindow):
         self.btn_copy_display.clicked.connect(
             self.copy_displayed_image_to_clipboard
         )
+        # A window shortcut: Qt runs it before the app's key handling, so
+        # the Data Browser's ⌘⌫ and Delete keep their meaning there, and
+        # Delete still removes a selected measurement mark here.
+        self.action_close_and_remove = QAction(
+            "Close and remove dataset…", self
+        )
+        self.action_close_and_remove.setShortcut(
+            QKeySequence(CLOSE_AND_REMOVE_SHORTCUT)
+        )
+        self.action_close_and_remove.setShortcutContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self.action_close_and_remove.triggered.connect(
+            lambda: self.close_and_remove_requested.emit(self.item_id)
+        )
+        self.addAction(self.action_close_and_remove)
         self.chk_lock_levels.toggled.connect(
             self._set_contrast_locked
         )

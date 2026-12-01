@@ -84,7 +84,9 @@ from pyAthina.experiment import (
     USER_NOTE_METADATA_KEY,
     Experiment,
     ExperimentItem,
+    format_size,
 )
+from pyAthina.data_browser_menu import show_shortcut_hint
 from pyAthina.domain_polar import (
     DomainPolarDialog,
     DomainPolarPlotWindow,
@@ -241,6 +243,7 @@ from pyAthina.workers import (
     create_xmld_fit_thread,
 )
 from pyAthina.workspace import (
+    CLOSE_AND_REMOVE_SHORTCUT,
     CleanupExperimentDialog,
     BROWSE_ONLY_SUFFIXES,
     IMPORTABLE_SUFFIXES,
@@ -10757,6 +10760,7 @@ class MainWindow(QMainWindow):
             self.show_saved_profiles_overview
         )
         window.measurement_saved.connect(self._save_image_measurement)
+        window.close_and_remove_requested.connect(self.close_and_remove_dataset)
         self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
         window.viewer.marquee.menu_blocked = lambda item_id=item.item_id: bool(
@@ -11132,12 +11136,27 @@ class MainWindow(QMainWindow):
                 "selected data.",
             )
             return
+        # A backup can only restore its source, so it goes with it.
+        backups: list[ExperimentItem] = []
+        for item in items:
+            backup = self.experiment.backup_for(item.item_id)
+            if (
+                backup is not None
+                and backup.item_id not in selected_ids
+                and all(other.item_id != backup.item_id for other in backups)
+            ):
+                backups.append(backup)
         if len(items) == 1:
             prompt = f"Remove '{items[0].name}' from this experiment?"
+            if backups:
+                prompt += f" Its backup '{backups[0].name}' is removed too."
         else:
+            with_backups = (
+                f", with {len(backups)} backup(s)" if backups else ""
+            )
             prompt = (
                 f"You are about to remove {len(items)} datasets from this "
-                "experiment. Do you want to proceed?"
+                f"experiment{with_backups}. Do you want to proceed?"
             )
         answer = QMessageBox.question(
             self,
@@ -11149,7 +11168,7 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self._remove_items_now(items)
+        self._remove_items_now(items + backups)
 
     def _remove_items_now(self, items: list[ExperimentItem]) -> None:
         """Remove datasets and close every window that shows them."""
@@ -13907,6 +13926,97 @@ class MainWindow(QMainWindow):
             "Apply saved ROI",
             lambda i=item_id: self._apply_saved_rect_roi(i),
             enabled=self._has_saved_rect_roi,
+        )
+        # Igor athina's "Delete backup wave" and "Close and delete".
+        viewer.add_context_separator()
+        viewer.add_context_action(
+            "Remove backup",
+            lambda i=item_id: self.remove_backup_of(i),
+            update=lambda action, i=item_id: self._update_remove_backup_action(
+                action, i
+            ),
+        )
+        viewer.add_context_action(
+            "Close and remove dataset…",
+            lambda i=item_id: self.close_and_remove_dataset(i),
+            # The window's own ⌘⌫ (StackDisplayWindow).
+            update=lambda action: show_shortcut_hint(
+                action, CLOSE_AND_REMOVE_SHORTCUT
+            ),
+        )
+
+    @staticmethod
+    def _backup_size_text(backup: ExperimentItem) -> str:
+        # From shape and type: a backup read on demand stays on disk.
+        stack = backup.full_stack
+        return format_size(int(stack.data_array.nbytes)) if stack else "0 B"
+
+    def _update_remove_backup_action(self, action, item_id: str) -> None:
+        backup = self.experiment.backup_for(item_id)
+        if backup is None:
+            action.setText("Remove backup")
+            action.setEnabled(False)
+            return
+        action.setText(
+            f"Remove backup ({backup.name}, {self._backup_size_text(backup)})"
+        )
+        action.setEnabled(True)
+
+    def remove_backup_of(self, item_id: str) -> None:
+        """Remove a dataset's backup (its _undo copy); the dataset and its
+        windows stay. Like Igor athina's Delete backup wave, it does not ask."""
+        backup = self.experiment.backup_for(item_id)
+        if backup is None:
+            self.statusBar().showMessage("This dataset has no backup.")
+            return
+        size = self._backup_size_text(backup)
+        name = backup.name
+        self._remove_items_now([backup])
+        self.statusBar().showMessage(f"Removed backup {name} ({size}).")
+
+    def _confirm_removal(self, title: str, text: str, details: str) -> bool:
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=self)
+        box.setInformativeText(details)
+        remove = box.addButton("Remove", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is remove
+
+    def close_and_remove_dataset(self, item_id: str) -> None:
+        """Close the dataset's image windows and remove it, with its backup,
+        from the experiment (Igor athina's Close and delete). Asks first."""
+        item = self.experiment.get(item_id)
+        if item is None:
+            return
+        if self._alignment_running and self._alignment_target_id == item.item_id:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before removing this "
+                "dataset.",
+            )
+            return
+        backup = self.experiment.backup_for(item.item_id)
+        if backup is None:
+            details = "This cannot be undone."
+        else:
+            details = (
+                f"Its backup '{backup.name}' ({self._backup_size_text(backup)}) "
+                "is removed too: it can only restore this dataset. This "
+                "cannot be undone."
+            )
+        if not self._confirm_removal(
+            "Close and remove dataset",
+            f"Remove '{item.name}' from this experiment and close its window?",
+            details,
+        ):
+            return
+        name = item.name
+        self._remove_items_now([item] if backup is None else [item, backup])
+        self.statusBar().showMessage(
+            f"Removed {name}" + ("" if backup is None else " and its backup")
+            + " from the experiment."
         )
 
     def _region_target(self, item_id: str):
