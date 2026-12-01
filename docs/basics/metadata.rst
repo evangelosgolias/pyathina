@@ -1,7 +1,7 @@
 Metadata and notes
 ==================
 
-Athina keeps everything about a dataset with it: axes and units, source
+athina keeps everything about a dataset with it: axes and units, source
 file, acquisition values, processing history and your notes.
 
 .. figure:: ../_static/manual/metadata.png

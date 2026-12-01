@@ -695,7 +695,7 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.igor("mt").shape, (3, 2))
         self.run_lines("Make/O/N=64 sig = sin(2*pi*4*p/64); FFT/MAG/DEST=spec sig")
         self.assertEqual(self.printed("Print numpnts(spec), WaveMax(spec), x2pnt(spec, 4/64)"), ["33  32  4"])
-        self.assertIn("Athina waves are real", self.run_lines("FFT sig"))
+        self.assertIn("athina waves are real", self.run_lines("FFT sig"))
         self.assertEqual(
             self.printed('SplitString/E="([a-z]+)([0-9]+)" "abc123", s1, s2; Print s1, s2, V_flag'),
             ["abc  123  2"],
@@ -720,7 +720,7 @@ class IgorEmulationTests(_ConsoleCase):
 
     def test_pyathina_extras(self) -> None:
         # A new name assigned wave data makes a wave with the first source's
-        # scaling; command syntax of Athina operations changes the wave.
+        # scaling; command syntax of athina operations changes the wave.
         self.run_lines('SetScale/P x 100, 2, "um", w1; xmcd = (w1 - 1) / (w1 + 1)')
         self.assertEqual(self.printed("Print DimOffset(xmcd, 0), WaveUnits(xmcd, 0)"), ["100  um"])
         self.run_lines("w2 = Bin(w1, 2)", "Bin w1, 2")

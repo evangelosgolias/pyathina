@@ -268,7 +268,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing_window.windowTitle(),
-            "Athina Operations Panel",
+            "athina Operations Panel",
         )
 
         self.assertIs(self.window.centralWidget(), self.window.workspace)
@@ -1380,7 +1380,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(individual.isVisible())
         self.assertEqual(
             individual.windowTitle(),
-            f"Athina {title} Panel",
+            f"athina {title} Panel",
         )
         self.assertIs(individual.centralWidget(), page)
         self.assertIs(page.parent(), individual)
@@ -1432,7 +1432,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(individual.isVisible())
         self.assertEqual(
             individual.windowTitle(),
-            "Athina Explore Panel",
+            "athina Explore Panel",
         )
         self.assertIs(individual.centralWidget(), page)
 
@@ -2108,7 +2108,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.spaces_panel.isVisible())
         self.assertEqual(
             self.window.spaces_panel.windowTitle(),
-            "Athina Spaces",
+            "athina Spaces",
         )
         self.assertNotIn(
             self.window.spaces_panel,
@@ -2807,7 +2807,7 @@ class WorkspaceTests(unittest.TestCase):
         image = display._render_displayed_image(1200)
         self.assertEqual(image.width(), 1200)
         self.assertGreater(image.height(), 0)
-        self.assertEqual(image.text("Software"), "Athina")
+        self.assertEqual(image.text("Software"), "athina")
         self.assertEqual(image.text("ItemId"), item_id)
         self.assertEqual(image.text("DisplayedLayer"), "1")
         self.assertEqual(image.text("SourcePath"), "/data/rendered.h5")
@@ -3187,7 +3187,7 @@ class WorkspaceTests(unittest.TestCase):
 
             self.window.load_workspace_paths([str(path)])  # double-click, Load
 
-            # Back at once: Athina stays usable while the file downloads.
+            # Back at once: athina stays usable while the file downloads.
             self.assertEqual(experiment.items(), [])
             self.assertEqual(
                 self.window.statusBar().currentMessage(),
@@ -3271,6 +3271,62 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn(
                 "another experiment is open now",
                 self.window.statusBar().currentMessage(),
+            )
+            # Background tasks says so too, rather than "finished".
+            titles = [
+                title.text()
+                for title, _bar in self.window.task_center._rows.values()
+            ]
+            self.assertIn(
+                "Downloading cloud.npy from the cloud: not loaded, another "
+                "experiment is open · cancelled",
+                titles,
+            )
+
+    def test_subfolder_search_for_a_replaced_experiment_loads_nothing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "sub").mkdir()
+            np.save(root / "sub" / "img-0042-001.npy", np.ones((3, 4), np.float32))
+            self.window.workspace.set_root_path(root)
+            from pyathina.io import find_files_matching as search
+
+            release = threading.Event()
+
+            def held_search(*args, **kwargs):
+                release.wait(5)
+                return search(*args, **kwargs)
+
+            with patch("pyathina.app.find_files_matching", side_effect=held_search):
+                self.assertIsNone(
+                    self.window.load_pattern_stack_from_root(
+                        "*-0042-*", include_subfolders=True
+                    )
+                )
+                with patch.object(
+                    self.window,
+                    "_confirm_replace_experiment_with_unsaved_changes",
+                    return_value=True,
+                ):
+                    self.window.create_new_experiment()
+                opened = self.window.experiment
+                release.set()
+                self.assertTrue(
+                    self._wait_until(lambda: not self.window._background_calls)
+                )
+            self.assertEqual(opened.items(), [])
+            titles = [
+                title.text()
+                for title, _bar in self.window.task_center._rows.values()
+            ]
+            self.assertTrue(
+                any(
+                    "not loaded, another experiment is open · cancelled" in text
+                    for text in titles
+                ),
+                titles,
             )
 
     def test_open_recent_keeps_an_experiment_it_could_not_open_yet(self) -> None:
@@ -3650,7 +3706,7 @@ class WorkspaceTests(unittest.TestCase):
             )
 
             # Subfolders too; Return in the field loads. Walking the folders
-            # runs in the background, with Athina usable meanwhile.
+            # runs in the background, with athina usable meanwhile.
             workspace.chk_pattern_subfolders.setChecked(True)
             QTest.keyClick(workspace.pattern_edit, Qt.Key.Key_Return)
             self.assertTrue(
@@ -3763,6 +3819,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("The dataset changed", window.status.text())
         window.btn_save_copy.click()
         self.assertEqual(len(requests), 1)
+
+        # More layers in the replaced data: the Layer field appears, and
+        # disappears again with a single layer.
+        self.assertTrue(window.layer_field.isHidden())
+        item.stack = ImageStack(np.repeat(values, 3, axis=0), name="tilt")
+        self.assertTrue(window.refresh_source())
+        self.assertFalse(window.layer_field.isHidden())
+        item.stack = ImageStack(values, name="tilt")
+        self.assertTrue(window.refresh_source())
+        self.assertTrue(window.layer_field.isHidden())
 
         # Removing the dataset closes the window, which holds its data.
         with patch.object(self.window, "_confirm_removal", return_value=True):
@@ -8221,7 +8287,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.windowTitle(),
-            "Athina Data Browser[*]",
+            "athina Data Browser[*]",
         )
         self.assertFalse(self.window.isWindowModified())
         self.assertEqual(

@@ -2,7 +2,7 @@
 
 When the interpreter exits, PyQt deletes every QObject that Python still
 owns and that has no parent, in no particular order, while it walks its
-table of object wrappers. In Athina that crashed now and then (SIGBUS or
+table of object wrappers. In athina that crashed now and then (SIGBUS or
 SIGSEGV after a clean run) because of two things:
 
 * Event filters written in Python on the application. They see every event

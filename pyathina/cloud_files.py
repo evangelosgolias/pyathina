@@ -4,7 +4,7 @@ Such a file shows its name, size and dates, but its contents are not on the
 computer: macOS marks it *dataless*, Windows "recall on data access". The
 first read of any byte makes the cloud drive download the whole file, and
 the read waits until it has. Reading one on the GUI thread therefore froze
-Athina for as long as the download took; :class:`BackgroundDownload` fetches
+athina for as long as the download took; :class:`BackgroundDownload` fetches
 such files on a thread first.
 """
 
@@ -136,7 +136,7 @@ class BackgroundDownload(QObject):
     Create it in the GUI thread. ``on_progress(done, total, name)`` and
     ``on_done(error)`` run there; ``error`` is "" when every file arrived,
     "cancelled" after :meth:`cancel`, else a message. The thread is a daemon:
-    it only reads, so quitting Athina may abandon it.
+    it only reads, so quitting athina may abandon it.
     """
 
     _progressed = pyqtSignal(int, int, str)
@@ -205,7 +205,7 @@ class BackgroundDownload(QObject):
         try:
             signal.emit(*args)
         except RuntimeError:
-            pass  # the object went away (Athina is closing)
+            pass  # the object went away (athina is closing)
 
     # ------------------------------------------------------ GUI thread
     def _relay_progress(self, done: int, total: int, name: str) -> None:

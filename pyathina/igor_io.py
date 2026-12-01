@@ -389,7 +389,7 @@ def _igor_path_name(name: str) -> str:
 def load_ibw_stack(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load a numeric 2D to 4D Igor binary wave as an image stack.
 
-    Igor's chunks (dimension 3) become Athina's chunk axis t.
+    Igor's chunks (dimension 3) become athina's chunk axis t.
     """
     source = Path(path).expanduser()
     payload = _load_binary_wave(source, dtype=dtype)

@@ -37,7 +37,7 @@ def _load_session(path: str | Path) -> PyAthinaSession:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pyathina",
-        description="Script and batch-process Athina experiments.",
+        description="Script and batch-process athina experiments.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

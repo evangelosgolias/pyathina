@@ -65,7 +65,7 @@ class ParallelHdf5Tests(unittest.TestCase):
 
     def test_files_with_automatic_chunks_read_identically(self) -> None:
         data = _layers(np.uint16, shape=(5, 777, 1031))
-        with h5py.File(self.path, "w") as h5:  # as Athina <= 1.0 wrote it
+        with h5py.File(self.path, "w") as h5:  # as athina <= 1.0 wrote it
             h5.create_dataset(
                 "data", data=data, compression="gzip",
                 compression_opts=1, shuffle=True,

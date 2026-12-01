@@ -1,4 +1,4 @@
-"""Run Igor Pro command lines on Athina's experiment.
+"""Run Igor Pro command lines on athina's experiment.
 
 :class:`IgorRuntime` executes statements parsed by
 :mod:`pyathina.igor_syntax` with Igor's rules:
@@ -13,7 +13,7 @@
   stop at the first or last point;
 * the destination keeps its size, number type and scaling.
 
-Dimensions follow Igor: dimension 0 (rows, ``p``, ``x``) is Athina's x
+Dimensions follow Igor: dimension 0 (rows, ``p``, ``x``) is athina's x
 axis, dimension 1 (columns, ``q``, ``y``) its y axis, dimension 2 (layers,
 ``r``, ``z``) its z axis and dimension 3 (chunks, ``s``, ``t``) the chunk
 axis t of 4D data. A single image (one layer) is a 2D wave, a stack with
@@ -86,7 +86,7 @@ SEQUENTIAL_LIMIT = 200_000
 class Dims:
     """Igor's view of a dataset: dimension 0 (rows) is the last numpy axis.
 
-    Athina stacks are (z, y, x), or (t, z, y, x) with chunks; a stack with
+    athina stacks are (z, y, x), or (t, z, y, x) with chunks; a stack with
     one layer is a 2D wave.
     """
 
@@ -102,7 +102,7 @@ class Dims:
         elif data.ndim == 4:
             axes = (3, 2, 1, 0)
         else:
-            raise IgorError("Athina waves have one to four dimensions")
+            raise IgorError("athina waves have one to four dimensions")
         self.axes = axes
         self.ndims = len(axes)
         self.sizes = tuple(shape[axis] for axis in axes)
@@ -398,7 +398,7 @@ class IgorRuntime:
                 self._report(error, statement.text)
                 return
             except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, AttributeError) as error:
-                # An Athina routine refused (for example a shape it cannot use).
+                # An athina routine refused (for example a shape it cannot use).
                 self._report(IgorError(f"{type(error).__name__}: {error}"), statement.text)
                 return
             finally:
@@ -427,7 +427,7 @@ class IgorRuntime:
     # -- names, folders and objects ---------------------------------------------
     def folder_from_path(self, path: str, base: str | None = None) -> str:
         """Folder id for an Igor path prefix (``root:a:``, ``:b:``, ``::``)
-        or an Athina path (``..``, ``root/a``)."""
+        or an athina path (``..``, ``root/a``)."""
         experiment = self.experiment
         base = base or self.current_folder()
         text = str(path).strip()
@@ -520,7 +520,7 @@ class IgorRuntime:
         ) is not None:
             raise IgorError(f"'{name}' is a wave; a variable cannot have the same name")
         if name in _RESERVED or name.casefold() in self.console._helpers:
-            raise IgorError(f"'{name}' is an Athina name; use another variable name")
+            raise IgorError(f"'{name}' is an athina name; use another variable name")
         if name.casefold() in RESERVED_SYMBOLS:
             raise IgorError(f"{name} is a built-in Igor function (scaled or point index); use another name")
         key = self.variable_key(name) or name
@@ -564,7 +564,7 @@ class IgorRuntime:
         return separator.join(lines) + separator
 
     def wave_note(self, wave) -> str:
-        """The wave note (the dataset note in Athina), lines ending in \\r."""
+        """The wave note (the dataset note in athina), lines ending in \\r."""
         from pyathina.experiment import USER_NOTE_METADATA_KEY
 
         item = self.item_of(wave)
@@ -1013,7 +1013,7 @@ class IgorRuntime:
         return as_float(values[tuple(index)])
 
     def slice_wave(self, wave, specs, ctx: Ctx):
-        """``w[][][3]`` outside a wave assignment: a new wave (Athina
+        """``w[][][3]`` outside a wave assignment: a new wave (athina
         extension; Igor uses Duplicate/R)."""
         from pyathina.wave_console import Wave
 
@@ -1116,14 +1116,14 @@ class IgorRuntime:
             result = target(*values)
         except IgorError:
             raise
-        except Exception as error:  # an Athina helper or Python function failed
+        except Exception as error:  # an athina helper or Python function failed
             raise IgorError(f"{getattr(target, '__name__', 'call')}: {error}") from error
         return as_float(result) if not isinstance(result, (list, tuple, dict)) else result
 
     # -- assignments ---------------------------------------------------------
     def assign(self, statement: Assign, ctx: Ctx) -> None:
         if statement.op == ":=":
-            raise IgorError("dependency formulas (:=) are not supported in Athina; use =")
+            raise IgorError("dependency formulas (:=) are not supported in athina; use =")
         target = statement.target
         suffixes: list[Index] = []
         base = target
@@ -1160,7 +1160,7 @@ class IgorRuntime:
 
     def store_new(self, folder_id: str, name: str, value) -> None:
         """``name = value`` for a new name: a wave for array data
-        (Athina extension), else a variable."""
+        (athina extension), else a variable."""
         from pyathina.wave_console import Wave
 
         if name.startswith("_"):
@@ -1643,7 +1643,7 @@ class IgorRuntime:
         if any(n < 0 for n in igor_shape):
             raise IgorError("the number of points cannot be negative")
         if len(igor_shape) > 4:
-            raise IgorError("Athina waves have up to four dimensions (rows, columns, layers, chunks)")
+            raise IgorError("athina waves have up to four dimensions (rows, columns, layers, chunks)")
         if len(igor_shape) == 4 and igor_shape[3] == 1:
             igor_shape.pop()  # one chunk: a 3D wave
         if len(igor_shape) == 4 and igor_shape[2] == 0:

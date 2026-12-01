@@ -1,7 +1,7 @@
 """Copy the frontmost graph or image, with its axes, to the clipboard.
 
 Cmd+C (macOS) or Ctrl+C (Windows/Linux) copies a figure from the active
-Athina window so it can be pasted into PowerPoint and similar
+athina window so it can be pasted into PowerPoint and similar
 applications. Text widgets keep their normal copy behaviour.
 """
 
@@ -70,7 +70,7 @@ def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
     dots_per_meter = int(round(96.0 * scale / 0.0254))
     image.setDotsPerMeterX(dots_per_meter)
     image.setDotsPerMeterY(dots_per_meter)
-    image.setText("Software", "Athina")
+    image.setText("Software", "athina")
     window = view.window()
     if window is not None and window.windowTitle():
         image.setText("Title", window.windowTitle())

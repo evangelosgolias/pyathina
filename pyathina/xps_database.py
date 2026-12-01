@@ -19,7 +19,7 @@ from pyathina.xps_reference import (
 
 
 LG4X_SOURCE_KEY = "lg4x_elementdata"
-"""Runtime data source for the first Athina XPS periodic-table interface."""
+"""Runtime data source for the first athina XPS periodic-table interface."""
 
 
 @dataclass(frozen=True)

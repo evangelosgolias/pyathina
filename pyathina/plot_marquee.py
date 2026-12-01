@@ -286,7 +286,7 @@ class MarqueeController(QObject):
     def add_context_action(
         self, text: str, callback, *, enabled=None, update=None
     ) -> QAction | None:
-        """Add an Athina command to the right-click menu, with the others
+        """Add an athina command to the right-click menu, with the others
         above the line that separates them from pyqtgraph's items.
 
         ``update(action)`` runs each time the menu opens, to set the
@@ -305,7 +305,7 @@ class MarqueeController(QObject):
         return action
 
     def add_context_separator(self) -> None:
-        """A line between groups of Athina commands in the right-click
+        """A line between groups of athina commands in the right-click
         menu."""
         menu = getattr(self.view_box, "menu", None)
         if menu is not None:

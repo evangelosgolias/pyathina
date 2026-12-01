@@ -76,7 +76,7 @@ def _dtype(flags, default=np.float32):
 
 def _dtype_from_code(code: int):
     if code & 1:
-        raise IgorError("complex waves are not supported in Athina")
+        raise IgorError("complex waves are not supported in athina")
     unsigned = bool(code & 0x40)
     for bit, signed_type, unsigned_type in (
         (0x08, np.int8, np.uint8), (0x10, np.int16, np.uint16),
@@ -93,9 +93,9 @@ def _dtype_from_code(code: int):
 
 def _no_text_or_complex(flags, name: str) -> None:
     if "T" in flags:
-        raise IgorError(f"{name}: text waves are not supported in Athina")
+        raise IgorError(f"{name}: text waves are not supported in athina")
     if "C" in flags:
-        raise IgorError(f"{name}: complex waves are not supported in Athina")
+        raise IgorError(f"{name}: complex waves are not supported in athina")
 
 
 def _igor_numpy_shape(igor_shape) -> tuple:
@@ -161,7 +161,7 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
         sizes = [128]
     if len(sizes) > 4:
         if any(s for s in sizes[4:]):
-            raise IgorError("Make: Athina waves have up to four dimensions")
+            raise IgorError("Make: athina waves have up to four dimensions")
         sizes = sizes[:4]
     sizes = [int(s) for s in sizes]
     overwrite = "O" in flags
@@ -306,7 +306,7 @@ def op_redimension(runtime, cursor, name) -> None:
             while len(new_shape) > 1 and new_shape[-1] == 0:
                 new_shape.pop()
             if len(new_shape) > 4:
-                raise IgorError("Redimension: Athina waves have up to four dimensions")
+                raise IgorError("Redimension: athina waves have up to four dimensions")
             numpy_shape = _igor_numpy_shape(new_shape)
             if reshape or dims.ndims == 1 or len(new_shape) == 1:
                 flat = values.ravel()  # Igor's memory order
@@ -430,7 +430,7 @@ def _note_folder_target(runtime, cursor) -> str | None:
 
 @operation("Note", summary='Note [/K/NOCR] wave|folder: [, "text"]')
 def op_note(runtime, cursor, name) -> None:
-    # Igor notes waves only; a data folder path sets Athina's folder note.
+    # Igor notes waves only; a data folder path sets athina's folder note.
     flags = cursor.flags()
     folder_id = _note_folder_target(runtime, cursor)
     item = cursor.wave() if folder_id is None else None
@@ -476,7 +476,7 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
         dims = dims_of(wave)
         values = _to_igor_array(np.asarray(wave.values), dims)
         if dim > 3:
-            raise IgorError("Athina waves have up to four dimensions")
+            raise IgorError("athina waves have up to four dimensions")
         while values.ndim <= dim:
             values = values[..., np.newaxis]
         size = values.shape[dim]
@@ -1272,7 +1272,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
         _new_wave(runtime, "M_VolumeTranspose", np.transpose(igor, orders[mode]), data, orders[mode])
     else:
         raise IgorError(
-            f"ImageTransform {keyword} is not available in Athina (available: getPlane, getBeam, "
+            f"ImageTransform {keyword} is not available in athina (available: getPlane, getBeam, "
             "getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, "
             "sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol, "
             "getChunk, setChunk, insertChunk)"
@@ -1330,7 +1330,7 @@ def op_matrixfilter(runtime, cursor, name) -> None:
         if method == "nanzapmedian":
             filled = ndimage.generic_filter(image, np.nanmedian, size=size, mode="nearest")
             return np.where(np.isnan(image), filled, image)
-        raise IgorError(f"{name} {method} is not available in Athina")
+        raise IgorError(f"{name} {method} is not available in athina")
 
     result = images.copy()
     for index in range(images.shape[0]):
@@ -1654,7 +1654,7 @@ def op_fft(runtime, cursor, name) -> None:
         out = 2
     if out in (1,):
         raise IgorError(
-            "FFT: Athina waves are real; use /MAG, /MAGS, /REAL or /OUT=2..7 (magnitude, phase, …)"
+            "FFT: athina waves are real; use /MAG, /MAGS, /REAL or /OUT=2..7 (magnitude, phase, …)"
         )
     wave = runtime.read(item)
     dims = dims_of(wave)
@@ -1741,7 +1741,7 @@ def op_quiet(runtime, cursor, name) -> None:
     return
 
 
-# Common Igor operations Athina does not provide: a clear message instead
+# Common Igor operations athina does not provide: a clear message instead
 # of a syntax error.
 UNSUPPORTED = (
     "Resample Interpolate2 Interpolate3D Loess CurveFit FuncFit FuncFitMD IFFT Convolve Correlate "
@@ -1757,7 +1757,7 @@ UNSUPPORTED = (
 
 
 def _unsupported(runtime, cursor, name) -> None:
-    raise IgorError(f"Igor's {name} operation is not available in Athina (type Commands for the list)")
+    raise IgorError(f"Igor's {name} operation is not available in athina (type Commands for the list)")
 
 
 for _name in UNSUPPORTED:
@@ -1899,14 +1899,14 @@ def _display(runtime, cursor, name) -> None:
     while not cursor.at_end():
         if cursor.accept_word("vs"):
             cursor.wave()
-            runtime.write(f"  note: Athina plots each wave against its own scaling ('vs' ignored)")
+            runtime.write(f"  note: athina plots each wave against its own scaling ('vs' ignored)")
             continue
         if cursor.accept_word("as"):
             cursor.string()
             continue
         items.append(cursor.wave())
         while cursor.tok.is_op("["):
-            # Subrange display (w[][0]): Athina shows the whole wave.
+            # Subrange display (w[][0]): athina shows the whole wave.
             cursor.parser.advance()
             cursor.parser.spans("]")
         if not cursor.accept(","):
@@ -2308,19 +2308,19 @@ def op_abort(runtime, cursor, name) -> None:
     raise IgorError(message)
 
 
-@operation("Undo", summary="Undo: revert the last command line that changed waves (Athina)")
+@operation("Undo", summary="Undo: revert the last command line that changed waves (athina)")
 def op_undo(runtime, cursor, name) -> None:
     cursor.end()
     runtime.console._helpers["undo"]()
 
 
-@operation("ls", summary="ls: waves and folders here, with sizes (Athina)")
+@operation("ls", summary="ls: waves and folders here, with sizes (athina)")
 def op_ls(runtime, cursor, name) -> None:
     cursor.end()
     runtime.console._helpers["wavelist"]()
 
 
-@operation("Commands", summary="Commands: this list (Athina)")
+@operation("Commands", summary="Commands: this list (athina)")
 def op_commands(runtime, cursor, name) -> None:
     cursor.end()
     from pyathina import console_help

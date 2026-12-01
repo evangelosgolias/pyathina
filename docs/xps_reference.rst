@@ -21,7 +21,7 @@ from core-level rows.
 Cross-section plot
 ------------------
 
-When ``Cross sections`` is enabled, Athina plots the bundled Yeh-Lindau
+When ``Cross sections`` is enabled, athina plots the bundled Yeh-Lindau
 photoionisation cross-section curves on a logarithmic cross-section axis. The
 plot uses photon energy in ``eV`` on the x-axis and cross section in ``Mbarn``
 on the y-axis. Moving the mouse over the plot shows a red crosshair with the
@@ -46,7 +46,7 @@ splitter handles so their heights can be adjusted for the selected dataset.
 Source priority
 ---------------
 
-The future Athina periodic-table and XPS tools should treat the local ATH
+The future athina periodic-table and XPS tools should treat the local ATH
 Igor datasets as the primary bundled reference, then apply audited online
 overrides where the local and online values differ materially.
 
@@ -61,7 +61,7 @@ The source priority is:
 
 ``ATH Igor datasets``
    The legacy ATH data were used for the consistency audit. The binding-energy
-   wave carries the source note ``https://xdb.lbl.gov``. The current Athina
+   wave carries the source note ``https://xdb.lbl.gov``. The current athina
    interface does not depend on these ``.ibw`` files.
 
 ``Yeh and Lindau``
@@ -75,7 +75,7 @@ Discrepancy policy
 ------------------
 
 Small numerical differences within ``0.2 eV`` are treated as equivalent. When
-an audited core-level value differs beyond that tolerance, Athina uses the
+an audited core-level value differs beyond that tolerance, athina uses the
 online value while keeping the source reference in code and documentation.
 
 The current consistency check found ``1168`` overlapping ATH/LG4X core-level

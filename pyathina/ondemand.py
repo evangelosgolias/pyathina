@@ -10,7 +10,7 @@ deleted when the data are no longer used.
 The source file itself is never mapped: a file on a network or cloud drive
 that changed or disconnected while mapped would crash the program (SIGBUS).
 
-The values are read-only. Processing in Athina builds new arrays, so
+The values are read-only. Processing in athina builds new arrays, so
 results live in memory as usual; copies made for originals, backups and
 autosave share read-only values instead of duplicating them
 (:meth:`pyathina.models.ImageStack.owned_copy`).

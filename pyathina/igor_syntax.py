@@ -557,7 +557,7 @@ class Parser:
                     self.advance()
                 continue
             if token.kind == "qname" and ":" in token.value and not folder:
-                # 'root:sub:wave' typed as one quoted name (Athina extension).
+                # 'root:sub:wave' typed as one quoted name (athina extension).
                 path, _, leaf = token.value.rstrip(":").rpartition(":")
                 return Ref(leaf, quoted=True, folder=path + ":" if path else "", pos=start)
             return Ref(

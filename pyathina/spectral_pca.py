@@ -229,7 +229,7 @@ def cluster_pca(result: SpectralPCAResult, count: int, clusters: int, *,
         raise ValueError("Retain more components before excluding the first.")
     if not 2 <= int(clusters) <= int(result.training.sum()):
         raise ValueError("Choose between 2 and the number of fitting pixels clusters.")
-    # Lazy import: launching Athina and PCA itself do not require sklearn.
+    # Lazy import: launching athina and PCA itself do not require sklearn.
     try:
         from sklearn.cluster import KMeans
     except ImportError as exc:

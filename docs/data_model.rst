@@ -17,7 +17,7 @@ The underlying :class:`xarray.DataArray` always uses dimensions ``(z, y, x)``:
    Stack layer coordinate, such as energy, angle, time, or a layer index.
 
 Coordinate arrays carry labels and units in their xarray attributes. When a
-source file does not provide calibration, Athina uses pixel indices for
+source file does not provide calibration, athina uses pixel indices for
 ``x`` and ``y`` and layer indices for ``z``.
 
 4D datasets (chunks)

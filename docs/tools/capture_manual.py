@@ -221,9 +221,9 @@ set_active = next(b for b in dialog.findChildren(type(dialog.btn_open_sample)) i
 capture(
     "hdf5-profile",
     dialog,
-    "Teach Athina your HDF5 layout",
+    "Teach athina your HDF5 layout",
     [
-        (dialog.btn_open_sample, "Open HDF5 file…", "Pick one of your files: Athina guesses the data, axes and metadata."),
+        (dialog.btn_open_sample, "Open HDF5 file…", "Pick one of your files: athina guesses the data, axes and metadata."),
         (dialog.tree, "File structure", "Browse the groups and datasets to check the guess."),
         (dialog.data_path, "Image data", "Path of the 2D/3D image dataset. Every field stays editable."),
         (dialog.metadata_table, "Metadata", "Scalars and short texts to keep, with your labels and units."),

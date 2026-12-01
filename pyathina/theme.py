@@ -1,6 +1,6 @@
 """Shared look and feel: colour tokens and semantic widget roles.
 
-Colour carries one meaning everywhere in Athina:
+Colour carries one meaning everywhere in athina:
 
 * ``primary``  - the main action of a section (accent fill).
 * ``toggle``   - a checkable mode button: neutral when off, accent tint when on.

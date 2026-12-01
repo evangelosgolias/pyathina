@@ -1,4 +1,4 @@
-"""Independent panel for organising Athina windows into work spaces."""
+"""Independent panel for organising athina windows into work spaces."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class SpacesPanel(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
-        self.setWindowTitle("Athina Spaces")
+        self.setWindowTitle("athina Spaces")
         self.resize(360, 520)
         panel = QWidget()
         layout = QVBoxLayout(panel)

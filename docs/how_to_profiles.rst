@@ -26,7 +26,7 @@ Z profiles
 
 Choose an ROI statistic, then press ``Plot z-profile``. The default statistic
 is ``mean value``: each layer contributes the mean intensity inside the ROI.
-If no ROI is already present, Athina selects rectangle drawing and waits for
+If no ROI is already present, athina selects rectangle drawing and waits for
 you to draw the ROI before plotting.
 
 Rectangular, circular, elliptical, and polygonal ROIs can be used for z

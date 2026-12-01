@@ -8,7 +8,7 @@ appears here, and is saved with **File > Save Experiment**.
    :alt: The Data Browser with two folders and the Inspector tab open.
    :width: 560px
 
-   **The Data Browser** is Athina's main window.
+   **The Data Browser** is athina's main window.
 
 1. **Current folder** (blue dot) — new data lands here.
 2. **Buttons** — **Display**, the **Folder** and **Actions** menus,

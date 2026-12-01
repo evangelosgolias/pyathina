@@ -1,4 +1,4 @@
-"""Sphinx configuration for the Athina documentation."""
+"""Sphinx configuration for the athina documentation."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-project = "Athina"
-author = "Evangelos Golias and Athina contributors"
-copyright = "2026, Evangelos Golias and Athina contributors"
+project = "athina"
+author = "Evangelos Golias and athina contributors"
+copyright = "2026, Evangelos Golias and athina contributors"
 import pyathina  # noqa: E402
 
 release = pyathina.__version__
@@ -41,7 +41,7 @@ source_suffix = {
 html_theme = "sphinx_rtd_theme"
 html_static_path = ["_static"]
 html_css_files = ["css/manual.css"]
-html_title = f"Athina {release} manual"
+html_title = f"athina {release} manual"
 html_theme_options = {
     "collapse_navigation": False,
     "navigation_depth": 4,

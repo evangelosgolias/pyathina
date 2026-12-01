@@ -97,7 +97,7 @@ class FigureClipboardTests(unittest.TestCase):
         image = render_view(self.top_plot, scale=2.0)
         self.assertEqual(image.width(), 2 * self.top_plot.width())
         self.assertEqual(image.height(), 2 * self.top_plot.height())
-        self.assertEqual(image.text("Software"), "Athina")
+        self.assertEqual(image.text("Software"), "athina")
 
     def test_window_without_graphs_is_not_handled(self):
         empty = QMainWindow()

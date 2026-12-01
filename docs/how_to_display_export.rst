@@ -113,7 +113,7 @@ processing:
 RGB and grayscale conversion
 ----------------------------
 
-RGB/RGBA TIFF images loaded into Athina are converted to a scalar luminance
+RGB/RGBA TIFF images loaded into athina are converted to a scalar luminance
 image for normal PEEM-style processing. The conversion uses standard Rec.709
 luma weights so color channels become a false-scale grayscale intensity image.
 Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the

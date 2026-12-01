@@ -1,6 +1,6 @@
 """Core xarray-backed image-stack data model.
 
-The :class:`ImageStack` class defines Athina's canonical ``(z, y, x)``
+The :class:`ImageStack` class defines athina's canonical ``(z, y, x)``
 representation and calibrated coordinate-to-pixel geometry helpers.
 
 A four-dimensional dataset adds an outer chunk axis ``t`` (Igor's fourth

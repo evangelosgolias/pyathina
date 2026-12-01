@@ -3358,7 +3358,7 @@ class WorkspaceDock(QWidget):
             | QDir.Filter.NoDotAndDotDot
         )
         self.file_model.setNameFilters(list(SUPPORTED_FILE_PATTERNS))
-        # Files Athina cannot import stay in the list, greyed and not
+        # Files athina cannot import stay in the list, greyed and not
         # selectable: a folder never looks emptier than in the Finder.
         self.file_model.setNameFilterDisables(True)
 
@@ -3528,7 +3528,7 @@ class WorkspaceDock(QWidget):
             "datasets or folders into the Data Browser.\n"
             "Double-click a single file to load it; double-click folders only "
             "to expand or collapse them.\n"
-            "Greyed files are ones Athina cannot import."
+            "Greyed files are ones athina cannot import."
         )
 
     def _build_data_browser_tab(self) -> QWidget:
@@ -3927,7 +3927,7 @@ class WorkspaceDock(QWidget):
             self.load_stack_paths_requested.emit(paths)
 
     def _importable_index(self, index: QModelIndex) -> bool:
-        """False for a greyed row: a file Athina cannot import."""
+        """False for a greyed row: a file athina cannot import."""
         return bool(self.file_model.flags(index) & Qt.ItemFlag.ItemIsEnabled)
 
     def _load_double_clicked_file(self, index: QModelIndex) -> None:
@@ -5367,7 +5367,7 @@ class ProcessingPanel(QWidget):
             )
         )
         self.btn_search_commands.setToolTip(
-            "Find and run any Athina command by name"
+            "Find and run any athina command by name"
         )
         set_button_role(self.btn_search_commands, "neutral", padding="3px 10px")
         set_icon(self.btn_search_commands, "search", size=15)
@@ -7448,7 +7448,7 @@ class ProcessingWindow(_MonitorAwarePanelWindow):
     def __init__(self, panel: ProcessingPanel, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
-        self.setWindowTitle("Athina Operations Panel")
+        self.setWindowTitle("athina Operations Panel")
         self._preferred_panel_size = QSize(420, 620)
         self.resize(self._preferred_panel_size)
         self.setCentralWidget(panel)
@@ -7851,7 +7851,7 @@ class OneDOperationsWindow(_MonitorAwarePanelWindow):
     def __init__(self, panel: OneDOperationsPanel, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
-        self.setWindowTitle("Athina 1D data processing Panel")
+        self.setWindowTitle("athina 1D data processing Panel")
         self.setCentralWidget(panel)
         self._preferred_panel_size = QSize(380, 520)
         self.resize(self._preferred_panel_size)
@@ -7878,7 +7878,7 @@ class FourDProcessingWindow(_MonitorAwarePanelWindow):
     def __init__(self, panel: QWidget, parent=None) -> None:
         super().__init__(parent)
         self._allow_close = False
-        self.setWindowTitle("Athina 4D data processing Panel")
+        self.setWindowTitle("athina 4D data processing Panel")
         self.setCentralWidget(panel)
         self._preferred_panel_size = QSize(380, 440)
         self.resize(self._preferred_panel_size)
@@ -7908,7 +7908,7 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
         super().__init__(parent)
         self.panel_id = str(panel_id)
         self._allow_close = False
-        self.setWindowTitle(f"Athina {title} Panel")
+        self.setWindowTitle(f"athina {title} Panel")
 
     def set_panel_widget(self, widget: QWidget) -> None:
         if self.centralWidget() is widget:
@@ -9378,7 +9378,7 @@ class StackDisplayWindow(QMainWindow):
         finally:
             if image_axes_only:
                 self.viewer.hist.setVisible(histogram_was_visible)
-        image.setText("Software", "Athina")
+        image.setText("Software", "athina")
         image.setText("Dataset", self.windowTitle())
         image.setText("ItemId", self.item_id)
         image.setText("DisplayedLayer", str(self.current_index))
@@ -9456,7 +9456,7 @@ class StackDisplayWindow(QMainWindow):
                 resolution=(float(dpi), float(dpi)),
                 resolutionunit="INCH",
                 metadata={
-                    "Software": "Athina",
+                    "Software": "athina",
                     "Dataset": self.windowTitle(),
                     "ItemId": self.item_id,
                     "DisplayedLayer": int(self.current_index),
@@ -9472,7 +9472,7 @@ class StackDisplayWindow(QMainWindow):
                 QPageSize(
                     QSizeF(width_mm, height_mm),
                     QPageSize.Unit.Millimeter,
-                    "Athina display",
+                    "athina display",
                     QPageSize.SizeMatchPolicy.ExactMatch,
                 )
             )
@@ -9494,7 +9494,7 @@ class StackDisplayWindow(QMainWindow):
             )
             generator.setResolution(int(dpi))
             generator.setTitle(self.windowTitle())
-            generator.setDescription("Displayed image exported by Athina")
+            generator.setDescription("Displayed image exported by athina")
             painter = QPainter(generator)
             try:
                 painter.drawImage(

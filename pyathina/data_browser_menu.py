@@ -26,7 +26,7 @@ def populate_menu(
 
     ``shortcut_hints`` maps an entry label to a key sequence shown at the right
     of the menu item. It is display-only (limited to the menu itself); the
-    shortcut is handled by Athina's command system.
+    shortcut is handled by athina's command system.
     """
     hints = dict(shortcut_hints or {})
     actions: list[QAction] = []

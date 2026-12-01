@@ -1,7 +1,7 @@
-Athina manual
+athina manual
 =============
 
-Athina loads, organises, processes and measures photoemission electron
+athina loads, organises, processes and measures photoemission electron
 microscopy (PEEM) images, stacks and spectra — a Python successor to the
 `athina <https://gitlab.com/evangelosgolias/athina>`_ package for Igor Pro.
 

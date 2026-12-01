@@ -44,7 +44,7 @@ _INTROS = {
     "commands, operations with flags. Undo reverts; ? shows every command.",
 }
 _GREETINGS = {
-    "python": "Athina console · Python\n"
+    "python": "athina console · Python\n"
     "Examples:\n"
     "  ls()                          waves in the current folder\n"
     "  xmcd = (cp - cm) / (cp + cm)\n"
@@ -52,7 +52,7 @@ _GREETINGS = {
     "  Display(w2)\n"
     "  W('source [bin]')             names with spaces or brackets\n"
     "  Commands()                    the command list\n",
-    "igor": "Athina console · Igor Pro emulation\n"
+    "igor": "athina console · Igor Pro emulation\n"
     "Examples:\n"
     "  Make/O/N=(100,100) ramp = x + 10*y\n"
     "  Duplicate/O cp, xmcd; xmcd = (cp - cm)/(cp + cm)\n"
@@ -111,7 +111,7 @@ class ConsoleGuide(QWidget):
         clear = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.search)
         clear.setContext(Qt.ShortcutContext.WidgetShortcut)
         clear.activated.connect(self.search.clear)
-        # Athina's theme refresh restyles the title (a themed label): redraw
+        # athina's theme refresh restyles the title (a themed label): redraw
         # the guide then, since its colours are part of its HTML.
         self.title.installEventFilter(self)
         self.set_mode(self.mode)
@@ -163,7 +163,7 @@ class PythonConsoleWindow(QMainWindow):
     def __init__(self, session: PyAthinaSession, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.session = session
-        self.setWindowTitle("Athina Python Console")
+        self.setWindowTitle("athina Python Console")
         self.resize(820, 560)
 
         central = QWidget()
@@ -373,7 +373,7 @@ class JupyterKernelController:
         if not self.available():
             raise RuntimeError(
                 "Jupyter support requires ipykernel and jupyter_client. "
-                "Install requirements-jupyter.txt in the Athina environment."
+                "Install requirements-jupyter.txt in the athina environment."
             )
         from ipykernel.kernelapp import IPKernelApp
 

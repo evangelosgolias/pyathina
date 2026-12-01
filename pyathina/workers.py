@@ -210,7 +210,7 @@ class BackgroundCall(QObject):
         try:
             self._done.emit(result, error)
         except RuntimeError:
-            pass  # the object went away (Athina is closing)
+            pass  # the object went away (athina is closing)
 
     def _relay(self, result, error) -> None:
         self._on_done(result, error)

@@ -15,7 +15,7 @@ Bring files from disk into your experiment.
    ‹ and › go back and forward, **Up** to the parent folder. Your experiment
    is not affected.
 2. **Files** — click one; Shift- or ⌘-click several. **Kind** names the
-   format, and **Size** matches the Data Browser. Files Athina cannot import
+   format, and **Size** matches the Data Browser. Files athina cannot import
    (documents, JSON…) are greyed: you see them, but they do not load.
 3. **Load files by name** — type a filename pattern and press **Load
    matching** (or Return): the image files in the root folder whose names
@@ -47,7 +47,7 @@ Browser. The files are copied into the experiment; nothing is moved.
 * Drop on a folder to import there; anywhere else, into the current folder.
 * One file is imported right away. Several files, or a folder, ask:
   **Import as separate datasets** or **Import as one stack**.
-* An Athina experiment asks: **Open this experiment** or **Browse its
+* An athina experiment asks: **Open this experiment** or **Browse its
   datasets…**. Igor experiments (``.h5xp``, ``.pxp``) open in a browser.
 
 Good to know
@@ -85,7 +85,7 @@ your computer, its contents are not, and the first read downloads it.
   reading any file.
 * **Loading downloads first, in the background.** The status bar says
   **Downloading … from OneDrive** and **Background tasks** follows it;
-  Athina stays usable, and the data appear when the download is done. This
+  athina stays usable, and the data appear when the download is done. This
   covers double-click, **Load**, **Load as stack**, **Load ID…**,
   **Load files by name**, **Browse…**, drag and drop, and the **File**
   menu's loaders.

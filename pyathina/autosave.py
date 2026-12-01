@@ -1,6 +1,6 @@
 """Autosave: a periodic recovery copy of the open experiment.
 
-While enabled (Preferences > Saving), Athina writes the experiment every
+While enabled (Preferences > Saving), athina writes the experiment every
 few minutes, only when it changed, to a *recovery file* in its own data
 folder, never over the user's experiment and never into the project folder
 (which may be synced, e.g. OneDrive). The write runs in a background thread
@@ -8,7 +8,7 @@ from an in-memory snapshot, so the interface does not freeze.
 
 A normal Save, a deliberate discard (new/open/revert experiment) or a clean
 quit deletes the recovery file and cancels a write still running. A file
-left behind therefore means Athina did not close normally; at the next
+left behind therefore means athina did not close normally; at the next
 start it is offered for recovery.
 """
 
@@ -42,7 +42,7 @@ MEMORY_FRACTION = 0.5
 # Keep this much disk space free beyond the recovery copy itself.
 DISK_MARGIN_BYTES = 200_000_000
 # A write in progress keeps touching its file; one untouched for this long
-# was cut off (Athina quit or crashed meanwhile) and is removed.
+# was cut off (athina quit or crashed meanwhile) and is removed.
 STALE_PARTIAL_SECONDS = 3600
 # Quitting cancels a running write; wait at most this long for it to stop.
 SHUTDOWN_WAIT_SECONDS = 10.0
@@ -83,7 +83,7 @@ def _process_started(pid: int | None = None) -> float | None:
 
 
 def _process_alive(pid: int, started: float | None = None) -> bool:
-    """Whether the Athina that wrote a recovery file is still running.
+    """Whether the athina that wrote a recovery file is still running.
 
     The start time saved with the pid tells the original process from a
     later one that got the same pid (after a crash or a reboot).
@@ -109,9 +109,9 @@ def _process_alive(pid: int, started: float | None = None) -> bool:
 
 
 def find_recoverable() -> list[dict]:
-    """Recovery files left by Athina sessions that did not close normally.
+    """Recovery files left by athina sessions that did not close normally.
 
-    Newest first. Files of another Athina that is still running are
+    Newest first. Files of another athina that is still running are
     skipped. Each entry: ``path`` (recovery .h5), ``project_path`` (the
     experiment it belongs to, or None if never saved), ``name`` and
     ``saved_utc``.
@@ -135,7 +135,7 @@ def find_recoverable() -> list[dict]:
         try:
             mtime = h5_path.stat().st_mtime
         except OSError:
-            continue  # removed meanwhile (another Athina discarded it)
+            continue  # removed meanwhile (another athina discarded it)
         project = info.get("project_path") or None
         entries.append(
             {

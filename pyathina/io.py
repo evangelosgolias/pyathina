@@ -55,7 +55,7 @@ _COMPLEX_COMPONENT_FUNCTIONS = {
 #
 # We keep a few normalized variants as fallbacks because some HDF5 files may expose
 # the same logical path with or without a leading slash, or without the top-level
-# 'root' group. If none of these paths exists, Athina falls back to the previous
+# 'root' group. If none of these paths exists, athina falls back to the previous
 # automatic dataset search.
 _PREFERRED_H5_DATASET_PATHS = (
     "/root/entry/instrument/tvips/data",
@@ -338,7 +338,7 @@ def _extract_h5_axis_info_for_user_tags(
 ) -> dict[str, dict[str, Any]]:
     """User-editable HDF5 axis mapping helper.
 
-    Edit this function to connect your HDF5 tags/datasets to Athina's axis model.
+    Edit this function to connect your HDF5 tags/datasets to athina's axis model.
     The expected return value is a dictionary with keys 'x', 'y', and 'z'.
     For each axis you may provide:
 
@@ -380,7 +380,7 @@ def _extract_h5_axis_info_for_user_tags(
     # ---------------------------------------------------------------------
     # Fill in your real HDF5 tags below.
     # Everything in this block is optional. If a tag is absent or invalid,
-    # Athina will automatically fall back to pixels / layer index.
+    # athina will automatically fall back to pixels / layer index.
     # ---------------------------------------------------------------------
 
     # Example placeholders for direct 1D coordinate datasets.
@@ -530,7 +530,7 @@ def _normalize_image_array(data: np.ndarray) -> np.ndarray:
 def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
     """Convert RGB/RGBA samples to Rec. 709 luminance values.
 
-    Alpha is deliberately ignored: Athina stores scientific scalar images,
+    Alpha is deliberately ignored: athina stores scientific scalar images,
     rather than compositing them against an arbitrary display background.
     """
     rgb = np.moveaxis(np.asarray(data), int(sample_axis), -1)
@@ -619,7 +619,7 @@ def _normalize_h5_path(path: str) -> str:
 # Small user-editable hook for the primary image dataset path.
 #
 # If your facility later changes the stack location, edit the tuple near the top of
-# this file (_PREFERRED_H5_DATASET_PATHS). For now, Athina will first try:
+# this file (_PREFERRED_H5_DATASET_PATHS). For now, athina will first try:
 #   /root/entry/instrument/tvips/data
 # and only if that is absent will it revert to automatic dataset discovery.
 def choose_h5_dataset(path: str | Path) -> str:
@@ -859,7 +859,7 @@ def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
 def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load a TIFF image or stack.
 
-    A hyperstack with time frames and slices (ImageJ ``TZYX``, or Athina's
+    A hyperstack with time frames and slices (ImageJ ``TZYX``, or athina's
     own 4D export) gives 4D data, one chunk per frame. Large ones are read
     on demand, one frame at a time.
     """
@@ -912,7 +912,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 if layout is None:
                     raise ValueError(
                         f"{path.name} has four dimensions (axes "
-                        f"{axes or 'unknown'}) but no time axis. Athina "
+                        f"{axes or 'unknown'}) but no time axis. athina "
                         "reads 4D TIFF files as time series of stacks "
                         "(ImageJ axes TZYX)."
                     )

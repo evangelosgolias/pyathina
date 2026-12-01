@@ -11,7 +11,7 @@ Install and launch
    pip install pyathina
    pyathina
 
-Athina installs as the Python package ``pyathina``, which also names the
+athina installs as the Python package ``pyathina``, which also names the
 command (or ``python -m pyathina``). Building from source: :doc:`program_reference`.
 
 Your first session

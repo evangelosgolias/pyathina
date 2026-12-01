@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         configure_plot_theme()
-        self.setWindowTitle("Athina Data Browser[*]")
+        self.setWindowTitle("athina Data Browser[*]")
         self.resize(580, 820)
 
         self.settings = app_settings()
@@ -903,7 +903,7 @@ class MainWindow(QMainWindow):
             prompt.setIcon(QMessageBox.Icon.Warning)
             prompt.setWindowTitle("Recover experiment")
             prompt.setText(
-                f"Athina did not close normally. An autosaved copy of "
+                f"athina did not close normally. An autosaved copy of "
                 f"{entry['name']} from {when} was found."
             )
             prompt.setInformativeText(
@@ -1696,7 +1696,7 @@ class MainWindow(QMainWindow):
         ]
 
     def eventFilter(self, watched, event) -> bool:
-        """Track the last active Athina window and adopt new windows."""
+        """Track the last active athina window and adopt new windows."""
         if sip.isdeleted(watched):
             # An object being torn down (e.g. a native QWindow) can still
             # deliver events through the application-wide filter.
@@ -2135,7 +2135,7 @@ class MainWindow(QMainWindow):
         window = self._spaces_last_window
         key = self._space_key_for_window(window)
         if key is None:
-            self.notify("Activate an Athina window before assigning it.")
+            self.notify("Activate an athina window before assigning it.")
             return
         if key in SPACE_UTILITY_WINDOW_KEYS:
             self.notify(f"{window.windowTitle()} is visible in every Space.")
@@ -4184,9 +4184,9 @@ class MainWindow(QMainWindow):
         )
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open Athina experiment",
+            "Open athina experiment",
             initial,
-            "Athina experiment (*.h5 *.hdf5);;All files (*)",
+            "athina experiment (*.h5 *.hdf5);;All files (*)",
         )
         if path:
             self.open_experiment_file(path)
@@ -4377,7 +4377,7 @@ class MainWindow(QMainWindow):
             initial,
             "All files (*);;"
             "Browsable experiments (*.h5 *.hdf5 *.hdf *.ptyr *.h5xp *.pxp);;"
-            "Athina experiments (*.h5 *.hdf5);;"
+            "athina experiments (*.h5 *.hdf5);;"
             "PtyPy reconstructions (*.ptyr);;"
             "Igor Pro experiments (*.h5xp *.pxp)",
         )
@@ -4793,9 +4793,9 @@ class MainWindow(QMainWindow):
         )
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save Athina experiment",
+            "Save athina experiment",
             initial,
-            "Athina experiment (*.h5 *.hdf5);;All files (*)",
+            "athina experiment (*.h5 *.hdf5);;All files (*)",
         )
         if not path:
             return False
@@ -5118,7 +5118,7 @@ class MainWindow(QMainWindow):
         return source_paths
 
     def _update_project_title(self) -> None:
-        title = "Athina Data Browser"
+        title = "athina Data Browser"
         if self.project_path is not None:
             title += f" - {self.project_path.name}"
         # "[*]" is where Qt shows unsaved changes (on macOS, a dot in the
@@ -5273,8 +5273,8 @@ class MainWindow(QMainWindow):
 
         A file a cloud drive keeps online only (OneDrive, iCloud Drive…)
         downloads on its first read, and a read on the GUI thread froze
-        Athina until it had. Such files are downloaded first, on a
-        background thread, with Athina usable meanwhile; then ``action``
+        athina until it had. Such files are downloaded first, on a
+        background thread, with athina usable meanwhile; then ``action``
         runs. With every file local it runs now. True when it ran now.
 
         With ``same_experiment`` (loads), ``action`` is skipped when
@@ -5319,15 +5319,22 @@ class MainWindow(QMainWindow):
                     f"Could not download from {cloud_name(pending[0])}:\n{error}",
                 )
                 return
-            self.task_center.update_task(
-                task_id, label, total, total, state="finished"
-            )
             if same_experiment and self.experiment is not experiment:
+                self.task_center.update_task(
+                    task_id,
+                    f"{label}: not loaded, another experiment is open",
+                    total,
+                    total,
+                    state="cancelled",
+                )
                 self.statusBar().showMessage(
                     f"{label}: done, but another experiment is open now, so "
                     "nothing was loaded. Load it again here if you want it."
                 )
                 return
+            self.task_center.update_task(
+                task_id, label, total, total, state="finished"
+            )
             action()
 
         job = BackgroundDownload(
@@ -5339,7 +5346,7 @@ class MainWindow(QMainWindow):
 
     def _download_with_dialog(self, paths, title: str) -> bool | None:
         """Download online-only files before work that has to finish now
-        (opening an experiment): a progress window with Cancel while Athina
+        (opening an experiment): a progress window with Cancel while athina
         keeps drawing. True when every file is local, None when cancelled,
         False when the download failed."""
         pending = online_only_files(paths)
@@ -5690,7 +5697,7 @@ class MainWindow(QMainWindow):
     def _search_matching_files_in_background(self, pattern: str, root: Path) -> None:
         """Load matching with Subfolders: walking every folder below the
         root can take long (a cloud drive lists folders over the network),
-        so the search runs on a thread, with Athina usable; then the files
+        so the search runs on a thread, with athina usable; then the files
         load (:meth:`_load_matching_files`)."""
         title = "Load files matching a pattern"
         experiment = self.experiment
@@ -5717,13 +5724,20 @@ class MainWindow(QMainWindow):
                         self, title, f"Searching {root} failed:\n{error}"
                     )
                 return
-            self.task_center.update_task(task_id, label, 1, 1, state="finished")
             if self.experiment is not experiment:
+                self.task_center.update_task(
+                    task_id,
+                    f"{label}: not loaded, another experiment is open",
+                    1,
+                    1,
+                    state="cancelled",
+                )
                 self.statusBar().showMessage(
                     f"{label}: done, but another experiment is open now, so "
                     "nothing was loaded."
                 )
                 return
+            self.task_center.update_task(task_id, label, 1, 1, state="finished")
             self._load_matching_files(
                 pattern, root, matches, include_subfolders=True
             )
@@ -18122,7 +18136,7 @@ class MainWindow(QMainWindow):
                 self,
                 "Processing running",
                 "Wait for drift correction, XMLD fitting or spectral analysis to finish before "
-                "closing Athina.",
+                "closing athina.",
             )
             event.ignore()
             return

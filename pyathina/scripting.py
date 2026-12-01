@@ -112,7 +112,7 @@ class PyAthinaSession:
 
     Reads return defensive xarray copies by default. Changes enter the
     experiment through explicit methods such as :meth:`add` and
-    :meth:`apply`, allowing Athina to record provenance.
+    :meth:`apply`, allowing athina to record provenance.
     """
 
     def __init__(
@@ -371,7 +371,7 @@ class PyAthinaSession:
         """Ask the GUI to open a viewer for a dataset."""
         item = self.resolve(reference)
         if self.display_requested is None:
-            raise RuntimeError("Display needs the Athina window.")
+            raise RuntimeError("Display needs the athina window.")
         self.display_requested(item)
         return item
 
@@ -379,7 +379,7 @@ class PyAthinaSession:
         """Ask the GUI to open Edit data (a table of values) for a dataset."""
         item = self.resolve(reference)
         if self.edit_requested is None:
-            raise RuntimeError("Edit needs the Athina window.")
+            raise RuntimeError("Edit needs the athina window.")
         self.edit_requested(item)
         return item
 

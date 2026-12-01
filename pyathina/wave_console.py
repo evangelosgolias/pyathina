@@ -426,7 +426,7 @@ class WaveConsole(code.InteractiveConsole):
                 with xr.set_options(keep_attrs=True):
                     exec(compiled, self.locals)
             except SystemExit:
-                self.write("exit() is not available in the Athina console.\n")
+                self.write("exit() is not available in the athina console.\n")
             except BaseException:
                 self.showtraceback()
 

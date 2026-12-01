@@ -192,7 +192,7 @@ def _ticks(call):
     return float(int(_time.monotonic() * 60))
 
 
-# Complex numbers (variables only: Athina waves are real).
+# Complex numbers (variables only: athina waves are real).
 @igor("cmplx", "n,n")
 def _cmplx(call, real, imag):
     """cmplx(realPart, imagPart): a complex number"""

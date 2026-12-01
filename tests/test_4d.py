@@ -832,7 +832,7 @@ class AppUITests(unittest.TestCase):
         window.action_show_4d_processing.trigger()
         self.assertTrue(panel.isVisible())
         self.assertIs(panel.centralWidget(), page)
-        self.assertEqual(panel.windowTitle(), "Athina 4D data processing Panel")
+        self.assertEqual(panel.windowTitle(), "athina 4D data processing Panel")
         self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 0/2 (time = 0 s)")
         window.set_item_chunk(self.item_id, 2)
         self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 2/2 (time = 2 s)")

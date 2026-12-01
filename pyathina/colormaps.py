@@ -1,6 +1,6 @@
-"""Colormaps used by Athina that pyqtgraph does not ship.
+"""Colormaps used by athina that pyqtgraph does not ship.
 
-Tables are sampled from matplotlib so Athina does not depend on it at run
+Tables are sampled from matplotlib so athina does not depend on it at run
 time; linear interpolation between the stored nodes reproduces the original
 510-entry tables to within 2/255 per channel.
 """

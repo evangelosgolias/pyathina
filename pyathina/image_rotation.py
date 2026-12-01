@@ -128,14 +128,14 @@ class ImageRotationWindow(QMainWindow):
             tooltip="Replace the dataset with the rotated data; Restore "
             "from backup undoes it",
         )
-        layer_field = captioned(self.spin_layer, "Layer")
-        layer_field.setVisible(stack.n_images > 1)
+        self.layer_field = captioned(self.spin_layer, "Layer")
+        self.layer_field.setVisible(stack.n_images > 1)
         self.toolbar = Toolbar()
         self.toolbar.add_group(
             captioned(self.slider, "Angle (counter-clockwise)"),
             captioned(self.spin_angle, "Angle"),
         )
-        self.toolbar.add_group(self.chk_flip, layer_field)
+        self.toolbar.add_group(self.chk_flip, self.layer_field)
         self.toolbar.add_end(self.btn_reset, self.btn_save_copy, self.btn_overwrite)
 
         self.graphics = pg.GraphicsLayoutWidget()
@@ -211,6 +211,8 @@ class ImageRotationWindow(QMainWindow):
             self.setWindowTitle(f"Rotate image - {self.name}")
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
         self.current_layer = min(self.current_layer, stack.n_images - 1)
+        # The data may have gained or lost layers (Remove images, a restore).
+        self.layer_field.setVisible(stack.n_images > 1)
         self._levels = None
         self.reset()
 

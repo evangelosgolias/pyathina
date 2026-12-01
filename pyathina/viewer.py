@@ -1767,7 +1767,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def add_context_action(
         self, text: str, callback, *, enabled=None, update=None
     ):
-        """Add an Athina command to the image's right-click menu."""
+        """Add an athina command to the image's right-click menu."""
         return self.marquee.add_context_action(
             text, callback, enabled=enabled, update=update
         )

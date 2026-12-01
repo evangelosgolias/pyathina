@@ -1,10 +1,10 @@
 """Open windows beside the window they belong to, in free screen space.
 
-Rules used across Athina:
+Rules used across athina:
 
 * Image windows and tools tied to an image open beside their anchor (the
   Data Browser or the image), in the first free spot that does not cover
-  another open Athina window; if the screen is full, beside the anchor.
+  another open athina window; if the screen is full, beside the anchor.
 * Parameter dialogs open beside the window that asked for them
   (``DialogPlacementFilter``). Alerts and native file pickers keep their
   normal placement.
@@ -54,7 +54,7 @@ def _alive(widget) -> bool:
 
 
 def visible_window_frames(exclude=()) -> list[QRect]:
-    """Frames of visible Athina top-level windows (not menus or tips)."""
+    """Frames of visible athina top-level windows (not menus or tips)."""
     excluded = {id(widget) for widget in exclude if widget is not None}
     frames = []
     for widget in QApplication.topLevelWidgets():

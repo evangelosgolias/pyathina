@@ -144,7 +144,7 @@ class PreferencesDialog(QDialog):
         saving = page(
             "Saving",
             "Autosave keeps a recovery copy of the open experiment in "
-            "Athina's own folder (never over your file). If Athina does "
+            "athina's own folder (never over your file). If athina does "
             "not close normally, it is offered at the next start. Saving "
             "the experiment removes the copy.",
         )

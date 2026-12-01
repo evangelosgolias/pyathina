@@ -5,7 +5,7 @@ import threading
 
 # Allow both:
 #   python -m pyathina.main
-# and, if the user is inside the Athina package directory:
+# and, if the user is inside the athina package directory:
 #   python main.py
 package_dir = Path(__file__).resolve().parent
 project_root = package_dir.parent
@@ -19,6 +19,7 @@ from pyathina.app import MainWindow
 from pyathina import qt_gc
 from pyathina.diagnostics import configure_logging, install_exception_hooks
 from pyathina.preferences import Preferences
+from pyathina.settings import migrate_legacy_names
 from pyathina.theme import apply_appearance, configure_plot_theme
 
 
@@ -76,6 +77,12 @@ def _install_macos_tsm_stderr_filter() -> None:
 
 def main() -> None:
     _install_macos_tsm_stderr_filter()
+    # Before logging makes its folder: settings, autosaves and logs saved
+    # under the old name pyAthina (Linux only; elsewhere they are the same).
+    try:
+        migrate_legacy_names()
+    except Exception:  # never stop athina from starting
+        pass
     configure_logging()
     install_exception_hooks()
     configure_plot_theme()

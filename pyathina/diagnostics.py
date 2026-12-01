@@ -53,7 +53,7 @@ def configure_logging(
     """Attach a rotating file handler to the root logger (idempotent).
 
     Returns the log file path, or ``None`` when the directory is not
-    writable; Athina must still start in that case.
+    writable; athina must still start in that case.
     """
     existing = log_file_path()
     if existing is not None:
@@ -81,7 +81,7 @@ def configure_logging(
         root.setLevel(level)
     from pyathina import __version__
 
-    logger.info("Athina %s started (Python %s)", __version__, sys.version.split()[0])
+    logger.info("athina %s started (Python %s)", __version__, sys.version.split()[0])
     return Path(handler.baseFilename)
 
 

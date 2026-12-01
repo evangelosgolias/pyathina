@@ -65,13 +65,13 @@ _IGOR_RULES = (
             Rule("Duplicate/O cp, xmcd; xmcd = (cp - cm)/(cp + cm)", "two commands on one line"),
             Rule("Print mean(img), WaveMax(img)", "results print below the command"),
             Rule("ImageStats/BEAM/R=roi stack", "average spectrum inside an ROI → W_ISBeamAvg"),
-            Rule("Undo", "revert the last command line (Athina)"),
+            Rule("Undo", "revert the last command line (athina)"),
         ),
         runnable=True,
     ),
     Section(
         "Dimensions and points",
-        "Rows are Athina's x axis, columns its y axis, layers its z axis "
+        "Rows are athina's x axis, columns its y axis, layers its z axis "
         "(often energy) and chunks the t axis of 4D data (often time). A "
         "single image is 2D, a profile 1D.",
         rules=(
@@ -260,7 +260,7 @@ _IGOR_OPERATIONS = (
         ),
     ),
     Section(
-        "Athina operations",
+        "athina operations",
         "Command syntax changes the wave; call syntax makes a new one: "
         "Bin w1, 2 or w2 = Bin(w1, 2).",
         entries=(
@@ -322,7 +322,7 @@ def _function_sections() -> tuple:
 
 _IGOR_EXTRAS = (
     Section(
-        "Athina additions",
+        "athina additions",
         rules=(
             Rule("new = cp - cm", "a new name makes a wave (Igor would need Make or Duplicate first)"),
             Rule("layer5 = stack[][][5]", "part of a wave as a new wave"),
@@ -414,7 +414,7 @@ _PYTHON_SECTIONS = (
             Rule("session.list()", "every dataset with its path and shape"),
             Rule('data["root/source"]', "a copy of a dataset as xarray"),
             Rule('session.apply("bin", "root/source", name="b", z=1, y=2, x=2)',
-                 "run an Athina operation with provenance"),
+                 "run an athina operation with provenance"),
         ),
         runnable=True,
     ),

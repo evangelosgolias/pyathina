@@ -20,13 +20,13 @@ Saving
      - Reopen a recent experiment.
 
 Saving writes a temporary file first and then replaces the old one, so a crash
-while saving never damages your existing file. Athina asks before closing,
+while saving never damages your existing file. athina asks before closing,
 or opening another experiment, when there are unsaved changes.
 
 * **Unsaved changes** are shown in the Data Browser's title bar: a dot in the
   close button on macOS, an asterisk after the title elsewhere.
 * **Progress:** data is compressed on several cores. A save that takes more
-  than half a second shows a progress window; Athina waits for it to
+  than half a second shows a progress window; athina waits for it to
   finish before you continue or quit.
 
 Autosave
@@ -39,7 +39,7 @@ forced restart costs at most a few minutes of work.
    :alt: The Saving tab in Preferences.
    :width: 500px
 
-   **Edit > Preferences... > Saving** (on macOS **Athina > Settings...**, ⌘,).
+   **Edit > Preferences... > Saving** (on macOS **athina > Settings...**, ⌘,).
 
 1. **Autosave the experiment** — on or off. **Off by default.**
 2. **Every** — minutes between copies, **10 by default** (1–240).
@@ -50,7 +50,7 @@ How it works:
   correction, an XMLD fit or spectral analysis is running (it waits for the
   next turn).
 * It saves in the background, so you can keep working.
-* The copy goes to Athina's own folder, **never over your experiment** and
+* The copy goes to athina's own folder, **never over your experiment** and
   never into your project folder (no extra syncing on OneDrive or Dropbox):
 
   - macOS: ``~/Library/Application Support/pyathina/autosave``
@@ -69,7 +69,7 @@ How it works:
 After a crash
 -------------
 
-At the next start Athina finds the copy and asks:
+At the next start athina finds the copy and asks:
 
 * **Recover** — opens it. It belongs to your original file again but is
   **unsaved**: choose **File > Save Experiment** to keep it.

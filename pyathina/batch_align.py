@@ -24,7 +24,7 @@ from pyathina.processing import (
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Headless batch alignment for Athina stacks.",
+        description="Headless batch alignment for athina stacks.",
     )
     parser.add_argument(
         "input_path",

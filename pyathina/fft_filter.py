@@ -1,4 +1,4 @@
-"""Interactive Fourier-domain filtering for calibrated Athina images."""
+"""Interactive Fourier-domain filtering for calibrated athina images."""
 
 from __future__ import annotations
 

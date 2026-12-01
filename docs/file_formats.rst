@@ -1,19 +1,21 @@
 File formats
 ============
 
-Athina experiment HDF5
+athina experiment HDF5
 ------------------------
 
 The native project format stores folder hierarchy, datasets, coordinate
 arrays, xarray attributes, backups, profiles, notes, notebooks, and
 experiment metadata. See :mod:`pyathina.project_io`. A folder's note is a
-``note`` attribute on its group under ``/folders``. Athina before 1.7 opens
-such files without the folder notes, and saving there drops them.
+``note`` attribute on its group under ``/folders``.
+
+athina opens experiments saved by any earlier version. From 1.9 on, files
+name themselves ``athina experiment`` (earlier: ``pyAthina experiment``),
+so versions before 1.9 do not open them.
 
 A project that holds 4D data (a chunk axis ``t``) is written as format
-version 3, which needs Athina 1.3 or later; other projects stay version 2
-and open in earlier versions too. The chunk shown is saved with each 4D
-dataset.
+version 3; other projects are version 2. The chunk shown is saved with each
+4D dataset.
 
 Imported image formats
 ----------------------
@@ -59,14 +61,14 @@ Imported image formats
 Igor axis conversion
 --------------------
 
-Igor stores each dimension as a start and delta. Athina computes the final
+Igor stores each dimension as a start and delta. athina computes the final
 coordinate as:
 
 .. math::
 
    stop = start + (N - 1) \times delta
 
-and converts Igor ``(x, y[, z[, t]])`` arrays to Athina ``([t,] z, y, x)``
+and converts Igor ``(x, y[, z[, t]])`` arrays to athina ``([t,] z, y, x)``
 arrays.
 
 Large 4D files (1 GB or more) are read on demand; see the data model.

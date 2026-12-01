@@ -1,4 +1,4 @@
-"""Persistence for the native Athina HDF5 experiment format."""
+"""Persistence for the native athina HDF5 experiment format."""
 
 from __future__ import annotations
 
@@ -30,12 +30,15 @@ from pyathina.models import AXES_3D, AXES_4D, ImageStack
 LOGGER = logging.getLogger(__name__)
 
 
-PROJECT_FORMAT = "Athina experiment"
-# Files written before the package was renamed pyathina.
-READABLE_PROJECT_FORMATS = frozenset({PROJECT_FORMAT, "pyAthina experiment"})
+PROJECT_FORMAT = "athina experiment"
+# Files written before 1.9 ("pyAthina experiment") and by 1.9.0
+# ("Athina experiment") open too.
+READABLE_PROJECT_FORMATS = frozenset(
+    {PROJECT_FORMAT, "pyAthina experiment", "Athina experiment"}
+)
 PROJECT_VERSION = 2
 # Written only when the experiment holds 4D data (a chunk axis t), so that
-# other projects stay readable by Athina versions before 4D support.
+# other projects stay readable by athina versions before 4D support.
 PROJECT_VERSION_4D = 3
 _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
 
@@ -297,7 +300,7 @@ def _payload_nbytes(item: ExperimentItem) -> int:
 
 
 def is_experiment_file(path: str | Path) -> bool:
-    """Whether ``path`` is a native Athina experiment."""
+    """Whether ``path`` is a native athina experiment."""
     try:
         with h5py.File(path, "r") as h5:
             return (
@@ -435,16 +438,16 @@ def save_experiment_hdf5(
 
 
 def load_experiment_hdf5(path: str | Path) -> Experiment:
-    """Load a native Athina HDF5 experiment."""
+    """Load a native athina HDF5 experiment."""
     source = Path(path).expanduser()
     with h5py.File(source, "r") as h5:
         file_format = _attr_text(h5.attrs.get("pyathina_format", ""))
         if file_format not in READABLE_PROJECT_FORMATS:
-            raise ValueError("This is not an Athina experiment file.")
+            raise ValueError("This is not an athina experiment file.")
         version = int(h5.attrs.get("format_version", 0))
         if version not in {1, PROJECT_VERSION, PROJECT_VERSION_4D}:
             raise ValueError(
-                f"Unsupported Athina experiment version: {version}."
+                f"Unsupported athina experiment version: {version}."
             )
 
         folders = []
@@ -461,7 +464,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                 )
             )
         if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
-            raise ValueError("The Athina experiment has no root folder.")
+            raise ValueError("The athina experiment has no root folder.")
 
         items = []
         for item_id, group in h5["datasets"].items():

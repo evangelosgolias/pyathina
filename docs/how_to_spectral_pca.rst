@@ -44,7 +44,7 @@ image axes are pixel indices; saved images retain physical X/Y calibration.
 
 The default is an **uncentered decomposition**, matching MANTiS's second-moment
 approach: for pixels-by-layers data ``X``, eigenvectors diagonalize ``X.T @ X``.
-Athina uses QR reduction in bounded blocks followed by an SVD for numerical
+athina uses QR reduction in bounded blocks followed by an SVD for numerical
 stability, avoiding a full copy of the fitting matrix and the unused left
 singular vectors. Eigenvalues are squared
 singular values; captured fractions divide these by their sum. In uncentered
@@ -97,7 +97,7 @@ step first. Closing requests cancellation and defers destruction until the
 worker finishes. This is in-memory analysis: allow RAM for snapshots, spectral
 matrices, scores and working arrays.
 
-Outputs record analysis ID, captured source ID/path/attrs, time, Athina
+Outputs record analysis ID, captured source ID/path/attrs, time, athina
 version, selected layers, preprocessing, I0 values when used, centering,
 eigenvalues and retained count. Valid and fitting masks are saved as datasets.
 Cluster metadata also records component indices, metric, seed, initialization
