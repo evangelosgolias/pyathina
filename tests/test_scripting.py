@@ -9,15 +9,15 @@ from unittest.mock import patch
 
 import numpy as np
 
-from pyAthina.cli import main as cli_main
-from pyAthina.experiment import Experiment
-from pyAthina.models import ImageStack
-from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
-from pyAthina.scripting import (
+from pyathina.cli import main as cli_main
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.scripting import (
     SCRIPT_OPERATION_METADATA_KEY,
     PyAthinaSession,
 )
-from pyAthina.scripting_ui import JupyterKernelController
+from pyathina.scripting_ui import JupyterKernelController
 
 
 class ScriptingTests(unittest.TestCase):

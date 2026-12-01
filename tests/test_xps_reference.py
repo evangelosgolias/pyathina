@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from pyAthina.xps_reference import (
+from pyathina.xps_reference import (
     CORE_LEVEL_NUMERICAL_TOLERANCE_EV,
     CORE_LEVEL_OVERRIDES,
     REFERENCE_SOURCES,

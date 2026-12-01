@@ -5,15 +5,15 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
 
-from pyAthina.models import ImageStack
-from pyAthina.theme import (
+from pyathina.models import ImageStack
+from pyathina.theme import (
     BUTTON_ROLES,
     DARK,
     LIGHT,
@@ -88,7 +88,7 @@ class ThemeAppliedTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_panels_no_longer_use_signal_colour_fills(self) -> None:
-        from pyAthina.app import MainWindow
+        from pyathina.app import MainWindow
 
         window = MainWindow()
         window._suppress_close_save_prompt = True
@@ -161,8 +161,8 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(display_color("#000000"), LIGHT.plot_fg)
 
     def test_preferences_store_appearance(self) -> None:
-        from pyAthina.preferences import Preferences
-        from pyAthina.settings import app_settings
+        from pyathina.preferences import Preferences
+        from pyathina.settings import app_settings
 
         settings = app_settings()
         Preferences(appearance="dark", plots_white=True).save(settings)
@@ -186,7 +186,7 @@ class IconTests(unittest.TestCase):
         apply_appearance("system")
 
     def test_every_bundled_icon_renders(self) -> None:
-        from pyAthina.icons import ICON_NAMES, icon
+        from pyathina.icons import ICON_NAMES, icon
 
         for name in ICON_NAMES:
             rendered = icon(name)
@@ -200,7 +200,7 @@ class IconTests(unittest.TestCase):
             icon("not-an-icon")
 
     def test_icons_follow_appearance_changes(self) -> None:
-        from pyAthina.icons import ICON_PROPERTY, set_icon
+        from pyathina.icons import ICON_PROPERTY, set_icon
 
         button = QPushButton()
         set_icon(button, "copy")

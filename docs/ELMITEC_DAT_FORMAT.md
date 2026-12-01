@@ -1,6 +1,6 @@
 # Elmitec / UView DAT Format Notes
 
-This note summarizes the layout used by `pyAthina.elmitec`. It was checked
+This note summarizes the layout used by `pyathina.elmitec`. It was checked
 against:
 
 - Elmitec, `FileFormats 2017.pdf`, last updated 26 May 2023
@@ -116,7 +116,7 @@ remaining raw bytes and records a warning.
 ## Version 9
 
 File-header version 9 uses the same header parsing rules, but the first image
-pixel array begins at absolute file offset 16384 bytes. `pyAthina.elmitec`
+pixel array begins at absolute file offset 16384 bytes. `pyathina.elmitec`
 seeks to that offset after processing the first image header and optional
 metadata blocks.
 

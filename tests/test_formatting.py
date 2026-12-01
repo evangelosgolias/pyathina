@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from pyAthina.formatting import parse_finite_range
+from pyathina.formatting import parse_finite_range
 
 
 class ParseFiniteRangeTests(unittest.TestCase):

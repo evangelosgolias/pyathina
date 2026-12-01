@@ -5,8 +5,8 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.theme import widget_role
-from pyAthina.settings import use_isolated_settings
+from pyathina.theme import widget_role
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -17,8 +17,8 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from scipy.ndimage import shift as nd_shift
 
-from pyAthina.models import ImageStack
-from pyAthina.xmcd import (
+from pyathina.models import ImageStack
+from pyathina.xmcd import (
     DOMAIN_SEGMENTATION_METADATA_KEY,
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,

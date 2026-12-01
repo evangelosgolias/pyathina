@@ -1,0 +1,568 @@
+"""Persistence for the native Athina HDF5 experiment format."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import tempfile
+from datetime import date, datetime
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+import xarray as xr
+
+from pyathina.experiment import (
+    ROOT_FOLDER_ID,
+    Experiment,
+    ExperimentFolder,
+    ExperimentItem,
+    ExperimentNotebook,
+)
+from pyathina import ondemand
+from pyathina.hdf5_parallel import read_array, write_compressed
+from pyathina.models import AXES_3D, AXES_4D, ImageStack
+
+LOGGER = logging.getLogger(__name__)
+
+
+PROJECT_FORMAT = "Athina experiment"
+# Files written before the package was renamed pyathina.
+READABLE_PROJECT_FORMATS = frozenset({PROJECT_FORMAT, "pyAthina experiment"})
+PROJECT_VERSION = 2
+# Written only when the experiment holds 4D data (a chunk axis t), so that
+# other projects stay readable by Athina versions before 4D support.
+PROJECT_VERSION_4D = 3
+_TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        array = np.asarray(value)
+        if not array.flags.c_contiguous:
+            array = np.ascontiguousarray(array)
+        encoded = {
+            "__type__": "ndarray",
+            "dtype": array.dtype.str,
+            "shape": list(array.shape),
+        }
+        if array.dtype.fields is not None:
+            encoded["dtype_descr"] = _json_value(array.dtype.descr)
+        if array.dtype.hasobject:
+            # Raw object buffers contain process-local pointers, not values.
+            encoded["items"] = [_json_value(item) for item in array.ravel().tolist()]
+        else:
+            encoded["data"] = base64.b64encode(array.tobytes()).decode("ascii")
+        return encoded
+    if isinstance(value, np.generic):
+        return _json_value(value.item())
+    if isinstance(value, bytes):
+        return {
+            "__type__": "bytes",
+            "data": base64.b64encode(value).decode("ascii"),
+        }
+    if isinstance(value, tuple):
+        return {
+            "__type__": "tuple",
+            "items": [_json_value(item) for item in value],
+        }
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _json_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, complex):
+        return {
+            "__type__": "complex",
+            "real": value.real,
+            "imag": value.imag,
+        }
+    if isinstance(value, (datetime, date)):
+        return {
+            "__type__": type(value).__name__,
+            "value": value.isoformat(),
+        }
+    if isinstance(value, Path):
+        return str(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return {
+        "__type__": "repr",
+        "value": repr(value),
+    }
+
+
+def _from_json_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_from_json_value(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    value_type = value.get("__type__")
+    if value_type == "ndarray":
+        dtype = np.dtype(_from_json_value(value["dtype_descr"]) if "dtype_descr" in value else value["dtype"])
+        if dtype.hasobject:
+            if "items" not in value:
+                raise ValueError("This legacy project contains unsupported raw object-array metadata.")
+            array = np.empty(tuple(value["shape"]), dtype=dtype)
+            if len(value["items"]) != array.size:
+                raise ValueError("Invalid object-array metadata shape.")
+            for index, item in enumerate(value["items"]):
+                array.flat[index] = _from_json_value(item)
+            return array
+        raw = base64.b64decode(value["data"])
+        array = np.frombuffer(raw, dtype=dtype)
+        return array.reshape(tuple(value["shape"])).copy()
+    if value_type == "bytes":
+        return base64.b64decode(value["data"])
+    if value_type == "tuple":
+        return tuple(_from_json_value(item) for item in value["items"])
+    if value_type == "complex":
+        return complex(value["real"], value["imag"])
+    if value_type == "datetime":
+        return datetime.fromisoformat(value["value"])
+    if value_type == "date":
+        return date.fromisoformat(value["value"])
+    if value_type == "repr":
+        return value["value"]
+    return {
+        key: _from_json_value(item)
+        for key, item in value.items()
+    }
+
+
+def _write_json(group: h5py.Group, name: str, value: Any) -> None:
+    text = json.dumps(
+        _json_value(value),
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    group.create_dataset(name, data=text, dtype=_TEXT_DTYPE)
+
+
+def _read_json(group: h5py.Group, name: str) -> Any:
+    value = group[name][()]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return _from_json_value(json.loads(str(value)))
+
+
+def _attr_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return str(value)
+
+
+# Data is stored with gzip level 1 and shuffle: files within ~1% of level
+# 4's size, written much faster, readable by any HDF5 tool. Large arrays are
+# compressed and read in parallel (pyathina.hdf5_parallel).
+def _write_stack(
+    group: h5py.Group,
+    stack: ImageStack,
+    *,
+    shared_data: h5py.Dataset | None = None,
+    progress: Callable[[int], None] | None = None,
+    check: Callable[[], None] | None = None,
+) -> None:
+    data_array = stack.data_array
+    assert data_array is not None
+    group.attrs["stack_name"] = stack.name
+    group.attrs["source_path"] = stack.source_path or ""
+    _write_json(group, "data_array_name", data_array.name)
+    _write_json(group, "attrs", dict(data_array.attrs))
+    if shared_data is None:
+        write_compressed(
+            group, "data", np.asarray(data_array.data),
+            progress=progress, check=check,
+        )
+    else:
+        group["data"] = shared_data
+        if progress is not None:
+            progress(np.asarray(data_array.data).nbytes)
+    coords_group = group.create_group("coords", track_order=True)
+    for axis in stack.axes:
+        coord = data_array.coords[axis]
+        axis_group = coords_group.create_group(axis)
+        axis_group.create_dataset("values", data=np.asarray(coord.values))
+        _write_json(axis_group, "attrs", dict(coord.attrs))
+
+
+def _read_values(dataset: h5py.Dataset) -> np.ndarray:
+    """A stored stack's values. Large 4D data are read on demand, one chunk
+    at a time, as when the file was first imported
+    (:mod:`pyathina.ondemand`); the rest goes into memory."""
+    if dataset.ndim == 4 and ondemand.wants_on_demand(dataset.shape, dataset.dtype):
+        try:
+            return ondemand.fill_temporary(
+                dataset.shape,
+                lambda index: read_array(dataset, index),
+                dtype=dataset.dtype,
+            )
+        except OSError as exc:
+            # No room for the temporary copy: into memory, as before.
+            LOGGER.warning("Reading %s into memory: %s", dataset.name, exc)
+    return read_array(dataset)
+
+
+def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageStack:
+    axes = AXES_4D if "t" in group["coords"] else AXES_3D
+    coords = {}
+    for axis in axes:
+        axis_group = group["coords"][axis]
+        coords[axis] = xr.DataArray(
+            np.asarray(axis_group["values"]),
+            dims=(axis,),
+            attrs=_read_json(axis_group, "attrs"),
+        )
+    data_array = xr.DataArray(
+        read_array(group["data"]) if values is None else values,
+        dims=axes,
+        coords=coords,
+        attrs=_read_json(group, "attrs"),
+        name=_read_json(group, "data_array_name"),
+    )
+    source_path = _attr_text(group.attrs.get("source_path", "")) or None
+    return ImageStack.from_xarray(
+        data_array,
+        name=_attr_text(group.attrs.get("stack_name", "Untitled")),
+        source_path=source_path,
+    )
+
+
+def _write_data_array(
+    group: h5py.Group,
+    data_array: xr.DataArray,
+    *,
+    progress: Callable[[int], None] | None = None,
+    check: Callable[[], None] | None = None,
+) -> None:
+    _write_json(group, "name", data_array.name)
+    _write_json(group, "dims", tuple(data_array.dims))
+    _write_json(group, "attrs", dict(data_array.attrs))
+    write_compressed(
+        group, "data", np.asarray(data_array.data),
+        progress=progress, check=check,
+    )
+    coords_group = group.create_group("coords", track_order=True)
+    for dim in data_array.dims:
+        coord = data_array.coords[dim]
+        dim_group = coords_group.create_group(dim)
+        dim_group.create_dataset("values", data=np.asarray(coord.values))
+        _write_json(dim_group, "attrs", dict(coord.attrs))
+
+
+def _read_data_array(group: h5py.Group) -> xr.DataArray:
+    dims = tuple(_read_json(group, "dims"))
+    coords = {}
+    for dim in dims:
+        dim_group = group["coords"][dim]
+        coords[dim] = xr.DataArray(
+            np.asarray(dim_group["values"]),
+            dims=(dim,),
+            attrs=_read_json(dim_group, "attrs"),
+        )
+    return xr.DataArray(
+        read_array(group["data"]),
+        dims=dims,
+        coords=coords,
+        attrs=_read_json(group, "attrs"),
+        name=_read_json(group, "name"),
+    )
+
+
+def _same_data(first: ImageStack, second: ImageStack) -> bool:
+    left = np.asarray(first.data)
+    right = np.asarray(second.data)
+    if left.shape != right.shape or left.dtype != right.dtype:
+        return False
+    if left is right or np.shares_memory(left, right):
+        return True
+    return bool(np.array_equal(left, right, equal_nan=True))
+
+
+def _payload_nbytes(item: ExperimentItem) -> int:
+    """Bytes of data written for one item (current and original)."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    return sum(
+        int(np.asarray(stack.data).nbytes)
+        for stack in (item.full_stack, item.original_stack)
+        if stack is not None
+    )
+
+
+def is_experiment_file(path: str | Path) -> bool:
+    """Whether ``path`` is a native Athina experiment."""
+    try:
+        with h5py.File(path, "r") as h5:
+            return (
+                _attr_text(h5.attrs.get("pyathina_format", ""))
+                in READABLE_PROJECT_FORMATS
+            )
+    except (OSError, ValueError):
+        return False
+
+
+def save_experiment_hdf5(
+    experiment: Experiment,
+    path: str | Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    """Save a complete experiment hierarchy using an atomic file replace.
+
+    ``cancelled`` (optional) is checked during the write; when it returns
+    True the partial file is removed and :class:`InterruptedError` raised.
+    ``progress(done, total)`` reports the data bytes written.
+    """
+
+    def check_cancelled() -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Saving the experiment was cancelled.")
+
+    total = (
+        sum(_payload_nbytes(item) for item in experiment.items())
+        if progress is not None
+        else 0
+    )
+    done = 0
+
+    def advance(nbytes: int) -> None:
+        nonlocal done
+        done += int(nbytes)
+        if progress is not None:
+            progress(done, total)
+
+    destination = Path(path).expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=destination.parent,
+        delete=False,
+    )
+    temporary = Path(handle.name)
+    handle.close()
+    try:
+        with h5py.File(temporary, "w", track_order=True) as h5:
+            h5.attrs["pyathina_format"] = PROJECT_FORMAT
+            h5.attrs["format_version"] = (
+                PROJECT_VERSION_4D
+                if any(
+                    stack is not None and stack.is_4d
+                    for item in experiment.items()
+                    for stack in (item.full_stack, item.original_stack)
+                )
+                else PROJECT_VERSION
+            )
+            h5.attrs["current_folder_id"] = experiment.current_folder_id
+            _write_json(h5, "metadata", experiment.metadata)
+
+            notebooks_group = h5.create_group("Notebooks", track_order=True)
+            for notebook in experiment.notebooks():
+                group = notebooks_group.create_group(notebook.notebook_id)
+                group.attrs["title"] = notebook.title
+                group.attrs["created_utc"] = notebook.created_utc
+                group.attrs["modified_utc"] = notebook.modified_utc
+                group.create_dataset(
+                    "text",
+                    data=notebook.text,
+                    dtype=_TEXT_DTYPE,
+                )
+
+            folders_group = h5.create_group("folders", track_order=True)
+            for folder in experiment.folders():
+                group = folders_group.create_group(folder.folder_id)
+                group.attrs["name"] = folder.name
+                group.attrs["parent_id"] = folder.parent_id or ""
+                if folder.note:
+                    group.attrs["note"] = folder.note
+
+            items_group = h5.create_group("datasets", track_order=True)
+            for item in experiment.items():
+                check_cancelled()
+                group = items_group.create_group(item.item_id)
+                group.attrs["name"] = item.name
+                group.attrs["parent_id"] = item.parent_id
+                group.attrs["kind"] = item.kind
+                group.attrs["added_utc"] = item.added_utc
+                group.attrs["modified_utc"] = item.modified_utc
+                if item.profile is not None:
+                    group.attrs["item_type"] = "line_profile"
+                    _write_data_array(
+                        group.create_group("profile"),
+                        item.profile,
+                        progress=advance,
+                        check=check_cancelled,
+                    )
+                else:
+                    stack = item.full_stack
+                    assert stack is not None
+                    assert item.original_stack is not None
+                    group.attrs["item_type"] = "image"
+                    if stack.is_4d:
+                        group.attrs["chunk_index"] = int(item.current_chunk)
+                    current_group = group.create_group("current")
+                    _write_stack(
+                        current_group, stack,
+                        progress=advance, check=check_cancelled,
+                    )
+                    original_group = group.create_group("original")
+                    shared_data = (
+                        current_group["data"]
+                        if _same_data(stack, item.original_stack)
+                        else None
+                    )
+                    _write_stack(
+                        original_group,
+                        item.original_stack,
+                        shared_data=shared_data,
+                        progress=advance,
+                        check=check_cancelled,
+                    )
+        check_cancelled()
+        os.replace(temporary, destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return destination
+
+
+def load_experiment_hdf5(path: str | Path) -> Experiment:
+    """Load a native Athina HDF5 experiment."""
+    source = Path(path).expanduser()
+    with h5py.File(source, "r") as h5:
+        file_format = _attr_text(h5.attrs.get("pyathina_format", ""))
+        if file_format not in READABLE_PROJECT_FORMATS:
+            raise ValueError("This is not an Athina experiment file.")
+        version = int(h5.attrs.get("format_version", 0))
+        if version not in {1, PROJECT_VERSION, PROJECT_VERSION_4D}:
+            raise ValueError(
+                f"Unsupported Athina experiment version: {version}."
+            )
+
+        folders = []
+        for folder_id, group in h5["folders"].items():
+            parent_id = _attr_text(group.attrs.get("parent_id", "")) or None
+            note = _attr_text(group.attrs.get("note", ""))
+            folders.append(
+                ExperimentFolder(
+                    folder_id=str(folder_id),
+                    name=_attr_text(group.attrs["name"]),
+                    parent_id=parent_id,
+                    # Blank text is no note, as Experiment.set_folder_note.
+                    note=note if note.strip() else "",
+                )
+            )
+        if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
+            raise ValueError("The Athina experiment has no root folder.")
+
+        items = []
+        for item_id, group in h5["datasets"].items():
+            name = _attr_text(group.attrs["name"])
+            item_type = _attr_text(
+                group.attrs.get("item_type", "image")
+            )
+            if item_type == "line_profile":
+                items.append(
+                    ExperimentItem(
+                        item_id=str(item_id),
+                        name=name,
+                        stack=None,
+                        original_stack=None,
+                        parent_id=_attr_text(group.attrs["parent_id"]),
+                        kind=_attr_text(
+                            group.attrs.get("kind", "line profile")
+                        ),
+                        profile=_read_data_array(group["profile"]),
+                        added_utc=_attr_text(
+                            group.attrs.get("added_utc", "")
+                        ),
+                        modified_utc=_attr_text(
+                            group.attrs.get("modified_utc", "")
+                        ),
+                    )
+                )
+                continue
+            current_data = group["current"]["data"]
+            values = _read_values(current_data)
+            original_data = group["original"]["data"]
+            if original_data == current_data and values.ndim == 4:
+                # Unchanged 4D data are shared, read-only, by the dataset and
+                # its original instead of held twice (processing builds new
+                # arrays; a stray in-place write fails instead of changing
+                # the original).
+                values.flags.writeable = False
+                original_values = values
+            elif original_data == current_data:
+                # An unchanged dataset stores its data once (hard link):
+                # copy it instead of decompressing it again.
+                original_values = values.copy()
+            else:
+                original_values = _read_values(original_data)
+            stack = _read_stack(group["current"], values)
+            original_stack = _read_stack(group["original"], original_values)
+            stack.name = name
+            items.append(
+                ExperimentItem(
+                    item_id=str(item_id),
+                    name=name,
+                    stack=stack,
+                    original_stack=original_stack,
+                    parent_id=_attr_text(group.attrs["parent_id"]),
+                    kind=_attr_text(group.attrs.get("kind", "loaded")),
+                    added_utc=_attr_text(
+                        group.attrs.get("added_utc", "")
+                    ),
+                    modified_utc=_attr_text(
+                        group.attrs.get("modified_utc", "")
+                    ),
+                    chunk_index=int(group.attrs.get("chunk_index", 0)),
+                )
+            )
+        current_folder_id = _attr_text(
+            h5.attrs.get("current_folder_id", ROOT_FOLDER_ID)
+        )
+        metadata = (
+            _read_json(h5, "metadata")
+            if "metadata" in h5
+            else {}
+        )
+        notebooks = []
+        notebooks_group = h5.get("Notebooks")
+        if isinstance(notebooks_group, h5py.Group):
+            for notebook_id, group in notebooks_group.items():
+                text = group["text"][()]
+                if isinstance(text, bytes):
+                    text = text.decode("utf-8")
+                notebooks.append(
+                    ExperimentNotebook(
+                        notebook_id=str(notebook_id),
+                        title=_attr_text(
+                            group.attrs.get(
+                                "title",
+                                "Untitled Notebook",
+                            )
+                        ),
+                        text=str(text),
+                        created_utc=_attr_text(
+                            group.attrs.get("created_utc", "")
+                        ),
+                        modified_utc=_attr_text(
+                            group.attrs.get("modified_utc", "")
+                        ),
+                    )
+                )
+    return Experiment.from_records(
+        folders,
+        items,
+        current_folder_id=current_folder_id,
+        metadata=metadata,
+        notebooks=notebooks,
+    )

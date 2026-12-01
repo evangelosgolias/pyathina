@@ -10,14 +10,14 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from pyAthina import qt_exit
+from pyathina import qt_exit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,7 +42,7 @@ class QtExitTests(unittest.TestCase):
         counter = _Counter()
         target = QWidget()
         with patch.object(qt_exit, "_registered", False), patch(
-            "pyAthina.qt_exit.atexit.register"
+            "pyathina.qt_exit.atexit.register"
         ) as register, patch.object(qt_exit, "_filters", type(qt_exit._filters)()):
             self.assertTrue(qt_exit.install_application_event_filter(counter))
             qt_exit.install_application_event_filter(_Counter())
@@ -55,7 +55,7 @@ class QtExitTests(unittest.TestCase):
             self.assertEqual(len(qt_exit._filters), 0)
 
     def test_no_application_installs_nothing(self) -> None:
-        with patch("pyAthina.qt_exit.QCoreApplication.instance", return_value=None):
+        with patch("pyathina.qt_exit.QCoreApplication.instance", return_value=None):
             self.assertFalse(qt_exit.install_application_event_filter(_Counter()))
 
     def test_shutdown_runs_before_pyqt_cleans_up_at_exit(self) -> None:
@@ -81,7 +81,7 @@ class QtExitTests(unittest.TestCase):
 
             atexit.register(probe)
             app = QApplication([])
-            from pyAthina.qt_exit import install_application_event_filter
+            from pyathina.qt_exit import install_application_event_filter
 
             class Filter(QObject):
                 def eventFilter(self, watched, event):

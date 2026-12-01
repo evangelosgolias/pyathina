@@ -12,9 +12,9 @@ sys.path.insert(0, str(PROJECT_ROOT))
 project = "Athina"
 author = "Evangelos Golias and Athina contributors"
 copyright = "2026, Evangelos Golias and Athina contributors"
-import pyAthina  # noqa: E402
+import pyathina  # noqa: E402
 
-release = pyAthina.__version__
+release = pyathina.__version__
 version = release
 
 extensions = [

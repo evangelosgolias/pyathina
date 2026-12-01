@@ -1,6 +1,6 @@
 Analysis metadata API
 =====================
 
-.. automodule:: pyAthina.analysis
+.. automodule:: pyathina.analysis
    :members:
    :show-inheritance:

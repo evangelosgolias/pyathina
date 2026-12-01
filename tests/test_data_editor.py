@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -16,9 +16,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
-from pyAthina.app import MainWindow
-from pyAthina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
-from pyAthina.models import ImageStack
+from pyathina.app import MainWindow
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.models import ImageStack
 
 
 class DataEditorTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class DataEditorTests(unittest.TestCase):
         from PyQt6 import sip
 
         if not sip.isdeleted(editor) and editor.isVisible():
-            with patch("pyAthina.data_editor.QMessageBox.question",
+            with patch("pyathina.data_editor.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Discard):
                 editor.close()
 
@@ -154,11 +154,11 @@ class DataEditorTests(unittest.TestCase):
         self.window.experiment.update_stack(
             self.item_id, self.item().stack.copy(deep=True), update_name=False
         )
-        with patch("pyAthina.app.QMessageBox.question",
+        with patch("pyathina.app.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Cancel):
             self.assertFalse(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0, 0], 0)
-        with patch("pyAthina.app.QMessageBox.question",
+        with patch("pyathina.app.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes):
             self.assertTrue(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0, 0], 123)
@@ -166,11 +166,11 @@ class DataEditorTests(unittest.TestCase):
     def test_closing_with_unapplied_edits_asks(self) -> None:
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "7")
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Cancel):
             editor.close()
         self.assertTrue(editor.isVisible())
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Discard):
             editor.close()
         QTest.qWait(20)
@@ -239,7 +239,7 @@ class DataEditorTests(unittest.TestCase):
     def test_closing_with_a_value_being_typed_asks(self) -> None:
         editor = self.open_editor()
         self.edit_cell(editor, 0, 0, "9")
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Save) as question:
             editor.close()
         question.assert_called_once()
@@ -255,7 +255,7 @@ class DataEditorTests(unittest.TestCase):
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "5")
         self.window._suppress_close_save_prompt = False
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Cancel):
             self.assertFalse(self.window.close())
         self.assertTrue(editor.isVisible())
@@ -265,7 +265,7 @@ class DataEditorTests(unittest.TestCase):
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "5")
         order = []
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    side_effect=lambda *a, **k: order.append("editor")
                    or QMessageBox.StandardButton.Save), \
                 patch.object(self.window, "_confirm_unsaved_experiment_changes",
@@ -279,14 +279,14 @@ class DataEditorTests(unittest.TestCase):
     def test_removing_the_dataset_closes_its_editor_without_asking(self) -> None:
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "5")
-        with patch("pyAthina.data_editor.QMessageBox.question",
+        with patch("pyathina.data_editor.QMessageBox.question",
                    side_effect=AssertionError("must not ask")):
             self.window._remove_items_now([self.item()])
         QTest.qWait(20)
         self.assertNotIn(self.item_id, self.window._data_editors)
 
     def test_shape_change_elsewhere_is_explained(self) -> None:
-        from pyAthina.image_operations import bin_stack
+        from pyathina.image_operations import bin_stack
 
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "5")
@@ -295,9 +295,9 @@ class DataEditorTests(unittest.TestCase):
             bin_stack(self.item().stack, (1, 2, 1), source_name="cube"),
             update_name=False,
         )
-        with patch("pyAthina.app.QMessageBox.question",
+        with patch("pyathina.app.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes), \
-                patch("pyAthina.app.QMessageBox.warning") as warning:
+                patch("pyathina.app.QMessageBox.warning") as warning:
             self.assertFalse(editor.apply())
         warning.assert_called_once()
         self.assertIn("open it again", warning.call_args.args[2])

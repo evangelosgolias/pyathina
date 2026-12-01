@@ -8,20 +8,20 @@ panels even though the widgets themselves are primarily desktop UI classes.
 Profile measurement helpers
 ---------------------------
 
-.. automodule:: pyAthina.profile_measurement
+.. automodule:: pyathina.profile_measurement
    :members:
    :show-inheritance:
 
 Domain polar plots
 ------------------
 
-.. automodule:: pyAthina.domain_polar
+.. automodule:: pyathina.domain_polar
    :members:
    :show-inheritance:
 
 Interactive XMCD and image calculations
 ---------------------------------------
 
-.. automodule:: pyAthina.xmcd
+.. automodule:: pyathina.xmcd
    :members:
    :show-inheritance:

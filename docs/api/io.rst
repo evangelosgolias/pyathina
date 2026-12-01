@@ -1,18 +1,18 @@
 Import and export API
 =====================
 
-.. automodule:: pyAthina.io
+.. automodule:: pyathina.io
    :members:
    :show-inheritance:
 
-.. automodule:: pyAthina.igor_io
+.. automodule:: pyathina.igor_io
    :members:
    :show-inheritance:
 
-.. automodule:: pyAthina.elmitec
+.. automodule:: pyathina.elmitec
    :members:
    :show-inheritance:
 
-.. automodule:: pyAthina.ondemand
+.. automodule:: pyathina.ondemand
    :members:
    :show-inheritance:

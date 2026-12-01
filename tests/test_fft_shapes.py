@@ -5,7 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -15,8 +15,8 @@ from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.fft_filter import SHAPE_CHOICES, FFTFilterWindow
-from pyAthina.models import ImageStack
+from pyathina.fft_filter import SHAPE_CHOICES, FFTFilterWindow
+from pyathina.models import ImageStack
 
 
 class FFTShapeTests(unittest.TestCase):

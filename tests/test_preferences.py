@@ -11,15 +11,15 @@ import numpy as np
 from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QSpinBox
 
-from pyAthina.settings import app_settings, use_isolated_settings
+from pyathina.settings import app_settings, use_isolated_settings
 
 use_isolated_settings()
 
-from pyAthina.app import MainWindow, IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY, ALIGNMENT_SETTINGS_KEY
-from pyAthina.models import ImageStack
-from pyAthina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
-from pyAthina.spectral_pca_window import SpectralPCAWindow
-from pyAthina.ui_features import defer_call
+from pyathina.app import MainWindow, IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY, ALIGNMENT_SETTINGS_KEY
+from pyathina.models import ImageStack
+from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
+from pyathina.spectral_pca_window import SpectralPCAWindow
+from pyathina.ui_features import defer_call
 
 
 class PreferencesTests(unittest.TestCase):
@@ -113,7 +113,7 @@ class PreferencesTests(unittest.TestCase):
     def test_igor_import_cancel_keeps_unsaved_work(self):
         self.window = MainWindow()
         item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 2, 2))))
-        with patch.object(self.window, "_confirm_replace_experiment_with_unsaved_changes", return_value=False) as prompt, patch("pyAthina.app.load_h5xp_packed_data_experiment") as loader:
+        with patch.object(self.window, "_confirm_replace_experiment_with_unsaved_changes", return_value=False) as prompt, patch("pyathina.app.load_h5xp_packed_data_experiment") as loader:
             self.assertFalse(self.window.open_igor_h5xp_file("unused.h5xp"))
         prompt.assert_called_once()
         loader.assert_not_called()

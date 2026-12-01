@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -17,7 +17,7 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QMenu, QVBoxLayout, QWidget
 
-from pyAthina.plot_marquee import _dispatcher, install_marquee
+from pyathina.plot_marquee import _dispatcher, install_marquee
 
 
 class FakeDrag:
@@ -237,7 +237,7 @@ class ZProfileRangeTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_zero_width_z_axis_does_not_keep_expanding(self) -> None:
-        from pyAthina.zprofile import ZProfileWindow
+        from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
         self.addCleanup(window.deleteLater)
@@ -255,7 +255,7 @@ class ZProfileRangeTests(unittest.TestCase):
         np.testing.assert_allclose(x_range, [-0.5, 0.5])
 
     def test_x_axis_starts_at_the_first_value_and_ends_at_the_last(self) -> None:
-        from pyAthina.zprofile import ZProfileWindow
+        from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
         self.addCleanup(window.deleteLater)
@@ -278,7 +278,7 @@ class PlaneProfileRangeTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_slice_fills_the_view_when_z_is_far_from_zero(self) -> None:
-        from pyAthina.lineslice import LineSliceWindow
+        from pyathina.lineslice import LineSliceWindow
 
         window = LineSliceWindow()
         self.addCleanup(window.deleteLater)
@@ -306,7 +306,7 @@ class TraceCalcsTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def make_window(self):
-        from pyAthina.zprofile import ZProfileWindow
+        from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
         self.addCleanup(window.deleteLater)
@@ -345,7 +345,7 @@ class TraceCalcsTests(unittest.TestCase):
 
     def test_normalise_to_profile_needs_a_second_profile(self) -> None:
         window, _results = self.make_window()
-        with patch("pyAthina.profile_operations.QMessageBox.information") as info:
+        with patch("pyathina.profile_operations.QMessageBox.information") as info:
             self.trigger(window, "Normalise to profile…")
         info.assert_called_once()
 
@@ -356,8 +356,8 @@ class ImageViewerMarqueeTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def make_viewer(self):
-        from pyAthina.signals import PEEMSignals
-        from pyAthina.viewer import PEEMImageView
+        from pyathina.signals import PEEMSignals
+        from pyathina.viewer import PEEMImageView
 
         viewer = PEEMImageView(PEEMSignals())
         self.addCleanup(viewer.deleteLater)

@@ -20,7 +20,7 @@ SCRIPT = textwrap.dedent(
 
     app = QApplication([])
     if os.environ.get("PYATHINA_TEST_INSTALL"):
-        from pyAthina import qt_gc
+        from pyathina import qt_gc
         qt_gc.install(interval_ms=20)
         qt_gc.install(interval_ms=20)  # once per application
         print("installed", qt_gc.installed(), "automatic", gc.isenabled())

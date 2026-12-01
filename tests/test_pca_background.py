@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pyAthina.pca_background as pca_background
-from pyAthina.pca_background import (
+import pyathina.pca_background as pca_background
+from pyathina.pca_background import (
     _gram_singular_value_threshold,
     _spectral_norm,
     robust_pca_decompose,

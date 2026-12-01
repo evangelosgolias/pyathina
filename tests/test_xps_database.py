@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from pyAthina.xps_database import (
+from pyathina.xps_database import (
     load_xps_elements,
     photoionization_cross_section,
     photoionization_curves,

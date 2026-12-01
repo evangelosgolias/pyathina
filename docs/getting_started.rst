@@ -8,11 +8,11 @@ Install and launch
 
 .. code-block:: console
 
-   pip install pyAthina
-   pyAthina
+   pip install pyathina
+   pyathina
 
-Athina installs as the Python package ``pyAthina``, which also names the
-command (or ``python -m pyAthina``). Building from source: :doc:`program_reference`.
+Athina installs as the Python package ``pyathina``, which also names the
+command (or ``python -m pyathina``). Building from source: :doc:`program_reference`.
 
 Your first session
 ------------------

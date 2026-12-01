@@ -6,7 +6,7 @@ import warnings
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -14,8 +14,8 @@ import numpy as np
 from PyQt6.QtWidgets import QApplication
 from skimage import restoration
 
-from pyAthina.models import ImageStack
-from pyAthina.particle_analysis import (
+from pyathina.models import ImageStack
+from pyathina.particle_analysis import (
     ParticleAnalysisWindow,
     analyze_particles,
     rolling_ball_background,

@@ -1,0 +1,1126 @@
+"""Igor Pro built-in functions for the console's Igor Pro emulation.
+
+Each function follows its entry in the Igor Pro reference. Numeric
+functions work point by point on whole arrays, so that in a wave assignment
+``w = sin(x)`` is evaluated once for all points. Noise functions return a
+new random value for every destination point.
+
+Parameter kinds: ``n`` number, ``s`` string, ``w`` wave, ``a`` anything,
+``r`` an unevaluated name; ``?`` marks an optional parameter, ``*`` any
+number of them.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import time as _time
+from datetime import datetime
+
+import numpy as np
+from scipy import special
+
+from pyathina.igor_runtime import (
+    Dims,
+    FnCall,
+    Function,
+    IgorError,
+    dims_of,
+    format_number,
+    round_away,
+)
+
+FUNCTIONS: dict[str, Function] = {}
+_RNG = np.random.default_rng()
+
+
+def igor(name: str, params: str = "n", returns: str = "n"):
+    def register(impl):
+        FUNCTIONS[name.casefold()] = Function(name, impl, params, returns, (impl.__doc__ or "").strip())
+        return impl
+
+    return register
+
+
+def _ufunc(name: str, function, doc: str) -> None:
+    def impl(call: FnCall, value):
+        with np.errstate(all="ignore"):
+            return function(np.asarray(value, dtype=np.float64) if not np.iscomplexobj(value) else value)
+
+    impl.__doc__ = doc
+    igor(name)(impl)
+
+
+# ------------------------------------------------------------------ math
+
+for _name, _function, _doc in (
+    ("abs", np.abs, "abs(num): absolute value"),
+    ("sqrt", np.sqrt, "sqrt(num): square root (NaN for negative numbers)"),
+    ("exp", np.exp, "exp(num): e to the power num"),
+    ("ln", np.log, "ln(num): natural logarithm"),
+    ("log", np.log10, "log(num): logarithm base 10"),
+    ("alog", lambda v: np.power(10.0, v), "alog(num): 10 to the power num"),
+    ("sin", np.sin, "sin(angle): sine (radians)"),
+    ("cos", np.cos, "cos(angle): cosine (radians)"),
+    ("tan", np.tan, "tan(angle): tangent (radians)"),
+    ("asin", np.arcsin, "asin(num): inverse sine (radians)"),
+    ("acos", np.arccos, "acos(num): inverse cosine (radians)"),
+    ("atan", np.arctan, "atan(num): inverse tangent (radians)"),
+    ("sinh", np.sinh, "sinh(num): hyperbolic sine"),
+    ("cosh", np.cosh, "cosh(num): hyperbolic cosine"),
+    ("tanh", np.tanh, "tanh(num): hyperbolic tangent"),
+    ("asinh", np.arcsinh, "asinh(num): inverse hyperbolic sine"),
+    ("acosh", np.arccosh, "acosh(num): inverse hyperbolic cosine"),
+    ("atanh", np.arctanh, "atanh(num): inverse hyperbolic tangent"),
+    ("floor", np.floor, "floor(num): largest integer not above num"),
+    ("ceil", np.ceil, "ceil(num): smallest integer not below num"),
+    ("trunc", np.trunc, "trunc(num): integer toward zero"),
+    ("round", round_away, "round(num): nearest integer, halves away from zero"),
+    ("erf", special.erf, "erf(num): error function"),
+    ("erfc", special.erfc, "erfc(num): complementary error function"),
+    ("gamma", special.gamma, "gamma(num): gamma function"),
+    ("gammln", special.gammaln, "gammln(num): natural log of the gamma function"),
+    ("factorial", lambda v: special.factorial(np.trunc(v), exact=False), "factorial(n): n!"),
+):
+    _ufunc(_name, _function, _doc)
+
+
+@igor("sign")
+def _sign(call, value):
+    """sign(num): -1 for negative numbers, else 1"""
+    value = np.asarray(value, dtype=np.float64)
+    return np.where(value < 0, -1.0, 1.0)
+
+
+@igor("atan2", "n,n")
+def _atan2(call, y, x):
+    """atan2(y1, x1): angle of (x1, y1) in radians, -π to π"""
+    return np.arctan2(y, x)
+
+
+@igor("mod", "n,n")
+def _mod(call, num, div):
+    """mod(num, div): remainder of num/div (sign of num)"""
+    with np.errstate(all="ignore"):
+        return np.fmod(num, div)
+
+
+@igor("min", "n,n*")
+def _min(call, *values):
+    """min(num1, num2, ...): smallest value (NaN if any is NaN)"""
+    result = values[0]
+    for value in values[1:]:
+        result = np.minimum(result, value)
+    return result
+
+
+@igor("max", "n,n*")
+def _max(call, *values):
+    """max(num1, num2, ...): largest value (NaN if any is NaN)"""
+    result = values[0]
+    for value in values[1:]:
+        result = np.maximum(result, value)
+    return result
+
+
+@igor("limit", "n,n,n")
+def _limit(call, num, low, high):
+    """limit(num, low, high): num kept between low and high"""
+    num = np.asarray(num, dtype=np.float64)
+    return np.where(num < low, low, np.where(num > high, high, num))
+
+
+@igor("numtype")
+def _numtype(call, num):
+    """numtype(num): 0 normal number, 1 ±INF, 2 NaN"""
+    num = np.asarray(num, dtype=np.float64)
+    return np.where(np.isnan(num), 2.0, np.where(np.isinf(num), 1.0, 0.0))
+
+
+@igor("sinc")
+def _sinc(call, num):
+    """sinc(num): sin(num)/num (1 at 0)"""
+    return np.sinc(np.asarray(num, dtype=np.float64) / np.pi)
+
+
+@igor("sawtooth")
+def _sawtooth(call, num):
+    """sawtooth(num): (num mod 2π)/2π"""
+    return np.mod(np.asarray(num, dtype=np.float64), 2 * np.pi) / (2 * np.pi)
+
+
+@igor("binomial", "n,n")
+def _binomial(call, n, k):
+    """binomial(n, k): n!/(k!(n-k)!)"""
+    return special.comb(n, k, exact=False)
+
+
+@igor("Pi", "")
+def _pi(call):
+    """Pi: π"""
+    return math.pi
+
+
+@igor("e", "")
+def _e(call):
+    """e: base of the natural logarithm"""
+    return math.e
+
+
+@igor("NaN", "")
+def _nan(call):
+    """NaN: not a number"""
+    return math.nan
+
+
+@igor("Inf", "")
+def _inf(call):
+    """Inf: infinity"""
+    return math.inf
+
+
+@igor("DateTime", "")
+def _datetime(call):
+    """DateTime: seconds since 1904-01-01 (local time)"""
+    epoch = datetime(1904, 1, 1)
+    return (datetime.now() - epoch).total_seconds()
+
+
+@igor("ticks", "")
+def _ticks(call):
+    """ticks: time in 1/60 s units"""
+    return float(int(_time.monotonic() * 60))
+
+
+# Complex numbers (variables only: Athina waves are real).
+@igor("cmplx", "n,n")
+def _cmplx(call, real, imag):
+    """cmplx(realPart, imagPart): a complex number"""
+    return np.asarray(real) + 1j * np.asarray(imag)
+
+
+@igor("real")
+def _real(call, z):
+    """real(z): real part"""
+    return np.real(z)
+
+
+@igor("imag")
+def _imag(call, z):
+    """imag(z): imaginary part"""
+    return np.imag(z)
+
+
+@igor("conj")
+def _conj(call, z):
+    """conj(z): complex conjugate"""
+    return np.conj(z)
+
+
+@igor("cabs")
+def _cabs(call, z):
+    """cabs(z): magnitude"""
+    return np.abs(z)
+
+
+@igor("magsqr")
+def _magsqr(call, z):
+    """magsqr(z): magnitude squared"""
+    return np.abs(z) ** 2
+
+
+# ----------------------------------------------------------------- noise
+
+
+def _noise_shape(call: FnCall, *values) -> tuple:
+    shape = np.broadcast_shapes(*(np.shape(v) for v in values))
+    dest = call.ctx.dest
+    if dest is not None:
+        shape = np.broadcast_shapes(shape, dest.region_shape)
+    return shape
+
+
+@igor("gnoise", "n,n?")
+def _gnoise(call, sdev, rng=None):
+    """gnoise(num): Gaussian noise with standard deviation num"""
+    return _RNG.standard_normal(_noise_shape(call, sdev)) * sdev
+
+
+@igor("enoise", "n,n?")
+def _enoise(call, amplitude, rng=None):
+    """enoise(num): uniform noise in [-num, num)"""
+    return _RNG.uniform(-1.0, 1.0, _noise_shape(call, amplitude)) * amplitude
+
+
+@igor("poissonNoise")
+def _poisson(call, mean):
+    """poissonNoise(num): Poisson-distributed value with mean num"""
+    mean = np.broadcast_to(np.asarray(mean, dtype=np.float64), _noise_shape(call, mean))
+    return _RNG.poisson(mean).astype(np.float64)
+
+
+@igor("expNoise")
+def _expnoise(call, mean):
+    """expNoise(num): exponentially distributed value with mean num"""
+    return _RNG.exponential(1.0, _noise_shape(call, mean)) * mean
+
+
+# ------------------------------------------------------------- waves
+
+
+def _per_point(function, *values):
+    """Apply a scalar function at every point of array arguments."""
+    if all(np.ndim(v) == 0 for v in values):
+        return function(*[float(np.asarray(v)) for v in values])
+    arrays = np.broadcast_arrays(*[np.asarray(v, dtype=np.float64) for v in values])
+    out = np.empty(arrays[0].shape, dtype=np.float64)
+    for index in np.ndindex(out.shape):
+        out[index] = function(*[float(a[index]) for a in arrays])
+    return out
+
+
+def _flat(wave) -> np.ndarray:
+    """A wave's values as 1D, rows varying fastest (Igor's memory order)."""
+    return np.asarray(wave.values).ravel()
+
+
+def _point_range(wave, x1, x2) -> tuple[int, int]:
+    """Points nearest to x1 and x2 (X scaling of dimension 0), clipped."""
+    values = _flat(wave)
+    count = values.size
+    dims = dims_of(wave)
+    offset, delta = dims.scaling(0)
+
+    def point(x, default):
+        if x is None:
+            return default
+        if math.isnan(x):
+            return default
+        if math.isinf(x):
+            return count - 1 if (x > 0) == (delta > 0) else 0
+        if dims.ndims == 1 and not dims.uniform(0):
+            index = float(dims.to_index(0, x))
+        else:
+            index = (x - offset) / (delta or 1.0)
+        return int(min(max(math.floor(index + 0.5), 0), max(count - 1, 0)))
+
+    first = point(x1, 0)
+    last = point(x2, count - 1)
+    return (first, last) if first <= last else (last, first)
+
+
+def _range_reduce(wave, x1, x2, reducer):
+    values = _flat(wave).astype(np.float64)
+    if values.size == 0:
+        return math.nan
+
+    def one(a, b):
+        first, last = _point_range(wave, a, b)
+        return reducer(values[first : last + 1])
+
+    if x1 is None and x2 is None:
+        return reducer(values)
+    return _per_point(lambda a, b: one(a, b), x1 if x1 is not None else -math.inf, x2 if x2 is not None else math.inf)
+
+
+@igor("numpnts", "w")
+def _numpnts(call, wave):
+    """numpnts(waveName): total number of points"""
+    return float(np.size(wave.values))
+
+
+@igor("WaveDims", "w")
+def _wavedims(call, wave):
+    """WaveDims(wave): number of dimensions (a single image is 2D)"""
+    return float(dims_of(wave).ndims if np.size(wave.values) else 0)
+
+
+@igor("DimSize", "w,n")
+def _dimsize(call, wave, dim):
+    """DimSize(waveName, dim): number of rows (0), columns (1) or layers (2)"""
+    dims = dims_of(wave)
+    dim = int(dim)
+    return float(dims.sizes[dim]) if 0 <= dim < dims.ndims else 0.0
+
+
+@igor("DimOffset", "w,n")
+def _dimoffset(call, wave, dim):
+    """DimOffset(waveName, dim): scaled value of the first point"""
+    dims = dims_of(wave)
+    dim = int(dim)
+    return dims.scaling(dim)[0] if 0 <= dim < dims.ndims else 0.0
+
+
+@igor("DimDelta", "w,n")
+def _dimdelta(call, wave, dim):
+    """DimDelta(waveName, dim): scaled step from one point to the next"""
+    dims = dims_of(wave)
+    dim = int(dim)
+    return dims.scaling(dim)[1] if 0 <= dim < dims.ndims else 1.0
+
+
+@igor("leftx", "w")
+def _leftx(call, wave):
+    """leftx(waveName): X of point 0"""
+    return dims_of(wave).scaling(0)[0]
+
+
+@igor("deltax", "w")
+def _deltax(call, wave):
+    """deltax(waveName): X step"""
+    return dims_of(wave).scaling(0)[1]
+
+
+@igor("rightx", "w")
+def _rightx(call, wave):
+    """rightx(waveName): X of point N (one past the last point)"""
+    dims = dims_of(wave)
+    return float(dims.to_scale(0, dims.sizes[0]))
+
+
+@igor("pnt2x", "w,n")
+def _pnt2x(call, wave, point):
+    """pnt2x(waveName, pointNum): X value of a point (truncated to integer)"""
+    return dims_of(wave).to_scale(0, np.trunc(point))
+
+
+@igor("x2pnt", "w,n")
+def _x2pnt(call, wave, x):
+    """x2pnt(waveName, x1): point whose X is closest to x1"""
+    return round_away(dims_of(wave).to_index(0, x))
+
+
+@igor("ScaleToIndex", "w,n,n")
+def _scaletoindex(call, wave, value, dim):
+    """ScaleToIndex(wave, coordValue, dim): element closest to a scaled value"""
+    dims = dims_of(wave)
+    dim = int(dim)
+    if not 0 <= dim < dims.ndims:
+        return math.nan
+    value = np.asarray(value, dtype=np.float64)
+    index = round_away(dims.to_index(dim, value))
+    return np.where(np.isfinite(value), index, np.nan)
+
+
+@igor("IndexToScale", "w,n,n")
+def _indextoscale(call, wave, index, dim):
+    """IndexToScale(wave, index, dim): scaled value of an element"""
+    dims = dims_of(wave)
+    dim = int(dim)
+    if not 0 <= dim < dims.ndims:
+        return math.nan
+    index = np.trunc(np.asarray(index, dtype=np.float64))
+    return np.where(index > dims.sizes[dim], np.nan, dims.to_scale(dim, index))
+
+
+@igor("sum", "w,n?,n?")
+def _sum(call, wave, x1=None, x2=None):
+    """sum(waveName [, x1, x2]): sum of the points (NaN if any is NaN)"""
+    return _range_reduce(wave, x1, x2, lambda v: float(np.sum(v)))
+
+
+@igor("mean", "w,n?,n?")
+def _mean(call, wave, x1=None, x2=None):
+    """mean(waveName [, x1, x2]): average of the points (NaN if any is NaN)"""
+    return _range_reduce(wave, x1, x2, lambda v: float(np.mean(v)) if v.size else math.nan)
+
+
+@igor("median", "w,n?,n?")
+def _median(call, wave, x1=None, x2=None):
+    """median(waveName [, x1, x2]): median, NaNs skipped"""
+
+    def reducer(values):
+        values = values[~np.isnan(values)]
+        return float(np.median(values)) if values.size else math.nan
+
+    return _range_reduce(wave, x1, x2, reducer)
+
+
+@igor("Variance", "w,n?,n?")
+def _variance(call, wave, x1=None, x2=None):
+    """Variance(inWave [, x1, x2]): variance (n-1), NaN and INF ignored"""
+
+    def reducer(values):
+        values = values[np.isfinite(values)]
+        return float(np.var(values, ddof=1)) if values.size > 1 else math.nan
+
+    return _range_reduce(wave, x1, x2, reducer)
+
+
+@igor("WaveMax", "w,n?,n?")
+def _wavemax(call, wave, x1=None, x2=None):
+    """WaveMax(waveName [, x1, x2]): largest value, NaNs ignored"""
+    return _range_reduce(wave, x1, x2, lambda v: float(np.nanmax(v)) if np.any(~np.isnan(v)) else math.nan)
+
+
+@igor("WaveMin", "w,n?,n?")
+def _wavemin(call, wave, x1=None, x2=None):
+    """WaveMin(waveName [, x1, x2]): smallest value, NaNs ignored"""
+    return _range_reduce(wave, x1, x2, lambda v: float(np.nanmin(v)) if np.any(~np.isnan(v)) else math.nan)
+
+
+def _x_values(wave) -> np.ndarray:
+    """X of every point (dimension 0 scaling; other dimensions as 1D)."""
+    dims = dims_of(wave)
+    if dims.ndims == 1:
+        return dims.coords(0)
+    offset, delta = dims.scaling(0)
+    return offset + delta * np.arange(np.size(wave.values), dtype=np.float64)
+
+
+def _area(wave, x1, x2) -> float:
+    values = _flat(wave).astype(np.float64)
+    if values.size == 0:
+        return math.nan
+    xs = _x_values(wave)
+    if xs.size == 1:
+        return 0.0
+    order = np.argsort(xs, kind="stable")
+    xs, values = xs[order], values[order]
+    low_x, high_x = float(xs[0]), float(xs[-1])
+    sign = 1.0
+    a = low_x if x1 is None else x1
+    b = high_x if x2 is None else x2
+    if a > b:
+        a, b = b, a
+        sign = -1.0
+    a = min(max(a, low_x), high_x)
+    b = min(max(b, low_x), high_x)
+    inside = (xs > a) & (xs < b)
+    grid = np.concatenate([[a], xs[inside], [b]])
+    curve = np.interp(grid, xs, values)
+    if np.any(np.isnan(curve)) or np.any(np.isnan(values[(xs >= a) & (xs <= b)])):
+        return math.nan
+    return sign * float(np.trapezoid(curve, grid))
+
+
+@igor("area", "w,n?,n?")
+def _area_fn(call, wave, x1=None, x2=None):
+    """area(waveName [, x1, x2]): trapezoidal area between x1 and x2"""
+    if x1 is None and x2 is None:
+        return _area(wave, None, None)
+    return _per_point(lambda a, b: _area(wave, a, b), x1 if x1 is not None else -math.inf, x2 if x2 is not None else math.inf)
+
+
+@igor("faverage", "w,n?,n?")
+def _faverage(call, wave, x1=None, x2=None):
+    """faverage(waveName [, x1, x2]): area divided by the X range"""
+    xs = _x_values(wave)
+    if xs.size == 0:
+        return math.nan
+    low, high = float(np.min(xs)), float(np.max(xs))
+
+    def one(a, b):
+        lo, hi = (a, b) if a <= b else (b, a)
+        lo, hi = max(lo, low), min(hi, high)
+        if hi <= lo:
+            return math.nan
+        return _area(wave, lo, hi) / (hi - lo)
+
+    return _per_point(one, x1 if x1 is not None else -math.inf, x2 if x2 is not None else math.inf)
+
+
+@igor("WaveUnits", "w,n", returns="s")
+def _waveunits(call, wave, dim):
+    """WaveUnits(waveName, dim): units of a dimension (-1: data units)"""
+    dim = int(dim)
+    if dim == -1:
+        return str(wave.attrs.get("units", ""))
+    dims = dims_of(wave)
+    return dims.units(dim) if 0 <= dim < dims.ndims else ""
+
+
+@igor("NameOfWave", "w", returns="s")
+def _nameofwave(call, wave):
+    """NameOfWave(wave): the wave's name"""
+    return wave.name
+
+
+@igor("WaveExists", "r")
+def _waveexists(call, node):
+    """WaveExists(wave): 1 if the wave exists"""
+    try:
+        kind = call.runtime.resolve(node, call.ctx)
+    except IgorError:
+        return 0.0
+    return 1.0 if kind[0] == "wave" else 0.0
+
+
+@igor("WaveType", "w,n?")
+def _wavetype(call, wave, selector=0):
+    """WaveType(waveName [, selector]): number type code (2 float, 4 double, …)"""
+    if int(selector) == 1:
+        return 1.0
+    if int(selector) in (2, 3):
+        return 1.0 if int(selector) == 2 else 0.0
+    dtype = np.dtype(wave.dtype)
+    code = 0
+    if np.issubdtype(dtype, np.complexfloating):
+        code |= 1
+        dtype = np.empty(0, dtype).real.dtype
+    if dtype == np.float32:
+        code |= 2
+    elif dtype == np.float64:
+        code |= 4
+    elif np.issubdtype(dtype, np.integer):
+        code |= {1: 8, 2: 0x10, 4: 0x20, 8: 0x80}[dtype.itemsize]
+        if np.issubdtype(dtype, np.unsignedinteger):
+            code |= 0x40
+    return float(code)
+
+
+@igor("note", "w", returns="s")
+def _note(call, wave):
+    """note(waveName): the wave note"""
+    return call.runtime.wave_note(wave)
+
+
+@igor("norm", "w")
+def _norm(call, wave):
+    """norm(srcWave): square root of the sum of squares"""
+    values = np.asarray(wave.values, dtype=np.float64)
+    return float(np.sqrt(np.sum(np.abs(values) ** 2)))
+
+
+@igor("interp", "n,w,w")
+def _interp(call, x, xwave, ywave):
+    """interp(x1, xwaveName, ywaveName): linear interpolation in an XY pair"""
+    xs = _flat(xwave).astype(np.float64)
+    ys = _flat(ywave).astype(np.float64)
+    count = min(xs.size, ys.size)
+    xs, ys = xs[:count], ys[:count]
+    if count >= 2 and xs[0] > xs[-1]:
+        xs, ys = xs[::-1], ys[::-1]
+    return np.interp(np.asarray(x, dtype=np.float64), xs, ys)
+
+
+def _interp_nd(wave, positions, ndims: int):
+    from scipy.ndimage import map_coordinates
+
+    dims = dims_of(wave)
+    if dims.ndims < ndims:
+        raise IgorError(f"this function needs a {ndims}D wave")
+    values = np.asarray(wave.values, dtype=np.float64)
+    if dims.ndims == 2:
+        values = values[0] if values.ndim == 3 else values
+        axes_order = (1, 0)  # numpy (y, x)
+    else:
+        axes_order = (2, 1, 0)
+    fractional = [np.asarray(dims.to_index(dim, value), dtype=np.float64) for dim, value in enumerate(positions)]
+    grid = np.broadcast_arrays(*fractional)
+    shape = grid[0].shape
+    numpy_coords = [None] * len(grid)
+    for dim, axis in enumerate(axes_order[: len(grid)]):
+        numpy_coords[axis] = grid[dim].ravel()
+    inside = np.ones(shape, dtype=bool)
+    for dim, part in enumerate(grid):
+        inside &= (part >= -1e-9) & (part <= dims.sizes[dim] - 1 + 1e-9)
+    result = map_coordinates(values, np.stack(numpy_coords), order=1, mode="nearest").reshape(shape)
+    return np.where(inside, result, np.nan)
+
+
+@igor("Interp2D", "w,n,n")
+def _interp2d(call, wave, x, y):
+    """Interp2D(srcWaveName, x, y): bilinear interpolation (NaN outside)"""
+    return _interp_nd(wave, (x, y), 2)
+
+
+@igor("Interp3D", "w,n,n,n")
+def _interp3d(call, wave, x, y, z):
+    """Interp3D(srcWave, x, y, z): trilinear interpolation (NaN outside)"""
+    return _interp_nd(wave, (x, y, z), 3)
+
+
+@igor("BinarySearch", "w,n")
+def _binarysearch(call, wave, value):
+    """BinarySearch(waveName, val): point p with w[p] <= val < w[p+1]"""
+    values = _flat(wave).astype(np.float64)
+
+    def one(val):
+        if values.size == 0:
+            return -3.0
+        increasing = values[-1] >= values[0]
+        data = values if increasing else values[::-1]
+        if val < data[0] or val > data[-1]:
+            before = (val < values[0]) if increasing else (val > values[0])
+            return -1.0 if before else -2.0
+        index = int(np.searchsorted(data, val, side="right") - 1)
+        index = min(index, values.size - 1)
+        return float(index if increasing else values.size - 1 - index - (0 if data[index] == val else 1))
+
+    return _per_point(one, value)
+
+
+@igor("BinarySearchInterp", "w,n")
+def _binarysearchinterp(call, wave, value):
+    """BinarySearchInterp(waveName, val): fractional point where w = val"""
+    values = _flat(wave).astype(np.float64)
+    positions = np.arange(values.size, dtype=np.float64)
+
+    def one(val):
+        if values.size == 0:
+            return math.nan
+        data, index = (values, positions) if values[-1] >= values[0] else (values[::-1], positions[::-1])
+        if val < data[0] or val > data[-1]:
+            return math.nan
+        return float(np.interp(val, data, index))
+
+    return _per_point(one, value)
+
+
+# --------------------------------------------------------------- strings
+
+
+@igor("num2str", "n,s?", returns="s")
+def _num2str(call, num, fmt=None):
+    """num2str(num [, formatStr]): number as text ("%.5g")"""
+    if np.ndim(num) != 0:
+        raise IgorError("num2str needs a single number")
+    if fmt is None:
+        return format_number(num, 5)
+    from pyathina.igor_operations import format_printf
+
+    return format_printf(fmt, [num])
+
+
+@igor("num2istr", "n", returns="s")
+def _num2istr(call, num):
+    """num2istr(num): rounded number as text"""
+    value = float(round_away(num))
+    return format_number(value, 17) if math.isfinite(value) else format_number(value)
+
+
+@igor("str2num", "s")
+def _str2num(call, text):
+    """str2num(str): the number at the start of str (NaN if none)"""
+    match = re.match(r"[ \t]*([-+]?(?:0[xX][0-9A-Fa-f]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|inf|nan))", text, re.I)
+    if not match:
+        return math.nan
+    token = match.group(1)
+    if token.lower().lstrip("+-").startswith("0x"):
+        return float(int(token, 16))
+    return float(token)
+
+
+@igor("strlen", "s")
+def _strlen(call, text):
+    """strlen(str): number of bytes"""
+    return float(len(text.encode("utf-8")))
+
+
+@igor("strsearch", "s,s,n,n?")
+def _strsearch(call, text, find, start, options=0):
+    """strsearch(str, findThisStr, start [, options]): position or -1"""
+    options = int(options)
+    haystack, needle = (text.lower(), find.lower()) if options & 2 else (text, find)
+    if math.isinf(start):
+        start = len(text) - 1 if start > 0 else 0
+    start = int(min(max(start, 0), max(len(text) - 1, 0)))
+    if options & 1:
+        return float(haystack.rfind(needle, 0, start + len(needle)))
+    return float(haystack.find(needle, start))
+
+
+@igor("ReplaceString", "s,s,s,n?,n?", returns="s")
+def _replacestring(call, old, text, new, case_sense=0, max_replace=math.inf):
+    """ReplaceString(replaceThisStr, inStr, withThisStr [, caseSense [, maxReplace]]): inStr with the text replaced (case-insensitive unless caseSense)"""
+    if not old or max_replace < 1:
+        return text
+    count = 0 if math.isinf(max_replace) else int(max_replace)
+    flags = 0 if case_sense else re.IGNORECASE
+    return re.sub(re.escape(old), lambda m: new, text, count=count, flags=flags)
+
+
+@igor("UpperStr", "s", returns="s")
+def _upper(call, text):
+    """UpperStr(str): upper case"""
+    return text.upper()
+
+
+@igor("LowerStr", "s", returns="s")
+def _lower(call, text):
+    """LowerStr(str): lower case"""
+    return text.lower()
+
+
+@igor("TrimString", "s,n?", returns="s")
+def _trim(call, text, simplify=0):
+    """TrimString(str [, simplifyInternalSpaces]): whitespace removed at the ends"""
+    text = text.strip(" \t\r\n")
+    return re.sub(r"[ \t\r\n]+", " ", text) if simplify else text
+
+
+@igor("char2num", "s")
+def _char2num(call, text):
+    """char2num(str): code of the first character"""
+    return float(ord(text[0])) if text else math.nan
+
+
+@igor("num2char", "n,n?", returns="s")
+def _num2char(call, num, options=0):
+    """num2char(num [, options]): the character with this code"""
+    return chr(int(num))
+
+
+@igor("CmpStr", "s,s,n?")
+def _cmpstr(call, a, b, flags=0):
+    """CmpStr(str1, str2 [, flags]): 0 if equal, -1 or 1 otherwise (case-insensitive)"""
+    flags = int(flags)
+    if flags == 2:
+        return 0.0 if a == b else 1.0
+    if flags == 0:
+        a, b = a.casefold(), b.casefold()
+    return float((a > b) - (a < b))
+
+
+def _match(text: str, pattern: str) -> bool:
+    negate = pattern.startswith("!")
+    if negate:
+        pattern = pattern[1:]
+    regex = "^" + ".*".join(re.escape(part) for part in pattern.split("*")) + "$"
+    matched = re.match(regex, text, re.IGNORECASE | re.DOTALL) is not None
+    return matched != negate
+
+
+@igor("StringMatch", "s,s")
+def _stringmatch(call, text, pattern):
+    """StringMatch(string, matchStr): 1 if string matches (* wildcard, ! negates)"""
+    return 1.0 if _match(text, pattern) else 0.0
+
+
+@igor("SelectString", "n,s,s,s?", returns="s")
+def _selectstring(call, which, first, second, third=None):
+    """SelectString(whichOne, str1, str2 [, str3]): str1 if whichOne is 0, else str2 (with str3: negative, zero, positive)"""
+    if math.isnan(which):
+        return ""
+    if third is None:
+        return first if which == 0 else second
+    return first if which < 0 else second if which == 0 else third
+
+
+@igor("SelectNumber", "n,n,n,n?")
+def _selectnumber(call, which, first, second, third=None):
+    """SelectNumber(whichOne, val1, val2 [, val3]): val1 if whichOne is 0, else val2 (with val3: negative, zero, positive)"""
+    which = np.asarray(which, dtype=np.float64)
+    if third is None:
+        result = np.where(which == 0, first, second)
+    else:
+        result = np.where(which < 0, first, np.where(which == 0, second, third))
+    return np.where(np.isnan(which), np.nan, result)
+
+
+def _items(text: str, separator: str) -> list[str]:
+    if text == "" or separator == "":
+        return []
+    items = text.split(separator)
+    if items and items[-1] == "":
+        items.pop()
+    return items
+
+
+@igor("ItemsInList", "s,s?")
+def _itemsinlist(call, text, separator=";"):
+    """ItemsInList(listStr [, listSepStr]): number of items"""
+    return float(len(_items(text, separator)))
+
+
+@igor("StringFromList", "n,s,s?,n?", returns="s")
+def _stringfromlist(call, index, text, separator=";", offset=0):
+    """StringFromList(index, listStr [, listSepStr [, offset]]): item number index of a list ("a;b;c;")"""
+    items = _items(text[int(offset):], separator)
+    index = int(index)
+    return items[index] if 0 <= index < len(items) else ""
+
+
+@igor("AddListItem", "s,s,s?,n?", returns="s")
+def _addlistitem(call, item, text, separator=";", index=0):
+    """AddListItem(itemStr, listStr [, listSepStr [, itemNum]]): the list with an item inserted (at the start by default)"""
+    if separator == "":
+        return text
+    items = _items(text, separator)
+    position = 0 if index <= 0 else len(items) if index >= len(items) else int(index)
+    items.insert(position, item)
+    return separator.join(items) + separator
+
+
+@igor("RemoveFromList", "s,s,s?,n?", returns="s")
+def _removefromlist(call, remove, text, separator=";", match_case=1):
+    """RemoveFromList(itemOrListStr, listStr [, listSepStr [, matchCase]]): the list without these items"""
+    only_separators = separator != "" and text.replace(separator, "") == ""
+    if not remove or not text or not separator:
+        return "" if only_separators else text
+    key = (lambda s: s) if match_case else str.casefold
+    wanted = {key(t) for t in _items(remove, separator)}
+    pieces = text.split(separator)
+    out = []
+    for index, piece in enumerate(pieces):
+        last = index == len(pieces) - 1
+        if last and piece == "":
+            break
+        if key(piece) in wanted:
+            continue  # the item and its separator
+        out.append(piece + ("" if last else separator))
+    result = "".join(out)
+    return "" if result.replace(separator, "") == "" else result
+
+
+@igor("WhichListItem", "s,s,s?,n?,n?")
+def _whichlistitem(call, item, text, separator=";", start=0, match_case=1):
+    """WhichListItem(itemStr, listStr [, listSepStr [, startIndex [, matchCase]]]): index of an item, or -1"""
+    items = _items(text, separator)
+    start = int(start)
+    if not 0 <= start < max(len(items), 1):
+        return -1.0
+    key = (lambda s: s) if match_case else str.casefold
+    for index in range(start, len(items)):
+        if key(items[index]) == key(item):
+            return float(index)
+    return -1.0
+
+
+def _by_key(key: str, text: str, key_sep: str, list_sep: str, match_case) -> str | None:
+    if not key or not text:
+        return None
+    for entry in _items(text, list_sep):
+        name, sep, value = entry.partition(key_sep)
+        if not sep:
+            continue
+        if (name == key) if match_case else (name.casefold() == key.casefold()):
+            return value
+    return None
+
+
+@igor("StringByKey", "s,s,s?,s?,n?", returns="s")
+def _stringbykey(call, key, text, key_sep=":", list_sep=";", match_case=0):
+    """StringByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]]): value of a key in a "KEY:value;KEY2:value2;" list"""
+    value = _by_key(key, text, key_sep, list_sep, match_case)
+    return value if value is not None else ""
+
+
+@igor("NumberByKey", "s,s,s?,s?,n?")
+def _numberbykey(call, key, text, key_sep=":", list_sep=";", match_case=0):
+    """NumberByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]]): numeric value of a key (NaN if missing)"""
+    value = _by_key(key, text, key_sep, list_sep, match_case)
+    return _str2num(call, value) if value is not None else math.nan
+
+
+@igor("date", "", returns="s")
+def _date(call):
+    """date(): today's date as text"""
+    return datetime.now().strftime("%a, %b %d, %Y")
+
+
+@igor("time", "", returns="s")
+def _time_fn(call):
+    """time(): the time as text"""
+    return datetime.now().strftime("%I:%M:%S %p").lstrip("0")
+
+
+@igor("Secs2Date", "n,n,s?", returns="s")
+def _secs2date(call, seconds, fmt, sep="/"):
+    """Secs2Date(seconds, format): date of an Igor time (seconds since 1904)"""
+    moment = datetime(1904, 1, 1) + _timedelta(seconds)
+    fmt = int(fmt)
+    if fmt == -2:
+        return moment.strftime("%Y-%m-%d")
+    if fmt == -1:
+        return moment.strftime(f"%d{sep}%m{sep}%Y")
+    if fmt == 0:
+        return moment.strftime("%m/%d/%y")
+    if fmt == 1:
+        return moment.strftime("%A, %B %d, %Y")
+    return moment.strftime("%a, %b %d, %Y")
+
+
+@igor("Secs2Time", "n,n,n?", returns="s")
+def _secs2time(call, seconds, fmt, digits=0):
+    """Secs2Time(seconds, format): time of an Igor time"""
+    moment = datetime(1904, 1, 1) + _timedelta(seconds)
+    fmt = int(fmt)
+    if fmt == 0:
+        return moment.strftime("%I:%M %p").lstrip("0")
+    if fmt == 1:
+        return moment.strftime("%I:%M:%S %p").lstrip("0")
+    if fmt == 2:
+        return moment.strftime("%H:%M")
+    return moment.strftime("%H:%M:%S")
+
+
+def _timedelta(seconds):
+    from datetime import timedelta
+
+    return timedelta(seconds=float(seconds))
+
+
+# -------------------------------------------------------- objects and folders
+
+
+@igor("WaveList", "s,s,s", returns="s")
+def _wavelist(call, pattern, separator, options):
+    """WaveList(matchStr, separatorStr, optionsStr): names in the current data folder"""
+    runtime = call.runtime
+    wanted_dims = None
+    for option in [o for o in options.split(",") if o.strip()]:
+        key, _, value = option.partition(":")
+        if key.strip().upper() == "DIMS":
+            wanted_dims = int(float(value))
+    names = []
+    for item in runtime.experiment.items(runtime.current_folder()):
+        if not _match(item.name, pattern):
+            continue
+        if wanted_dims is not None:
+            wave = runtime.read(item)
+            if dims_of(wave).ndims != wanted_dims:
+                continue
+        names.append(item.name)
+    return "".join(name + separator for name in names)
+
+
+@igor("GetDataFolder", "n", returns="s")
+def _getdatafolder(call, mode):
+    """GetDataFolder(mode): 0 the name, 1 the full path of the current data folder"""
+    runtime = call.runtime
+    folder = runtime.current_folder()
+    if int(mode):
+        return runtime.folder_text(folder)
+    return runtime.experiment.get_folder(folder).name
+
+
+@igor("DataFolderDir", "n", returns="s")
+def _datafolderdir(call, mode):
+    """DataFolderDir(mode): FOLDERS, WAVES, VARIABLES and STRINGS of the current folder"""
+    return call.runtime.folder_listing(int(mode))
+
+
+@igor("CountObjects", "s,n")
+def _countobjects(call, path, kind):
+    """CountObjects(sourceFolderStr, objectType): 1 waves, 2 variables, 3 strings, 4 folders"""
+    runtime = call.runtime
+    folder = runtime.folder_from_path(path) if path else runtime.current_folder()
+    kind = int(kind)
+    if kind == 1:
+        return float(len(runtime.experiment.items(folder)))
+    if kind == 4:
+        return float(len(runtime.experiment.folders(folder)))
+    numeric, strings = runtime.variable_names()
+    return float(len(numeric if kind == 2 else strings))
+
+
+@igor("exists", "s")
+def _exists(call, name):
+    """exists(objNameStr): 0 unused, 1 wave, 2 variable, 3 function, 4 operation"""
+    runtime = call.runtime
+    prefix, leaf = runtime.split_name(name)
+    try:
+        folder = runtime.folder_from_path(prefix) if prefix else runtime.current_folder()
+    except IgorError:
+        return 0.0
+    if runtime.find_wave(leaf, folder, alias=False) is not None:
+        return 1.0
+    if not prefix and runtime.variable_key(leaf) is not None:
+        return 2.0
+    if leaf.casefold() in FUNCTIONS:
+        return 3.0
+    if leaf.casefold() in runtime.operations:
+        return 4.0
+    return 0.0
+
+
+@igor("GrepString", "s,s")
+def _grepstring(call, text, pattern):
+    """GrepString(string, regExprStr): 1 if the regular expression matches"""
+    try:
+        return 1.0 if re.search(pattern, text) else 0.0
+    except re.error as error:
+        raise IgorError(f"GrepString: {error}") from error
+
+
+@igor("ListMatch", "s,s,s?", returns="s")
+def _listmatch(call, text, pattern, separator=";"):
+    """ListMatch(listStr, matchStr [, listSepStr]): items matching (* wildcard)"""
+    return "".join(item + separator for item in _items(text, separator) if _match(item, pattern))
+
+
+@igor("SortList", "s,s?,n?", returns="s")
+def _sortlist(call, text, separator=";", options=0):
+    """SortList(listStr [, listSepStr [, options]]): 1 descending, 2 numeric, 4 case-insensitive, 32 unique"""
+    options = int(options)
+    items = _items(text, separator)
+    if options & 32:
+        seen, unique = set(), []
+        for item in items:
+            key = item.casefold() if options & 4 else item
+            if key not in seen:
+                seen.add(key)
+                unique.append(item)
+        items = unique
+    if options & 2:
+        key = lambda item: _str2num(call, item)
+    elif options & (8 | 16):
+        key = lambda item: [int(part) if part.isdigit() else (part.casefold() if options & 16 else part) for part in re.split(r"(\d+)", item)]
+    elif options & 4:
+        key = str.casefold
+    else:
+        key = None
+    items = sorted(items, key=key, reverse=bool(options & 1))
+    return "".join(item + separator for item in items)
+
+
+@igor("RemoveEnding", "s,s?", returns="s")
+def _removeending(call, text, ending=None):
+    """RemoveEnding(str [, endingStr]): str without the ending (or its last character)"""
+    if ending is None:
+        return text[:-1]
+    if ending and text.casefold().endswith(ending.casefold()):
+        return text[: len(text) - len(ending)]
+    return text
+
+
+@igor("DataFolderExists", "s")
+def _datafolderexists(call, path):
+    """DataFolderExists(dataFolderNameStr): 1 if the data folder exists"""
+    if not path:
+        return 1.0
+    try:
+        call.runtime.folder_from_path(path)
+    except IgorError:
+        return 0.0
+    return 1.0
+
+
+@igor("VariableList", "s,s,n", returns="s")
+def _variablelist(call, pattern, separator, code):
+    """VariableList(matchStr, separatorStr, variableTypeCode): numeric variables (4 real, 5 complex)"""
+    numeric, _ = call.runtime.variable_names()
+    names = []
+    for name in numeric:
+        value = call.runtime.get_variable(name)
+        is_complex = isinstance(value, complex)
+        if int(code) == 5 and not is_complex:
+            continue
+        if int(code) == 4 and is_complex:
+            continue
+        if _match(name, pattern):
+            names.append(name)
+    return "".join(name + separator for name in names)
+
+
+@igor("StringList", "s,s", returns="s")
+def _stringlist(call, pattern, separator):
+    """StringList(matchStr, separatorStr): string variables"""
+    _, strings = call.runtime.variable_names()
+    return "".join(name + separator for name in strings if _match(name, pattern))
+
+
+@igor("IgorVersion", "")
+def _igorversion(call):
+    """IgorVersion(): the Igor Pro version emulated (10)"""
+    return 10.0
+
+
+def describe() -> list[str]:
+    """One line per function, for ``Commands``."""
+    return [f"{function.doc or function.name}" for _, function in sorted(FUNCTIONS.items())]
+
+
+__all__ = ["FUNCTIONS", "Dims", "describe"]

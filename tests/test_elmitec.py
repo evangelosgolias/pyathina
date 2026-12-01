@@ -7,8 +7,8 @@ import unittest
 
 import numpy as np
 
-from pyAthina.elmitec import build_elmitec_axis_info, read_elmitec_dat
-from pyAthina.io import (
+from pyathina.elmitec import build_elmitec_axis_info, read_elmitec_dat
+from pyathina.io import (
     list_dat_files_in_folder,
     load_dat_folder,
     load_stack_auto,

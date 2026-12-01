@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pyAthina"
+name = "pyathina"
 dynamic = ["version"]
 description = "Photoemission electron microscopy image processing workflows."
 readme = "README.md"
@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
-    { name = "pyAthina contributors" },
+    { name = "Athina contributors" },
 ]
 dependencies = [
     "PyQt6",
@@ -53,7 +53,7 @@ docs = [
 ]
 
 [project.scripts]
-pyAthina = "pyAthina.__main__:main"
+pyathina = "pyathina.__main__:main"
 
 [project.urls]
 Documentation = "https://evangelosgolias.gitlab.io/pyathina/"
@@ -61,10 +61,10 @@ Repository = "https://gitlab.com/evangelosgolias/pyathina"
 GitHub = "https://github.com/evangelosgolias/pyathina"
 
 [tool.setuptools.dynamic]
-version = { attr = "pyAthina.__version__" }
+version = { attr = "pyathina.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["pyAthina*"]
+include = ["pyathina*"]
 
 [tool.setuptools.package-data]
-"pyAthina.xps_sources" = ["*.ibw"]
+"pyathina.xps_sources" = ["*.ibw"]

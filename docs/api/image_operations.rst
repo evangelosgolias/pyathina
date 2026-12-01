@@ -1,6 +1,6 @@
 Image operations API
 ====================
 
-.. automodule:: pyAthina.image_operations
+.. automodule:: pyathina.image_operations
    :members:
    :show-inheritance:

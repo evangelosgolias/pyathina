@@ -4,13 +4,13 @@ import unittest
 
 import numpy as np
 
-from pyAthina.models import ImageStack
-from pyAthina.profile_sampling import (
+from pyathina.models import ImageStack
+from pyathina.profile_sampling import (
     sample_line_profile_from_surface,
     sample_xps_profile_from_points,
     xps_display_axis,
 )
-from pyAthina.xpsprofile import XPSScale
+from pyathina.xpsprofile import XPSScale
 
 
 class DummyViewer:

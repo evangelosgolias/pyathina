@@ -6,15 +6,15 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.theme import widget_role
-from pyAthina.settings import use_isolated_settings
+from pyathina.theme import widget_role
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QDialog
 
-from pyAthina.lineprofile import LineProfileWindow
+from pyathina.lineprofile import LineProfileWindow
 
 
 class LineProfileMeasurementTests(unittest.TestCase):
@@ -122,7 +122,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertTrue(self.window.btn_set_scale.isEnabled())
         self.assertTrue(self.window.btn_mark_distance.isEnabled())
 
-        with patch("pyAthina.lineprofile.DistanceCalibrationDialog") as dialog:
+        with patch("pyathina.lineprofile.DistanceCalibrationDialog") as dialog:
             self.window.btn_measure_avg.setChecked(True)
             self.assertFalse(self.window.btn_set_scale.isEnabled())
             self.assertFalse(self.window.btn_mark_distance.isEnabled())
@@ -425,7 +425,7 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertFalse(window.btn_set_scale.isHidden())
         window._measure_points_raw = [(2.0, 0.0), (6.0, 0.0)]
 
-        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+        with patch("pyathina.lineprofile.LineCalibrationDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.distance.return_value = 100.0
@@ -451,7 +451,7 @@ class LineCalibrationTests(unittest.TestCase):
     def test_scale_uses_the_image_line_length(self) -> None:
         window = self.window
         bottom = window.plot_widget.getAxis("bottom")
-        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+        with patch("pyathina.lineprofile.LineCalibrationDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.distance.return_value = 2.0
@@ -479,7 +479,7 @@ class LineCalibrationTests(unittest.TestCase):
 
     def test_cancelled_dialog_keeps_natural_scale(self) -> None:
         window = self.window
-        with patch("pyAthina.lineprofile.LineCalibrationDialog") as dialog_type:
+        with patch("pyathina.lineprofile.LineCalibrationDialog") as dialog_type:
             dialog_type.return_value.exec.return_value = QDialog.DialogCode.Rejected
             window.btn_scale_line.click()
         self.assertFalse(window.is_calibrated())

@@ -5,7 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -13,9 +13,9 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.colormaps import twilight_shifted
-from pyAthina.models import ImageStack
-from pyAthina.xmld import (
+from pyathina.colormaps import twilight_shifted
+from pyathina.models import ImageStack
+from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
     XMLDFitCancelled,

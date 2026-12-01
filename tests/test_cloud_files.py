@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -19,7 +19,7 @@ from PyQt6.QtCore import QFileInfo
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileIconProvider
 
-from pyAthina.cloud_files import (
+from pyathina.cloud_files import (
     SF_DATALESS,
     BackgroundDownload,
     cloud_name,
@@ -28,7 +28,7 @@ from pyAthina.cloud_files import (
     is_online_only,
     online_only_files,
 )
-from pyAthina.workspace import ImportFileModel, NameOnlyIconProvider
+from pyathina.workspace import ImportFileModel, NameOnlyIconProvider
 
 
 def _stat(*, flags: int = 0, attributes: int = 0, mode: int = stat.S_IFREG):
@@ -46,15 +46,15 @@ class OnlineOnlyTests(unittest.TestCase):
             (_stat(flags=SF_DATALESS, mode=stat.S_IFDIR), False),
         ]
         for info, expected in cases:
-            with patch("pyAthina.cloud_files.os.stat", return_value=info):
+            with patch("pyathina.cloud_files.os.stat", return_value=info):
                 self.assertIs(is_online_only("/data/scan.dat"), expected)
-        with patch("pyAthina.cloud_files.os.stat", side_effect=OSError):
+        with patch("pyathina.cloud_files.os.stat", side_effect=OSError):
             self.assertFalse(is_online_only("/missing.dat"))
 
     def test_online_only_files_keeps_order_without_repeats(self) -> None:
         online = {"/d/b.dat", "/d/c.dat"}
         with patch(
-            "pyAthina.cloud_files.is_online_only",
+            "pyathina.cloud_files.is_online_only",
             side_effect=lambda path: str(path) in online,
         ):
             found = online_only_files(["/d/a.dat", "/d/c.dat", "/d/b.dat", "/d/c.dat"])

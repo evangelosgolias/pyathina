@@ -384,7 +384,7 @@ Scripting API
 -------------
 
 The scripting API exposes a controlled view of the current experiment through
-:class:`pyAthina.scripting.PyAthinaSession`.
+:class:`pyathina.scripting.PyAthinaSession`.
 
 .. code-block:: python
 

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pyAthina.io import (
+from pyathina.io import (
     filename_pattern_regex,
     find_files_matching,
     stack_name_from_pattern,

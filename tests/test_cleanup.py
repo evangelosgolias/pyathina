@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -16,9 +16,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from pyAthina.app import MainWindow
-from pyAthina.models import ImageStack
-from pyAthina.workspace import CleanupExperimentDialog
+from pyathina.app import MainWindow
+from pyathina.models import ImageStack
+from pyathina.workspace import CleanupExperimentDialog
 
 MB = 1_000_000
 
@@ -66,9 +66,9 @@ class CleanupTests(unittest.TestCase):
             return QDialog.DialogCode.Accepted
 
         answer = QMessageBox.StandardButton.Yes if confirm else QMessageBox.StandardButton.Cancel
-        with patch("pyAthina.app.QInputDialog.getDouble", return_value=(threshold, True)), \
+        with patch("pyathina.app.QInputDialog.getDouble", return_value=(threshold, True)), \
                 patch.object(CleanupExperimentDialog, "exec", fake_exec), \
-                patch("pyAthina.app.QMessageBox.question", return_value=answer) as question:
+                patch("pyathina.app.QMessageBox.question", return_value=answer) as question:
             self.window.cleanup_experiment()
         seen["question"] = question
         return seen
@@ -107,8 +107,8 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(sorted(self.names()), ["hidden big", "small"])
 
     def test_nothing_above_the_threshold(self) -> None:
-        with patch("pyAthina.app.QInputDialog.getDouble", return_value=(1000.0, True)), \
-                patch("pyAthina.app.QMessageBox.information") as info, \
+        with patch("pyathina.app.QInputDialog.getDouble", return_value=(1000.0, True)), \
+                patch("pyathina.app.QMessageBox.information") as info, \
                 patch.object(CleanupExperimentDialog, "exec") as exec_dialog:
             self.window.cleanup_experiment()
         info.assert_called_once()

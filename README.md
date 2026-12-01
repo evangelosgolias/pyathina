@@ -2,12 +2,12 @@
 
 Athina is a lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
 Athina is a Python version of the in-house developed athina package for Igor Pro (see https://gitlab.com/evangelosgolias/athina).
-It installs as the Python package `pyAthina`, which also names the command.
+It installs as the Python package `pyathina`, which also names the command.
 
 ## Install
 
 ```bash
-pip install pyAthina
+pip install pyathina
 ```
 
 For development from a source checkout, install the local requirements with:
@@ -21,15 +21,15 @@ pip install -r requirements.txt
 Any of these should work from the extracted project folder:
 
 ```bash
-python -m pyAthina.main
+python -m pyathina.main
 ```
 
 ```bash
-python -m pyAthina
+python -m pyathina
 ```
 
 ```bash
-python run_pyAthina.py
+python run_pyathina.py
 ```
 
 ## Documentation
@@ -90,17 +90,17 @@ command to the clipboard and exposes the same live namespace to the kernel.
 The standalone CLI works without launching Qt:
 
 ```bash
-python -m pyAthina cli new experiment.h5
-python -m pyAthina cli import experiment.h5 image.npy
-python -m pyAthina cli list experiment.h5
-python -m pyAthina cli apply experiment.h5 bin image \
+python -m pyathina cli new experiment.h5
+python -m pyathina cli import experiment.h5 image.npy
+python -m pyathina cli list experiment.h5
+python -m pyathina cli apply experiment.h5 bin image \
   --name image_binned --param z=1 --param y=2 --param x=2
-python -m pyAthina cli info experiment.h5 image_binned
+python -m pyathina cli info experiment.h5 image_binned
 ```
 
-Use `python -m pyAthina cli operations` to list available operations.
+Use `python -m pyathina cli operations` to list available operations.
 
-If you `cd` into the `pyAthina/` subfolder itself, you can also run:
+If you `cd` into the `pyathina/` subfolder itself, you can also run:
 
 ```bash
 python main.py
@@ -353,11 +353,11 @@ after opening remain in memory until the experiment is saved again.
 
 The alignment backend runs frames in parallel on multiple worker threads (NumPy, SciPy and OpenCV release the GIL for the heavy work).
 
-- The GUI defaults **Worker threads** to all CPUs available to pyAthina. Set it to `1` for serial alignment.
+- The GUI defaults **Worker threads** to all CPUs available to Athina. Set it to `1` for serial alignment.
 - For headless cluster jobs, use:
 
 ```bash
-python -m pyAthina.batch_align input.h5 aligned_stack.tif \
+python -m pyathina.batch_align input.h5 aligned_stack.tif \
   --dataset-path /root/entry/instrument/tvips/data \
   --workers 8 \
   --reference-index 0 \

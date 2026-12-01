@@ -7,15 +7,15 @@ import unittest
 import h5py
 import numpy as np
 
-from pyAthina.igor_io import load_browsable_experiment
-from pyAthina.io import (
+from pyathina.igor_io import load_browsable_experiment
+from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
     load_all_stacks_from_h5,
     load_stack_auto,
     load_stack_from_h5,
 )
-from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
-from pyAthina.settings import use_isolated_settings
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.settings import use_isolated_settings
 
 
 PSIZE = 5e-9
@@ -160,7 +160,7 @@ class PtyPyImportTests(unittest.TestCase):
 
     def test_loaded_ptypy_stack_saves_in_project(self) -> None:
         use_isolated_settings()
-        from pyAthina.experiment import Experiment
+        from pyathina.experiment import Experiment
 
         experiment = Experiment()
         for stack in load_all_stacks_from_h5(self.path):

@@ -7,7 +7,7 @@ import unittest
 import h5py
 import numpy as np
 
-from pyAthina.io import load_stack_from_h5, load_stacks_from_files
+from pyathina.io import load_stack_from_h5, load_stacks_from_files
 
 
 def _write_custom_hdf5(path: Path, offset: float = 0.0) -> None:

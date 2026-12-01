@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -22,10 +22,10 @@ from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
-from pyAthina.app import MainWindow
-from pyAthina.metadata_view import MetadataView
-from pyAthina.models import ImageStack
-from pyAthina.ui_features import CommandPaletteDialog, UserCommand
+from pyathina.app import MainWindow
+from pyathina.metadata_view import MetadataView
+from pyathina.models import ImageStack
+from pyathina.ui_features import CommandPaletteDialog, UserCommand
 
 
 class _WindowTest(unittest.TestCase):
@@ -89,7 +89,7 @@ class CommandPaletteTests(_WindowTest):
         # The Data Browser is in front when the palette opens; the palette
         # (another window) is in front while the command is chosen.
         with patch.object(CommandPaletteDialog, "exec", choose), \
-                patch("pyAthina.app.QApplication.activeWindow", return_value=self.window):
+                patch("pyathina.app.QApplication.activeWindow", return_value=self.window):
             self.window.show_command_palette()
         windows = self.window.particle_analysis_windows
         self.assertEqual([w.item_id for w in windows], [selected])
@@ -273,7 +273,7 @@ class SmallUiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_import_window_shows_readable_kinds_and_decimal_sizes(self) -> None:
-        from pyAthina.workspace import ImportFileModel
+        from pyathina.workspace import ImportFileModel
 
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "a.dat").write_bytes(b"x" * 2_000_000)
@@ -294,7 +294,7 @@ class SmallUiTests(unittest.TestCase):
             self.assertEqual(tif.siblingAtColumn(2).data(), "TIFF")
 
     def test_profile_scale_hint_names_the_axis_units(self) -> None:
-        from pyAthina.zprofile import ZProfileWindow
+        from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
         self.addCleanup(window.deleteLater)

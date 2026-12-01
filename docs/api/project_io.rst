@@ -1,12 +1,12 @@
 Project persistence API
 =======================
 
-.. automodule:: pyAthina.project_io
+.. automodule:: pyathina.project_io
    :members:
    :show-inheritance:
 
-.. automodule:: pyAthina.image_export
+.. automodule:: pyathina.image_export
    :members:
 
-.. automodule:: pyAthina.text_export
+.. automodule:: pyathina.text_export
    :members:

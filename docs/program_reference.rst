@@ -30,7 +30,7 @@ From the source checkout:
 
    python -m venv .venv
    .venv/bin/pip install -r requirements.txt
-   .venv/bin/python -m pyAthina
+   .venv/bin/python -m pyathina
 
 On Windows, use the executables under ``.venv\Scripts`` instead of
 ``.venv/bin``.

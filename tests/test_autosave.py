@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -22,11 +22,11 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from pyAthina.app import MainWindow
-from pyAthina.autosave import autosave_directory, find_recoverable
-from pyAthina.models import ImageStack
-from pyAthina.preferences import Preferences
-from pyAthina.project_io import load_experiment_hdf5
+from pyathina.app import MainWindow
+from pyathina.autosave import autosave_directory, find_recoverable
+from pyathina.models import ImageStack
+from pyathina.preferences import Preferences
+from pyathina.project_io import load_experiment_hdf5
 
 
 def _dispose(window) -> None:
@@ -229,13 +229,13 @@ class AutosaveTests(unittest.TestCase):
         skipped = []
         self.autosave.skipped.connect(skipped.append)
         usage = types.SimpleNamespace(total=10_000, used=9_000, free=1_000)
-        with patch("pyAthina.autosave.shutil.disk_usage", return_value=usage):
+        with patch("pyathina.autosave.shutil.disk_usage", return_value=usage):
             self.assertFalse(self.autosave.autosave_if_changed())
         self.assertIn("disk space", skipped[-1])
         self.assertFalse(self.autosave.recovery_path().exists())
 
     def test_saving_during_a_write_drops_that_copy_without_waiting(self) -> None:
-        from pyAthina import autosave as autosave_module
+        from pyathina import autosave as autosave_module
 
         self.autosave.configure(True, 10)
         self.add_data()
@@ -260,7 +260,7 @@ class AutosaveTests(unittest.TestCase):
         self.assertEqual(leftovers, [])  # no recovery file, no partial files
 
     def test_cancelled_save_leaves_no_files(self) -> None:
-        from pyAthina.project_io import save_experiment_hdf5
+        from pyathina.project_io import save_experiment_hdf5
 
         self.add_data()
         target = Path(self.dir.name) / "out.h5"
@@ -269,7 +269,7 @@ class AutosaveTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir.name), [])
 
     def test_stale_partial_files_are_removed(self) -> None:
-        from pyAthina.autosave import remove_stale_partial_files
+        from pyathina.autosave import remove_stale_partial_files
 
         directory = Path(self.dir.name)
         old = [directory / "abc.h5.partial", directory / ".abc.h5.partial.x1.tmp"]

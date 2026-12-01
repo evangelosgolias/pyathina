@@ -4,7 +4,7 @@ Data model
 Canonical image representation
 ------------------------------
 
-Images and image stacks are represented by :class:`pyAthina.models.ImageStack`.
+Images and image stacks are represented by :class:`pyathina.models.ImageStack`.
 The underlying :class:`xarray.DataArray` always uses dimensions ``(z, y, x)``:
 
 ``x``
@@ -47,7 +47,7 @@ In an experiment, ``ExperimentItem.full_stack`` holds the whole dataset and
 ``ExperimentItem.stack`` the current chunk (``chunk_index``) as a 3D stack.
 Every 3D tool therefore works on the chunk shown; assigning a 3D result to
 ``item.stack`` replaces that chunk, and ``Experiment.update_stack(...,
-whole=True)`` replaces the whole dataset. :mod:`pyAthina.chunks` holds the
+whole=True)`` replaces the whole dataset. :mod:`pyathina.chunks` holds the
 operations on the chunk axis itself (extract, split, remove, swap layers and
 chunks, average or sum of chunks, t profile, t–z map, combine stacks).
 
@@ -65,16 +65,16 @@ or cloud drive can change or disconnect safely.
 
 These values are read-only. Processing makes new arrays as usual, so results
 are in memory. Copies made for the original, backups and autosave share the
-read-only values instead of duplicating them. See :mod:`pyAthina.ondemand`.
+read-only values instead of duplicating them. See :mod:`pyathina.ondemand`.
 
 Experiments
 -----------
 
-:class:`pyAthina.experiment.Experiment` owns a hierarchy of folders and
-datasets. An :class:`pyAthina.experiment.ExperimentItem` contains either an
+:class:`pyathina.experiment.Experiment` owns a hierarchy of folders and
+datasets. An :class:`pyathina.experiment.ExperimentItem` contains either an
 image stack or a one-dimensional xarray profile. Names are unique within a
 folder, while immutable item identifiers provide stable provenance links.
-An :class:`pyAthina.experiment.ExperimentFolder` has a name, a parent and an
+An :class:`pyathina.experiment.ExperimentFolder` has a name, a parent and an
 optional ``note`` (set with ``Experiment.set_folder_note``).
 
 The experiment also stores notebooks and experiment-wide metadata, including
@@ -84,7 +84,7 @@ Coordinates and geometry
 ------------------------
 
 Operations should use calibrated coordinates rather than assuming pixels.
-The :class:`~pyAthina.models.ImageStack` conversion methods translate between
+The :class:`~pyathina.models.ImageStack` conversion methods translate between
 physical coordinate geometry and array indices for ROIs and line profiles.
 
 When an operation resamples data, it must update the coordinate arrays so

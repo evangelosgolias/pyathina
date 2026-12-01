@@ -1,7 +1,7 @@
 Experiment API
 ==============
 
-.. automodule:: pyAthina.experiment
+.. automodule:: pyathina.experiment
    :members:
    :undoc-members:
    :show-inheritance:

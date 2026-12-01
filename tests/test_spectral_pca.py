@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -18,14 +18,14 @@ import xarray as xr
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.analysis import ANALYSIS_METADATA_KEY
-from pyAthina.experiment import Experiment
-from pyAthina.models import ImageStack
-from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
-from pyAthina.spectral_pca import (
+from pyathina.analysis import ANALYSIS_METADATA_KEY
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.spectral_pca import (
     cluster_pca, fit_spectral_pca, pca_outputs, reconstruct_pca,
 )
-from pyAthina.spectral_pca_window import SpectralPCAWindow
+from pyathina.spectral_pca_window import SpectralPCAWindow
 
 
 def mixture():
@@ -239,14 +239,14 @@ class SpectralPCAWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "i0.txt"
             np.savetxt(path, [[280, 100], [300, 200]])
-            with patch("pyAthina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            with patch("pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 self.window._load_i0()
             np.testing.assert_allclose(self.window.i0, [100, 110, 125, 150, 200])
             self.window.calculate_pca()
             self.wait_idle()
             self.assertIsNotNone(self.window.result)
             np.savetxt(path, [[285, 100], [300, 200]])
-            with patch("pyAthina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            with patch("pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 self.window._load_i0()
             self.assertIn("extrapolation", self.window.status.text())
 

@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -24,20 +24,20 @@ import tifffile
 from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtWidgets import QApplication, QInputDialog
 
-from pyAthina import chunks, ondemand
-from pyAthina.experiment import Experiment
-from pyAthina.hdf5_parallel import read_array, write_compressed
-from pyAthina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
-from pyAthina.models import ImageStack
-from pyAthina.project_io import (
+from pyathina import chunks, ondemand
+from pyathina.experiment import Experiment
+from pyathina.hdf5_parallel import read_array, write_compressed
+from pyathina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
+from pyathina.models import ImageStack
+from pyathina.project_io import (
     PROJECT_VERSION,
     PROJECT_VERSION_4D,
     load_experiment_hdf5,
     save_experiment_hdf5,
 )
-from pyAthina.scripting import PyAthinaSession
-from pyAthina.tiff_export import export_image_item_tiff
-from pyAthina.wave_console import WaveConsole
+from pyathina.scripting import PyAthinaSession
+from pyathina.tiff_export import export_image_item_tiff
+from pyathina.wave_console import WaveConsole
 
 
 def hyper(nt=3, nz=4, ny=5, nx=6, dtype=np.float32) -> np.ndarray:
@@ -287,7 +287,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(stack.axis_units("t"), "s")
 
     def test_igor_hdf5_experiment_wave_with_chunks(self) -> None:
-        from pyAthina.igor_io import load_h5xp_experiment
+        from pyathina.igor_io import load_h5xp_experiment
 
         wave = np.arange(3 * 4 * 2 * 5, dtype=np.float32).reshape(3, 4, 2, 5)  # x, y, z, t
         path = self.directory / "igor.h5xp"
@@ -308,7 +308,7 @@ class FileTests(unittest.TestCase):
         np.save(first, hyper())
         np.save(second, hyper())
         # Refused from the file headers, before anything is loaded.
-        with patch("pyAthina.io.load_stack_auto", side_effect=AssertionError("loaded")):
+        with patch("pyathina.io.load_stack_auto", side_effect=AssertionError("loaded")):
             with self.assertRaisesRegex(ValueError, "a.npy holds 4D data"):
                 load_stacks_from_files([first, second])
 
@@ -388,7 +388,7 @@ class FileTests(unittest.TestCase):
         np.testing.assert_array_equal(other.full_stack.data[0], -1.0)
         np.testing.assert_array_equal(other.original_stack.data, hyper())
         # No room for the temporary copy: read into memory, as before.
-        with patch("pyAthina.ondemand.fill_temporary", side_effect=OSError("disk full")):
+        with patch("pyathina.ondemand.fill_temporary", side_effect=OSError("disk full")):
             fallback = load_experiment_hdf5(path).get(item.item_id)
         self.assertFalse(ondemand.is_on_demand(fallback.full_stack.data))
         np.testing.assert_array_equal(fallback.full_stack.data, hyper())
@@ -587,7 +587,7 @@ class AppTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from pyAthina.app import MainWindow
+        from pyathina.app import MainWindow
 
         self.window = MainWindow()
         self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
@@ -629,7 +629,7 @@ class AppTests(unittest.TestCase):
     def test_remove_images_from_every_chunk(self) -> None:
         with (
             patch.object(QInputDialog, "getText", return_value=("1,2", True)),
-            patch("pyAthina.app.QMessageBox.warning", side_effect=AssertionError),
+            patch("pyathina.app.QMessageBox.warning", side_effect=AssertionError),
         ):
             self.window.remove_active_images()
         full = self.item.full_stack
@@ -641,8 +641,8 @@ class AppTests(unittest.TestCase):
         worker = MagicMock()
         thread = MagicMock()
         return (
-            patch("pyAthina.app.AlignmentWorker", return_value=worker),
-            patch("pyAthina.app.create_alignment_thread", return_value=thread),
+            patch("pyathina.app.AlignmentWorker", return_value=worker),
+            patch("pyathina.app.create_alignment_thread", return_value=thread),
         )
 
     def test_drift_correction_returns_to_its_chunk(self) -> None:
@@ -687,7 +687,7 @@ class AppTests(unittest.TestCase):
         )
 
     def test_centre_histogram_of_every_chunk_keeps_chunk_order(self) -> None:
-        from pyAthina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+        from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 
         self.window.set_item_chunk(self.item_id, 2)  # runs first
         self.window.set_item_all_chunks(self.item_id, True)
@@ -708,7 +708,7 @@ class AppTests(unittest.TestCase):
         )
 
     def test_drift_memory_check_counts_the_whole_4d_result(self) -> None:
-        from pyAthina.preferences import Preferences
+        from pyathina.preferences import Preferences
 
         window = self.window
         plain_id = window.add_stack_to_experiment(ImageStack(np.zeros((4, 5, 6), np.float32), name="plain"))
@@ -754,7 +754,7 @@ class AppUITests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from pyAthina.app import MainWindow
+        from pyathina.app import MainWindow
 
         self.window = MainWindow()
         self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
@@ -762,7 +762,7 @@ class AppUITests(unittest.TestCase):
         self.window._set_active_window(self.item_id)
         self.item = self.window.experiment.get(self.item_id)
         self.display = self.window.stack_display_windows[self.item_id]
-        self.warnings = patch("pyAthina.app.QMessageBox.warning", side_effect=AssertionError)
+        self.warnings = patch("pyathina.app.QMessageBox.warning", side_effect=AssertionError)
         self.warnings.start()
 
     def tearDown(self) -> None:
@@ -832,7 +832,7 @@ class AppUITests(unittest.TestCase):
         window.action_show_4d_processing.trigger()
         self.assertTrue(panel.isVisible())
         self.assertIs(panel.centralWidget(), page)
-        self.assertEqual(panel.windowTitle(), "pyAthina 4D data processing Panel")
+        self.assertEqual(panel.windowTitle(), "Athina 4D data processing Panel")
         self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 0/2 (time = 0 s)")
         window.set_item_chunk(self.item_id, 2)
         self.assertEqual(processing.lbl_four_d_target.text(), "Target: hs, chunk 2/2 (time = 2 s)")
@@ -920,7 +920,7 @@ class AppUITests(unittest.TestCase):
         dialog.settings.return_value = {
             "name": "ab", "label": "time", "units": "s", "start": 10.0, "step": 5.0,
         }
-        with patch("pyAthina.app.CombineChunksDialog", return_value=dialog):
+        with patch("pyathina.app.CombineChunksDialog", return_value=dialog):
             self.window.combine_stacks_to_4d([first, second])
         (combined,) = self.items_named("ab")
         np.testing.assert_array_equal(combined.full_stack.data, hyper()[:2])

@@ -46,7 +46,7 @@ Saved profiles use the ``pyathina_analysis`` schema. The schema stores:
 Scripting provenance
 --------------------
 
-Datasets created through :class:`pyAthina.scripting.PyAthinaSession` additionally
+Datasets created through :class:`pyathina.scripting.PyAthinaSession` additionally
 store ``pyathina_script_operation`` with timestamp, interface, operation,
 parameters, source identifiers, and the Athina scripting version.
 

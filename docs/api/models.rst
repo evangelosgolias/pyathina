@@ -1,7 +1,7 @@
 Data model API
 ==============
 
-.. automodule:: pyAthina.models
+.. automodule:: pyathina.models
    :members:
    :undoc-members:
    :show-inheritance:
@@ -9,6 +9,6 @@ Data model API
 4D datasets
 -----------
 
-.. automodule:: pyAthina.chunks
+.. automodule:: pyathina.chunks
    :members:
    :show-inheritance:

@@ -7,9 +7,9 @@ import unittest
 import numpy as np
 import tifffile
 
-from pyAthina.image_operations import rgb_stack_to_grayscale
-from pyAthina.io import load_stack_from_tiff, rgb_to_grayscale
-from pyAthina.models import ImageStack
+from pyathina.image_operations import rgb_stack_to_grayscale
+from pyathina.io import load_stack_from_tiff, rgb_to_grayscale
+from pyathina.models import ImageStack
 
 
 class RgbTiffTests(unittest.TestCase):

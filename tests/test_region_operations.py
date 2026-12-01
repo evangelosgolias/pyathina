@@ -4,8 +4,8 @@ import unittest
 
 import numpy as np
 
-from pyAthina.models import ImageStack
-from pyAthina.region_operations import (
+from pyathina.models import ImageStack
+from pyathina.region_operations import (
     format_region_statistics,
     partition_pixels,
     partition_stack,

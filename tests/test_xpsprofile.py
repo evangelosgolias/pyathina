@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from pyAthina.xpsprofile import (
+from pyathina.xpsprofile import (
     metadata_number,
     start_voltage_from_metadata,
     xps_binding_energy_axis,

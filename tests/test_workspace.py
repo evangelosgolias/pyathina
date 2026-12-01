@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.theme import tokens as theme_tokens, widget_role
-from pyAthina.settings import use_isolated_settings
+from pyathina.theme import tokens as theme_tokens, widget_role
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -49,8 +49,8 @@ from PyQt6.QtWidgets import (
     QScrollArea,
 )
 
-from pyAthina.analysis import analysis_tag, get_analysis_metadata
-from pyAthina.app import (
+from pyathina.analysis import analysis_tag, get_analysis_metadata
+from pyathina.app import (
     ALIGNMENT_EXPERIMENT_METADATA_KEY,
     ALIGNMENT_SETTINGS_KEY,
     COMMAND_SHORTCUTS_SETTINGS_KEY,
@@ -61,9 +61,9 @@ from pyAthina.app import (
     WORKPLACE_SPACES_METADATA_KEY,
     MainWindow,
 )
-from pyAthina.settings import app_settings
-from pyAthina.ui_features import UserCommand
-from pyAthina.experiment import (
+from pyathina.settings import app_settings
+from pyathina.ui_features import UserCommand
+from pyathina.experiment import (
     COPY_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
     SAVED_XPS_PROFILE_METADATA_KEY,
@@ -72,33 +72,33 @@ from pyAthina.experiment import (
     USER_NOTE_METADATA_KEY,
     Experiment,
 )
-from pyAthina.image_operations import (
+from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
     STACKED_DATA_METADATA_KEY,
     rotate_stack,
 )
-from pyAthina.fft_filter import FFTFilterWindow
-from pyAthina.image_rotation import ImageRotationWindow
-from pyAthina.pca_background import (
+from pyathina.fft_filter import FFTFilterWindow
+from pyathina.image_rotation import ImageRotationWindow
+from pyathina.pca_background import (
     PCABackgroundModel,
     PCABackgroundWindow,
     robust_pca_decompose,
 )
-from pyAthina.particle_analysis import (
+from pyathina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
     ParticleAnalysisWindow,
     analyze_particles,
 )
-from pyAthina.lineprofile import LineProfileWindow
-from pyAthina.models import ImageStack
-from pyAthina.processing import apply_warp, line_slice_from_stack
-from pyAthina.region_operations import partition_stack
-from pyAthina.profile_sampling import sample_line_profile_from_surface
-from pyAthina.profileviewer import SavedProfileWindow
-from pyAthina.project_io import save_experiment_hdf5
-from pyAthina.viewer import LINE_END_COLOR, LINE_START_COLOR
-from pyAthina.workspace import (
+from pyathina.lineprofile import LineProfileWindow
+from pyathina.models import ImageStack
+from pyathina.processing import apply_warp, line_slice_from_stack
+from pyathina.region_operations import partition_stack
+from pyathina.profile_sampling import sample_line_profile_from_surface
+from pyathina.profileviewer import SavedProfileWindow
+from pyathina.project_io import save_experiment_hdf5
+from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
+from pyathina.workspace import (
     RegionStatisticsDialog,
     BackgroundRemovalDialog,
     DatasetScalingDialog,
@@ -112,9 +112,9 @@ from pyAthina.workspace import (
     ThumbnailLabel,
     XMLDFitDialog,
 )
-from pyAthina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
-from pyAthina.xmld import fit_xmld_map
-from pyAthina.zprofile import ZProfileScaleDialog
+from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
+from pyathina.xmld import fit_xmld_map
+from pyathina.zprofile import ZProfileScaleDialog
 
 
 def _pixel_aspect(display) -> float:
@@ -268,7 +268,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.processing_window.windowTitle(),
-            "pyAthina Operations Panel",
+            "Athina Operations Panel",
         )
 
         self.assertIs(self.window.centralWidget(), self.window.workspace)
@@ -566,7 +566,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.window._alignment_running)
 
     def test_wave_console_updates_open_viewers_and_closes_killed_waves(self) -> None:
-        from pyAthina.wave_console import WaveConsole
+        from pyathina.wave_console import WaveConsole
 
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 4, 4)), name="w1")
@@ -699,7 +699,7 @@ class WorkspaceTests(unittest.TestCase):
             workspace.load_paths_requested.connect(loaded.append)
 
             with patch(
-                "pyAthina.app.QFileDialog.getOpenFileNames"
+                "pyathina.app.QFileDialog.getOpenFileNames"
             ) as file_dialog:
                 with patch.object(
                     workspace, "_selected_paths", return_value=[str(image_file)]
@@ -786,7 +786,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
     def test_shortcut_cheatsheet_opens_from_db_button_and_lists_shortcuts(self) -> None:
-        from pyAthina.shortcut_cheatsheet import native_shortcut_text
+        from pyathina.shortcut_cheatsheet import native_shortcut_text
 
         self.assertEqual(
             self.window._command_default_shortcuts()["shortcut_cheatsheet"],
@@ -850,7 +850,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
     def test_shortcut_cheatsheet_shows_customised_shortcuts(self) -> None:
-        from pyAthina.shortcut_cheatsheet import native_shortcut_text
+        from pyathina.shortcut_cheatsheet import native_shortcut_text
 
         self.window._command_shortcuts["browser_rename"] = "Ctrl+Shift+R"
         self.window._install_command_shortcuts()
@@ -1127,7 +1127,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog = MagicMock()
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.source_ids.return_value = (first_id, second_id)
-        with patch("pyAthina.app.XMCDSourceDialog", return_value=dialog):
+        with patch("pyathina.app.XMCDSourceDialog", return_value=dialog):
             self.window.processing.btn_calculate_xmcd.click()
 
         names = [item.name for item in self.window.experiment.items()]
@@ -1380,7 +1380,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(individual.isVisible())
         self.assertEqual(
             individual.windowTitle(),
-            f"pyAthina {title} Panel",
+            f"Athina {title} Panel",
         )
         self.assertIs(individual.centralWidget(), page)
         self.assertIs(page.parent(), individual)
@@ -1432,7 +1432,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(individual.isVisible())
         self.assertEqual(
             individual.windowTitle(),
-            "pyAthina Explore Panel",
+            "Athina Explore Panel",
         )
         self.assertIs(individual.centralWidget(), page)
 
@@ -1532,7 +1532,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_measurement_window_saves_angle_undo_and_clear(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from pyAthina.workspace import MEASUREMENT_METADATA_KEY
+        from pyathina.workspace import MEASUREMENT_METADATA_KEY
 
         stack = ImageStack(np.zeros((1, 11, 11)), name="marked").with_linear_axis_ranges(
             x_range=(0.0, 10.0),
@@ -2068,7 +2068,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("Review", True),
         ):
             self.window.create_workplace_space()
@@ -2108,7 +2108,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.spaces_panel.isVisible())
         self.assertEqual(
             self.window.spaces_panel.windowTitle(),
-            "pyAthina Spaces",
+            "Athina Spaces",
         )
         self.assertNotIn(
             self.window.spaces_panel,
@@ -2442,7 +2442,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.spaces_panel.list_spaces.item(0)
         )
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("Renamed", True),
         ):
             QTest.mouseDClick(
@@ -2524,7 +2524,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
 
     def test_orphans_button_counts_and_stands_out_while_hidden(self) -> None:
-        from pyAthina.theme import ROLE_PROPERTY
+        from pyathina.theme import ROLE_PROPERTY
 
         kept_id = self._space_image("kept")
         orphan_id = self._space_image("orphan")
@@ -2536,7 +2536,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(button.text(), "Orphans")
         self.assertEqual(button.property(ROLE_PROPERTY), "neutral")
         # Deleting "Review" leaves its window in no space, hidden.
-        with patch("pyAthina.app.QMessageBox.question",
+        with patch("pyathina.app.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes):
             self.window.delete_active_workplace_space()
         orphan = self.window.stack_display_windows[orphan_id]
@@ -2759,7 +2759,7 @@ class WorkspaceTests(unittest.TestCase):
                 300,
             )
             with patch(
-                "pyAthina.app.DatasetImageExportDialog",
+                "pyathina.app.DatasetImageExportDialog",
                 return_value=image_dialog,
             ):
                 self.assertTrue(self.window.export_image_dialog())
@@ -2775,7 +2775,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(self.window.action_export_profile_txt.isEnabled())
             profile_path = Path(directory) / "profile-output.txt"
             with patch(
-                "pyAthina.app.QFileDialog.getSaveFileName",
+                "pyathina.app.QFileDialog.getSaveFileName",
                 return_value=(str(profile_path), "Text files (*.txt)"),
             ):
                 self.assertTrue(self.window.export_profile_txt_dialog())
@@ -2807,7 +2807,7 @@ class WorkspaceTests(unittest.TestCase):
         image = display._render_displayed_image(1200)
         self.assertEqual(image.width(), 1200)
         self.assertGreater(image.height(), 0)
-        self.assertEqual(image.text("Software"), "pyAthina")
+        self.assertEqual(image.text("Software"), "Athina")
         self.assertEqual(image.text("ItemId"), item_id)
         self.assertEqual(image.text("DisplayedLayer"), "1")
         self.assertEqual(image.text("SourcePath"), "/data/rendered.h5")
@@ -2829,7 +2829,7 @@ class WorkspaceTests(unittest.TestCase):
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.export_settings.return_value = (path, "PNG", 300)
             with patch(
-                "pyAthina.workspace.DisplayImageExportDialog",
+                "pyathina.workspace.DisplayImageExportDialog",
                 return_value=dialog,
             ):
                 self.assertTrue(display.save_displayed_image())
@@ -2846,10 +2846,10 @@ class WorkspaceTests(unittest.TestCase):
                 300,
             )
             with patch(
-                "pyAthina.workspace.DisplayImageExportDialog",
+                "pyathina.workspace.DisplayImageExportDialog",
                 return_value=tiff_dialog,
             ) as tiff_dialog_class, patch(
-                "pyAthina.workspace.tifffile.imwrite",
+                "pyathina.workspace.tifffile.imwrite",
                 wraps=tifffile.imwrite,
             ) as tiff_writer:
                 self.assertTrue(display.save_displayed_image())
@@ -2876,7 +2876,7 @@ class WorkspaceTests(unittest.TestCase):
                     True,
                 )
                 with patch(
-                    "pyAthina.workspace.DisplayImageExportDialog",
+                    "pyathina.workspace.DisplayImageExportDialog",
                     return_value=vector_dialog,
                 ):
                     self.assertTrue(display.save_displayed_image())
@@ -3059,7 +3059,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(self.window.workspace.btn_set_root.isEnabled())
 
             with patch(
-                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+                "pyathina.workspace.QFileDialog.getExistingDirectory",
             ) as choose_directory:
                 self.window.workspace.btn_set_root.click()
 
@@ -3085,7 +3085,7 @@ class WorkspaceTests(unittest.TestCase):
             # Nothing selected: the dialog opens at the current root.
             selection.clearSelection()
             with patch(
-                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+                "pyathina.workspace.QFileDialog.getExistingDirectory",
                 return_value=str(chosen),
             ) as choose_directory:
                 workspace.btn_set_root.click()
@@ -3107,7 +3107,7 @@ class WorkspaceTests(unittest.TestCase):
                 | QItemSelectionModel.SelectionFlag.Rows,
             )
             with patch(
-                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+                "pyathina.workspace.QFileDialog.getExistingDirectory",
                 return_value="",
             ) as choose_directory:
                 workspace.btn_set_root.click()
@@ -3164,8 +3164,8 @@ class WorkspaceTests(unittest.TestCase):
             return True
 
         for target, fake in (
-            ("pyAthina.app.online_only_files", online_only),
-            ("pyAthina.cloud_files.download_files", held_download),
+            ("pyathina.app.online_only_files", online_only),
+            ("pyathina.cloud_files.download_files", held_download),
         ):
             patcher = patch(target, side_effect=fake)
             patcher.start()
@@ -3233,9 +3233,9 @@ class WorkspaceTests(unittest.TestCase):
             # A failed download is not a broken file: Open Recent keeps it.
             self.window._remember_recent_experiment(path)
             with patch(
-                "pyAthina.cloud_files.download_files",
+                "pyathina.cloud_files.download_files",
                 side_effect=OSError("The network went away"),
-            ), patch("pyAthina.app.QMessageBox.critical") as critical, patch.object(
+            ), patch("pyathina.app.QMessageBox.critical") as critical, patch.object(
                 self.window,
                 "_confirm_replace_experiment_with_unsaved_changes",
                 return_value=True,
@@ -3243,11 +3243,68 @@ class WorkspaceTests(unittest.TestCase):
                 self.window._open_recent_experiment(str(path))
             critical.assert_called_once()
             self.assertIn("The network went away", critical.call_args.args[2])
-            self.assertTrue(self.window._last_open_download_stopped)
+            self.assertTrue(self.window._last_open_refused)
             self.assertIn(
                 str(path.resolve()),
                 [str(Path(p).resolve()) for p in self.window._recent_experiment_paths],
             )
+
+    def test_download_for_a_replaced_experiment_is_not_loaded(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cloud.npy"
+            np.save(path, np.ones((3, 4), dtype=np.float32))
+            release = self._simulate_online_only("cloud.npy")
+            self.window.load_workspace_paths([str(path)])
+
+            # Another experiment opens while the file downloads.
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ):
+                self.window.create_new_experiment()
+            opened = self.window.experiment
+            release.set()
+
+            self.assertTrue(self._wait_until(lambda: not self.window._downloads))
+            self.assertEqual(opened.items(), [])
+            self.assertIn(
+                "another experiment is open now",
+                self.window.statusBar().currentMessage(),
+            )
+
+    def test_open_recent_keeps_an_experiment_it_could_not_open_yet(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kept.h5"
+            save_experiment_hdf5(Experiment(), path)
+            self.window._remember_recent_experiment(path)
+
+            def recent() -> list[str]:
+                return [
+                    str(Path(p).resolve())
+                    for p in self.window._recent_experiment_paths
+                ]
+
+            # Busy with an XMLD fit: refused, and the file stays listed.
+            self.window._xmld_fit_thread = object()
+            try:
+                with patch("pyathina.app.QMessageBox.information") as information:
+                    self.window._open_recent_experiment(str(path))
+            finally:
+                self.window._xmld_fit_thread = None
+            information.assert_called_once()
+            self.assertIn(str(path.resolve()), recent())
+
+            # A file that cannot be read does leave the list.
+            path.write_bytes(b"not an experiment")
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ), patch("pyathina.app.QMessageBox.critical") as critical:
+                self.window._open_recent_experiment(str(path))
+            critical.assert_called_once()
+            self.assertNotIn(str(path.resolve()), recent())
 
     def test_load_selected_imports_files_individually_and_stays_on_loader(
         self,
@@ -3288,7 +3345,7 @@ class WorkspaceTests(unittest.TestCase):
             )
             _write_test_ibw(image, image_data, name="image")
 
-            with patch("pyAthina.app.QMessageBox.critical") as error:
+            with patch("pyathina.app.QMessageBox.critical") as error:
                 self.window.load_workspace_paths([str(line), str(image)])
 
             error.assert_not_called()
@@ -3407,7 +3464,7 @@ class WorkspaceTests(unittest.TestCase):
                 h5.create_dataset("first", data=np.zeros((2, 3, 4)))
 
             with patch(
-                "pyAthina.app.QFileDialog.getOpenFileNames",
+                "pyathina.app.QFileDialog.getOpenFileNames",
                 return_value=([str(path)], "All files (*)"),
             ) as get_files:
                 self.window.load_hdf5_folder_dialog()
@@ -3471,7 +3528,7 @@ class WorkspaceTests(unittest.TestCase):
             dialog = HDF5ImportProfileDialog(parent=self.window)
             try:
                 with patch(
-                    "pyAthina.workspace.QFileDialog.getOpenFileName",
+                    "pyathina.workspace.QFileDialog.getOpenFileName",
                     return_value=(str(path), "HDF import profiles (*.json)"),
                 ):
                     dialog.btn_load_profile.click()
@@ -3494,7 +3551,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_set_hdf_import_profile_does_not_open_file_picker(self) -> None:
         with (
-            patch("pyAthina.app.QFileDialog.getOpenFileName") as open_file,
+            patch("pyathina.app.QFileDialog.getOpenFileName") as open_file,
             patch.object(HDF5ImportProfileDialog, "exec", return_value=QDialog.DialogCode.Accepted),
         ):
             self.window.set_hdf_import_profile_dialog()
@@ -3538,7 +3595,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.workspace.set_root_path(root)
 
             with patch(
-                "pyAthina.app.QInputDialog.getText",
+                "pyathina.app.QInputDialog.getText",
                 return_value=("7206", True),
             ):
                 self.window.workspace.btn_load_id_stack.click()
@@ -3592,9 +3649,14 @@ class WorkspaceTests(unittest.TestCase):
                 attrs["load_pattern_search_root"], str(root.resolve())
             )
 
-            # Subfolders too; Return in the field loads.
+            # Subfolders too; Return in the field loads. Walking the folders
+            # runs in the background, with Athina usable meanwhile.
             workspace.chk_pattern_subfolders.setChecked(True)
             QTest.keyClick(workspace.pattern_edit, Qt.Key.Key_Return)
+            self.assertTrue(
+                self._wait_until(lambda: len(self.window.experiment.items()) == 2)
+            )
+            self.assertEqual(self.window._background_calls, [])
             deep = [
                 item for item in self.window.experiment.items()
                 if item.stack.data_array.attrs.get("load_pattern_search_scope")
@@ -3605,9 +3667,10 @@ class WorkspaceTests(unittest.TestCase):
                 deep[0].stack.data[:, 0, 0], [1.0, 2.0, 10.0]
             )
 
-            with patch("pyAthina.app.QMessageBox.information") as information:
+            with patch("pyathina.app.QMessageBox.information") as information:
                 workspace.pattern_edit.setText("*-9999-*")
                 workspace.btn_load_pattern_stack.click()
+                self.assertTrue(self._wait_until(lambda: information.called))
             information.assert_called_once()
             self.assertEqual(len(self.window.experiment.items()), 2)
 
@@ -3656,7 +3719,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             window.btn_overwrite.click()
@@ -3674,6 +3737,48 @@ class WorkspaceTests(unittest.TestCase):
         window.close()
         QApplication.processEvents()
         self.assertNotIn(item_id, self.window.image_rotation_windows)
+
+    def test_rotate_window_follows_replaced_data_and_closes_with_its_dataset(
+        self,
+    ) -> None:
+        values = np.random.default_rng(2).random((1, 8, 10))
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="tilt"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.open_image_rotation()
+        window = self.window.image_rotation_windows[item_id]
+        window.set_angle(20.0)
+        requests: list = []
+        window.save_copy_requested.connect(lambda *args: requests.append(args))
+
+        # The data are replaced, as by Restore from backup: the window shows
+        # them from 0° before it acts on an angle chosen for the old data.
+        item = self.window.experiment.get(item_id)
+        item.stack = ImageStack(values * 2.0, name="tilt")
+        window.btn_save_copy.click()
+        self.assertEqual(requests, [])
+        self.assertIs(window.stack, item.stack)
+        self.assertEqual(window.angle(), 0.0)
+        self.assertIn("The dataset changed", window.status.text())
+        window.btn_save_copy.click()
+        self.assertEqual(len(requests), 1)
+
+        # Removing the dataset closes the window, which holds its data.
+        with patch.object(self.window, "_confirm_removal", return_value=True):
+            self.window.close_and_remove_dataset(item_id)
+        QApplication.processEvents()
+        self.assertNotIn(item_id, self.window.image_rotation_windows)
+        self.assertIsNone(self.window.experiment.get(item_id))
+
+    def test_fft_button_is_off_during_drift_correction(self) -> None:
+        processing = self.window.processing
+        processing.set_alignment_running(True)
+        try:
+            self.assertFalse(processing.btn_fft.isEnabled())
+            self.assertFalse(processing.btn_rotate_image.isEnabled())
+        finally:
+            processing.set_alignment_running(False)
 
     def test_centre_histogram_shifts_each_layer_in_place_with_a_backup(self) -> None:
         rng = np.random.default_rng(5)
@@ -3724,7 +3829,7 @@ class WorkspaceTests(unittest.TestCase):
                 "selected_item_ids",
                 return_value=[reference_id],
             ), patch(
-                "pyAthina.app.QInputDialog.getText", return_value=(text, True)
+                "pyathina.app.QInputDialog.getText", return_value=(text, True)
             ):
                 button.click()
 
@@ -3752,7 +3857,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(averaged), 1)
         np.testing.assert_allclose(averaged[0].stack.data, 6.0 / 2.5)
 
-        with patch("pyAthina.app.QMessageBox.warning") as warning:
+        with patch("pyathina.app.QMessageBox.warning") as warning:
             run("7")
         warning.assert_called_once()
         self.assertEqual(len(results()), 2)
@@ -3780,7 +3885,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         provider = self.window.workspace.xps_saved_settings_provider
         self.assertFalse(provider())
-        with patch("pyAthina.app.QMessageBox.information") as information:
+        with patch("pyathina.app.QMessageBox.information") as information:
             self.assertEqual(
                 self.window.xps_profiles_from_saved_settings([first]), []
             )
@@ -3804,7 +3909,7 @@ class WorkspaceTests(unittest.TestCase):
         np.testing.assert_allclose(saved["line_points"], [[2.0, 2.0], [6.0, 2.0]])
         json.dumps(saved)  # kept in the experiment file as JSON
 
-        with patch("pyAthina.app.QMessageBox.information") as information:
+        with patch("pyathina.app.QMessageBox.information") as information:
             made = self.window.xps_profiles_from_saved_settings(
                 [first, second, layered]
             )
@@ -3824,6 +3929,18 @@ class WorkspaceTests(unittest.TestCase):
             )
             metadata = get_analysis_metadata(item)
             self.assertTrue(metadata["parameters"]["saved_settings"])
+
+        # A line reaching the image's outer edge (half a pixel beyond the
+        # first and last pixel centres, 0 and 11) is on the image.
+        saved["line_points"] = [[-0.5, 2.0], [11.5, 2.0]]
+        with patch("pyathina.app.QMessageBox.information") as information:
+            made = self.window.xps_profiles_from_saved_settings([first])
+        information.assert_not_called()
+        self.assertEqual(len(made), 1)
+        saved["line_points"] = [[-0.5, 2.0], [12.5, 2.0]]
+        with patch("pyathina.app.QMessageBox.information") as information:
+            self.assertEqual(self.window.xps_profiles_from_saved_settings([first]), [])
+        self.assertIn("outside this image", information.call_args.args[2])
 
     def test_loader_folder_expansion_uses_natural_dat_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3920,6 +4037,47 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.remove_experiment_folder(folder.folder_id)
         self.assertNotIn(folder.folder_id, self.window.folder_note_windows)
+
+    def test_folder_note_window_and_notes_changed_elsewhere(self) -> None:
+        experiment = self.window.experiment
+        folder = experiment.create_folder("Sample A")
+        self.window._refresh_browser(select_id=folder.folder_id)
+        self.window.show_folder_note(folder.folder_id)
+        dialog = self.window.folder_note_windows[folder.folder_id]
+        yes = QMessageBox.StandardButton.Yes
+
+        # Changed elsewhere (the console refreshes the browser), not edited
+        # here: the window shows the new note.
+        experiment.set_folder_note(folder.folder_id, "annealed")
+        self.window._refresh_browser()
+        self.assertEqual(dialog.note_edit.toPlainText(), "annealed")
+
+        # Edited here, then changed elsewhere: the edit stays, and Save note
+        # asks before replacing the newer note.
+        dialog.note_edit.setPlainText("my text")
+        experiment.set_folder_note(folder.folder_id, "console text")
+        self.window._refresh_browser()
+        self.assertEqual(dialog.note_edit.toPlainText(), "my text")
+        with patch(
+            "pyathina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            dialog.btn_save_note.click()
+        question.assert_called_once()
+        self.assertEqual(folder.note, "console text")
+        with patch("pyathina.app.QMessageBox.question", return_value=yes):
+            dialog.btn_save_note.click()
+        self.assertEqual(folder.note, "my text")
+        with patch("pyathina.app.QMessageBox.question") as question:
+            dialog.note_edit.setPlainText("my text, later")
+            dialog.btn_save_note.click()
+        question.assert_not_called()
+        self.assertEqual(folder.note, "my text, later")
+
+        # A whitespace-only note (from a file written elsewhere) is no note.
+        folder.note = "  \n "
+        self.window.workspace._update_preview()
+        self.assertNotIn("Note:", self.window.workspace.preview_details.text())
 
     def test_folder_note_counts_as_an_unsaved_change(self) -> None:
         folder = self.window.experiment.create_folder("Sample A")
@@ -4167,7 +4325,7 @@ class WorkspaceTests(unittest.TestCase):
                 packages.create_dataset("ignored_wave", data=outside)
 
             with patch(
-                "pyAthina.app.QFileDialog.getOpenFileName",
+                "pyathina.app.QFileDialog.getOpenFileName",
                 return_value=(
                     str(path),
                     "Igor Pro experiments (*.h5xp)",
@@ -4534,7 +4692,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.workspace.btn_remove.click()
@@ -4564,7 +4722,7 @@ class WorkspaceTests(unittest.TestCase):
         ]
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.remove_experiment_items(item_ids)
@@ -4593,7 +4751,7 @@ class WorkspaceTests(unittest.TestCase):
 
         # Removing the backup alone keeps its source.
         backup = experiment.create_backup(item_id)
-        with patch("pyAthina.app.QMessageBox.question", return_value=yes):
+        with patch("pyathina.app.QMessageBox.question", return_value=yes):
             self.window.remove_experiment_items([backup.item_id])
         self.assertIsNone(experiment.get(backup.item_id))
         self.assertIsNotNone(experiment.get(item_id))
@@ -4601,7 +4759,7 @@ class WorkspaceTests(unittest.TestCase):
         # A backup can only restore its source: it goes with it.
         backup = experiment.create_backup(item_id)
         with patch(
-            "pyAthina.app.QMessageBox.question", return_value=yes
+            "pyathina.app.QMessageBox.question", return_value=yes
         ) as question:
             self.window.remove_experiment_items([item_id])
         self.assertEqual(
@@ -4618,7 +4776,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         experiment.create_backup(third_id)
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.remove_experiment_items([other_id, third_id])
@@ -4794,7 +4952,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.source_ids.return_value = (second_id, first_id)
         with patch(
-            "pyAthina.app.XMCDSourceDialog",
+            "pyathina.app.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -4817,7 +4975,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.workspace._browser_items[second_id].setSelected(True)
         dialog.source_ids.return_value = (first_id, second_id)
         with patch(
-            "pyAthina.app.XMCDSourceDialog",
+            "pyathina.app.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -4847,7 +5005,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyAthina.app.XMCDSourceDialog",
+            "pyathina.app.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -4881,7 +5039,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyAthina.app.XMCDSourceDialog",
+            "pyathina.app.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_interactive_xmcd.click()
@@ -4910,7 +5068,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.window.processing.btn_align.isEnabled())
 
         before_filter = interactive.result_stack().data.copy()
-        with patch("pyAthina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "gaussian"
@@ -5019,7 +5177,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyAthina.app.XMCDSourceDialog",
+            "pyathina.app.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_interactive_image_calculation.click()
@@ -5059,7 +5217,7 @@ class WorkspaceTests(unittest.TestCase):
         dialog.source_ids.return_value = (first_id, second_id)
         dialog.expression.return_value = "w1-2*log(w2)"
 
-        with patch("pyAthina.app.ImageCalculationDialog", return_value=dialog):
+        with patch("pyathina.app.ImageCalculationDialog", return_value=dialog):
             self.window.processing.btn_image_calculation.click()
 
         saved = next(
@@ -5082,7 +5240,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_interactive_image_calculation.isEnabled()
         )
 
-        with patch("pyAthina.app.QMessageBox.information") as information:
+        with patch("pyathina.app.QMessageBox.information") as information:
             self.window.processing.btn_interactive_image_calculation.click()
 
         information.assert_called_once()
@@ -5101,7 +5259,7 @@ class WorkspaceTests(unittest.TestCase):
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[second_id].setSelected(True)
 
-        with patch("pyAthina.app.QMessageBox.warning") as warning:
+        with patch("pyathina.app.QMessageBox.warning") as warning:
             self.window.processing.btn_calculate_xmcd.click()
         self.assertIn("identical dimensions", warning.call_args.args[2])
         self.assertFalse(
@@ -5117,7 +5275,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[matching_id].setSelected(True)
-        with patch("pyAthina.app.QMessageBox.warning") as warning:
+        with patch("pyathina.app.QMessageBox.warning") as warning:
             self.window.processing.btn_interactive_xmcd.click()
         self.assertIn("two single images", warning.call_args.args[2])
         self.assertEqual(self.window.interactive_xmcd_windows, [])
@@ -5251,10 +5409,10 @@ class WorkspaceTests(unittest.TestCase):
             self.window.workspace._browser_items[source_id]
         )
         with patch(
-            "pyAthina.app.QInputDialog.getInt",
+            "pyathina.app.QInputDialog.getInt",
             return_value=(6, True),
         ), patch(
-            "pyAthina.app.random_sample_xmcd_indices",
+            "pyathina.app.random_sample_xmcd_indices",
             return_value=(
                 [0, 1, 2, 3, 4, 5],
                 [4, 5, 6, 7, 8, 9],
@@ -5316,7 +5474,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.processing.btn_xmcd_combinations.click()
@@ -5353,11 +5511,11 @@ class WorkspaceTests(unittest.TestCase):
                 return_value=[source_id],
             ),
             patch(
-                "pyAthina.app.XMLDFitDialog.exec",
+                "pyathina.app.XMLDFitDialog.exec",
                 return_value=QDialog.DialogCode.Accepted,
             ),
             patch(
-                "pyAthina.app.XMLDFitDialog.settings",
+                "pyathina.app.XMLDFitDialog.settings",
                 return_value=settings,
             ),
         ):
@@ -5404,11 +5562,11 @@ class WorkspaceTests(unittest.TestCase):
                 return_value=[source_id],
             ),
             patch(
-                "pyAthina.app.XMLDFitDialog.exec",
+                "pyathina.app.XMLDFitDialog.exec",
                 return_value=QDialog.DialogCode.Accepted,
             ),
             patch(
-                "pyAthina.app.XMLDFitDialog.settings",
+                "pyathina.app.XMLDFitDialog.settings",
                 return_value=settings,
             ),
         ):
@@ -5512,7 +5670,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.window.workspace.data_tree.clearSelection()
         with patch(
-            "pyAthina.app.QInputDialog.getItem",
+            "pyathina.app.QInputDialog.getItem",
             return_value=(
                 "angular-series | fit fit-123 | "
                 "K0 + K1*sin(2*(x + K2))",
@@ -5661,7 +5819,7 @@ class WorkspaceTests(unittest.TestCase):
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[second_id].setSelected(True)
 
-        with patch("pyAthina.app.QMessageBox.critical") as critical:
+        with patch("pyathina.app.QMessageBox.critical") as critical:
             self.window.workspace.btn_make_stack.click()
 
         critical.assert_called_once()
@@ -5752,7 +5910,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("kept_stack", True),
         ):
             self.window.rename_experiment_item(transient.item_id)
@@ -5764,7 +5922,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(kept.name, "kept_stack")
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("ath_tr_stack", True),
         ):
             self.window.rename_experiment_item(transient.item_id)
@@ -5795,7 +5953,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         for name in ("ath_tr_stack_donotdelete", "ath_tr_stack"):
             with patch(
-                "pyAthina.app.QInputDialog.getText",
+                "pyathina.app.QInputDialog.getText",
                 return_value=(name, True),
             ):
                 self.window.rename_experiment_item(transient.item_id)
@@ -5941,7 +6099,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(item_id)
 
         with patch(
-            "pyAthina.app.QInputDialog.getItem",
+            "pyathina.app.QInputDialog.getItem",
             return_value=("XZY  (new X=X, Y=Z, Z=Y)", True),
         ):
             self.window.processing.btn_rotate_axes.click()
@@ -6057,7 +6215,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyAthina.app.BinningDialog") as dialog_type:
+        with patch("pyathina.app.BinningDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.factors.return_value = (2, 3, 4)
@@ -6092,7 +6250,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyAthina.app.ResamplingDialog") as dialog_type:
+        with patch("pyathina.app.ResamplingDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.target_shape.return_value = (3, 5, 7)
@@ -6133,7 +6291,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type:
+        with patch("pyathina.app.BackgroundRemovalDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.background_method.return_value = "surface"
@@ -6167,7 +6325,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "danger")
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.processing.btn_operations_restore.click()
@@ -6191,7 +6349,7 @@ class WorkspaceTests(unittest.TestCase):
         display.show_roi(True)
         display.viewer.set_roi(*roi_physical)
 
-        with patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type:
+        with patch("pyathina.app.BackgroundRemovalDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.background_method.return_value = "surface"
@@ -6232,7 +6390,7 @@ class WorkspaceTests(unittest.TestCase):
         display.set_frame(1)
         self.window._set_active_window(item_id)
 
-        with patch("pyAthina.app.FlattenBackgroundDialog") as dialog_type:
+        with patch("pyathina.app.FlattenBackgroundDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.array_size.return_value = 3
@@ -6268,8 +6426,8 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(item_id)
 
         with (
-            patch("pyAthina.app.BackgroundRemovalDialog") as dialog_type,
-            patch("pyAthina.app.QMessageBox.information"),
+            patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
+            patch("pyathina.app.QMessageBox.information"),
         ):
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
@@ -6661,7 +6819,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyAthina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "gaussian"
@@ -6677,7 +6835,7 @@ class WorkspaceTests(unittest.TestCase):
         filtered = self.window.experiment.get(item_id)
         self.assertLess(filtered.stack.data[0, 4, 5], 100.0)
 
-        with patch("pyAthina.app.ThresholdDialog") as dialog_type:
+        with patch("pyathina.app.ThresholdDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.threshold_method.return_value = "manual"
@@ -6694,7 +6852,7 @@ class WorkspaceTests(unittest.TestCase):
         thresholded = self.window.experiment.get(item_id)
         self.assertEqual(float(np.nanmax(thresholded.stack.data)), 1.0)
 
-        with patch("pyAthina.app.EdgeDetectionDialog") as dialog_type:
+        with patch("pyathina.app.EdgeDetectionDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.edge_method.return_value = "sobel"
@@ -6817,7 +6975,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(stacked.item_id)
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             self.window.processing.btn_unpack_to_source.click()
@@ -6857,7 +7015,7 @@ class WorkspaceTests(unittest.TestCase):
         display.slider.setValue(2)
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("2", True),
         ):
             self.window.processing.btn_remove_images.click()
@@ -6886,7 +7044,7 @@ class WorkspaceTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("1,3", True),
         ):
             self.window.processing.btn_extract_images.click()
@@ -6950,7 +7108,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(source_id)
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("1,3", True),
         ):
             self.window.processing.btn_extract_images_to_folder.click()
@@ -6990,7 +7148,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(source_id)
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             self.window.processing.btn_average_delete_stack.click()
@@ -7116,7 +7274,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(header.sortIndicatorSection(), 0)
 
     def test_data_browser_columns_can_be_chosen_from_the_header(self) -> None:
-        from pyAthina.workspace import DATA_BROWSER_COLUMNS
+        from pyathina.workspace import DATA_BROWSER_COLUMNS
 
         workspace = self.window.workspace
         tree = workspace.data_tree
@@ -7137,7 +7295,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(actions["Name"].isEnabled())
         self.assertTrue(actions["Name"].isChecked())
 
-        from pyAthina.workspace import DATA_BROWSER_HIDDEN_COLUMNS_KEY
+        from pyathina.workspace import DATA_BROWSER_HIDDEN_COLUMNS_KEY
 
         settings = app_settings()
         saved = settings.value(DATA_BROWSER_HIDDEN_COLUMNS_KEY, None)
@@ -7162,7 +7320,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(tree.isColumnHidden(0))
 
     def test_created_and_modified_columns(self) -> None:
-        from pyAthina.image_operations import bin_stack
+        from pyathina.image_operations import bin_stack
 
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 8, 8)), name="timed")
@@ -7216,13 +7374,13 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(second, display)
         self.window._refresh_browser(select_id=first)
         self.assertEqual(self.window.workspace.selected_item_id(), first)
-        with patch("pyAthina.app.QApplication.activeWindow", return_value=display):
+        with patch("pyathina.app.QApplication.activeWindow", return_value=display):
             self.assertEqual(self.window._analysis_tool_item().item_id, second)
-        with patch("pyAthina.app.QApplication.activeWindow", return_value=self.window):
+        with patch("pyathina.app.QApplication.activeWindow", return_value=self.window):
             self.assertEqual(self.window._analysis_tool_item().item_id, first)
 
     def test_header_menu_lists_every_sort_order(self) -> None:
-        from pyAthina.workspace import DATA_BROWSER_SORT_ORDERS
+        from pyathina.workspace import DATA_BROWSER_SORT_ORDERS
 
         workspace = self.window.workspace
 
@@ -7514,7 +7672,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, action) -> None:
                 captured["action"] = action
 
-        with patch("pyAthina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.workspace.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         mime_data = captured["mime_data"]
@@ -7570,7 +7728,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, _action) -> None:
                 pass
 
-        with patch("pyAthina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.workspace.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         payload = json.loads(
@@ -7625,7 +7783,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, action) -> None:
                 captured["action"] = action
 
-        with patch("pyAthina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.workspace.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         mime_data = captured["mime_data"]
@@ -7998,7 +8156,7 @@ class WorkspaceTests(unittest.TestCase):
                 ImageStack(2.0 * np.ones((1, 3, 4)), name="unsaved")
             )
             with patch(
-                "pyAthina.app.QMessageBox.question",
+                "pyathina.app.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Cancel,
             ) as question:
                 self.assertFalse(self.window.revert_experiment_changes())
@@ -8006,7 +8164,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIsNotNone(self.window.experiment.get(unsaved_id))
 
             with patch(
-                "pyAthina.app.QMessageBox.question",
+                "pyathina.app.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Ok,
             ) as question:
                 self.assertTrue(self.window.revert_experiment_changes())
@@ -8063,7 +8221,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.window.windowTitle(),
-            "pyAthina Data Browser[*]",
+            "Athina Data Browser[*]",
         )
         self.assertFalse(self.window.isWindowModified())
         self.assertEqual(
@@ -8091,7 +8249,7 @@ class WorkspaceTests(unittest.TestCase):
         original_attrs = dict(item.stack.data_array.attrs)
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("experiment alias", True),
         ):
             self.window.rename_experiment_item(item_id)
@@ -8147,7 +8305,7 @@ class WorkspaceTests(unittest.TestCase):
 
         source.stack.data[:] = 7.0
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.workspace.restore_backup_requested.emit(
@@ -8250,7 +8408,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._refresh_browser(select_id=folder.folder_id)
 
         with patch(
-            "pyAthina.app.QInputDialog.getText",
+            "pyathina.app.QInputDialog.getText",
             return_value=("After", True),
         ):
             self.window.rename_experiment_folder(folder.folder_id)
@@ -8278,7 +8436,7 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.window.add_stack_to_experiment(stack)
 
-            with patch("pyAthina.app.QMessageBox.critical") as critical:
+            with patch("pyathina.app.QMessageBox.critical") as critical:
                 saved = self.window.save_experiment_file(source)
 
             self.assertFalse(saved)
@@ -8374,7 +8532,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyAthina.app.DatasetScalingDialog") as dialog_class:
+        with patch("pyathina.app.DatasetScalingDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.scaling.return_value = (
@@ -8428,7 +8586,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyAthina.app.DatasetScalingDialog") as dialog_class:
+        with patch("pyathina.app.DatasetScalingDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.scaling.return_value = (
@@ -9425,7 +9583,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(square.stack.data.shape[1], square.stack.data.shape[2])
 
         marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
-        with patch("pyAthina.app.RegionStatisticsDialog") as dialog:
+        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
             self._trigger(marquee.build_menu(), "ROI stats")
         text = dialog.call_args[0][0]
         self.assertIn("Statistics of igor-marquee", text)
@@ -9493,7 +9651,7 @@ class WorkspaceTests(unittest.TestCase):
             QTest.qWait(30)
 
     def test_save_roi_and_apply_it_to_another_image(self) -> None:
-        from pyAthina.experiment import SAVED_RECT_ROI_METADATA_KEY
+        from pyathina.experiment import SAVED_RECT_ROI_METADATA_KEY
 
         _first_id, first = self._marquee_test_display("roi-source")
         apply_enabled = lambda: next(
@@ -12319,7 +12477,7 @@ class WorkspaceTests(unittest.TestCase):
             "color": "#1565c0",
             "title": "Domain polar plot",
         }
-        with patch("pyAthina.app.DomainPolarDialog", return_value=dialog):
+        with patch("pyathina.app.DomainPolarDialog", return_value=dialog):
             self.window.make_domain_polar_plot()
 
         self.assertEqual(len(self.window.domain_polar_windows), 1)
@@ -12635,11 +12793,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyAthina.app.AlignmentWorker",
+                "pyathina.app.AlignmentWorker",
                 return_value=fake_worker,
             ),
             patch(
-                "pyAthina.app.create_alignment_thread",
+                "pyathina.app.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -12688,7 +12846,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
 
         with patch(
-            "pyAthina.app.QMessageBox.question",
+            "pyathina.app.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.restore_original_stack()
@@ -12715,11 +12873,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyAthina.app.AlignmentWorker",
+                "pyathina.app.AlignmentWorker",
                 return_value=fake_worker,
             ) as worker_factory,
             patch(
-                "pyAthina.app.create_alignment_thread",
+                "pyathina.app.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -12761,11 +12919,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyAthina.app.AlignmentWorker",
+                "pyathina.app.AlignmentWorker",
                 return_value=fake_worker,
             ) as worker_factory,
             patch(
-                "pyAthina.app.create_alignment_thread",
+                "pyathina.app.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -12932,11 +13090,11 @@ class WorkspaceTests(unittest.TestCase):
 
         with (
             patch(
-                "pyAthina.app.AlignmentWorker",
+                "pyathina.app.AlignmentWorker",
                 return_value=fake_worker,
             ),
             patch(
-                "pyAthina.app.create_alignment_thread",
+                "pyathina.app.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -12948,7 +13106,7 @@ class WorkspaceTests(unittest.TestCase):
             if item.kind == "backup"
         ]
         self.assertEqual([item.item_id for item in backups], [existing.item_id])
-        with patch("pyAthina.app.QMessageBox.critical"):
+        with patch("pyathina.app.QMessageBox.critical"):
             self.window._on_alignment_failed("test failure")
         self.assertTrue(self.window.processing.btn_restore.isEnabled())
         self.window._cleanup_alignment_thread()
@@ -13222,7 +13380,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._set_active_window(item_id)
 
         try:
-            with patch("pyAthina.app.QMessageBox.information") as information:
+            with patch("pyathina.app.QMessageBox.information") as information:
                 self.window.plot_line_slice()
             information.assert_not_called()
             self.assertTrue(display.viewer._line_draw_mode)
@@ -13321,7 +13479,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_spectral_pca_opens_selected_snapshot_and_saves_new_folder(self) -> None:
         from tests.test_spectral_pca import mixture
-        from pyAthina.spectral_pca import fit_spectral_pca, pca_outputs
+        from pyathina.spectral_pca import fit_spectral_pca, pca_outputs
 
         item = self.window.experiment.add_stack(mixture())
         self.window._refresh_browser(select_id=item.item_id)
@@ -13357,7 +13515,7 @@ class WorkspaceTests(unittest.TestCase):
         from threading import Event
         import time
         from tests.test_spectral_pca import mixture
-        from pyAthina.spectral_pca_window import SpectralPCAWindow
+        from pyathina.spectral_pca_window import SpectralPCAWindow
 
         gate = Event()
         popup = SpectralPCAWindow("source", mixture(), parent=self.window)
@@ -13370,7 +13528,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn(popup, self.window.spectral_pca_windows)
             self.assertTrue(popup.is_running)
             event = QCloseEvent()
-            with patch("pyAthina.app.QMessageBox.information"):
+            with patch("pyathina.app.QMessageBox.information"):
                 self.window.closeEvent(event)
             self.assertFalse(event.isAccepted())
         finally:
@@ -13384,7 +13542,7 @@ class WorkspaceTests(unittest.TestCase):
         original = self.window.experiment
         self.window._xmld_fit_thread = object()
         try:
-            with patch("pyAthina.app.QMessageBox.information") as information:
+            with patch("pyathina.app.QMessageBox.information") as information:
                 self.window.create_new_experiment()
                 self.assertFalse(self.window.open_experiment_file("/nonexistent.h5"))
                 self.assertFalse(self.window.open_igor_h5xp_file("/nonexistent.h5xp"))
@@ -13394,7 +13552,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window._xmld_fit_thread = None
 
     def test_xmld_completion_uses_snapshot_after_source_changes(self) -> None:
-        from pyAthina.xmld import DEFAULT_XMLD_CONSTRAINTS, DEFAULT_XMLD_FIT_FUNCTION
+        from pyathina.xmld import DEFAULT_XMLD_CONSTRAINTS, DEFAULT_XMLD_FIT_FUNCTION
         angles = np.linspace(-np.pi / 2, np.pi / 2, 7)
         data = np.array([np.full((2, 3), 5 + np.cos(2 * a)) for a in angles])
         source_id = self.window.add_stack_to_experiment(ImageStack(data, name="original"))
@@ -13441,7 +13599,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window.spectral_pca_windows.append(busy)
         try:
             event = QCloseEvent()
-            with patch("pyAthina.app.QMessageBox.information") as information:
+            with patch("pyathina.app.QMessageBox.information") as information:
                 self.window.closeEvent(event)
             self.assertFalse(event.isAccepted())
             information.assert_called_once()

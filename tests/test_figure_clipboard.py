@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyAthina.figure_clipboard import (
+from pyathina.figure_clipboard import (
     MINIMUM_EXPORT_WIDTH,
     copy_window_figure,
     install_figure_copy_shortcut,
@@ -97,7 +97,7 @@ class FigureClipboardTests(unittest.TestCase):
         image = render_view(self.top_plot, scale=2.0)
         self.assertEqual(image.width(), 2 * self.top_plot.width())
         self.assertEqual(image.height(), 2 * self.top_plot.height())
-        self.assertEqual(image.text("Software"), "pyAthina")
+        self.assertEqual(image.text("Software"), "Athina")
 
     def test_window_without_graphs_is_not_handled(self):
         empty = QMainWindow()
@@ -114,8 +114,8 @@ class StackDisplayCopyTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_image_display_uses_its_own_copy_rendering(self):
-        from pyAthina.app import MainWindow
-        from pyAthina.models import ImageStack
+        from pyathina.app import MainWindow
+        from pyathina.models import ImageStack
 
         window = MainWindow()
         window._suppress_close_save_prompt = True
@@ -164,7 +164,7 @@ class CopyButtonTests(unittest.TestCase):
         QApplication.clipboard().clear()
 
     def test_corner_copy_button_sits_top_right_and_copies_its_graph(self):
-        from pyAthina.figure_clipboard import add_corner_copy_button
+        from pyathina.figure_clipboard import add_corner_copy_button
 
         plot = pg.PlotWidget()
         self.addCleanup(plot.deleteLater)
@@ -181,8 +181,8 @@ class CopyButtonTests(unittest.TestCase):
         self.assertFalse(QApplication.clipboard().image().isNull())
 
     def test_profile_windows_have_a_copy_button(self):
-        from pyAthina.lineprofile import LineProfileWindow
-        from pyAthina.zprofile import ZProfileWindow
+        from pyathina.lineprofile import LineProfileWindow
+        from pyathina.zprofile import ZProfileWindow
 
         for window_class in (LineProfileWindow, ZProfileWindow):
             QApplication.clipboard().clear()
@@ -207,7 +207,7 @@ class ProfileStylePanelTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_default_curve_stroke_is_four_pixels(self):
-        from pyAthina.profile_style import ProfileCurveStyle
+        from pyathina.profile_style import ProfileCurveStyle
 
         self.assertEqual(ProfileCurveStyle().width, 4.0)
         self.assertEqual(ProfileCurveStyle.from_dict({}).width, 4.0)

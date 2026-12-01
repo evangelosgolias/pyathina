@@ -7,7 +7,7 @@ from io import StringIO
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import app_settings, use_isolated_settings
+from pyathina.settings import app_settings, use_isolated_settings
 
 use_isolated_settings()
 
@@ -15,8 +15,8 @@ import numpy as np
 from PyQt6.QtCore import QEvent, QUrl
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.experiment import Experiment
-from pyAthina.igor_syntax import (
+from pyathina.experiment import Experiment
+from pyathina.igor_syntax import (
     Binary,
     IgorSyntaxError,
     Operation,
@@ -25,10 +25,10 @@ from pyAthina.igor_syntax import (
     parse_expression,
     parse_line,
 )
-from pyAthina.models import ImageStack
-from pyAthina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
-from pyAthina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
-from pyAthina.wave_console import Wave, WaveConsole, wave_alias
+from pyathina.models import ImageStack
+from pyathina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
+from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
+from pyathina.wave_console import Wave, WaveConsole, wave_alias
 
 
 class _ConsoleCase(unittest.TestCase):
@@ -222,7 +222,7 @@ class ConsoleWindowTests(unittest.TestCase):
 
 class ConsoleGuideTests(unittest.TestCase):
     def test_every_command_has_a_guide_entry(self) -> None:
-        from pyAthina import console_help, igor_functions, igor_operations
+        from pyathina import console_help, igor_functions, igor_operations
 
         igor = {entry.name.casefold() for entry in console_help.entries("igor")}
         operations = {
@@ -239,17 +239,17 @@ class ConsoleGuideTests(unittest.TestCase):
     def test_manual_page_is_current(self) -> None:
         from pathlib import Path
 
-        from pyAthina import console_help
+        from pyathina import console_help
 
         page = Path(__file__).resolve().parents[1] / "docs" / "console_guide.rst"
         self.assertEqual(
             page.read_text(encoding="utf-8"),
             console_help.rst(),
-            "Regenerate it: python -m pyAthina.console_help > docs/console_guide.rst",
+            "Regenerate it: python -m pyathina.console_help > docs/console_guide.rst",
         )
 
     def test_commands_and_search(self) -> None:
-        from pyAthina import console_help
+        from pyathina import console_help
 
         found = console_help.html("igor", "beam")
         self.assertIn("ImageStats", found)
@@ -279,7 +279,7 @@ class ConsoleGuidePanelTests(unittest.TestCase):
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_question_mark_opens_the_guide_beside_the_command_line(self) -> None:
-        from pyAthina import console_help
+        from pyathina import console_help
 
         for key in (CONSOLE_MODE_KEY, CONSOLE_GUIDE_KEY):
             app_settings().remove(key)
@@ -317,7 +317,7 @@ class ConsoleGuidePanelTests(unittest.TestCase):
 
 
     def test_guide_follows_the_appearance(self) -> None:
-        from pyAthina import theme
+        from pyathina import theme
 
         previous = theme.current_appearance()
         self.addCleanup(theme.apply_appearance, previous, app=self.app)
@@ -695,7 +695,7 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.igor("mt").shape, (3, 2))
         self.run_lines("Make/O/N=64 sig = sin(2*pi*4*p/64); FFT/MAG/DEST=spec sig")
         self.assertEqual(self.printed("Print numpnts(spec), WaveMax(spec), x2pnt(spec, 4/64)"), ["33  32  4"])
-        self.assertIn("pyAthina waves are real", self.run_lines("FFT sig"))
+        self.assertIn("Athina waves are real", self.run_lines("FFT sig"))
         self.assertEqual(
             self.printed('SplitString/E="([a-z]+)([0-9]+)" "abc123", s1, s2; Print s1, s2, V_flag'),
             ["abc  123  2"],
@@ -720,7 +720,7 @@ class IgorEmulationTests(_ConsoleCase):
 
     def test_pyathina_extras(self) -> None:
         # A new name assigned wave data makes a wave with the first source's
-        # scaling; command syntax of pyAthina operations changes the wave.
+        # scaling; command syntax of Athina operations changes the wave.
         self.run_lines('SetScale/P x 100, 2, "um", w1; xmcd = (w1 - 1) / (w1 + 1)')
         self.assertEqual(self.printed("Print DimOffset(xmcd, 0), WaveUnits(xmcd, 0)"), ["100  um"])
         self.run_lines("w2 = Bin(w1, 2)", "Bin w1, 2")

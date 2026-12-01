@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -16,7 +16,7 @@ from PyQt6.QtCore import QMimeData
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.baseline import (
+from pyathina.baseline import (
     AUTO_BASELINE_TYPES,
     XAS_L23_BASELINE_TYPE,
     BaselineSubtractionWindow,
@@ -24,10 +24,10 @@ from pyAthina.baseline import (
     interpolate_baseline,
     xas_l23_background,
 )
-from pyAthina.lineprofile import LineProfileWindow
-from pyAthina.profile_style import ProfileCurveStyle, ProfileStylePanel
-from pyAthina.zprofile import ZProfileWindow
-from pyAthina.profile_operations import (
+from pyathina.lineprofile import LineProfileWindow
+from pyathina.profile_style import ProfileCurveStyle, ProfileStylePanel
+from pyathina.zprofile import ZProfileWindow
+from pyathina.profile_operations import (
     PROFILE_MIME_TYPE,
     ProfileDropPlotWidget,
     SmoothingDialog,
@@ -86,7 +86,7 @@ class ProfileOperationTests(unittest.TestCase):
         )
 
         with patch(
-            "pyAthina.profile_style.QColorDialog.getColor",
+            "pyathina.profile_style.QColorDialog.getColor",
             return_value=QColor(),
         ) as get_color:
             panel._choose_color()

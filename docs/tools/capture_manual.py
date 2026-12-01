@@ -28,12 +28,12 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
-from pyAthina.app import MainWindow  # noqa: E402
-from pyAthina.models import ImageStack  # noqa: E402
+from pyathina.app import MainWindow  # noqa: E402
+from pyathina.models import ImageStack  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "_static" / "manual"
 # Names given on the command line: write only those images.
@@ -208,7 +208,7 @@ capture(
 iw.hide()
 
 # --------------------------------------------------------------- 2 hdf5
-from pyAthina.workspace import HDF5ImportProfileDialog  # noqa: E402
+from pyathina.workspace import HDF5ImportProfileDialog  # noqa: E402
 
 dialog = HDF5ImportProfileDialog()
 dialog.resize(1000, 640)
@@ -255,7 +255,7 @@ capture(
 save_plain("browser-header-menu", browser.build_column_menu())
 
 # ------------------------------------------------------------ 4 metadata
-from pyAthina.workspace import MetadataDialog  # noqa: E402
+from pyathina.workspace import MetadataDialog  # noqa: E402
 
 meta = MetadataDialog(experiment.get(stack_id))
 meta.resize(640, 560)
@@ -476,7 +476,7 @@ capture(
 )
 
 # ------------------------------------------------- 13 cleanup experiment
-from pyAthina.workspace import CleanupExperimentDialog  # noqa: E402
+from pyathina.workspace import CleanupExperimentDialog  # noqa: E402
 
 cleanup_rows = [
     {
@@ -532,7 +532,7 @@ editor.revert()
 editor.close()
 
 # ----------------------------------------------------- 14 saving/autosave
-from pyAthina.preferences import Preferences, PreferencesDialog  # noqa: E402
+from pyathina.preferences import Preferences, PreferencesDialog  # noqa: E402
 from PyQt6.QtWidgets import QTabWidget  # noqa: E402
 
 prefs = PreferencesDialog(Preferences(autosave_enabled=True))

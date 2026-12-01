@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -23,13 +23,13 @@ from PyQt6.QtCore import QEvent, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-import pyAthina.app as app_module
-import pyAthina.project_io as project_io
-from pyAthina import hdf5_parallel
-from pyAthina.app import MainWindow
-from pyAthina.experiment import Experiment
-from pyAthina.models import ImageStack
-from pyAthina.processing import align_stack_multi_roi_translation, align_stack_to_reference
+import pyathina.app as app_module
+import pyathina.project_io as project_io
+from pyathina import hdf5_parallel
+from pyathina.app import MainWindow
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.processing import align_stack_multi_roi_translation, align_stack_to_reference
 
 
 def _layers(dtype, shape=(3, 1100, 1000), seed=0) -> np.ndarray:
@@ -65,7 +65,7 @@ class ParallelHdf5Tests(unittest.TestCase):
 
     def test_files_with_automatic_chunks_read_identically(self) -> None:
         data = _layers(np.uint16, shape=(5, 777, 1031))
-        with h5py.File(self.path, "w") as h5:  # as pyAthina <= 1.0 wrote it
+        with h5py.File(self.path, "w") as h5:  # as Athina <= 1.0 wrote it
             h5.create_dataset(
                 "data", data=data, compression="gzip",
                 compression_opts=1, shuffle=True,

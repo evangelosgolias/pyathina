@@ -1,0 +1,566 @@
+"""The console guide: rules and every command of both console modes.
+
+One source for the console's ? panel, the ``Commands`` listing and the
+manual page ``docs/console_guide.rst`` (regenerate it with
+``python -m pyathina.console_help > docs/console_guide.rst``; a test checks
+it is current and that every command has an entry).
+"""
+
+from __future__ import annotations
+
+import html as _html
+import re
+from dataclasses import dataclass
+
+MODES = ("python", "igor")
+TITLES = {"python": "Python", "igor": "Igor Pro emulation"}
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One command: what you type, its syntax and what it does."""
+
+    name: str
+    syntax: str
+    text: str
+    insert: str = ""  # put on the command line (default: name + " " or "(")
+
+    def template(self, mode: str) -> str:
+        if self.insert:
+            return self.insert
+        if mode == "python" or self.syntax.startswith(self.name + "("):
+            return self.name + "("
+        return self.name + " "
+
+
+@dataclass(frozen=True)
+class Rule:
+    """An example and what it shows."""
+
+    code: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Section:
+    title: str
+    intro: str = ""
+    rules: tuple = ()
+    entries: tuple = ()
+    runnable: bool = False  # its examples can be put on the command line
+
+
+# ------------------------------------------------------------- Igor Pro
+
+
+_IGOR_RULES = (
+    Section(
+        "Quick start",
+        "Igor Pro's command line: one line, commands separated by ;, "
+        "// starts a comment. Names ignore case. Undo reverts a command line.",
+        rules=(
+            Rule("Make/O/N=(100,100) img = x + 10*y", "a new wave; the right side runs for every point"),
+            Rule("img[0][] = q", "row 0, every column: p q r are the point's row, column, layer"),
+            Rule("img = stack[p][q][10]", "layer 10 of a stack"),
+            Rule("Duplicate/O cp, xmcd; xmcd = (cp - cm)/(cp + cm)", "two commands on one line"),
+            Rule("Print mean(img), WaveMax(img)", "results print below the command"),
+            Rule("ImageStats/BEAM/R=roi stack", "average spectrum inside an ROI → W_ISBeamAvg"),
+            Rule("Undo", "revert the last command line (Athina)"),
+        ),
+        runnable=True,
+    ),
+    Section(
+        "Dimensions and points",
+        "Rows are Athina's x axis, columns its y axis, layers its z axis "
+        "(often energy) and chunks the t axis of 4D data (often time). A "
+        "single image is 2D, a profile 1D.",
+        rules=(
+            Rule("w[row][column][layer][chunk]", "point numbers, from 0"),
+            Rule("w(x)(y)(z)(t)", "scaled values (SetScale); 1D waves interpolate, others take the nearest point"),
+            Rule("p  q  r  s", "row, column, layer and chunk of the point being set"),
+            Rule("x  y  z  t", "the same in scaled units of the destination"),
+            Rule("dest = w", "a wave on the right gives its value at the same p, q, r, s"),
+            Rule("Make/N=(256,256,40,12) ts", "a 4D wave: 12 chunks of 40 layers (one chunk is a 3D wave)"),
+        ),
+    ),
+    Section(
+        "Subranges (left side)",
+        rules=(
+            Rule("w[10,20] = 0", "points 10 to 20"),
+            Rule("w[0,98;2] = 1", "every second point"),
+            Rule("w[51,*] = 27", "to the last point (* or INF)"),
+            Rule("w[][3] = 0", "[] is a whole dimension: column 3"),
+            Rule("w(1.5,2.5) = 0", "X from 1.5 to 2.5"),
+            Rule("w = {1,2,3}", "values (and size) from a list; {{…},{…}} gives columns"),
+            Rule("w[indexWave] = 0", "the points listed in another wave"),
+        ),
+        runnable=True,
+    ),
+    Section(
+        "Operators",
+        "From highest to lowest precedence. Comparisons give 1 or 0.",
+        rules=(
+            Rule("^  <<  >>", "power and bit shifts (2^3^2 is 64)"),
+            Rule("-  !  ~", "negation, logical not, bitwise not (-2^2 is -4)"),
+            Rule("*  /", "multiplication, division"),
+            Rule("+  -", "addition (also joins text), subtraction"),
+            Rule("==  !=  <  >  <=  >=  &  |  %^", "comparisons, bitwise and, or, xor"),
+            Rule("&&  ||  a ? b : c", "logic and condition, left to right; ':' needs spaces"),
+            Rule("+=  -=  *=  /=", "change the destination"),
+        ),
+    ),
+    Section(
+        "Names, text and variables",
+        rules=(
+            Rule("'source [bin]'", "a name with spaces or other characters (or its alias source_bin)"),
+            Rule("root:'Run 1':w   :sub:w   ::w", "waves in other data folders (:: is the parent)"),
+            Rule("$str   $(\"w\" + num2str(3))", "a string used as a name"),
+            Rule('"text"', "text; \\r \\t \\\" escapes and U+2022 characters"),
+            Rule("s[0,4]", "characters 0 to 4 of a string; s[0,4] = \"hi\" replaces them"),
+            Rule('Variable v = 1; String s = "a"', "console variables (x and p can be variables too)"),
+        ),
+    ),
+)
+
+_IGOR_OPERATIONS = (
+    Section(
+        "Operations: waves",
+        "Flags follow the name: Make/O/N=(10,20). Expressions in flags need "
+        "parentheses: /N=(2*n).",
+        entries=(
+            Entry("Make", "Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U] name [= expr or {list}], …",
+                  "new waves (single precision, 128 points by default); /O overwrites", "Make/O/N=100 "),
+            Entry("Duplicate", "Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …",
+                  "copy a wave or part of it", "Duplicate/O "),
+            Entry("Redimension", "Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /E=1] wave, …",
+                  "new size or number type, keeping the data; /N=-1 keeps a size"),
+            Entry("SetScale", 'SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …',
+                  "scaling and units of a dimension (/P start and delta, /I start and end; d: data units)",
+                  "SetScale/P x "),
+            Entry("CopyScales", "CopyScales [/P /I] src, wave, …", "copy scaling and units"),
+            Entry("KillWaves", "KillWaves [/A /Z] wave, …", "remove waves (/A all in the data folder)"),
+            Entry("Rename", "Rename old, new", "rename a wave or variable"),
+            Entry("MoveWave", "MoveWave wave, folder:[newName]", "move a wave to another data folder"),
+            Entry("InsertPoints", "InsertPoints [/M=dim /V=value] before, count, wave, …",
+                  "insert rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
+            Entry("DeletePoints", "DeletePoints [/M=dim] start, count, wave, …",
+                  "delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
+            Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
+                  "join waves; waves of one size become a new dimension unless /NP "
+                  "(3D waves become the chunks of a 4D wave)", "Concatenate/O {"),
+            Entry("Note", 'Note [/K /NOCR] wave [, "text"]', "add to the wave note (the dataset note); /K clears it; "
+                  "a data folder path ending in : (root:a:, :) adds to the folder's note"),
+        ),
+    ),
+    Section(
+        "Operations: analysis",
+        "Results go into V_ variables (V_avg, V_LevelX …) and Igor's output "
+        "waves (W_Histogram, W_FindLevels …) in the current data folder.",
+        entries=(
+            Entry("WaveStats", "WaveStats [/Q /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W] wave",
+                  "V_npnts, V_avg, V_sdev, V_rms, V_min, V_max, their locations …"),
+            Entry("Smooth", "Smooth [/B[=passes] /M=threshold /MPCT=n /S=2|4 /E=end /DIM=dim] num, wave, …",
+                  "binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; "
+                  "the whole wave as 1D unless /DIM"),
+            Entry("Differentiate", "Differentiate [/DIM=d /METH=0|1|2 /EP=1 /P] wave [/X=xw] [/D=dest], …",
+                  "derivative along rows (central, forward or backward differences)"),
+            Entry("Integrate", "Integrate [/DIM=d /METH=0|1|2 /T /P] wave [/X=xw] [/D=dest], …",
+                  "running integral (rectangles, /T trapezoids)"),
+            Entry("Sort", "Sort [/R] key or {key1, key2}, wave, …", "sort waves by the key's values"),
+            Entry("MakeIndex", "MakeIndex [/R] key or {key1, key2}, indexWave", "the order that sorts the key"),
+            Entry("IndexSort", "IndexSort indexWave, wave, …", "reorder waves with an index wave"),
+            Entry("Reverse", "Reverse [/DIM=d /P] wave [/D=dest], …",
+                  "reverse the points (the scaling follows the values unless /P)"),
+            Entry("Rotate", "Rotate points, wave, …", "shift the values, wrapping around"),
+            Entry("Extract", "Extract [/O /INDX] src, dest, condition",
+                  "values (/INDX point numbers) where the condition is true", "Extract/O "),
+            Entry("Histogram", "Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]",
+                  "histogram into dest or W_Histogram", "Histogram/B={"),
+            Entry("FindLevel", "FindLevel [/P /Q /R=(x1,x2) /EDGE=1|2] wave, level", "first crossing → V_LevelX"),
+            Entry("FindLevels", "FindLevels [/D=dest /N=max /P /Q /R=(x1,x2) /EDGE=1|2] wave, level",
+                  "every crossing → W_FindLevels"),
+            Entry("FindPeak", "FindPeak [/B=box /M=min /N /P /Q /R=(x1,x2)] wave",
+                  "a peak → V_PeakLoc, V_PeakVal, V_PeakWidth (/N a minimum)"),
+            Entry("FFT", "FFT [/MAG /MAGS /REAL /OUT=2…7 /DEST=d /ROWS /COLS /WINF=Hanning] wave",
+                  "Fourier transform with a real output → W_FFT or M_FFT", "FFT/MAG "),
+        ),
+    ),
+    Section(
+        "Operations: images and stacks",
+        entries=(
+            Entry("ImageStats", "ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image",
+                  "statistics of a layer → V_avg …; /BEAM: average, min, max of every layer in the ROI "
+                  "→ W_ISBeamAvg, W_ISBeamMin, W_ISBeamMax (ROI pixels are 0)"),
+            Entry("ImageTransform", "ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image",
+                  "getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, "
+                  "sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; "
+                  "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave)"),
+            Entry("MatrixFilter", "MatrixFilter [/N=n /P=passes] filter image",
+                  "n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian "
+                  "on every layer", "MatrixFilter/N=3 gauss "),
+            Entry("ImageFilter", "ImageFilter [/N=n /P=passes] filter image", "the same as MatrixFilter",
+                  "ImageFilter/N=3 gauss "),
+            Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
+            Entry("MatrixOp", "MatrixOp [/O] dest = expression",
+                  "whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, "
+                  "row, col; for 4D waves chunk(w,n), layerStack(w,n), layer(w,n,chunk) and "
+                  "beam(w,row,col,chunk) (chunk 0 when left out)", "MatrixOp/O "),
+            Entry("FastOp", "FastOp dest = expression", "the same as the assignment"),
+            Entry("MultiThread", "MultiThread dest = expression", "the same as the assignment"),
+        ),
+    ),
+    Section(
+        "Operations: text and variables",
+        entries=(
+            Entry("Print", "Print [/D] expr, …", "print numbers, text and waves (/D: 15 digits)"),
+            Entry("printf", 'printf "format", value, …',
+                  "formatted output: %g %d %f %e %s %x %b %c and %W0P prefixes; \\r ends the line",
+                  'printf "'),
+            Entry("sprintf", 'sprintf strVar, "format", value, …', "formatted text into a string variable"),
+            Entry("Variable", "Variable [/C] name [= expr], …", "numeric variables (/C complex)"),
+            Entry("String", 'String name [= "text"], …', "string variables"),
+            Entry("KillVariables", "KillVariables [/A /Z] name, …", "remove numeric variables"),
+            Entry("KillStrings", "KillStrings [/A /Z] name, …", "remove string variables"),
+            Entry("SplitString", "SplitString /E=regex str, s1, s2, …",
+                  "groups of a regular expression into string variables", 'SplitString/E="'),
+            Entry("Execute", 'Execute "command line"', "run a command line given as text", 'Execute "'),
+        ),
+    ),
+    Section(
+        "Operations: data folders",
+        entries=(
+            Entry("SetDataFolder", "SetDataFolder path", "change the current data folder (root:a:b, :sub, ::)"),
+            Entry("cd", "cd path", "the same as SetDataFolder (also cd ..)"),
+            Entry("NewDataFolder", "NewDataFolder [/O /S] path", "a new data folder (/S makes it current)"),
+            Entry("KillDataFolder", "KillDataFolder [/Z] path", "remove a data folder and everything in it"),
+            Entry("pwd", "pwd", "print the current data folder"),
+            Entry("Dir", "Dir [path]", "list the folders, waves, variables and strings"),
+        ),
+    ),
+    Section(
+        "Operations: windows and others",
+        entries=(
+            Entry("Display", "Display wave, …", "open a viewer for each wave ('vs' and 'as' are ignored)"),
+            Entry("NewImage", "NewImage image", "open a viewer"),
+            Entry("AppendToGraph", "AppendToGraph wave, …", "open a viewer for each wave"),
+            Entry("AppendImage", "AppendImage image", "open a viewer"),
+            Entry("Edit", "Edit wave, …", "open Edit data (a table of values)"),
+            Entry("Abort", 'Abort ["message"]', "stop the command line with a message"),
+            Entry("DoAlert", 'DoAlert type, "message"', "print the message"),
+            Entry("Silent", "Silent num", "accepted, no effect"),
+            Entry("PauseUpdate", "PauseUpdate", "accepted, no effect"),
+            Entry("ResumeUpdate", "ResumeUpdate", "accepted, no effect"),
+            Entry("DoUpdate", "DoUpdate", "accepted, no effect"),
+            Entry("Beep", "Beep", "accepted, no effect"),
+            Entry("Sleep", "Sleep time", "accepted, does not wait"),
+            Entry("WAVE", "WAVE w = path", "accepted, no effect on the command line (as in Igor)"),
+            Entry("NVAR", "NVAR v = path", "accepted, no effect on the command line"),
+            Entry("SVAR", "SVAR s = path", "accepted, no effect on the command line"),
+            Entry("DFREF", "DFREF d = path", "accepted, no effect on the command line"),
+        ),
+    ),
+    Section(
+        "Athina operations",
+        "Command syntax changes the wave; call syntax makes a new one: "
+        "Bin w1, 2 or w2 = Bin(w1, 2).",
+        entries=(
+            Entry("Undo", "Undo", "revert the last command line (up to 10)"),
+            Entry("ls", "ls", "waves and folders here, with sizes and aliases"),
+            Entry("Commands", "Commands", "print this list"),
+            Entry("Bin", "Bin wave, x [, y, z]", "bin by integer factors (y defaults to x)"),
+            Entry("Crop", "Crop wave, x, y, width, height", "keep a rectangle (pixels)"),
+            Entry("Average", "Average wave", "the mean of all layers"),
+            Entry("SelectLayers", "SelectLayers wave, 0, 2, 5", "keep these layers (from 0)"),
+            Entry("RemoveLayers", "RemoveLayers wave, 0, 2", "remove these layers (from 0)"),
+            Entry("RotateAxes", 'RotateAxes wave, "XZY"', "swap axes, as in the Rotate menu"),
+            Entry("Edges", 'Edges wave [, "sobel"|"scharr"|"laplacian"|"canny", size]', "edge detection"),
+        ),
+    ),
+)
+
+# Built-in functions by group; the syntax and text come from igor_functions.
+_IGOR_FUNCTION_GROUPS = (
+    ("Functions: math", "abs sign sqrt exp ln log alog sin cos tan asin acos atan atan2 sinh cosh tanh "
+     "asinh acosh atanh floor ceil round trunc mod min max limit numtype sinc sawtooth erf erfc gamma "
+     "gammln factorial binomial"),
+    ("Functions: constants and time", "Pi e NaN Inf DateTime ticks date time Secs2Date Secs2Time IgorVersion"),
+    ("Functions: complex numbers", "cmplx real imag conj cabs magsqr"),
+    ("Functions: noise", "gnoise enoise poissonNoise expNoise"),
+    ("Functions: wave properties", "numpnts WaveDims DimSize DimOffset DimDelta leftx rightx deltax pnt2x "
+     "x2pnt ScaleToIndex IndexToScale WaveUnits WaveType NameOfWave WaveExists note"),
+    ("Functions: wave statistics", "sum mean median Variance WaveMax WaveMin area faverage norm"),
+    ("Functions: interpolation and search", "interp Interp2D Interp3D BinarySearch BinarySearchInterp"),
+    ("Functions: text", "num2str num2istr str2num strlen strsearch ReplaceString UpperStr LowerStr "
+     "TrimString RemoveEnding char2num num2char CmpStr StringMatch GrepString SelectString SelectNumber"),
+    ("Functions: lists and keys", "ItemsInList StringFromList AddListItem RemoveFromList WhichListItem "
+     "ListMatch SortList StringByKey NumberByKey"),
+    ("Functions: objects and folders", "WaveList VariableList StringList exists GetDataFolder "
+     "DataFolderExists DataFolderDir CountObjects"),
+)
+
+_FUNCTION_NOTES = {
+    "Functions: wave statistics": "Optional X range: mean(w, x1, x2). Images and stacks count as 1D, "
+    "rows varying fastest.",
+    "Functions: noise": "A new value for every point of a wave assignment.",
+}
+
+
+def _function_sections() -> tuple:
+    from pyathina.igor_functions import FUNCTIONS
+
+    sections = []
+    for title, names in _IGOR_FUNCTION_GROUPS:
+        entries = []
+        for name in names.split():
+            function = FUNCTIONS[name.casefold()]
+            syntax, _, text = function.doc.partition(": ")
+            insert = function.name if function.params == "" else function.name + "("
+            entries.append(Entry(function.name, syntax, text, insert))
+        sections.append(Section(title, _FUNCTION_NOTES.get(title, ""), entries=tuple(entries)))
+    return tuple(sections)
+
+
+_IGOR_EXTRAS = (
+    Section(
+        "Athina additions",
+        rules=(
+            Rule("new = cp - cm", "a new name makes a wave (Igor would need Make or Duplicate first)"),
+            Rule("layer5 = stack[][][5]", "part of a wave as a new wave"),
+            Rule("Print w1.xr, np.mean(w1)", "Python attributes and numpy work in expressions"),
+            Rule('W("root:other:name")', "any wave by name or path"),
+        ),
+    ),
+    Section(
+        "Not available",
+        "Text and complex waves, := dependencies, user "
+        "functions, macros and flow control (procedures only in Igor), graph and "
+        "layout commands, CurveFit, Resample, Interpolate2 and Convolve.",
+    ),
+)
+
+
+# --------------------------------------------------------------- Python
+
+
+_PYTHON_SECTIONS = (
+    Section(
+        "Quick start",
+        "Real Python. Datasets in the current data folder are variables; "
+        "assigning to them changes the experiment. # starts a comment.",
+        rules=(
+            Rule("xmcd = (cp - cm) / (cp + cm)", "a new wave from waves in the current folder"),
+            Rule("w1 *= 2", "changes w1 (Undo() reverts)"),
+            Rule("w1[0] = 0", "numpy indexing: w1[layer, row, column] (row is y); 4D: w[chunk, layer, row, column]"),
+            Rule("w2 = Smooth(w1, 5)", "commands return a new wave"),
+            Rule("W('source [bin]')", "a name that is not Python (or its alias source_bin)"),
+            Rule("_tmp = w1 * 0", "names starting with _ are not stored"),
+        ),
+        runnable=True,
+    ),
+    Section(
+        "Wave commands",
+        "Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). "
+        "On 4D waves they work on every chunk.",
+        entries=(
+            Entry("Smooth", 'Smooth(w, size=3, method="gaussian", passes=1, sigma=1.0)',
+                  'image smoothing: "gaussian", "average", "median", "bilateral" or "unsharp"'),
+            Entry("Bin", "Bin(w, x=2, y=x, z=1)", "bin by integer factors"),
+            Entry("Crop", "Crop(w, x, y, width, height)", "keep a rectangle (pixels)"),
+            Entry("Resample", 'Resample(w, z, y, x, method="linear")', "resample to a new shape"),
+            Entry("Average", "Average(w)", "the mean of all layers"),
+            Entry("Reverse", "Reverse(w)", "reverse the layer order"),
+            Entry("SelectLayers", "SelectLayers(w, 0, 2, 5)", "keep these layers (from 0)"),
+            Entry("RemoveLayers", "RemoveLayers(w, 0, 2)", "remove these layers (from 0)"),
+            Entry("RotateAxes", 'RotateAxes(w, "XZY")', "swap axes, as in the Rotate menu"),
+            Entry("Edges", 'Edges(w, method="sobel", size=3)', 'edge detection: "sobel", "scharr", "laplacian", "canny"'),
+        ),
+    ),
+    Section(
+        "Waves and folders",
+        entries=(
+            Entry("Duplicate", 'Duplicate(w, "new name")', "copy a wave (overwrites that name)"),
+            Entry("Make", 'Make("w", 100), Make("img", (z, y, x), value=0) or Make("ts", (t, z, y, x))',
+                  "a new wave filled with a value"),
+            Entry("KillWaves", "KillWaves(w1, w2, …)", "remove waves"),
+            Entry("Rename", 'Rename(w, "new name")', "rename a wave"),
+            Entry("Display", "Display(w1, …)", "open a viewer for each wave"),
+            Entry("W", 'W("root:folder:name")', "any wave by name or path"),
+            Entry("WaveList", "WaveList()", "the waves and folders here"),
+            Entry("ls", "ls()", "the same as WaveList()"),
+            Entry("SetDataFolder", 'SetDataFolder("root:sub")', "change the current data folder"),
+            Entry("cd", 'cd("..")', "the same as SetDataFolder"),
+            Entry("GetDataFolder", "GetDataFolder()", "the current data folder"),
+            Entry("pwd", "pwd()", "the same as GetDataFolder()"),
+            Entry("NewDataFolder", 'NewDataFolder("name")', "a new folder in the current folder"),
+            Entry("Undo", "Undo()", "revert the last command (up to 10)"),
+            Entry("Commands", "Commands()", "print this list"),
+            Entry("Print", "Print(…)", "print values"),
+        ),
+    ),
+    Section(
+        "Numbers",
+        entries=(
+            Entry("mean", "mean(w)", "mean of all points (NaN ignored)"),
+            Entry("WaveMax", "WaveMax(w)", "largest value"),
+            Entry("WaveMin", "WaveMin(w)", "smallest value"),
+            Entry("numpnts", "numpnts(w)", "number of points"),
+        ),
+    ),
+    Section(
+        "Python and the scripting API",
+        rules=(
+            Rule("w1.xr", "the xarray data (axes, attributes): w1.xr.mean(\"x\")"),
+            Rule("np.log(w1)", "numpy works on waves"),
+            Rule("session.list()", "every dataset with its path and shape"),
+            Rule('data["root/source"]', "a copy of a dataset as xarray"),
+            Rule('session.apply("bin", "root/source", name="b", z=1, y=2, x=2)',
+                 "run an Athina operation with provenance"),
+        ),
+        runnable=True,
+    ),
+)
+
+
+def sections(mode: str) -> tuple:
+    """The guide of a console mode."""
+    if mode == "python":
+        return _PYTHON_SECTIONS
+    if mode == "igor":
+        return _IGOR_RULES + _IGOR_OPERATIONS + _function_sections() + _IGOR_EXTRAS
+    raise ValueError(f"Unknown console mode: {mode!r}")
+
+
+def entries(mode: str) -> list[Entry]:
+    return [entry for section in sections(mode) for entry in section.entries]
+
+
+def insertables(mode: str) -> list[str]:
+    """What the guide's links put on the command line, by link number."""
+    items: list[str] = []
+    for section in sections(mode):
+        if section.runnable:
+            items.extend(rule.code for rule in section.rules)
+        items.extend(entry.template(mode) for entry in section.entries)
+    return items
+
+
+def _matches(query: str, *texts: str) -> bool:
+    query = query.casefold().strip()
+    return not query or any(query in text.casefold() for text in texts)
+
+
+# ------------------------------------------------------------- renderers
+
+
+def text_lines(mode: str) -> list[str]:
+    """Plain text for ``Commands``."""
+    lines: list[str] = []
+    for section in sections(mode):
+        if not section.entries:
+            continue
+        lines.append(section.title)
+        for entry in section.entries:
+            lines.append(f"  {entry.syntax}")
+            lines.append(f"      {entry.text}")
+    return lines
+
+
+def html(mode: str, query: str = "", *, text: str = "#202124", muted: str = "#5f6368",
+         code: str = "#1a4fa0", rule: str = "#e3e3e3") -> str:
+    """The guide as HTML for a QTextBrowser; ``query`` filters it.
+
+    Commands and runnable examples are links ``insert:<n>``, numbered as in
+    :func:`insertables`.
+    """
+    esc = _html.escape
+    searching = bool(query.strip())
+    parts = [f"<html><body style='color:{text}; font-size:12px'>"]
+    number = 0
+    shown = 0
+    for section in sections(mode):
+        rows: list[str] = []
+        for item in section.rules:
+            link = number if section.runnable else None
+            number += 1 if section.runnable else 0
+            if not _matches(query, item.code, item.text):
+                continue
+            label = f"<code style='color:{code}'>{esc(item.code)}</code>"
+            if link is not None:
+                label = f"<a href='insert:{link}' style='text-decoration:none'>{label}</a>"
+            rows.append(
+                f"<tr><td style='white-space:pre-wrap' width='46%'>{label}</td>"
+                f"<td style='color:{muted}'>{esc(item.text)}</td></tr>"
+            )
+        for entry in section.entries:
+            link = number
+            number += 1
+            if not _matches(query, entry.name, entry.syntax, entry.text):
+                continue
+            rows.append(
+                "<tr><td width='46%'>"
+                f"<a href='insert:{link}' style='text-decoration:none'>"
+                f"<code style='color:{code}'>{esc(entry.syntax)}</code></a></td>"
+                f"<td style='color:{muted}'>{esc(entry.text)}</td></tr>"
+            )
+        intro = section.intro if not searching else ""
+        if not rows and not intro:
+            continue
+        shown += len(rows)
+        parts.append(
+            f"<p style='margin:12px 0 4px 0; font-weight:600; font-size:13px'>{esc(section.title)}</p>"
+        )
+        if intro:
+            parts.append(f"<p style='margin:0 0 4px 0; color:{muted}'>{esc(intro)}</p>")
+        if rows:
+            parts.append(
+                f"<table width='100%' cellspacing='0' cellpadding='3' "
+                f"style='border-top:1px solid {rule}'>" + "".join(rows) + "</table>"
+            )
+    if searching and not shown:
+        parts.append(f"<p style='color:{muted}'>Nothing matches “{esc(query)}”.</p>")
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def _rst(text: str) -> str:
+    return re.sub(r"([\\*|`_])", r"\\\1", text)
+
+
+def rst() -> str:
+    """The manual page ``console_guide.rst``."""
+    out = [
+        ".. This page is generated by: python -m pyathina.console_help > docs/console_guide.rst",
+        "",
+        "Console guide",
+        "=============",
+        "",
+        "The **?** button at the top right of the console window (or **F1**) opens",
+        "this guide as a panel beside the command line, for the current mode. Type",
+        "in its search field to filter it, and click a command or an example to",
+        "put it on the command line. ``Commands`` prints the list in the console.",
+        ":doc:`scripting` explains both modes.",
+        "",
+    ]
+    for mode in MODES:
+        heading = TITLES[mode]
+        out += [heading, "-" * len(heading), ""]
+        for section in sections(mode):
+            out += [section.title, "~" * len(section.title), ""]
+            if section.intro:
+                out += [_rst(section.intro), ""]
+            rows = [(r.code, r.text) for r in section.rules] + [(e.syntax, e.text) for e in section.entries]
+            if not rows:
+                continue
+            out += [
+                ".. list-table::",
+                "   :widths: 45 55",
+                "",
+            ]
+            for code, text in rows:
+                out += [f"   * - ``{code}``", f"     - {_rst(text)}"]
+            out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+if __name__ == "__main__":  # python -m pyathina.console_help > docs/console_guide.rst
+    print(rst(), end="")

@@ -39,7 +39,7 @@ forced restart costs at most a few minutes of work.
    :alt: The Saving tab in Preferences.
    :width: 500px
 
-   **Edit > Preferences... > Saving** (on macOS **pyAthina > Settings...**, ⌘,).
+   **Edit > Preferences... > Saving** (on macOS **Athina > Settings...**, ⌘,).
 
 1. **Autosave the experiment** — on or off. **Off by default.**
 2. **Every** — minutes between copies, **10 by default** (1–240).
@@ -53,9 +53,9 @@ How it works:
 * The copy goes to Athina's own folder, **never over your experiment** and
   never into your project folder (no extra syncing on OneDrive or Dropbox):
 
-  - macOS: ``~/Library/Application Support/pyAthina/autosave``
-  - Windows: ``%LOCALAPPDATA%\pyAthina\autosave``
-  - Linux: ``~/.local/share/pyAthina/autosave``
+  - macOS: ``~/Library/Application Support/pyathina/autosave``
+  - Windows: ``%LOCALAPPDATA%\pyathina\autosave``
+  - Linux: ``~/.local/share/pyathina/autosave``
 
 * **Save Experiment**, opening or creating another experiment, and quitting
   normally delete the copy and stop one still being written (nothing waits

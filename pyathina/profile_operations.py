@@ -1,0 +1,1414 @@
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections.abc import Callable
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QSpinBox,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+from pyathina.plot_marquee import install_marquee
+from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
+
+
+_FUNCTIONS = {
+    "abs": np.abs,
+    "cos": np.cos,
+    "exp": np.exp,
+    "log": np.log,
+    "log10": np.log10,
+    "maximum": np.maximum,
+    "minimum": np.minimum,
+    "sin": np.sin,
+    "sqrt": np.sqrt,
+    "tan": np.tan,
+}
+_CONSTANTS = {"e": np.e, "pi": np.pi}
+_BINARY_OPERATORS = (
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Pow,
+    ast.Mod,
+)
+_UNARY_OPERATORS = (ast.UAdd, ast.USub)
+PROFILE_MIME_TYPE = "application/x-pyathina-dataset-id"
+PROFILE_CURVE_COLORS = (
+    "#1976d2",
+    "#43a047",
+    "#8e24aa",
+    "#fb8c00",
+    "#00acc1",
+    "#d81b60",
+    "#6d4c41",
+    "#7cb342",
+    "#3949ab",
+    "#00897b",
+)
+PROFILE_CURVE_COLOR_NAMES = {
+    "#1976d2": "Blue",
+    "#43a047": "Green",
+    "#8e24aa": "Purple",
+    "#fb8c00": "Orange",
+    "#00acc1": "Cyan",
+    "#d81b60": "Magenta",
+    "#6d4c41": "Brown",
+    "#7cb342": "Olive",
+    "#3949ab": "Indigo",
+    "#00897b": "Teal",
+}
+PROFILE_LEGEND_TOGGLE_STYLE = button_style("toggle", radius=4, padding="3px 8px")
+
+
+def profile_curve_color(index: int, offset: int = 0) -> str:
+    return PROFILE_CURVE_COLORS[
+        (int(index) + int(offset)) % len(PROFILE_CURVE_COLORS)
+    ]
+
+
+def profile_curve_color_name(color: str) -> str:
+    return PROFILE_CURVE_COLOR_NAMES.get(str(color).lower(), str(color))
+
+
+class _ProfileAxisItem(pg.AxisItem):
+    def getSIPrefixEnableRanges(self):
+        # setLabel() resets these ranges in recent pyqtgraph releases.
+        # Profile axes should always retain the dataset's displayed units.
+        return ()
+
+
+class ProfileDropPlotWidget(pg.PlotWidget):
+    profile_ids_dropped = pyqtSignal(object)
+
+    def __init__(self, *args, **kwargs) -> None:
+        axes = dict(kwargs.pop("axisItems", {}) or {})
+        explicit_axes = set(axes)
+        for name in ("bottom", "left", "top", "right"):
+            axes.setdefault(name, _ProfileAxisItem(orientation=name))
+        kwargs["axisItems"] = axes
+        super().__init__(*args, **kwargs)
+        for name in ("top", "right"):
+            if name not in explicit_axes:
+                self.hideAxis(name)
+        # Keep calibrated values readable as decimals. Automatic SI scaling
+        # otherwise turns 0.5 into 500 with a separate "x0.001" label.
+        for name in ("bottom", "left", "top", "right"):
+            axis = self.getAxis(name)
+            axis.enableAutoSIPrefix(False)
+        self._profile_drag_active = False
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        # Igor-style marquee and menu; ⌘A autoscales, ⌘Z goes back,
+        # Option-drag pans.
+        self.marquee = install_marquee(self)
+
+    @staticmethod
+    def _profile_ids(mime_data) -> list[str]:
+        if not mime_data.hasFormat(PROFILE_MIME_TYPE):
+            return []
+        try:
+            payload = bytes(mime_data.data(PROFILE_MIME_TYPE)).decode("utf-8")
+            decoded = json.loads(payload)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return []
+        values = decoded if isinstance(decoded, list) else [decoded]
+        return [str(value) for value in values if str(value)]
+
+    def dragEnterEvent(self, event) -> None:
+        if self._profile_ids(event.mimeData()):
+            self._profile_drag_active = True
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        self._profile_drag_active = False
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if self._profile_ids(event.mimeData()):
+            self._profile_drag_active = True
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event) -> None:
+        if self._profile_drag_active:
+            self._profile_drag_active = False
+            event.accept()
+            return
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        profile_ids = self._profile_ids(event.mimeData())
+        if profile_ids:
+            self._profile_drag_active = False
+            self.profile_ids_dropped.emit(profile_ids)
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        self._profile_drag_active = False
+        super().dropEvent(event)
+
+
+def evaluate_profile_expression(
+    expression: str,
+    w1,
+    w2=None,
+    **additional_profiles,
+) -> np.ndarray:
+    """Evaluate a restricted numeric expression over loaded profiles."""
+    text = str(expression).strip()
+    if not text:
+        raise ValueError("Enter an expression.")
+    tree = ast.parse(text, mode="eval")
+    profile_values = {"w1": np.asarray(w1, dtype=float)}
+    if w2 is not None:
+        profile_values["w2"] = np.asarray(w2, dtype=float)
+    for name, values in additional_profiles.items():
+        if not re.fullmatch(r"w[2-9][0-9]*", str(name)):
+            raise ValueError(f"Invalid profile variable: {name}")
+        profile_values[str(name)] = np.asarray(values, dtype=float)
+    allowed_names = {*profile_values, *_FUNCTIONS, *_CONSTANTS}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expression | ast.Load | ast.Constant):
+            continue
+        if isinstance(node, ast.BinOp):
+            if not isinstance(node.op, _BINARY_OPERATORS):
+                raise ValueError("That operator is not supported.")
+            continue
+        if isinstance(node, ast.UnaryOp):
+            if not isinstance(node.op, _UNARY_OPERATORS):
+                raise ValueError("That unary operator is not supported.")
+            continue
+        if isinstance(node, _BINARY_OPERATORS + _UNARY_OPERATORS):
+            continue
+        if isinstance(node, ast.Name):
+            if (
+                node.id not in allowed_names
+                and not re.fullmatch(r"w[1-9][0-9]*", node.id)
+            ):
+                raise ValueError(f"Unknown name: {node.id}")
+            continue
+        if isinstance(node, ast.Call):
+            if (
+                not isinstance(node.func, ast.Name)
+                or node.func.id not in _FUNCTIONS
+                or node.keywords
+            ):
+                raise ValueError("Only the listed functions are supported.")
+            continue
+        raise ValueError(f"Unsupported expression element: {type(node).__name__}")
+    referenced_profiles = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and re.fullmatch(r"w[1-9][0-9]*", node.id)
+    }
+    missing = sorted(referenced_profiles - set(profile_values))
+    if missing:
+        raise ValueError(
+            "These profile variables are not loaded: " + ", ".join(missing)
+        )
+    namespace = {**_FUNCTIONS, **_CONSTANTS, **profile_values}
+    with np.errstate(all="ignore"):
+        result = eval(
+            compile(tree, "<profile-expression>", "eval"),
+            {"__builtins__": {}},
+            namespace,
+        )
+    values = np.asarray(result, dtype=np.float64)
+    if values.ndim == 0:
+        values = np.full(np.asarray(w1).shape, float(values), dtype=np.float64)
+    if values.shape != np.asarray(w1).shape:
+        raise ValueError("The expression result must have the same length as w1.")
+    return values
+
+
+SMOOTHING_ALGORITHMS: tuple[tuple[str, str], ...] = (
+    ("binomial", "Binomial"),
+    ("box", "Box"),
+    ("gaussian", "Gaussian"),
+    ("median", "Median"),
+    ("savitzky_golay", "Savitzky-Golay"),
+    ("loess", "Loess"),
+    ("percentile", "Percentile"),
+    ("minimum", "Min"),
+    ("maximum", "Max"),
+    ("hampel", "Hampel outlier filter"),
+    ("custom", "Custom coefficients"),
+)
+
+
+def _algorithm_label(algorithm: str) -> str:
+    labels = dict(SMOOTHING_ALGORITHMS)
+    return labels.get(str(algorithm), str(algorithm))
+
+
+def _odd_window(value: int, *, minimum: int = 3, max_length: int | None = None) -> int:
+    window = max(int(round(value)), int(minimum))
+    if window % 2 == 0:
+        window += 1
+    if max_length is not None:
+        max_odd = int(max_length)
+        if max_odd % 2 == 0:
+            max_odd -= 1
+        if max_odd < minimum:
+            raise ValueError("The profile is too short for this smoothing window.")
+        window = min(window, max_odd)
+    return window
+
+
+def _centered_kernel_filter(values, kernel) -> np.ndarray:
+    y = np.asarray(values, dtype=np.float64)
+    kernel_values = np.asarray(kernel, dtype=np.float64)
+    if y.ndim != 1:
+        raise ValueError("Smoothing expects a one-dimensional profile.")
+    if kernel_values.ndim != 1 or kernel_values.size == 0:
+        raise ValueError("The smoothing kernel must contain at least one value.")
+    if not np.all(np.isfinite(kernel_values)):
+        raise ValueError("The smoothing kernel contains non-finite values.")
+    if kernel_values.size % 2 == 0:
+        raise ValueError("The smoothing kernel must have an odd number of values.")
+    if np.isclose(np.sum(kernel_values), 0.0):
+        raise ValueError("The smoothing kernel sum must not be zero.")
+    if y.size == 0:
+        return y.copy()
+    radius = kernel_values.size // 2
+    result = np.full(y.shape, np.nan, dtype=np.float64)
+    for index in range(y.size):
+        low = max(0, index - radius)
+        high = min(y.size, index + radius + 1)
+        kernel_start = radius - (index - low)
+        weights = kernel_values[kernel_start:kernel_start + (high - low)]
+        samples = y[low:high]
+        finite = np.isfinite(samples)
+        if not np.any(finite):
+            continue
+        weight_sum = float(np.sum(weights[finite]))
+        if np.isclose(weight_sum, 0.0):
+            continue
+        result[index] = float(np.sum(samples[finite] * weights[finite]) / weight_sum)
+    return result
+
+
+def _centered_window_statistic(
+    values,
+    window: int,
+    statistic: str,
+    *,
+    percentile: float = 50.0,
+) -> np.ndarray:
+    y = np.asarray(values, dtype=np.float64)
+    if y.ndim != 1:
+        raise ValueError("Smoothing expects a one-dimensional profile.")
+    if y.size == 0:
+        return y.copy()
+    effective_window = _odd_window(window)
+    radius = effective_window // 2
+    result = np.full(y.shape, np.nan, dtype=np.float64)
+    for index in range(y.size):
+        low = max(0, index - radius)
+        high = min(y.size, index + radius + 1)
+        samples = y[low:high]
+        finite = samples[np.isfinite(samples)]
+        if finite.size == 0:
+            continue
+        if statistic == "median":
+            result[index] = float(np.median(finite))
+        elif statistic == "minimum":
+            result[index] = float(np.min(finite))
+        elif statistic == "maximum":
+            result[index] = float(np.max(finite))
+        elif statistic == "percentile":
+            result[index] = float(np.percentile(finite, percentile))
+        else:
+            raise ValueError(f"Unsupported window statistic: {statistic}")
+    return result
+
+
+def _fill_missing_by_interpolation(values) -> np.ndarray:
+    y = np.asarray(values, dtype=np.float64)
+    finite = np.isfinite(y)
+    if np.count_nonzero(finite) == 0:
+        raise ValueError("The profile contains no finite values.")
+    if np.count_nonzero(finite) == 1:
+        return np.full(y.shape, float(y[finite][0]), dtype=np.float64)
+    positions = np.arange(y.size, dtype=np.float64)
+    filled = y.copy()
+    filled[~finite] = np.interp(positions[~finite], positions[finite], y[finite])
+    return filled
+
+
+def _gaussian_kernel(sigma: float) -> np.ndarray:
+    sigma = float(sigma)
+    if sigma <= 0.0 or not np.isfinite(sigma):
+        raise ValueError("Gaussian sigma must be positive.")
+    radius = max(1, int(np.ceil(4.0 * sigma)))
+    positions = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (positions / sigma) ** 2)
+    return kernel / np.sum(kernel)
+
+
+def _binomial_kernel(passes: int) -> np.ndarray:
+    effective_passes = max(1, int(passes))
+    kernel = np.array([0.25, 0.5, 0.25], dtype=np.float64)
+    result = np.array([1.0], dtype=np.float64)
+    for _ in range(effective_passes):
+        result = np.convolve(result, kernel)
+    return result / np.sum(result)
+
+
+def _parse_coefficients(text: str) -> np.ndarray:
+    cleaned = str(text).replace(",", " ").replace(";", " ")
+    values = np.asarray(
+        [float(value) for value in cleaned.split()],
+        dtype=np.float64,
+    )
+    if values.size == 0:
+        raise ValueError("Enter at least one coefficient.")
+    if values.size % 2 == 0:
+        raise ValueError("Custom coefficients must have an odd count.")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("Custom coefficients contain non-finite values.")
+    if np.isclose(np.sum(values), 0.0):
+        raise ValueError("Custom coefficients must not sum to zero.")
+    return values
+
+
+def _loess_smooth(
+    x_values,
+    y_values,
+    *,
+    span_percent: float,
+    robust_iterations: int,
+) -> np.ndarray:
+    x = np.asarray(x_values, dtype=np.float64)
+    y = np.asarray(y_values, dtype=np.float64)
+    if x.shape != y.shape:
+        raise ValueError("x and y must have the same length.")
+    finite = np.isfinite(x) & np.isfinite(y)
+    finite_count = int(np.count_nonzero(finite))
+    if finite_count < 2:
+        raise ValueError("Loess smoothing needs at least two finite points.")
+    order = np.argsort(x[finite])
+    finite_indices = np.flatnonzero(finite)[order]
+    xs = x[finite_indices]
+    ys = y[finite_indices]
+    span_fraction = np.clip(float(span_percent) / 100.0, 0.01, 1.0)
+    neighbour_count = max(2, int(np.ceil(span_fraction * finite_count)))
+    robust_count = max(0, int(robust_iterations))
+    robust_weights = np.ones(finite_count, dtype=np.float64)
+    fitted = ys.copy()
+    for iteration in range(robust_count + 1):
+        for index in range(finite_count):
+            distances = np.abs(xs - xs[index])
+            if neighbour_count >= finite_count:
+                bandwidth = float(np.max(distances))
+            else:
+                bandwidth = float(
+                    np.partition(distances, neighbour_count - 1)[
+                        neighbour_count - 1
+                    ]
+                )
+            if bandwidth <= 0.0 or not np.isfinite(bandwidth):
+                positive = distances[distances > 0.0]
+                bandwidth = float(np.max(positive)) if positive.size else 1.0
+            scaled = distances / bandwidth
+            weights = np.where(
+                scaled < 1.0,
+                (1.0 - scaled ** 3) ** 3,
+                0.0,
+            )
+            base_usable = weights > 0.0
+            weights *= robust_weights
+            usable = weights > 0.0
+            if iteration > 0 and np.any(base_usable):
+                weight_sum = float(np.sum(weights))
+                center_dominated = (
+                    weight_sum > 0.0
+                    and float(np.max(weights)) / weight_sum > 0.85
+                )
+                if np.count_nonzero(usable) < 2 or center_dominated:
+                    fitted[index] = float(np.median(ys[base_usable]))
+                    continue
+            if np.count_nonzero(usable) < 2:
+                fitted[index] = ys[index]
+                continue
+            centered_x = xs[usable] - xs[index]
+            design = np.column_stack(
+                (np.ones(np.count_nonzero(usable)), centered_x)
+            )
+            sqrt_weights = np.sqrt(weights[usable])
+            try:
+                coeffs = np.linalg.lstsq(
+                    design * sqrt_weights[:, None],
+                    ys[usable] * sqrt_weights,
+                    rcond=None,
+                )[0]
+            except np.linalg.LinAlgError:
+                fitted[index] = float(np.average(ys[usable], weights=weights[usable]))
+            else:
+                fitted[index] = float(coeffs[0])
+        if iteration >= robust_count:
+            break
+        residuals = ys - fitted
+        abs_residuals = np.abs(residuals - np.median(residuals))
+        median_abs = float(np.median(abs_residuals))
+        if median_abs <= np.finfo(float).eps:
+            positive = abs_residuals[abs_residuals > np.finfo(float).eps]
+            median_abs = float(np.median(positive)) if positive.size else 0.0
+        if median_abs <= np.finfo(float).eps:
+            break
+        scaled_residuals = residuals / (6.0 * median_abs)
+        robust_weights = np.where(
+            np.abs(scaled_residuals) < 1.0,
+            (1.0 - scaled_residuals ** 2) ** 2,
+            0.0,
+        )
+    result = np.full(y.shape, np.nan, dtype=np.float64)
+    result[finite_indices] = fitted
+    return result
+
+
+def _hampel_filter(values, *, window: int, sigma: float) -> np.ndarray:
+    y = np.asarray(values, dtype=np.float64)
+    if y.ndim != 1:
+        raise ValueError("Smoothing expects a one-dimensional profile.")
+    if y.size == 0:
+        return y.copy()
+    threshold = float(sigma)
+    if threshold <= 0.0 or not np.isfinite(threshold):
+        raise ValueError("Hampel sigma threshold must be positive.")
+    effective_window = _odd_window(window)
+    radius = effective_window // 2
+    result = y.copy()
+    for index in range(y.size):
+        if not np.isfinite(y[index]):
+            continue
+        low = max(0, index - radius)
+        high = min(y.size, index + radius + 1)
+        finite = y[low:high][np.isfinite(y[low:high])]
+        if finite.size == 0:
+            continue
+        median = float(np.median(finite))
+        mad = float(np.median(np.abs(finite - median)))
+        scale = 1.4826 * mad
+        if scale <= np.finfo(float).eps:
+            continue
+        if abs(y[index] - median) > threshold * scale:
+            result[index] = median
+    return result
+
+
+def smooth_profile(
+    x_values,
+    y_values,
+    *,
+    algorithm: str,
+    window: int = 5,
+    passes: int = 1,
+    sigma: float = 1.0,
+    percentile: float = 50.0,
+    polynomial_order: int = 2,
+    span_percent: float = 15.0,
+    robust_iterations: int = 2,
+    coefficients: str | list[float] | tuple[float, ...] | np.ndarray = "",
+) -> tuple[np.ndarray, dict]:
+    """Smooth a one-dimensional profile and return result plus provenance."""
+    from scipy.signal import savgol_filter
+    algorithm_key = str(algorithm)
+    y = np.asarray(y_values, dtype=np.float64)
+    if y.ndim != 1:
+        raise ValueError("Smoothing expects a one-dimensional profile.")
+    if y.size == 0:
+        raise ValueError("Plot a line before smoothing.")
+    details = {
+        "operation": "smoothing",
+        "algorithm": algorithm_key,
+        "algorithm_label": _algorithm_label(algorithm_key),
+    }
+    if algorithm_key == "binomial":
+        effective_passes = max(1, int(passes))
+        result = _centered_kernel_filter(y, _binomial_kernel(effective_passes))
+        details["passes"] = effective_passes
+    elif algorithm_key == "box":
+        effective_window = _odd_window(window)
+        result = _centered_kernel_filter(
+            y,
+            np.ones(effective_window, dtype=np.float64),
+        )
+        details["window"] = effective_window
+    elif algorithm_key == "gaussian":
+        effective_sigma = float(sigma)
+        result = _centered_kernel_filter(y, _gaussian_kernel(effective_sigma))
+        details["sigma"] = effective_sigma
+    elif algorithm_key in {"median", "minimum", "maximum"}:
+        effective_window = _odd_window(window)
+        result = _centered_window_statistic(y, effective_window, algorithm_key)
+        details["window"] = effective_window
+    elif algorithm_key == "percentile":
+        effective_window = _odd_window(window)
+        effective_percentile = float(np.clip(percentile, 0.0, 100.0))
+        result = _centered_window_statistic(
+            y,
+            effective_window,
+            "percentile",
+            percentile=effective_percentile,
+        )
+        details["window"] = effective_window
+        details["percentile"] = effective_percentile
+    elif algorithm_key == "savitzky_golay":
+        finite_count = int(np.count_nonzero(np.isfinite(y)))
+        effective_window = _odd_window(window, max_length=finite_count)
+        effective_order = max(0, int(polynomial_order))
+        if effective_order >= effective_window:
+            raise ValueError(
+                "Savitzky-Golay polynomial order must be smaller than the window."
+            )
+        filled = _fill_missing_by_interpolation(y)
+        result = savgol_filter(
+            filled,
+            effective_window,
+            effective_order,
+            mode="interp",
+        )
+        result = np.asarray(result, dtype=np.float64)
+        result[~np.isfinite(y)] = np.nan
+        details["window"] = effective_window
+        details["polynomial_order"] = effective_order
+    elif algorithm_key == "loess":
+        if x_values is None:
+            x_values = np.arange(y.size, dtype=np.float64)
+        result = _loess_smooth(
+            x_values,
+            y,
+            span_percent=float(span_percent),
+            robust_iterations=int(robust_iterations),
+        )
+        details["span_percent"] = float(span_percent)
+        details["robust_iterations"] = max(0, int(robust_iterations))
+    elif algorithm_key == "hampel":
+        effective_window = _odd_window(window)
+        result = _hampel_filter(y, window=effective_window, sigma=float(sigma))
+        details["window"] = effective_window
+        details["sigma_threshold"] = float(sigma)
+    elif algorithm_key == "custom":
+        if isinstance(coefficients, str):
+            kernel = _parse_coefficients(coefficients)
+        else:
+            kernel = np.asarray(coefficients, dtype=np.float64)
+            if kernel.size % 2 == 0:
+                raise ValueError("Custom coefficients must have an odd count.")
+        result = _centered_kernel_filter(y, kernel)
+        details["coefficients"] = [float(value) for value in kernel]
+    else:
+        raise ValueError(f"Unsupported smoothing algorithm: {algorithm}")
+    return np.asarray(result, dtype=np.float64), details
+
+
+class FormulaDialog(QDialog):
+    def __init__(
+        self,
+        profile_labels: list[tuple[str, str]],
+        parent=None,
+        *,
+        expression: str = "w1",
+        name: str = "calculated",
+    ) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.setWindowTitle("Calculate line expression")
+        layout = QFormLayout(self)
+        hint = QLabel(
+            "Available functions: "
+            "log, log10, exp, sqrt, abs, sin, cos, tan, minimum, maximum."
+        )
+        hint.setWordWrap(True)
+        layout.addRow(hint)
+        variables = QLabel(
+            "<br>".join(
+                f"<b>{variable}</b> — {label}"
+                for variable, label in profile_labels
+            )
+        )
+        variables.setWordWrap(True)
+        layout.addRow("Loaded lines:", variables)
+        self.expression_edit = QLineEdit(str(expression))
+        self.expression_edit.setPlaceholderText("Example: w1 + 2*log(w2)")
+        self.name_edit = QLineEdit(str(name))
+        layout.addRow("Expression:", self.expression_edit)
+        layout.addRow("Result name:", self.name_edit)
+        if len(profile_labels) == 1:
+            warning = QLabel(
+                "Only w1 is loaded. Drag saved profiles from the Data Browser "
+                "onto the plot to add w2, w3, …"
+            )
+            set_label_role(warning, "warning")
+            layout.addRow(warning)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def expression(self) -> str:
+        return self.expression_edit.text().strip()
+
+    def result_name(self) -> str:
+        return self.name_edit.text().strip() or "calculated"
+
+
+class SmoothingDialog(QDialog):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.setWindowTitle("Smooth profile")
+        self._row_labels: dict[QWidget, QLabel] = {}
+        layout = QFormLayout(self)
+
+        self.algorithm_combo = QComboBox()
+        for key, label in SMOOTHING_ALGORITHMS:
+            self.algorithm_combo.addItem(label, key)
+        self._add_row(layout, "Algorithm:", self.algorithm_combo)
+
+        self.spin_window = QSpinBox()
+        self.spin_window.setRange(3, 999)
+        self.spin_window.setSingleStep(2)
+        self.spin_window.setValue(5)
+        self._add_row(layout, "Window:", self.spin_window)
+
+        self.spin_passes = QSpinBox()
+        self.spin_passes.setRange(1, 50)
+        self.spin_passes.setValue(1)
+        self._add_row(layout, "Passes:", self.spin_passes)
+
+        self.spin_sigma = QDoubleSpinBox()
+        self.spin_sigma.setRange(0.01, 999.0)
+        self.spin_sigma.setDecimals(4)
+        self.spin_sigma.setSingleStep(0.25)
+        self.spin_sigma.setValue(1.0)
+        self._add_row(layout, "Sigma / threshold:", self.spin_sigma)
+
+        self.spin_percentile = QDoubleSpinBox()
+        self.spin_percentile.setRange(0.0, 100.0)
+        self.spin_percentile.setDecimals(2)
+        self.spin_percentile.setSingleStep(5.0)
+        self.spin_percentile.setValue(50.0)
+        self._add_row(layout, "Percentile:", self.spin_percentile)
+
+        self.spin_polynomial = QSpinBox()
+        self.spin_polynomial.setRange(0, 12)
+        self.spin_polynomial.setValue(2)
+        self._add_row(layout, "Polynomial order:", self.spin_polynomial)
+
+        self.spin_span = QDoubleSpinBox()
+        self.spin_span.setRange(1.0, 100.0)
+        self.spin_span.setDecimals(2)
+        self.spin_span.setSingleStep(2.5)
+        self.spin_span.setSuffix(" %")
+        self.spin_span.setValue(15.0)
+        self._add_row(layout, "Loess span:", self.spin_span)
+
+        self.spin_robust = QSpinBox()
+        self.spin_robust.setRange(0, 10)
+        self.spin_robust.setValue(2)
+        self._add_row(layout, "Robust iterations:", self.spin_robust)
+
+        self.coefficients_edit = QLineEdit("1, 2, 1")
+        self.coefficients_edit.setPlaceholderText("Example: 1, 2, 1")
+        self._add_row(layout, "Coefficients:", self.coefficients_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+        self.algorithm_combo.currentIndexChanged.connect(
+            self._update_parameter_state
+        )
+        self._update_parameter_state()
+
+    def _add_row(
+        self,
+        layout: QFormLayout,
+        text: str,
+        widget: QWidget,
+    ) -> None:
+        label = QLabel(text)
+        layout.addRow(label, widget)
+        self._row_labels[widget] = label
+
+    def _set_parameter_enabled(self, widget: QWidget, enabled: bool) -> None:
+        widget.setEnabled(enabled)
+        label = self._row_labels.get(widget)
+        if label is not None:
+            label.setEnabled(enabled)
+
+    def _update_parameter_state(self) -> None:
+        algorithm = self.algorithm()
+        uses_window = algorithm in {
+            "box",
+            "median",
+            "savitzky_golay",
+            "percentile",
+            "minimum",
+            "maximum",
+            "hampel",
+        }
+        self._set_parameter_enabled(self.spin_window, uses_window)
+        self._set_parameter_enabled(self.spin_passes, algorithm == "binomial")
+        self._set_parameter_enabled(
+            self.spin_sigma,
+            algorithm in {"gaussian", "hampel"},
+        )
+        self._set_parameter_enabled(
+            self.spin_percentile,
+            algorithm == "percentile",
+        )
+        self._set_parameter_enabled(
+            self.spin_polynomial,
+            algorithm == "savitzky_golay",
+        )
+        self._set_parameter_enabled(self.spin_span, algorithm == "loess")
+        self._set_parameter_enabled(self.spin_robust, algorithm == "loess")
+        self._set_parameter_enabled(
+            self.coefficients_edit,
+            algorithm == "custom",
+        )
+
+    def algorithm(self) -> str:
+        return str(self.algorithm_combo.currentData() or "binomial")
+
+    def smoothing_parameters(self) -> dict:
+        return {
+            "algorithm": self.algorithm(),
+            "window": int(self.spin_window.value()),
+            "passes": int(self.spin_passes.value()),
+            "sigma": float(self.spin_sigma.value()),
+            "percentile": float(self.spin_percentile.value()),
+            "polynomial_order": int(self.spin_polynomial.value()),
+            "span_percent": float(self.spin_span.value()),
+            "robust_iterations": int(self.spin_robust.value()),
+            "coefficients": self.coefficients_edit.text(),
+        }
+
+
+class ProfileOperationsBar(QWidget):
+    result_ready = pyqtSignal(object, object, str, object)
+    remove_profile_requested = pyqtSignal(int)
+
+    def __init__(
+        self,
+        plot_widget: pg.PlotWidget | None,
+        data_provider: Callable[[], tuple[np.ndarray, np.ndarray, list]] | None,
+        parent=None,
+        *,
+        expanded: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.plot_widget = plot_widget
+        self.data_provider = data_provider
+        self._expanded = bool(expanded)
+        self._pending_normalization: str | None = None
+        self._region: pg.LinearRegionItem | None = None
+        self._region_plot_widget: pg.PlotWidget | None = None
+        if plot_widget is not None:
+            self._install_trace_calcs(plot_widget)
+        self._removal_controls_allowed = True
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+
+        layout = QVBoxLayout(self) if self._expanded else QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4 if self._expanded else 0)
+        layout.setAlignment(
+            Qt.AlignmentFlag.AlignTop
+            if self._expanded
+            else Qt.AlignmentFlag.AlignVCenter
+        )
+        self.btn_operations = QToolButton()
+        style_menu_button(self.btn_operations)
+        self.btn_operations.setText("Operations")
+        self.btn_operations.setToolTip(
+            "Calculate, normalize, or offset the selected line"
+        )
+        self.btn_operations.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        menu = QMenu(self.btn_operations)
+        formula_action = QAction("Calculate from expression…", menu)
+        smoothing_action = QAction("Smooth…", menu)
+        normalize_average_action = QAction(
+            "Normalise average to one",
+            menu,
+        )
+        zero_average_action = QAction("Pull average to zero", menu)
+        mean_action = QAction("Normalize region mean to 1", menu)
+        max_action = QAction("Normalize region maximum to 1", menu)
+        menu.addAction(formula_action)
+        menu.addAction(smoothing_action)
+        menu.addSeparator()
+        menu.addAction(normalize_average_action)
+        menu.addAction(zero_average_action)
+        menu.addSeparator()
+        menu.addAction(mean_action)
+        menu.addAction(max_action)
+        self.btn_operations.setMenu(menu)
+        self.formula_action = formula_action
+        self.smoothing_action = smoothing_action
+        self.normalize_average_action = normalize_average_action
+        self.zero_average_action = zero_average_action
+        self.normalize_mean_action = mean_action
+        self.normalize_max_action = max_action
+
+        self.btn_formula = QPushButton("Expression")
+        self.btn_smoothing = QPushButton("Smooth...")
+        self.btn_normalize_average = QPushButton("Mean = 1")
+        self.btn_zero_average = QPushButton("Mean = 0")
+        self.btn_normalize_mean = QPushButton("Region mean")
+        self.btn_normalize_max = QPushButton("Region max")
+        self.btn_formula.setToolTip("Calculate from expression...")
+        self.btn_smoothing.setToolTip("Smooth...")
+        self.btn_normalize_average.setToolTip("Normalise average to one")
+        self.btn_zero_average.setToolTip("Pull average to zero")
+        self.btn_normalize_mean.setToolTip("Normalize region mean to 1")
+        self.btn_normalize_max.setToolTip("Normalize region maximum to 1")
+        self._expanded_action_buttons = (
+            self.btn_formula,
+            self.btn_normalize_average,
+            self.btn_zero_average,
+            self.btn_normalize_mean,
+            self.btn_normalize_max,
+            self.btn_smoothing,
+        )
+        for button in self._expanded_action_buttons:
+            button.setMinimumHeight(26)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Maximum,
+                QSizePolicy.Policy.Fixed,
+            )
+            set_button_role(button, "neutral", radius=10, padding="3px 10px")
+
+        self.region_label = QLabel()
+        set_label_role(self.region_label, "heading")
+        self.btn_apply = QPushButton("Apply")
+        self.btn_cancel = QPushButton("Cancel")
+        self.extra_profiles = QComboBox()
+        self.extra_profiles.setPlaceholderText("Added lines")
+        self.extra_profiles.setMinimumContentsLength(10)
+        self.btn_remove_profile = QPushButton("Remove")
+        self.btn_remove_profile.setEnabled(False)
+        self.extra_profiles.hide()
+        self.btn_remove_profile.hide()
+        for widget in (self.region_label, self.btn_apply, self.btn_cancel):
+            widget.hide()
+        if self._expanded:
+            self.btn_operations.hide()
+            actions_grid = QGridLayout()
+            actions_grid.setContentsMargins(0, 0, 0, 0)
+            actions_grid.setHorizontalSpacing(4)
+            actions_grid.setVerticalSpacing(4)
+            for index, button in enumerate(self._expanded_action_buttons):
+                actions_grid.addWidget(button, index // 2, index % 2)
+            layout.addLayout(actions_grid)
+            layout.addWidget(self.region_label)
+            apply_row = QHBoxLayout()
+            apply_row.setContentsMargins(0, 0, 0, 0)
+            apply_row.setSpacing(4)
+            apply_row.addWidget(self.btn_apply)
+            apply_row.addWidget(self.btn_cancel)
+            layout.addLayout(apply_row)
+            extras_row = QHBoxLayout()
+            extras_row.setContentsMargins(0, 0, 0, 0)
+            extras_row.setSpacing(4)
+            extras_row.addWidget(self.extra_profiles, stretch=1)
+            extras_row.addWidget(self.btn_remove_profile)
+            layout.addLayout(extras_row)
+        else:
+            for button in self._expanded_action_buttons:
+                button.hide()
+            layout.addWidget(self.btn_operations)
+            layout.addWidget(self.region_label)
+            layout.addWidget(self.btn_apply)
+            layout.addWidget(self.btn_cancel)
+            layout.addWidget(self.extra_profiles)
+            layout.addWidget(self.btn_remove_profile)
+
+        formula_action.triggered.connect(self._show_formula_dialog)
+        smoothing_action.triggered.connect(self._show_smoothing_dialog)
+        normalize_average_action.triggered.connect(
+            lambda: self._apply_whole_line_mean("normalize")
+        )
+        zero_average_action.triggered.connect(
+            lambda: self._apply_whole_line_mean("zero")
+        )
+        mean_action.triggered.connect(lambda: self._start_normalization("mean"))
+        max_action.triggered.connect(lambda: self._start_normalization("max"))
+        self.btn_formula.clicked.connect(self._show_formula_dialog)
+        self.btn_smoothing.clicked.connect(self._show_smoothing_dialog)
+        self.btn_normalize_average.clicked.connect(
+            lambda: self._apply_whole_line_mean("normalize")
+        )
+        self.btn_zero_average.clicked.connect(
+            lambda: self._apply_whole_line_mean("zero")
+        )
+        self.btn_normalize_mean.clicked.connect(
+            lambda: self._start_normalization("mean")
+        )
+        self.btn_normalize_max.clicked.connect(
+            lambda: self._start_normalization("max")
+        )
+        self.btn_apply.clicked.connect(self._apply_normalization)
+        self.btn_cancel.clicked.connect(self.cancel_region_operation)
+        self.btn_remove_profile.clicked.connect(self._remove_selected_profile)
+
+    def set_smoothing_controls_visible(self, visible: bool) -> None:
+        show = bool(visible)
+        self.smoothing_action.setVisible(show)
+        self.btn_smoothing.setVisible(show and self._expanded)
+
+    def set_target(
+        self,
+        plot_widget: pg.PlotWidget | None,
+        data_provider: Callable[[], tuple[np.ndarray, np.ndarray, list]] | None,
+    ) -> None:
+        self.cancel_region_operation()
+        self.plot_widget = plot_widget
+        self.data_provider = data_provider
+        self._install_trace_calcs(plot_widget)
+        self.setEnabled(plot_widget is not None and data_provider is not None)
+        if data_provider is None:
+            self.set_extra_profile_labels([])
+            return
+        try:
+            _x, _w1, extra_profiles = self._profile_data()
+        except Exception:
+            self.set_extra_profile_labels([])
+            return
+        self.set_extra_profile_labels(
+            [label for label, _profile_x, _profile_y in extra_profiles]
+        )
+
+    def _profile_data(self):
+        if self.data_provider is None:
+            return (
+                np.array([], dtype=np.float64),
+                np.array([], dtype=np.float64),
+                [],
+            )
+        x, w1, extra_profiles = self.data_provider()
+        return (
+            np.asarray(x, dtype=np.float64),
+            np.asarray(w1, dtype=np.float64),
+            [
+                (
+                    str(label),
+                    np.asarray(profile_x, dtype=np.float64),
+                    np.asarray(profile_y, dtype=np.float64),
+                )
+                for label, profile_x, profile_y in extra_profiles
+            ],
+        )
+
+    def set_extra_profile_labels(self, labels: list[str]) -> None:
+        current = self.extra_profiles.currentIndex()
+        self.extra_profiles.clear()
+        self.extra_profiles.addItems([str(label) for label in labels])
+        if self.extra_profiles.count():
+            self.extra_profiles.setCurrentIndex(
+                min(max(current, 0), self.extra_profiles.count() - 1)
+            )
+        self.btn_remove_profile.setEnabled(self.extra_profiles.count() > 0)
+        show_removal = (
+            self._removal_controls_allowed
+            and self.extra_profiles.count() > 0
+        )
+        self.extra_profiles.setVisible(show_removal)
+        self.btn_remove_profile.setVisible(show_removal)
+
+    def set_removal_controls_visible(self, visible: bool) -> None:
+        self._removal_controls_allowed = bool(visible)
+        show_removal = bool(visible) and self.extra_profiles.count() > 0
+        self.extra_profiles.setVisible(show_removal)
+        self.btn_remove_profile.setVisible(show_removal)
+
+    def _remove_selected_profile(self) -> None:
+        index = self.extra_profiles.currentIndex()
+        if index >= 0:
+            self.remove_profile_requested.emit(index)
+
+    def _show_formula_dialog(
+        self,
+        expression: str = "w1",
+        name: str = "calculated",
+    ) -> None:
+        x, w1, extra_profiles = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before applying an operation.",
+            )
+            return
+        profile_labels = [("w1", "main/live line")]
+        profile_labels.extend(
+            (f"w{index}", label)
+            for index, (label, _, _) in enumerate(extra_profiles, start=2)
+        )
+        dialog = FormulaDialog(
+            profile_labels, self, expression=expression, name=name
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        aligned_profiles = {}
+        for index, (label, profile_x, profile_y) in enumerate(
+            extra_profiles,
+            start=2,
+        ):
+            finite = np.isfinite(profile_x) & np.isfinite(profile_y)
+            if np.count_nonzero(finite) < 2:
+                QMessageBox.warning(
+                    self,
+                    f"Cannot use w{index}",
+                    f"{label} has insufficient finite points.",
+                )
+                return
+            order = np.argsort(profile_x[finite])
+            source_x = profile_x[finite][order]
+            source_y = profile_y[finite][order]
+            aligned_profiles[f"w{index}"] = np.interp(
+                x,
+                source_x,
+                source_y,
+                left=np.nan,
+                right=np.nan,
+            )
+        try:
+            result = evaluate_profile_expression(
+                dialog.expression(),
+                w1,
+                **aligned_profiles,
+            )
+        except (SyntaxError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Invalid line expression", str(exc))
+            return
+        self.result_ready.emit(
+            x.copy(),
+            result,
+            dialog.result_name(),
+            {
+                "operation": "expression",
+                "expression": dialog.expression(),
+                "variables": ["w1", *aligned_profiles],
+                "line_labels": {
+                    variable: label
+                    for variable, (label, _, _) in zip(
+                        aligned_profiles,
+                        extra_profiles,
+                    )
+                },
+            },
+        )
+
+    def _show_smoothing_dialog(self) -> None:
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before applying smoothing.",
+            )
+            return
+        dialog = SmoothingDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.apply_smoothing(dialog.smoothing_parameters())
+
+    def apply_smoothing(self, parameters: dict) -> None:
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before applying smoothing.",
+            )
+            return
+        try:
+            result, details = smooth_profile(
+                x,
+                w1,
+                algorithm=str(parameters.get("algorithm", "binomial")),
+                window=int(parameters.get("window", 5)),
+                passes=int(parameters.get("passes", 1)),
+                sigma=float(parameters.get("sigma", 1.0)),
+                percentile=float(parameters.get("percentile", 50.0)),
+                polynomial_order=int(parameters.get("polynomial_order", 2)),
+                span_percent=float(parameters.get("span_percent", 15.0)),
+                robust_iterations=int(parameters.get("robust_iterations", 2)),
+                coefficients=parameters.get("coefficients", ""),
+            )
+        except (TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot smooth profile", str(exc))
+            return
+        name = "smooth_" + str(details.get("algorithm", "profile"))
+        self.result_ready.emit(x.copy(), result, name, details)
+
+    def _apply_smoothing(self, parameters: dict) -> None:
+        self.apply_smoothing(parameters)
+
+    def _apply_whole_line_mean(self, operation: str) -> None:
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before applying an operation.",
+            )
+            return
+        finite = np.isfinite(w1)
+        if not np.any(finite):
+            QMessageBox.warning(
+                self,
+                "Cannot calculate average",
+                "The line contains no finite values.",
+            )
+            return
+        average = float(np.mean(w1[finite]))
+        if operation == "normalize":
+            if average == 0.0:
+                QMessageBox.warning(
+                    self,
+                    "Cannot normalise",
+                    "The line average is zero.",
+                )
+                return
+            result = w1 / average
+            name = "norm_average"
+            details = {
+                "operation": "normalize",
+                "statistic": "whole_line_mean",
+                "reference_value": average,
+                "target_value": 1.0,
+            }
+        elif operation == "zero":
+            result = w1 - average
+            name = "zero_average"
+            details = {
+                "operation": "offset",
+                "statistic": "whole_line_mean",
+                "reference_value": average,
+                "target_value": 0.0,
+            }
+        else:
+            raise ValueError(f"Unsupported whole-line operation: {operation}")
+        self.result_ready.emit(x.copy(), result, name, details)
+
+    def _start_normalization(self, statistic: str) -> None:
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Plot a line before normalizing.",
+            )
+            return
+        if self.plot_widget is None:
+            QMessageBox.information(
+                self,
+                "No line",
+                "Activate a profile plot before normalizing.",
+            )
+            return
+        self.cancel_region_operation()
+        finite_x = x[np.isfinite(x)]
+        if finite_x.size == 0:
+            return
+        low, high = float(np.min(finite_x)), float(np.max(finite_x))
+        span = high - low
+        region = (
+            (low, high)
+            if span == 0
+            else (low + 0.3 * span, low + 0.7 * span)
+        )
+        self._region = pg.LinearRegionItem(
+            values=region,
+            orientation="vertical",
+            brush=pg.mkBrush(106, 27, 154, 45),
+            pen=pg.mkPen("#6a1b9a", width=2),
+            movable=True,
+        )
+        self._region.setZValue(80)
+        self.plot_widget.addItem(self._region)
+        self._region_plot_widget = self.plot_widget
+        self._pending_normalization = statistic
+        self.region_label.setText(
+            "Drag the purple region; normalize "
+            + ("mean" if statistic == "mean" else "maximum")
+            + " to 1"
+        )
+        for widget in (self.region_label, self.btn_apply, self.btn_cancel):
+            widget.show()
+
+    def _apply_normalization(self) -> None:
+        if self._region is None or self._pending_normalization is None:
+            return
+        low, high = sorted(float(value) for value in self._region.getRegion())
+        statistic = self._pending_normalization
+        if self.normalize_in_range(statistic, low, high):
+            self.cancel_region_operation()
+
+    # ------------------------------------------- marquee "Trace calcs"
+    def _install_trace_calcs(self, plot_widget) -> None:
+        """Igor athina's marquee Trace Calcs, on the marquee's x-range."""
+        marquee = getattr(plot_widget, "marquee", None)
+        if marquee is None or getattr(plot_widget, "_trace_calcs_bar", None) is not None:
+            # The graph's own bar (set first) keeps running these items.
+            return
+        plot_widget._trace_calcs_bar = self
+
+        def run(method):
+            def callback(rect) -> None:
+                bar = getattr(plot_widget, "_trace_calcs_bar", None)
+                if bar is not None:
+                    method(bar, *sorted((rect.left(), rect.right())))
+            return callback
+
+        for text, method in (
+            ("Pull to zero", ProfileOperationsBar.offset_to_zero_in_range),
+            ("Normalize to one", lambda bar, low, high: bar.normalize_in_range("mean", low, high)),
+            ("Maximum to one", lambda bar, low, high: bar.normalize_in_range("max", low, high)),
+        ):
+            marquee.add_action(text, run(method), submenu="Trace calcs")
+        marquee.add_action(
+            "Normalise to profile…",
+            run(lambda bar, _low, _high: bar.normalize_to_profile()),
+            submenu="Trace calcs",
+        )
+        marquee.add_action(
+            "Custom calculation…",
+            run(lambda bar, _low, _high: bar._show_formula_dialog()),
+            submenu="Trace calcs",
+        )
+
+    def _region_values(self, low: float, high: float):
+        x, w1, _ = self._profile_data()
+        if x.size == 0 or w1.size == 0:
+            QMessageBox.information(self, "No line", "Plot a line first.")
+            return None
+        mask = (x >= low) & (x <= high) & np.isfinite(w1)
+        if not np.any(mask):
+            QMessageBox.warning(
+                self,
+                "Empty region",
+                "The selected region contains no finite data points.",
+            )
+            return None
+        return x, w1, mask
+
+    def offset_to_zero_in_range(self, low: float, high: float) -> bool:
+        """Pull to zero: subtract the mean over [low, high]."""
+        values = self._region_values(low, high)
+        if values is None:
+            return False
+        x, w1, mask = values
+        reference = float(np.mean(w1[mask]))
+        self.result_ready.emit(
+            x.copy(),
+            w1 - reference,
+            "zero_region",
+            {
+                "operation": "offset",
+                "statistic": "mean",
+                "region": [low, high],
+                "reference_value": reference,
+                "target_value": 0.0,
+            },
+        )
+        return True
+
+    def normalize_to_profile(self) -> None:
+        """Normalise to profile: w1 / w2 (w2 = a profile dropped on the graph)."""
+        _x, _w1, extra_profiles = self._profile_data()
+        if not extra_profiles:
+            QMessageBox.information(
+                self,
+                "No profile to normalise to",
+                "Drag a saved profile from the Data Browser onto the graph "
+                "first; it becomes w2.",
+            )
+            return
+        self._show_formula_dialog(expression="w1 / w2", name="norm_profile")
+
+    def normalize_in_range(self, statistic: str, low: float, high: float) -> bool:
+        """Normalize to one (mean) or Maximum to one over [low, high]."""
+        values = self._region_values(low, high)
+        if values is None:
+            return False
+        x, w1, mask = values
+        reference = (
+            float(np.mean(w1[mask]))
+            if statistic == "mean"
+            else float(np.max(w1[mask]))
+        )
+        if not np.isfinite(reference) or reference == 0.0:
+            QMessageBox.warning(
+                self,
+                "Cannot normalize",
+                "The selected reference value is zero or non-finite.",
+            )
+            return False
+        result = w1 / reference
+        name = "norm_mean" if statistic == "mean" else "norm_max"
+        details = {
+            "operation": "normalize",
+            "statistic": statistic,
+            "region": [low, high],
+            "reference_value": reference,
+        }
+        self.result_ready.emit(x.copy(), result, name, details)
+        return True
+
+    def cancel_region_operation(self) -> None:
+        if self._region is not None:
+            plot_widget = self._region_plot_widget or self.plot_widget
+            if plot_widget is not None:
+                plot_widget.removeItem(self._region)
+        self._region = None
+        self._region_plot_widget = None
+        self._pending_normalization = None
+        for widget in (self.region_label, self.btn_apply, self.btn_cancel):
+            widget.hide()

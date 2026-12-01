@@ -1,0 +1,343 @@
+"""Operations on 4D datasets: stacks with a chunk axis ``t``.
+
+A 4D dataset ``(t, z, y, x)`` holds one 3D stack per chunk, for example one
+energy stack per time step (see :mod:`pyathina.models`). These functions
+work on the chunk axis itself; the 3D tools work on one chunk, or on every
+chunk through :meth:`pyathina.models.ImageStack.map_chunks`.
+
+All functions return new stacks and leave their input unchanged.
+"""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Sequence
+from copy import deepcopy
+
+import numpy as np
+import xarray as xr
+
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
+
+CHUNKS_METADATA_KEY = "pyathina_chunks"
+
+
+class ChunkRunCancelled(ValueError):
+    """Processing every chunk was cancelled; nothing was changed."""
+
+
+def _require_4d(stack: ImageStack) -> None:
+    if not stack.is_4d:
+        raise ValueError(f"{stack.name} has no chunks (it is not 4D data).")
+
+
+def chunk_value_text(stack: ImageStack, index: int) -> str:
+    """'t = 1.5 s' (or 'chunk 3') for one chunk."""
+    coord = stack.data_array.coords["t"]
+    units = str(coord.attrs.get("units", ""))
+    label = str(coord.attrs.get("long_name", "t")) or "t"
+    value = float(coord.values[int(index)])
+    if units.strip() in {"", "index"} and value == float(index):
+        return f"chunk {int(index)}"
+    return f"{label} = {format_axis_value(value, units)}"
+
+
+def parse_chunk_selection(text: str, n_chunks: int) -> list[int]:
+    """0-based chunks such as '0,3,5-8', in the order given."""
+    from pyathina.image_operations import parse_layer_selection
+
+    try:
+        return parse_layer_selection(text, n_chunks)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("Layer", "Chunk").replace("layer", "chunk")) from None
+
+
+def _with_record(stack: ImageStack, record: dict) -> ImageStack:
+    attrs = dict(stack.data_array.attrs)
+    history = attrs.get(CHUNKS_METADATA_KEY, [])
+    history = list(history) if isinstance(history, list) else []
+    history.append(record)
+    attrs[CHUNKS_METADATA_KEY] = history
+    stack.data_array.attrs = attrs
+    return stack
+
+
+def _t_values(stack: ImageStack, indices: Sequence[int]) -> list[float]:
+    return [float(value) for value in stack.t_coords[list(indices)]]
+
+
+def extract_chunks(stack: ImageStack, indices: Sequence[int]) -> ImageStack:
+    """The chosen chunks as a new dataset: one chunk gives a 3D stack,
+    several a 4D dataset with those chunks."""
+    _require_4d(stack)
+    indices = [int(index) for index in indices]
+    if not indices:
+        raise ValueError("Choose at least one chunk.")
+    for index in indices:
+        stack._chunk_position(index)
+    selected = stack.data_array.isel(t=indices)
+    values = np.array(selected.data, copy=True)
+    data_array = xr.DataArray(
+        values,
+        dims=AXES_4D,
+        coords={axis: selected.coords[axis].copy(deep=True) for axis in AXES_4D},
+        attrs=deepcopy(dict(stack.data_array.attrs)),
+        name=stack.data_array.name,
+    )
+    result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    return _with_record(
+        result,
+        {
+            "operation": "extract_chunks",
+            "chunks": indices,
+            "t_values": _t_values(stack, indices),
+        },
+    )
+
+
+def split_chunks(stack: ImageStack) -> list[ImageStack]:
+    """One 3D stack per chunk (named ``<name>_t<index>``)."""
+    _require_4d(stack)
+    width = max(3, len(str(stack.n_chunks - 1)))
+    results = []
+    for index in range(stack.n_chunks):
+        chunk = extract_chunks(stack, [index])
+        chunk.name = f"{stack.name}_t{index:0{width}d}"
+        results.append(chunk)
+    return results
+
+
+def combine_stacks(
+    stacks: Sequence[ImageStack],
+    *,
+    name: str,
+    t_values: Sequence[float] | None = None,
+    t_units: str = "index",
+    t_label: str = "t",
+    source_names: Sequence[str] | None = None,
+) -> ImageStack:
+    """3D stacks of one size joined into a 4D dataset, one chunk each.
+
+    The first stack gives the z, y and x axes and the metadata; the names
+    of all sources are kept in the chunk record.
+    """
+    stacks = list(stacks)
+    if len(stacks) < 2:
+        raise ValueError("Select at least two image stacks to combine.")
+    first = stacks[0]
+    for stack in stacks[1:]:
+        if stack.data.shape != first.data.shape:
+            raise ValueError(
+                f"{stack.name} holds {stack.n_images} x {stack.shape2d[0]} x "
+                f"{stack.shape2d[1]} values and {first.name} "
+                f"{first.n_images} x {first.shape2d[0]} x {first.shape2d[1]}: "
+                "stacks combined into chunks must have one size."
+            )
+    result = ImageStack.from_chunks(
+        stacks,
+        name=name,
+        t_values=t_values,
+        t_units=t_units,
+        t_label=t_label,
+    )
+    differing = [
+        axis
+        for axis in AXES_3D
+        if any(
+            not np.allclose(
+                stack.data_array.coords[axis].values,
+                first.data_array.coords[axis].values,
+                equal_nan=True,
+            )
+            for stack in stacks[1:]
+        )
+    ]
+    return _with_record(
+        result,
+        {
+            "operation": "combine_stacks",
+            "sources": list(source_names or [stack.name for stack in stacks]),
+            "axes_from_first": differing,
+        },
+    )
+
+
+def remove_chunks(stack: ImageStack, indices: Sequence[int]) -> ImageStack:
+    """A copy without the chosen chunks (one chunk left gives 3D data)."""
+    _require_4d(stack)
+    removed = sorted({int(index) for index in indices})
+    for index in removed:
+        stack._chunk_position(index)
+    keep = [index for index in range(stack.n_chunks) if index not in removed]
+    if not keep:
+        raise ValueError("At least one chunk must remain.")
+    result = extract_chunks(stack, keep)
+    history = list(result.data_array.attrs.get(CHUNKS_METADATA_KEY, []))
+    history[-1] = {
+        "operation": "remove_chunks",
+        "removed_chunks": removed,
+        "removed_t_values": _t_values(stack, removed),
+    }
+    result.data_array.attrs[CHUNKS_METADATA_KEY] = history
+    return result
+
+
+def swap_z_and_t(stack: ImageStack) -> ImageStack:
+    """Layers and chunks exchanged: layer k of chunk n becomes layer n of
+    chunk k, with the axes (values, units, names) swapped too.
+
+    A stack with one layer per chunk becomes an ordinary 3D stack along t.
+    """
+    _require_4d(stack)
+    da = stack.data_array
+    values = np.ascontiguousarray(np.swapaxes(np.asarray(da.data), 0, 1))
+    t_coord = da.coords["t"]
+    z_coord = da.coords["z"]
+    coords = {
+        "t": xr.DataArray(np.asarray(z_coord.values, dtype=np.float64).copy(), dims=("t",), attrs=dict(z_coord.attrs)),
+        "z": xr.DataArray(np.asarray(t_coord.values, dtype=np.float64).copy(), dims=("z",), attrs=dict(t_coord.attrs)),
+        "y": da.coords["y"].copy(deep=True),
+        "x": da.coords["x"].copy(deep=True),
+    }
+    data_array = xr.DataArray(
+        values,
+        dims=AXES_4D,
+        coords=coords,
+        attrs=deepcopy(dict(da.attrs)),
+        name=da.name,
+    )
+    result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    return _with_record(result, {"operation": "swap_z_and_t"})
+
+
+def reduce_chunks(
+    stack: ImageStack,
+    how: str = "mean",
+    indices: Sequence[int] | None = None,
+) -> ImageStack:
+    """One 3D stack from the chunks: their ``"mean"`` or ``"sum"``,
+    point by point (NaN ignored), optionally of some chunks only."""
+    _require_4d(stack)
+    key = str(how).strip().casefold()
+    if key not in {"mean", "sum"}:
+        raise ValueError("Combine chunks by 'mean' or 'sum'.")
+    chosen = list(range(stack.n_chunks)) if indices is None else [int(i) for i in indices]
+    if not chosen:
+        raise ValueError("Choose at least one chunk.")
+    for index in chosen:
+        stack._chunk_position(index)
+    data = np.asarray(stack.data)
+    accumulator = np.zeros(data.shape[1:], dtype=np.float64)
+    counts = np.zeros(data.shape[1:], dtype=np.int64)
+    for index in chosen:  # one chunk in memory at a time (on-demand data)
+        values = np.asarray(data[index], dtype=np.float64)
+        finite = np.isfinite(values)
+        accumulator += np.where(finite, values, 0.0)
+        counts += finite
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if key == "mean":
+            result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), np.nan)
+        else:
+            result_values = np.where(counts > 0, accumulator, np.nan)
+    dtype = np.float64 if data.dtype == np.float64 else np.float32
+    da = stack.data_array
+    data_array = xr.DataArray(
+        result_values.astype(dtype),
+        dims=AXES_3D,
+        coords={axis: da.coords[axis].copy(deep=True) for axis in AXES_3D},
+        attrs=deepcopy(dict(da.attrs)),
+        name=da.name,
+    )
+    result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    return _with_record(
+        result,
+        {
+            "operation": f"{key}_of_chunks",
+            "chunks": chosen,
+            "t_values": _t_values(stack, chosen),
+        },
+    )
+
+
+def _region_mask(stack: ImageStack, mask: np.ndarray) -> np.ndarray:
+    mask = np.asarray(mask, dtype=bool)
+    if mask.shape != stack.shape2d:
+        raise ValueError("The region does not match the image size.")
+    if not np.any(mask):
+        raise ValueError("The region contains no pixels.")
+    return mask
+
+
+def _region_statistic(values: np.ndarray, statistic: str) -> np.ndarray:
+    """Mean (or sum) over the last axis, the region's pixels; NaN ignored
+    (an all-NaN mean is NaN)."""
+    if str(statistic).casefold() == "sum":
+        return np.nansum(values, axis=-1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN: NaN
+        return np.nanmean(values, axis=-1)
+
+
+def _region_by_chunk(
+    stack: ImageStack, mask: np.ndarray, layer: int | None, statistic: str
+) -> np.ndarray:
+    """The region's statistic for every chunk: (t, layers), or (t,) for one
+    layer. One chunk is read at a time, so data read on demand stay out of
+    memory."""
+    mask = _region_mask(stack, mask)
+    if layer is not None and not 0 <= int(layer) < stack.n_images:
+        raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
+    data = np.asarray(stack.data)
+    rows = []
+    for t in range(stack.n_chunks):
+        values = data[t][:, mask] if layer is None else data[t, int(layer)][mask]
+        rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic))
+    return np.stack(rows)
+
+
+def t_profile(
+    stack: ImageStack,
+    mask: np.ndarray,
+    layer: int,
+    statistic: str = "mean",
+) -> np.ndarray:
+    """Mean (or sum) inside a region of one layer, for every chunk: the 4D
+    counterpart of the z profile (values along t)."""
+    _require_4d(stack)
+    return _region_by_chunk(stack, mask, int(layer), statistic)
+
+
+def tz_map(
+    stack: ImageStack,
+    mask: np.ndarray,
+    statistic: str = "mean",
+) -> ImageStack:
+    """Mean (or sum) inside a region for every layer and chunk, as one
+    image: x is the layer axis z, y the chunk axis t."""
+    _require_4d(stack)
+    image = _region_by_chunk(stack, mask, None, statistic)  # (t, z)
+    da = stack.data_array
+    z_coord = da.coords["z"]
+    t_coord = da.coords["t"]
+    data_array = xr.DataArray(
+        image[np.newaxis].astype(np.float32),
+        dims=AXES_3D,
+        coords={
+            "z": xr.DataArray(np.array([0.0]), dims=("z",), attrs={"units": "index", "long_name": "layer"}),
+            "y": xr.DataArray(np.asarray(t_coord.values, dtype=np.float64).copy(), dims=("y",), attrs=dict(t_coord.attrs)),
+            "x": xr.DataArray(np.asarray(z_coord.values, dtype=np.float64).copy(), dims=("x",), attrs=dict(z_coord.attrs)),
+        },
+        attrs={
+            "signal_name": f"{statistic} in region",
+            CHUNKS_METADATA_KEY: [
+                {
+                    "operation": "tz_map",
+                    "statistic": str(statistic),
+                    "pixel_count": int(np.count_nonzero(mask)),
+                    "source": stack.name,
+                }
+            ],
+        },
+        name=f"{statistic}",
+    )
+    return ImageStack.from_xarray(data_array, name=f"{stack.name}_tz", source_path=stack.source_path)

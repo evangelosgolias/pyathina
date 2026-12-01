@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyAthina.image_operations import (
+from pyathina.image_operations import (
     AXIS_PERMUTATIONS,
     STACKED_DATA_METADATA_KEY,
     apply_image_filter,
@@ -33,7 +33,7 @@ from pyAthina.image_operations import (
     select_stack_layers,
     threshold_image_stack,
 )
-from pyAthina.models import ImageStack
+from pyathina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
@@ -734,6 +734,13 @@ class ImageOperationTests(unittest.TestCase):
         self.assertEqual((flat, fitted), (7.0, False))
         with self.assertRaisesRegex(ValueError, "no finite"):
             gaussian_histogram_centre(np.full((3, 3), np.nan))
+        # A layer without finite values stays as it is; the others centre.
+        with_empty = np.stack([values[1], np.full((60, 60), np.nan)])
+        result, shifts, unfitted = centre_stack_histograms(ImageStack(with_empty))
+        self.assertEqual(unfitted, [1])
+        self.assertEqual(shifts[1], 0.0)
+        self.assertAlmostEqual(shifts[0], -0.2, delta=0.005)
+        self.assertTrue(np.isnan(result.data[1]).all())
 
     def test_normalize_stack_by_stack_layerwise_single_layer_or_average(self):
         source = ImageStack(np.ones((3, 2, 2)))

@@ -56,7 +56,7 @@ The source priority is:
    The first runtime XPS periodic-table interface uses the online Python table
    at
    https://github.com/hidecode221b/LG4X/blob/master/Python/elementdata.py.
-   Downloaded snapshots are stored in ``pyAthina/xps_sources`` for runtime use
+   Downloaded snapshots are stored in ``pyathina/xps_sources`` for runtime use
    and ``docs/xps_reference`` for audit visibility.
 
 ``ATH Igor datasets``
@@ -80,7 +80,7 @@ online value while keeping the source reference in code and documentation.
 
 The current consistency check found ``1168`` overlapping ATH/LG4X core-level
 binding-energy values. ``1164`` matched within ``0.2 eV``. The following four
-entries are intentionally overridden by :mod:`pyAthina.xps_reference`:
+entries are intentionally overridden by :mod:`pyathina.xps_reference`:
 
 .. list-table::
    :header-rows: 1

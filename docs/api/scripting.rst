@@ -1,7 +1,7 @@
 Scripting API
 =============
 
-.. automodule:: pyAthina.scripting
+.. automodule:: pyathina.scripting
    :members:
    :undoc-members:
    :show-inheritance:
@@ -9,11 +9,11 @@ Scripting API
 Wave console
 ------------
 
-.. automodule:: pyAthina.wave_console
+.. automodule:: pyathina.wave_console
    :members: Wave, WaveConsole, wave_alias
 
-.. automodule:: pyAthina.igor_syntax
+.. automodule:: pyathina.igor_syntax
    :members: tokenize, parse_line, parse_expression, IgorSyntaxError
 
-.. automodule:: pyAthina.igor_runtime
+.. automodule:: pyathina.igor_runtime
    :members: IgorRuntime, Dims, IgorError

@@ -10,8 +10,8 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 
-from pyAthina import igor_io, ondemand
-from pyAthina.igor_io import (
+from pyathina import igor_io, ondemand
+from pyathina.igor_io import (
     IGOR_SKIPPED_WAVES_KEY,
     IGOR_SOURCE_FORMAT_KEY,
     IGOR_WAVE_METADATA_KEY,
@@ -24,7 +24,7 @@ from pyAthina.igor_io import (
     load_pxp_experiment,
     skipped_waves_summary,
 )
-from pyAthina.io import load_stack_auto
+from pyathina.io import load_stack_auto
 
 
 def _igor_c_string(value: str, size: int) -> bytes:

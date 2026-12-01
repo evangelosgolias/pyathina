@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -13,8 +13,8 @@ from PyQt6.QtGui import QValidator
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
-from pyAthina.image_export import _normalized_uint8
-from pyAthina.ui_features import CompactDoubleSpinBox
+from pyathina.image_export import _normalized_uint8
+from pyathina.ui_features import CompactDoubleSpinBox
 
 
 class NumericControlTests(unittest.TestCase):

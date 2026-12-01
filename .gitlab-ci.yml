@@ -32,7 +32,7 @@ tests:
     - *qt_runtime
     - python -m pip install -e .
   script:
-    - python -m compileall -q pyAthina
+    - python -m compileall -q pyathina
     - python -m unittest discover -s tests -q
 
 pages:

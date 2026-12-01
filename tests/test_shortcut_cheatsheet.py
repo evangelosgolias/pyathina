@@ -5,7 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -13,7 +13,7 @@ from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.shortcut_cheatsheet import (
+from pyathina.shortcut_cheatsheet import (
     CheatsheetEntry,
     ShortcutCheatsheet,
     native_shortcut_text,

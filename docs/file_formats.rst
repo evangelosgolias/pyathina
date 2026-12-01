@@ -6,7 +6,7 @@ Athina experiment HDF5
 
 The native project format stores folder hierarchy, datasets, coordinate
 arrays, xarray attributes, backups, profiles, notes, notebooks, and
-experiment metadata. See :mod:`pyAthina.project_io`. A folder's note is a
+experiment metadata. See :mod:`pyathina.project_io`. A folder's note is a
 ``note`` attribute on its group under ``/folders``. Athina before 1.7 opens
 such files without the folder notes, and saving there drops them.
 

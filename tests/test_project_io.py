@@ -8,14 +8,14 @@ import h5py
 import numpy as np
 import xarray as xr
 
-from pyAthina.experiment import (
+from pyathina.experiment import (
     SAVED_ROI_VIEW_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
     Experiment,
 )
-from pyAthina.io import load_stack_auto
-from pyAthina.models import ImageStack
-from pyAthina.project_io import (
+from pyathina.io import load_stack_auto
+from pyathina.models import ImageStack
+from pyathina.project_io import (
     PROJECT_FORMAT,
     load_experiment_hdf5,
     save_experiment_hdf5,
@@ -97,6 +97,18 @@ class ProjectIOTests(unittest.TestCase):
         self.assertEqual(loaded.get_folder(sample.folder_id).note, sample.note)
         self.assertEqual(loaded.root_folder().note, "Beamtime 2026")
         self.assertEqual(loaded.get_folder(empty.folder_id).note, "")
+
+    def test_blank_folder_note_in_a_file_is_no_note(self) -> None:
+        experiment = Experiment()
+        folder = experiment.create_folder("Sample")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "blank.h5"
+            save_experiment_hdf5(experiment, path)
+            # As another tool might write it.
+            with h5py.File(path, "a") as h5:
+                h5["folders"][folder.folder_id].attrs["note"] = "  \n "
+            loaded = load_experiment_hdf5(path)
+        self.assertEqual(loaded.get_folder(folder.folder_id).note, "")
 
     def test_round_trip_preserves_tree_stacks_and_metadata(self) -> None:
         experiment = Experiment()

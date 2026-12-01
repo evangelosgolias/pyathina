@@ -11,11 +11,11 @@ import tifffile
 import xarray as xr
 from PIL import Image
 
-from pyAthina.experiment import Experiment
-from pyAthina.image_export import export_image_item
-from pyAthina.models import ImageStack
-from pyAthina.text_export import export_profile_item_txt
-from pyAthina.tiff_export import export_image_item_tiff
+from pyathina.experiment import Experiment
+from pyathina.image_export import export_image_item
+from pyathina.models import ImageStack
+from pyathina.text_export import export_profile_item_txt
+from pyathina.tiff_export import export_image_item_tiff
 
 
 class TextExportTests(unittest.TestCase):

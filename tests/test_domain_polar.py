@@ -5,20 +5,20 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtWidgets import QApplication
 
-from pyAthina.domain_polar import (
+from pyathina.domain_polar import (
     DomainPolarDialog,
     DomainPolarPlotWindow,
     build_domain_polar_profile,
 )
-from pyAthina.experiment import Experiment
-from pyAthina.models import ImageStack
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
 
 
 class DomainPolarTests(unittest.TestCase):

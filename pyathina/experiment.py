@@ -1,0 +1,1241 @@
+"""In-memory experiment hierarchy and dataset ownership model."""
+
+from __future__ import annotations
+
+import weakref
+from collections import OrderedDict
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import numpy as np
+import xarray as xr
+
+from pyathina.models import ImageStack
+
+ROOT_FOLDER_ID = "root"
+BACKUP_SUFFIX = "_undo"
+BACKUP_METADATA_KEY = "pyathina_backup"
+COPY_METADATA_KEY = "pyathina_copy"
+STACKED_IMAGES_METADATA_KEY = "StackedImages"
+STACKED_IMAGE_SOURCES_METADATA_KEY = "StackedImageSources"
+GLOBAL_DRIFT_REFERENCE_METADATA_KEY = "GlobalDriftReference"
+SAVED_ROI_VIEW_METADATA_KEY = "SavedROIView"
+# Rectangle saved with the marquee/ROI menu "Save ROI" (Igor: Save Rect ROI).
+SAVED_RECT_ROI_METADATA_KEY = "SavedRectROI"
+SAVED_XPS_PROFILE_METADATA_KEY = "SavedXPSProfileParameters"
+USER_NOTE_METADATA_KEY = "pyathina_user_note"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class _Identity:
+    """Which object something was, without relying on ``id()``.
+
+    CPython reuses the ids of freed objects, so an id alone can match a
+    different, later object. A weak reference (when the type allows one)
+    stops matching once its object is gone; other objects (e.g. dicts) are
+    held by a plain reference.
+    """
+
+    __slots__ = ("_is_none", "_weak", "_strong")
+
+    def __init__(self, obj) -> None:
+        self._is_none = obj is None
+        self._weak = None
+        self._strong = None
+        if obj is not None:
+            try:
+                self._weak = weakref.ref(obj)
+            except TypeError:
+                self._strong = obj
+
+    def _target(self):
+        return self._weak() if self._weak is not None else self._strong
+
+    def same_as(self, other: "_Identity") -> bool:
+        if self._is_none or other._is_none:
+            return self._is_none and other._is_none
+        mine = self._target()
+        return mine is not None and mine is other._target()
+
+
+class ChangeSignature:
+    """Identity of a dataset's data and metadata objects; two signatures
+    are equal only while they name the very same, still existing objects."""
+
+    __slots__ = ("_parts",)
+
+    def __init__(self, objects) -> None:
+        self._parts = tuple(_Identity(obj) for obj in objects)
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, ChangeSignature):
+            return NotImplemented
+        return len(self._parts) == len(other._parts) and all(
+            mine.same_as(theirs) for mine, theirs in zip(self._parts, other._parts)
+        )
+
+    __hash__ = None
+
+
+@dataclass
+class ExperimentFolder:
+    """A folder node in the Data Browser hierarchy."""
+    folder_id: str
+    name: str
+    parent_id: str | None = ROOT_FOLDER_ID
+    # The user's folder note (plain text; "" = none).
+    note: str = ""
+
+
+@dataclass
+class ExperimentItem:
+    """A stored image dataset or one-dimensional profile.
+
+    The immutable ``item_id`` is used by provenance records. The user-facing
+    name may change and is unique only inside its parent folder.
+
+    A 4D dataset keeps all chunks in :attr:`full_stack`; :attr:`stack` is the
+    current chunk (``chunk_index``) as a 3D stack, which is what the 3D tools
+    and image windows use. Assigning a 3D stack to :attr:`stack` replaces
+    that chunk; assigning a 4D stack (or to :attr:`full_stack`) replaces the
+    whole dataset.
+    """
+    item_id: str
+    name: str
+    stack: ImageStack | None
+    original_stack: ImageStack | None
+    parent_id: str = ROOT_FOLDER_ID
+    kind: str = "loaded"
+    profile: xr.DataArray | None = None
+    added_utc: str = field(default_factory=_utc_now_iso)
+    # Last change of the data or its metadata ("" = never since added).
+    modified_utc: str = ""
+    # 4D datasets: the chunk the tools and windows work on, and whether
+    # processing applies to every chunk instead.
+    chunk_index: int = 0
+    all_chunks: bool = False
+
+    @property
+    def last_modified_utc(self) -> str:
+        return self.modified_utc or self.added_utc
+
+    @property
+    def is_4d(self) -> bool:
+        full = self.full_stack
+        return full is not None and full.is_4d
+
+    @property
+    def current_chunk(self) -> int:
+        """``chunk_index`` within the dataset's chunks (0 for 3D data)."""
+        full = self.full_stack
+        if full is None or not full.is_4d:
+            return 0
+        return min(max(int(self.chunk_index), 0), full.n_chunks - 1)
+
+    def change_signature(self) -> ChangeSignature:
+        """Identity of the current data and metadata objects.
+
+        Processing replaces these objects (new stack, new attrs dict), so a
+        different signature means the dataset changed. For 4D data this is
+        the whole dataset: moving to another chunk changes nothing.
+        """
+        stack = self.full_stack
+        data_array = stack.data_array if stack is not None else None
+        profile = self.profile
+        return ChangeSignature(
+            (
+                stack,
+                data_array,
+                data_array.attrs if data_array is not None else None,
+                profile,
+                profile.attrs if profile is not None else None,
+            )
+        )
+
+    @property
+    def metadata(self) -> dict:
+        if self.profile is not None:
+            return self.profile.attrs
+        if self.full_stack is not None:
+            return self.full_stack.data_array.attrs
+        return {}
+
+    @property
+    def is_image(self) -> bool:
+        return self.stack is not None
+
+    @property
+    def is_line_profile(self) -> bool:
+        return self.profile is not None and self.profile.ndim == 1
+
+
+def _item_stack(item: ExperimentItem) -> ImageStack | None:
+    full = item.__dict__.get("_full_stack")
+    if full is None or not full.is_4d:
+        return full
+    index = item.current_chunk
+    cached = item.__dict__.get("_chunk_view")
+    if (
+        cached is not None
+        and cached[0] is full
+        and cached[1] is full.data_array
+        and cached[2] == index
+    ):
+        view = cached[3]
+    else:
+        view = full.chunk(index)
+        item.__dict__["_chunk_view"] = (full, full.data_array, index, view)
+    view.name = full.name
+    return view
+
+
+def _set_item_stack(item: ExperimentItem, stack: ImageStack | None) -> None:
+    full = item.__dict__.get("_full_stack")
+    if (
+        stack is not None
+        and full is not None
+        and full.is_4d
+        and not stack.is_4d
+    ):
+        cached = item.__dict__.get("_chunk_view")
+        if cached is not None and cached[0] is full and stack is cached[3]:
+            return  # the current chunk itself: nothing changed
+        stack = full.with_chunk(item.current_chunk, stack)
+    item.__dict__["_full_stack"] = stack
+    item.__dict__.pop("_chunk_view", None)
+
+
+def _item_full_stack(item: ExperimentItem) -> ImageStack | None:
+    return item.__dict__.get("_full_stack")
+
+
+def _set_item_full_stack(item: ExperimentItem, stack: ImageStack | None) -> None:
+    item.__dict__["_full_stack"] = stack
+    item.__dict__.pop("_chunk_view", None)
+
+
+# Properties added after the dataclass is built: its __init__ assigns
+# ``self.stack``, which then goes through the setter.
+ExperimentItem.stack = property(
+    _item_stack,
+    _set_item_stack,
+    doc=(
+        "The image stack as 3D tools see it: for a 4D dataset the current "
+        "chunk (a view); assigning a 3D stack replaces that chunk."
+    ),
+)
+ExperimentItem.full_stack = property(
+    _item_full_stack,
+    _set_item_full_stack,
+    doc="The stored stack: 3D, or 4D with all chunks.",
+)
+
+
+@dataclass
+class ExperimentNotebook:
+    """User-authored narrative notes stored with an experiment."""
+    notebook_id: str
+    title: str
+    text: str = ""
+    created_utc: str = field(default_factory=_utc_now_iso)
+    modified_utc: str = field(default_factory=_utc_now_iso)
+
+
+def dataset_nbytes(item: ExperimentItem) -> int:
+    """Memory used by a dataset: its data, plus its original when that is a
+    separate copy."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    stack = item.full_stack
+    if stack is None:
+        return 0
+    current = np.asarray(stack.data)
+    size = int(current.nbytes)
+    original = item.original_stack
+    if original is not None and original is not stack:
+        data = np.asarray(original.data)
+        if not np.may_share_memory(data, current):
+            size += int(data.nbytes)
+    return size
+
+
+def data_nbytes(item: ExperimentItem) -> int:
+    """Size of the dataset's own values (the wave), without copies."""
+    if item.profile is not None:
+        return int(item.profile.values.nbytes)
+    stack = item.full_stack
+    if stack is None:
+        return 0
+    return int(np.asarray(stack.data).nbytes)
+
+
+def format_size(nbytes: int) -> str:
+    """Readable size: ``13 MB``, ``300 MB``, ``1.2 GB`` (decimal units)."""
+    value = float(nbytes)
+    if value >= 1e9:
+        return f"{value / 1e9:.1f} GB"
+    if value >= 10e6:
+        return f"{value / 1e6:.0f} MB"
+    if value >= 1e6:
+        return f"{value / 1e6:.1f} MB"
+    if value >= 1e3:
+        return f"{value / 1e3:.0f} kB"
+    return f"{int(value)} B"
+
+
+class Experiment:
+    """Own folders, datasets, notebooks, and experiment-wide metadata.
+
+    This class has no Qt dependency and is shared by the GUI, CLI, and
+    scripting interfaces.
+    """
+
+    def __init__(self) -> None:
+        self.metadata: dict = {}
+        self._folders: OrderedDict[str, ExperimentFolder] = OrderedDict()
+        self._folders[ROOT_FOLDER_ID] = ExperimentFolder(
+            folder_id=ROOT_FOLDER_ID,
+            name="root",
+            parent_id=None,
+        )
+        self._items: OrderedDict[str, ExperimentItem] = OrderedDict()
+        self._notebooks: OrderedDict[str, ExperimentNotebook] = OrderedDict()
+        self.current_folder_id = ROOT_FOLDER_ID
+        # Last seen data/metadata identities, for update_modified_times().
+        self._signatures: dict[str, ChangeSignature] = {}
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def snapshot(self, *, copy_arrays: bool = True) -> "Experiment":
+        """An independent copy for saving on another thread.
+
+        By default arrays are copied, so later edits in the open experiment
+        cannot change the data being written (autosave). With
+        ``copy_arrays=False`` they are shared, which is enough while user
+        input is on hold (Save): processing replaces arrays rather than
+        changing them. A dataset whose original shares its data with the
+        current stack shares one copy.
+        """
+
+        def copied_stack(stack: ImageStack) -> ImageStack:
+            # Read-only values (read on demand from a file) cannot change:
+            # owned_copy shares them.
+            result = stack.owned_copy() if copy_arrays else stack.copy(deep=False)
+            if not copy_arrays:
+                result.data_array.attrs = deepcopy(result.data_array.attrs)
+            return result
+
+        def copied_profile(profile: xr.DataArray) -> xr.DataArray:
+            result = profile.copy(deep=copy_arrays)
+            if not copy_arrays:
+                result.attrs = deepcopy(result.attrs)
+            return result
+
+        copy = Experiment()
+        copy.metadata = deepcopy(self.metadata)
+        copy.current_folder_id = self.current_folder_id
+        copy._folders = OrderedDict(
+            (key, replace(folder)) for key, folder in self._folders.items()
+        )
+        copy._notebooks = OrderedDict(
+            (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
+        )
+        for key, item in self._items.items():
+            full = item.full_stack
+            stack = copied_stack(full) if full is not None else None
+            original = None
+            if item.original_stack is not None:
+                shared = full is not None and (
+                    item.original_stack is full
+                    or np.may_share_memory(
+                        np.asarray(item.original_stack.data),
+                        np.asarray(full.data),
+                    )
+                )
+                original = stack if shared else copied_stack(item.original_stack)
+            copy._items[key] = ExperimentItem(
+                item_id=item.item_id,
+                name=item.name,
+                stack=stack,
+                original_stack=original,
+                parent_id=item.parent_id,
+                kind=item.kind,
+                profile=copied_profile(item.profile) if item.profile is not None else None,
+                added_utc=item.added_utc,
+                modified_utc=item.modified_utc,
+                chunk_index=item.chunk_index,
+            )
+        return copy
+
+    @property
+    def root_folder_id(self) -> str:
+        return ROOT_FOLDER_ID
+
+    def root_folder(self) -> ExperimentFolder:
+        return self._folders[ROOT_FOLDER_ID]
+
+    def items(self, parent_id: str | None = None) -> list[ExperimentItem]:
+        """Return all items, or direct children of one folder."""
+        if parent_id is None:
+            return list(self._items.values())
+        parent = str(parent_id)
+        return [
+            item for item in self._items.values() if item.parent_id == parent
+        ]
+
+    def folders(self, parent_id: str | None = None) -> list[ExperimentFolder]:
+        """Return all folders, or direct children of one folder."""
+        if parent_id is None:
+            return list(self._folders.values())
+        parent = str(parent_id)
+        return [
+            folder
+            for folder in self._folders.values()
+            if folder.parent_id == parent
+        ]
+
+    def touch(self, item_id: str) -> None:
+        """Record that a dataset's data or metadata changed now."""
+        item = self.get(item_id)
+        if item is not None:
+            item.modified_utc = _utc_now_iso()
+            self._signatures[item.item_id] = item.change_signature()
+
+    def update_modified_times(self) -> list[str]:
+        """Stamp datasets whose data or metadata objects were replaced since
+        the last call (e.g. by any processing step). Returns their ids."""
+        changed = []
+        for item in self._items.values():
+            signature = item.change_signature()
+            previous = self._signatures.get(item.item_id)
+            if previous is not None and previous != signature:
+                item.modified_utc = _utc_now_iso()
+                changed.append(item.item_id)
+            self._signatures[item.item_id] = signature
+        return changed
+
+    def item_nbytes(self, item_id: str) -> int:
+        """Memory used by a dataset (see :func:`dataset_nbytes`)."""
+        item = self.get(item_id)
+        return dataset_nbytes(item) if item is not None else 0
+
+    def get(self, item_id: str) -> ExperimentItem | None:
+        """Return a dataset by stable identifier."""
+        return self._items.get(str(item_id))
+
+    def get_folder(self, folder_id: str) -> ExperimentFolder | None:
+        return self._folders.get(str(folder_id))
+
+    def notebooks(self) -> list[ExperimentNotebook]:
+        return list(self._notebooks.values())
+
+    def get_notebook(self, notebook_id: str) -> ExperimentNotebook | None:
+        return self._notebooks.get(str(notebook_id))
+
+    def add_notebook(
+        self,
+        title: str = "Untitled Notebook",
+        text: str = "",
+    ) -> ExperimentNotebook:
+        """Create a notebook with a unique title."""
+        notebook = ExperimentNotebook(
+            notebook_id=uuid4().hex,
+            title=self._unique_notebook_title(title),
+            text=str(text),
+        )
+        self._notebooks[notebook.notebook_id] = notebook
+        return notebook
+
+    def update_notebook(
+        self,
+        notebook_id: str,
+        *,
+        title: str,
+        text: str,
+    ) -> ExperimentNotebook:
+        notebook = self._notebooks[str(notebook_id)]
+        notebook.title = self._unique_notebook_title(
+            title,
+            exclude_id=notebook.notebook_id,
+        )
+        notebook.text = str(text)
+        notebook.modified_utc = _utc_now_iso()
+        return notebook
+
+    def remove_notebook(
+        self,
+        notebook_id: str,
+    ) -> ExperimentNotebook | None:
+        return self._notebooks.pop(str(notebook_id), None)
+
+    def folder_path(self, folder_id: str) -> str:
+        folder = self.get_folder(folder_id)
+        if folder is None:
+            return ""
+        parts = [folder.name]
+        parent_id = folder.parent_id
+        while parent_id is not None:
+            parent = self.get_folder(parent_id)
+            if parent is None:
+                break
+            parts.append(parent.name)
+            parent_id = parent.parent_id
+        return "/".join(reversed(parts))
+
+    def item_path(self, item_id: str) -> str:
+        """Return the current Data Browser path of a dataset."""
+        item = self.get(item_id)
+        if item is None:
+            return ""
+        folder_path = self.folder_path(item.parent_id)
+        if not folder_path:
+            return item.name
+        return f"{folder_path}/{item.name}"
+
+    def create_folder(
+        self,
+        name: str,
+        *,
+        parent_id: str | None = None,
+    ) -> ExperimentFolder:
+        """Create a uniquely named folder below a parent folder."""
+        parent = self._folder_or_current(parent_id)
+        folder_name = str(name).strip()
+        if not folder_name:
+            raise ValueError("Folder name cannot be empty.")
+        if any(
+            folder.parent_id == parent.folder_id
+            and folder.name.casefold() == folder_name.casefold()
+            for folder in self._folders.values()
+        ):
+            raise ValueError(
+                f"A data folder named '{folder_name}' already exists here."
+            )
+        folder = ExperimentFolder(
+            folder_id=uuid4().hex,
+            name=folder_name,
+            parent_id=parent.folder_id,
+        )
+        self._folders[folder.folder_id] = folder
+        return folder
+
+    def rename_folder(
+        self,
+        folder_id: str,
+        name: str,
+    ) -> ExperimentFolder:
+        folder = self._folders[str(folder_id)]
+        if folder.folder_id == ROOT_FOLDER_ID:
+            raise ValueError("The root experiment folder cannot be renamed.")
+        folder_name = self._required_name(name, "Folder")
+        if any(
+            sibling.parent_id == folder.parent_id
+            and sibling.folder_id != folder.folder_id
+            and sibling.name.casefold() == folder_name.casefold()
+            for sibling in self._folders.values()
+        ):
+            raise ValueError(
+                f"A data folder named '{folder_name}' already exists here."
+            )
+        folder.name = folder_name
+        return folder
+
+    def set_folder_note(self, folder_id: str, text: str) -> ExperimentFolder:
+        """Set a folder's note; blank text removes it. Root has one too."""
+        folder = self._folders[str(folder_id)]
+        note = str(text).replace("\r\n", "\n").replace("\r", "\n")
+        folder.note = note if note.strip() else ""
+        return folder
+
+    def set_current_folder(self, folder_id: str) -> ExperimentFolder:
+        folder = self._folders[str(folder_id)]
+        self.current_folder_id = folder.folder_id
+        return folder
+
+    def move_folder(
+        self,
+        folder_id: str,
+        parent_id: str,
+    ) -> ExperimentFolder:
+        folder = self._folders[str(folder_id)]
+        target = self._folders[str(parent_id)]
+        if folder.folder_id == ROOT_FOLDER_ID:
+            raise ValueError("The root experiment folder cannot be moved.")
+        if target.folder_id == folder.folder_id:
+            raise ValueError("A folder cannot be moved into itself.")
+        if target.folder_id in self._descendant_folder_ids(folder.folder_id):
+            raise ValueError(
+                "A folder cannot be moved into one of its descendants."
+            )
+        if folder.parent_id == target.folder_id:
+            return folder
+        if any(
+            sibling.parent_id == target.folder_id
+            and sibling.folder_id != folder.folder_id
+            and sibling.name.casefold() == folder.name.casefold()
+            for sibling in self._folders.values()
+        ):
+            raise ValueError(
+                f"A data folder named '{folder.name}' already exists here."
+            )
+        folder.parent_id = target.folder_id
+        return folder
+
+    def move_item(
+        self,
+        item_id: str,
+        folder_id: str,
+    ) -> ExperimentItem:
+        item = self._items[str(item_id)]
+        if item.kind == "backup":
+            raise ValueError("Backup datasets cannot be moved.")
+        if self.backup_for(item.item_id) is not None:
+            raise ValueError(
+                "Remove the dataset backup before moving its source."
+            )
+        target = self._folders[str(folder_id)]
+        if item.parent_id == target.folder_id:
+            return item
+        item.name = self._unique_name(
+            item.name,
+            parent_id=target.folder_id,
+        )
+        item.parent_id = target.folder_id
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
+        return item
+
+    def add_stack(
+        self,
+        stack: ImageStack,
+        *,
+        name: str | None = None,
+        kind: str = "loaded",
+        parent_id: str | None = None,
+    ) -> ExperimentItem:
+        parent = self._folder_or_current(parent_id)
+        item_name = self._unique_name(
+            name or stack.name,
+            parent_id=parent.folder_id,
+        )
+        owned_stack = stack.owned_copy()
+        owned_stack.name = item_name
+        item = ExperimentItem(
+            item_id=uuid4().hex,
+            name=item_name,
+            stack=owned_stack,
+            original_stack=owned_stack.owned_copy(),
+            parent_id=parent.folder_id,
+            kind=str(kind),
+        )
+        self._items[item.item_id] = item
+        return item
+
+    def add_profile(
+        self,
+        profile: xr.DataArray,
+        *,
+        name: str,
+        kind: str,
+        parent_id: str | None = None,
+    ) -> ExperimentItem:
+        if not isinstance(profile, xr.DataArray) or profile.ndim != 1:
+            raise ValueError("Line profiles must be one-dimensional xarray data.")
+        parent = self._folder_or_current(parent_id)
+        item_name = self._unique_name(
+            name,
+            parent_id=parent.folder_id,
+        )
+        item = ExperimentItem(
+            item_id=uuid4().hex,
+            name=item_name,
+            stack=None,
+            original_stack=None,
+            parent_id=parent.folder_id,
+            kind=str(kind),
+            profile=profile.copy(deep=True),
+        )
+        self._items[item.item_id] = item
+        return item
+
+    def stack_items(
+        self,
+        item_ids: list[str],
+        *,
+        name: str = "ath_stack",
+        kind: str = "stack",
+        parent_id: str | None = None,
+    ) -> ExperimentItem:
+        ordered_ids = list(dict.fromkeys(str(item_id) for item_id in item_ids))
+        if len(ordered_ids) < 2:
+            raise ValueError("Select at least two image datasets to make a stack.")
+
+        selected: list[ExperimentItem] = []
+        for item_id in ordered_ids:
+            item = self.get(item_id)
+            if item is None:
+                raise ValueError("A selected dataset no longer exists.")
+            if not item.is_image:
+                raise ValueError(
+                    f"'{item.name}' is a profile. Only images and image "
+                    "stacks can be combined."
+                )
+            selected.append(item)
+
+        first = selected[0]
+        assert first.stack is not None
+        expected_shape = first.stack.shape2d
+        for item in selected[1:]:
+            assert item.stack is not None
+            if item.stack.shape2d != expected_shape:
+                raise ValueError(
+                    "All selected datasets must have the same lateral "
+                    f"dimensions. '{first.name}' is {expected_shape[0]} x "
+                    f"{expected_shape[1]}, while '{item.name}' is "
+                    f"{item.stack.shape2d[0]} x {item.stack.shape2d[1]}."
+                )
+
+        data = np.concatenate(
+            [item.stack.data for item in selected if item.stack is not None],
+            axis=0,
+        )
+        z_coords, z_attrs = self._combined_stack_z_axis(selected)
+        coords = {
+            "z": xr.DataArray(z_coords, dims=("z",), attrs=z_attrs),
+            "y": first.stack.data_array.coords["y"].copy(deep=True),
+            "x": first.stack.data_array.coords["x"].copy(deep=True),
+        }
+        stacked_images: list[str] = []
+        stacked_sources: list[dict] = []
+        for item in selected:
+            assert item.stack is not None
+            labels, sources = self.layer_provenance(item.item_id)
+            stacked_images.extend(labels)
+            stacked_sources.extend(sources)
+
+        data_array = xr.DataArray(
+            data,
+            dims=("z", "y", "x"),
+            coords=coords,
+            attrs={
+                STACKED_IMAGES_METADATA_KEY: stacked_images,
+                STACKED_IMAGE_SOURCES_METADATA_KEY: stacked_sources,
+                "ListOfOperations": ["stack_items"],
+            },
+            name="intensity",
+        )
+        stack = ImageStack.from_xarray(data_array, name=name)
+        return self.add_stack(
+            stack,
+            name=name,
+            kind=kind,
+            parent_id=parent_id,
+        )
+
+    def layer_provenance(
+        self,
+        item_id: str,
+    ) -> tuple[list[str], list[dict]]:
+        item = self._items[str(item_id)]
+        if not item.is_image:
+            raise ValueError("Only image datasets have layer provenance.")
+        assert item.stack is not None
+        attrs = item.stack.data_array.attrs
+        labels = self._flatten_stacked_images(
+            attrs.get(STACKED_IMAGES_METADATA_KEY)
+        )
+        if len(labels) != item.stack.n_images:
+            labels = (
+                [item.name]
+                if item.stack.n_images == 1
+                else [
+                    f"{item.name}[{index}]"
+                    for index in range(item.stack.n_images)
+                ]
+            )
+        existing_sources = attrs.get(
+            STACKED_IMAGE_SOURCES_METADATA_KEY
+        )
+        if (
+            isinstance(existing_sources, (list, tuple))
+            and len(existing_sources) == item.stack.n_images
+            and all(isinstance(entry, dict) for entry in existing_sources)
+        ):
+            return labels, deepcopy(list(existing_sources))
+        path = self.item_path(item.item_id)
+        sources = [
+            {
+                "source_item_id": item.item_id,
+                "source_name": item.name,
+                "data_browser_path": path,
+                "source_layer": index,
+            }
+            for index in range(item.stack.n_images)
+        ]
+        return labels, sources
+
+    def rename_item(
+        self,
+        item_id: str,
+        name: str,
+    ) -> ExperimentItem:
+        item = self._items[str(item_id)]
+        if item.kind == "backup":
+            raise ValueError("Backup datasets cannot be renamed.")
+        if self.backup_for(item.item_id) is not None:
+            raise ValueError(
+                "Remove the dataset backup before renaming its source."
+            )
+        item_name = self._required_name(name, "Dataset")
+        if any(
+            sibling.parent_id == item.parent_id
+            and sibling.item_id != item.item_id
+            and sibling.name.casefold() == item_name.casefold()
+            for sibling in self._items.values()
+        ):
+            raise ValueError(
+                f"A dataset named '{item_name}' already exists here."
+            )
+        item.name = item_name
+        if item.full_stack is not None:
+            item.full_stack.name = item_name
+        if item.original_stack is not None:
+            item.original_stack.name = item_name
+        return item
+
+    def update_stack(
+        self,
+        item_id: str,
+        stack: ImageStack,
+        *,
+        update_name: bool = True,
+        whole: bool = False,
+    ) -> ExperimentItem:
+        """Store new data for an image dataset.
+
+        For a 4D dataset a 3D ``stack`` replaces the current chunk (what 3D
+        tools return); ``whole=True`` replaces the whole dataset with
+        ``stack``, whatever its dimensions (the console and scripts).
+        """
+        item = self._items[str(item_id)]
+        if not item.is_image:
+            raise ValueError("Only image datasets can be replaced with a stack.")
+        user_note = item.metadata.get(USER_NOTE_METADATA_KEY)
+        if (
+            user_note is not None
+            and USER_NOTE_METADATA_KEY not in stack.data_array.attrs
+        ):
+            stack.data_array.attrs[USER_NOTE_METADATA_KEY] = deepcopy(
+                user_note
+            )
+        if whole:
+            item.full_stack = stack
+        else:
+            item.stack = stack
+        self.touch(item.item_id)
+        if update_name:
+            item.name = self._unique_name(
+                stack.name,
+                parent_id=item.parent_id,
+                exclude_id=item.item_id,
+            )
+        stack.name = item.name
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
+        return item
+
+    def replace_original(self, item_id: str, stack: ImageStack) -> None:
+        self._items[str(item_id)].original_stack = stack.owned_copy()
+
+    def backup_for(self, item_id: str) -> ExperimentItem | None:
+        source = self.get(item_id)
+        if source is None or not source.is_image or source.kind == "backup":
+            return None
+        expected_name = f"{source.name}{BACKUP_SUFFIX}"
+        for candidate in self.items(source.parent_id):
+            if (
+                candidate.is_image
+                and candidate.kind == "backup"
+                and candidate.name == expected_name
+                and self._backup_source_id(candidate) == source.item_id
+            ):
+                return candidate
+        return None
+
+    def source_for_backup(
+        self,
+        backup_id: str,
+    ) -> ExperimentItem | None:
+        backup = self.get(backup_id)
+        if backup is None or not backup.is_image or backup.kind != "backup":
+            return None
+        source = self.get(self._backup_source_id(backup) or "")
+        if (
+            source is None
+            or not source.is_image
+            or source.parent_id != backup.parent_id
+            or backup.name != f"{source.name}{BACKUP_SUFFIX}"
+        ):
+            return None
+        return source
+
+    def create_backup(self, item_id: str) -> ExperimentItem:
+        source = self._items[str(item_id)]
+        if not source.is_image or source.kind == "backup":
+            raise ValueError("Only non-backup image datasets can be backed up.")
+        expected_name = f"{source.name}{BACKUP_SUFFIX}"
+        if any(
+            item.parent_id == source.parent_id
+            and item.name.casefold() == expected_name.casefold()
+            for item in self._items.values()
+        ):
+            raise ValueError(
+                f"A dataset named '{expected_name}' already exists here."
+            )
+        assert source.full_stack is not None
+        backup_stack = source.full_stack.owned_copy()
+        backup_stack.data_array.attrs[BACKUP_METADATA_KEY] = {
+            "source_item_id": source.item_id,
+            "source_name": source.name,
+            "source_kind": source.kind,
+        }
+        backup_stack.name = expected_name
+
+        preserved_original = backup_stack.copy(deep=False)
+        preserved_original.name = source.name
+        preserved_original.data_array.attrs = {
+            key: deepcopy(value)
+            for key, value in source.full_stack.data_array.attrs.items()
+        }
+        source.original_stack = preserved_original
+
+        backup = ExperimentItem(
+            item_id=uuid4().hex,
+            name=expected_name,
+            stack=backup_stack,
+            original_stack=backup_stack,
+            parent_id=source.parent_id,
+            kind="backup",
+        )
+        self._items[backup.item_id] = backup
+        return backup
+
+    def restore_from_backup(
+        self,
+        item_id: str,
+    ) -> tuple[ExperimentItem, ExperimentItem]:
+        selected = self._items[str(item_id)]
+        if selected.kind == "backup":
+            backup = selected
+            source = self.source_for_backup(backup.item_id)
+        else:
+            source = selected
+            backup = self.backup_for(source.item_id)
+        if source is None or backup is None:
+            raise ValueError("No matching exact-name backup exists.")
+        assert backup.full_stack is not None
+        restored = backup.full_stack.owned_copy()
+        backup_metadata = restored.data_array.attrs.pop(
+            BACKUP_METADATA_KEY,
+            {},
+        )
+        restored.name = source.name
+        source = self.update_stack(
+            source.item_id,
+            restored,
+            update_name=False,
+        )
+        source.original_stack = restored.copy(deep=False)
+        if isinstance(backup_metadata, dict):
+            source.kind = str(
+                backup_metadata.get("source_kind", "loaded")
+            )
+        else:
+            source.kind = "loaded"
+        removed_backup = self._items.pop(backup.item_id)
+        return source, removed_backup
+
+    def make_copy(self, item_id: str) -> ExperimentItem:
+        source = self._items[str(item_id)]
+        if source.kind == "backup":
+            raise ValueError("Backup datasets cannot be copied.")
+        copy_metadata = {
+            "source_item_id": source.item_id,
+            "source_name": source.name,
+        }
+        if source.full_stack is not None:
+            copied_stack = source.full_stack.owned_copy()
+            copied_stack.data_array.attrs[COPY_METADATA_KEY] = copy_metadata
+            return self.add_stack(
+                copied_stack,
+                name=source.name,
+                kind="copy",
+                parent_id=source.parent_id,
+            )
+        if source.profile is not None:
+            copied_profile = source.profile.copy(deep=True)
+            copied_profile.attrs = deepcopy(source.profile.attrs)
+            copied_profile.attrs[COPY_METADATA_KEY] = copy_metadata
+            return self.add_profile(
+                copied_profile,
+                name=source.name,
+                kind="copy",
+                parent_id=source.parent_id,
+            )
+        raise ValueError("Only dataset items can be copied.")
+
+    def remove(self, item_id: str) -> ExperimentItem | None:
+        return self._items.pop(str(item_id), None)
+
+    def insert_item(self, item: ExperimentItem) -> ExperimentItem:
+        """Put a removed item back (used to undo a removal)."""
+        if item.item_id in self._items:
+            raise ValueError("The dataset is already part of this experiment.")
+        if self.get_folder(item.parent_id) is None:
+            item.parent_id = ROOT_FOLDER_ID
+        item.name = self._unique_name(item.name, parent_id=item.parent_id)
+        if item.full_stack is not None:
+            item.full_stack.name = item.name
+        self._items[item.item_id] = item
+        return item
+
+    def remove_folder(
+        self,
+        folder_id: str,
+    ) -> tuple[list[ExperimentFolder], list[ExperimentItem]]:
+        folder_id = str(folder_id)
+        if folder_id == ROOT_FOLDER_ID:
+            raise ValueError("The root experiment folder cannot be removed.")
+        folder = self._folders[folder_id]
+        folder_ids = {folder_id}
+        changed = True
+        while changed:
+            changed = False
+            for child in self._folders.values():
+                if (
+                    child.parent_id in folder_ids
+                    and child.folder_id not in folder_ids
+                ):
+                    folder_ids.add(child.folder_id)
+                    changed = True
+        removed_items: list[ExperimentItem] = []
+        for item_id, item in list(self._items.items()):
+            if item.parent_id in folder_ids:
+                removed_items.append(self._items.pop(item_id))
+        removed_folders: list[ExperimentFolder] = []
+        for remove_id in list(self._folders):
+            if remove_id in folder_ids:
+                removed_folders.append(self._folders.pop(remove_id))
+        if self.current_folder_id not in self._folders:
+            self.current_folder_id = folder.parent_id or ROOT_FOLDER_ID
+        return removed_folders, removed_items
+
+    def folder_has_contents(self, folder_id: str) -> bool:
+        folder_id = str(folder_id)
+        if any(item.parent_id == folder_id for item in self._items.values()):
+            return True
+        return any(
+            folder.parent_id == folder_id
+            for folder in self._folders.values()
+        )
+
+    def descendant_item_ids(self, folder_id: str) -> list[str]:
+        folder_id = str(folder_id)
+        folder_ids = self._descendant_folder_ids(folder_id)
+        folder_ids.add(folder_id)
+        return [
+            item.item_id
+            for item in self._items.values()
+            if item.parent_id in folder_ids
+        ]
+
+    @classmethod
+    def from_records(
+        cls,
+        folders: list[ExperimentFolder],
+        items: list[ExperimentItem],
+        *,
+        current_folder_id: str = ROOT_FOLDER_ID,
+        metadata: dict | None = None,
+        notebooks: list[ExperimentNotebook] | None = None,
+    ) -> "Experiment":
+        experiment = cls()
+        experiment.metadata = deepcopy(metadata or {})
+        folder_records = OrderedDict(
+            (folder.folder_id, folder)
+            for folder in folders
+        )
+        if ROOT_FOLDER_ID not in folder_records:
+            folder_records[ROOT_FOLDER_ID] = ExperimentFolder(
+                folder_id=ROOT_FOLDER_ID,
+                name="root",
+                parent_id=None,
+            )
+            folder_records.move_to_end(ROOT_FOLDER_ID, last=False)
+        for folder in folder_records.values():
+            if (
+                folder.folder_id != ROOT_FOLDER_ID
+                and folder.parent_id not in folder_records
+            ):
+                raise ValueError(
+                    f"Folder '{folder.name}' has a missing parent."
+                )
+        item_records = OrderedDict((item.item_id, item) for item in items)
+        for item in item_records.values():
+            if item.parent_id not in folder_records:
+                raise ValueError(
+                    f"Dataset '{item.name}' has a missing parent folder."
+                )
+        experiment._folders = folder_records
+        experiment._items = item_records
+        experiment._notebooks = OrderedDict(
+            (notebook.notebook_id, notebook)
+            for notebook in (notebooks or [])
+        )
+        experiment.current_folder_id = (
+            str(current_folder_id)
+            if str(current_folder_id) in folder_records
+            else ROOT_FOLDER_ID
+        )
+        return experiment
+
+    def _unique_notebook_title(
+        self,
+        proposed: str,
+        *,
+        exclude_id: str | None = None,
+    ) -> str:
+        base = str(proposed).strip() or "Untitled Notebook"
+        used = {
+            notebook.title.casefold()
+            for notebook in self._notebooks.values()
+            if notebook.notebook_id != exclude_id
+        }
+        if base.casefold() not in used:
+            return base
+        number = 1
+        while f"{base}_{number}".casefold() in used:
+            number += 1
+        return f"{base}_{number}"
+
+    def _folder_or_current(
+        self,
+        folder_id: str | None,
+    ) -> ExperimentFolder:
+        target_id = self.current_folder_id if folder_id is None else str(folder_id)
+        return self._folders[target_id]
+
+    def _descendant_folder_ids(self, folder_id: str) -> set[str]:
+        descendants: set[str] = set()
+        pending = [str(folder_id)]
+        while pending:
+            parent_id = pending.pop()
+            children = [
+                folder.folder_id
+                for folder in self._folders.values()
+                if folder.parent_id == parent_id
+                and folder.folder_id not in descendants
+            ]
+            descendants.update(children)
+            pending.extend(children)
+        return descendants
+
+    @staticmethod
+    def _required_name(name: str, kind: str) -> str:
+        value = str(name).strip()
+        if not value:
+            raise ValueError(f"{kind} name cannot be empty.")
+        return value
+
+    def _unique_name(
+        self,
+        proposed: str,
+        *,
+        parent_id: str,
+        exclude_id: str | None = None,
+    ) -> str:
+        base = str(proposed).strip() or "Untitled"
+        used = {
+            item.name.casefold()
+            for item in self._items.values()
+            if item.parent_id == parent_id and item.item_id != exclude_id
+        }
+        if base.casefold() not in used:
+            return base
+        number = 0
+        while f"{base}_{number}".casefold() in used:
+            number += 1
+        return f"{base}_{number}"
+
+    @staticmethod
+    def _flatten_stacked_images(value) -> list[str]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        flattened: list[str] = []
+        for entry in value:
+            if isinstance(entry, (list, tuple)):
+                flattened.extend(Experiment._flatten_stacked_images(entry))
+            elif entry is not None:
+                flattened.append(str(entry))
+        return flattened
+
+    @staticmethod
+    def _combined_stack_z_axis(
+        items: list[ExperimentItem],
+    ) -> tuple[np.ndarray, dict]:
+        stacks = [item.stack for item in items]
+        assert all(stack is not None for stack in stacks)
+        first_coord = stacks[0].data_array.coords["z"]
+        first_attrs = dict(first_coord.attrs)
+        first_identity = (
+            str(first_attrs.get("long_name", "z")),
+            str(first_attrs.get("units", "")),
+        )
+        compatible = all(
+            (
+                str(
+                    stack.data_array.coords["z"].attrs.get(
+                        "long_name",
+                        "z",
+                    )
+                ),
+                str(stack.data_array.coords["z"].attrs.get("units", "")),
+            )
+            == first_identity
+            for stack in stacks[1:]
+        )
+        # A layer-index axis is renumbered 0, 1, 2…: combining single images
+        # would otherwise give every layer index 0.
+        is_index = first_identity[1].strip().casefold() == "index"
+        if compatible and not is_index:
+            return (
+                np.concatenate(
+                    [
+                        np.asarray(
+                            stack.data_array.coords["z"].values,
+                            dtype=np.float64,
+                        )
+                        for stack in stacks
+                    ]
+                ),
+                first_attrs,
+            )
+        total = sum(stack.n_images for stack in stacks)
+        attrs = first_attrs if compatible else {"long_name": "layer", "units": "index"}
+        return np.arange(total, dtype=np.float64), attrs
+
+    @staticmethod
+    def _backup_source_id(item: ExperimentItem) -> str | None:
+        if item.full_stack is None:
+            return None
+        metadata = item.full_stack.data_array.attrs.get(BACKUP_METADATA_KEY)
+        if not isinstance(metadata, dict):
+            return None
+        source_id = metadata.get("source_item_id")
+        return str(source_id) if source_id else None

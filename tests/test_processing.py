@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter, shift as nd_shift
 
-from pyAthina.processing import (
+from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     ALIGNMENT_METHOD_FEATURE,
     WARP_MODEL_TRANSLATION,

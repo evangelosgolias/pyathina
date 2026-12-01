@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina import diagnostics
-from pyAthina.settings import SETTINGS_FILE_ENV, app_settings, use_isolated_settings
+from pyathina import diagnostics
+from pyathina.settings import SETTINGS_FILE_ENV, app_settings, use_isolated_settings
 
 use_isolated_settings()
 
@@ -38,7 +38,7 @@ class LoggingTests(unittest.TestCase):
             if getattr(handler, "name", None) == diagnostics._HANDLER_NAME
         ]
         self.assertEqual(len(handlers), 1)
-        logging.getLogger("pyAthina.test").error("written to log")
+        logging.getLogger("pyathina.test").error("written to log")
         handlers[0].flush()
         self.assertIn("written to log", path.read_text(encoding="utf-8"))
 

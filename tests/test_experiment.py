@@ -5,14 +5,14 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyAthina.experiment import (
+from pyathina.experiment import (
     BACKUP_METADATA_KEY,
     COPY_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     Experiment,
 )
-from pyAthina.models import ImageStack
+from pyathina.models import ImageStack
 
 
 class ExperimentTests(unittest.TestCase):
@@ -348,7 +348,7 @@ class ExperimentTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from pyAthina.project_io import load_experiment_hdf5, save_experiment_hdf5
+        from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 
         experiment = Experiment()
         item = experiment.add_stack(ImageStack(np.zeros((1, 4, 4)), name="a"))

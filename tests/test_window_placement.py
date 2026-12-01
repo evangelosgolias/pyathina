@@ -5,7 +5,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyAthina.settings import use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -13,7 +13,7 @@ from PyQt6.QtCore import QRect, QSize
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMainWindow, QWidget
 
-from pyAthina.window_placement import (
+from pyathina.window_placement import (
     free_rect_near,
     install_dialog_placement,
     place_beside,
