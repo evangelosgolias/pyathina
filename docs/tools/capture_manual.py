@@ -190,13 +190,16 @@ for row in range(model.rowCount(parent)):
         )
 tree.setFocus()
 browser.root_edit.setText("~/Data/Beamtime_2026")  # readable example path
+browser.pattern_edit.setText("scan_*")
 capture(
     "import",
     iw,
     "Import files, stacks and experiments",
     [
-        (browser.btn_set_root, "Choose a folder", "Pick the disk folder to browse. Your experiment is not affected."),
+        # Top-left corner: on the right edge the badge would cover the label.
+        ((browser.btn_set_root, QPoint(0, 2)), "Set root","Open the selected folder, or pick one. Your experiment is not affected."),
         (browser.file_tree, "Select files", "Click one file; Shift- or Cmd-click several."),
+        (browser.pattern_group, "Load files by name", "Files whose names match a pattern become one stack."),
         (browser.btn_load_selected, "Load", "Each selected file becomes its own dataset."),
         (browser.btn_load_stack, "Load as stack", "Compatible files become the layers of one stack."),
         (browser.btn_browse_experiment, "Browse…", "Open another .h5 experiment and drag datasets into yours."),
@@ -218,9 +221,9 @@ set_active = next(b for b in dialog.findChildren(type(dialog.btn_open_sample)) i
 capture(
     "hdf5-profile",
     dialog,
-    "Teach pyAthina your HDF5 layout",
+    "Teach Athina your HDF5 layout",
     [
-        (dialog.btn_open_sample, "Open HDF5 file…", "Pick one of your files: pyAthina guesses the data, axes and metadata."),
+        (dialog.btn_open_sample, "Open HDF5 file…", "Pick one of your files: Athina guesses the data, axes and metadata."),
         (dialog.tree, "File structure", "Browse the groups and datasets to check the guess."),
         (dialog.data_path, "Image data", "Path of the 2D/3D image dataset. Every field stays editable."),
         (dialog.metadata_table, "Metadata", "Scalars and short texts to keep, with your labels and units."),
@@ -304,6 +307,17 @@ capture(
 save_plain("marquee-menu", viewer.marquee.build_menu())
 save_plain("roi-menu", viewer.build_roi_menu())
 viewer.marquee.clear_marquee()
+
+# ------------------------------------------------------ 5b rotate image
+window._set_active_window(stack_id, display)
+window.open_image_rotation()
+rotation = window.image_rotation_windows[stack_id]
+rotation.resize(600, 560)
+rotation.set_angle(20.0)
+rotation.update_preview()
+rotation.plot.autoRange()
+capture("image-rotation", rotation, "Rotate image", [])
+rotation.close()
 
 # ------------------------------------------------------------ 6 profilers
 panel = window.processing_window

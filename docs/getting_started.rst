@@ -11,14 +11,15 @@ Install and launch
    pip install pyAthina
    pyAthina
 
-(or ``python -m pyAthina``). Building from source: :doc:`program_reference`.
+Athina installs as the Python package ``pyAthina``, which also names the
+command (or ``python -m pyAthina``). Building from source: :doc:`program_reference`.
 
 Your first session
 ------------------
 
 1. **New experiment.** **File > New Experiment.** The window that opens is the
    :doc:`Data Browser <basics/data_browser>`.
-2. **Import.** Press **Import**, **Set root...** to your data folder, select
+2. **Import.** Press **Import**, **Set root** to your data folder, select
    files and **Load** (or **Load as stack**). → :doc:`basics/importing`
 3. **Look.** Double-click the dataset. Press **Hist**, then **Auto**, for
    contrast; drag a marquee and click inside it to zoom.

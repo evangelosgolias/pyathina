@@ -686,6 +686,27 @@ class AppTests(unittest.TestCase):
             rtol=1e-5,
         )
 
+    def test_centre_histogram_of_every_chunk_keeps_chunk_order(self) -> None:
+        from pyAthina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+
+        self.window.set_item_chunk(self.item_id, 2)  # runs first
+        self.window.set_item_all_chunks(self.item_id, True)
+        self.window._set_active_window(self.item_id)
+        self.window.centre_active_histogram()
+        item = self.window.experiment.get(self.item_id)
+        record = item.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        shifts = np.asarray(record["shifts"])
+        self.assertEqual(shifts.shape, (3, 4))  # chunk, layer
+        offsets = 1000.0 * np.arange(3)[:, None] + 100.0 * np.arange(4)[None, :]
+        # Each layer's values run from its offset to offset + 45.
+        self.assertTrue(np.all(shifts >= offsets) and np.all(shifts <= offsets + 45))
+        np.testing.assert_allclose(
+            item.full_stack.data,
+            hyper() - shifts[:, :, None, None],
+            rtol=1e-5,
+            atol=1e-3,
+        )
+
     def test_drift_memory_check_counts_the_whole_4d_result(self) -> None:
         from pyAthina.preferences import Preferences
 

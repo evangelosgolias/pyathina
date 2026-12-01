@@ -56,7 +56,7 @@ Experimental affine warping
 3. Press ``Reference``. The button is highlighted and the same window switches
    to ``w2``.
 4. Move the three cursors to the corresponding points on ``w2``.
-5. pyAthina calculates the affine transform from the point pairs and updates
+5. Athina calculates the affine transform from the point pairs and updates
    the XMCD image live.
 
 The warp always resamples from the original private ``w2`` image plus the
@@ -76,7 +76,7 @@ same-shaped maps:
 ``Radius dataset``
    A map where the matching pixel stores the radial value to aggregate.
 
-For each pixel pair, pyAthina bins the radius according to the angle. The
+For each pixel pair, Athina bins the radius according to the angle. The
 default angular bin width is 1°. Angle units can be degrees or radians, with
 degrees as the default.
 

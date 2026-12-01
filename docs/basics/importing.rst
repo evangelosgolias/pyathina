@@ -10,13 +10,21 @@ Bring files from disk into your experiment.
    **Import** — open it with the **Import** button in the Data Browser or
    **Operations > Import...**
 
-1. **Set root...** — the disk folder to browse. Your experiment is not
-   affected.
+1. **Set root** — the disk folder to browse. Select a folder in the list and
+   press **Set root** to open it; with no folder selected, it asks for one.
+   ‹ and › go back and forward, **Up** to the parent folder. Your experiment
+   is not affected.
 2. **Files** — click one; Shift- or ⌘-click several. **Kind** names the
    format, and **Size** matches the Data Browser.
-3. **Load** — every selected file becomes its own dataset.
-4. **Load as stack** — compatible files become the layers of one stack.
-5. **Browse…** — select an experiment file (``.h5``, ``.h5xp``, ``.pxp``,
+3. **Load files by name** — type a filename pattern and press **Load
+   matching** (or Return): the image files in the root folder whose names
+   match become one stack, sorted by file name. ``*`` is any text, ``?`` one
+   character; a pattern without them matches names that contain it, and
+   case does not matter. **Subfolders** searches the folders below too. The
+   stack is named after the pattern (``*-0042-*`` gives ``w0042``).
+4. **Load** — every selected file becomes its own dataset.
+5. **Load as stack** — compatible files become the layers of one stack.
+6. **Browse…** — select an experiment file (``.h5``, ``.h5xp``, ``.pxp``,
    ``.ptyr``, ``.ibw``) to open it in a separate browser, then drag datasets
    or folders into your Data Browser. **Load** or a double-click on an Igor
    experiment (``.h5xp``, ``.pxp``) browses it too.
@@ -26,7 +34,7 @@ Steps
 
 1. In the Data Browser, set the **current folder** (blue dot): new datasets
    land there. See :doc:`data_browser`.
-2. Open **Import** and choose **Set root...**.
+2. Open **Import** and go to your data folder with **Set root**.
 3. Select files and press **Load** or **Load as stack**.
 
 Drag and drop
@@ -38,7 +46,7 @@ Browser. The files are copied into the experiment; nothing is moved.
 * Drop on a folder to import there; anywhere else, into the current folder.
 * One file is imported right away. Several files, or a folder, ask:
   **Import as separate datasets** or **Import as one stack**.
-* A pyAthina experiment asks: **Open this experiment** or **Browse its
+* An Athina experiment asks: **Open this experiment** or **Browse its
   datasets…**. Igor experiments (``.h5xp``, ``.pxp``) open in a browser.
 
 Good to know
@@ -51,7 +59,9 @@ Good to know
   status bar says how many.
 * **Selected folders** contribute their DAT files.
 * **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
-  ``wID`` stack.
+  ``wID`` stack. For any other part of a name, use **Load files by name**
+  (Igor athina's "Filename pattern matching to stack"); the stack's
+  metadata keeps the pattern and the folder searched.
 * **HDF5:** with an active :doc:`HDF5 import profile <hdf5_profiles>`,
   **Load** and **Load as stack** read your files with it. Without one,
   **Load** imports every image in the file and **Load as stack** asks for a

@@ -10,13 +10,17 @@ from pyAthina.image_operations import (
     STACKED_DATA_METADATA_KEY,
     apply_image_filter,
     bin_stack,
+    centre_stack_histograms,
+    gaussian_histogram_centre,
     crop_stack_to_roi,
     detect_image_edges,
     fft_magnitude_stack,
     insert_stack_data,
     normalize_stack_by_image,
     normalize_stack_by_line,
+    normalize_stack_by_stack,
     parse_layer_selection,
+    parse_reference_layers,
     parse_remove_selection,
     remove_background,
     remove_background_by_flattening,
@@ -24,6 +28,7 @@ from pyAthina.image_operations import (
     reverse_stack,
     rotate_axes,
     rotate_image_from_metadata,
+    rotate_stack,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
@@ -661,6 +666,102 @@ class ImageOperationTests(unittest.TestCase):
             inserted.data_array.attrs["StackedImages"],
             ["source 0", "addition", "source 1"],
         )
+
+
+    def test_rotate_stack_turns_counter_clockwise_as_displayed(self):
+        values = np.zeros((2, 21, 21))
+        values[:, 10, 18] = 1.0  # right of the centre
+        source = ImageStack(values).with_linear_axis_ranges(
+            x_range=(0.0, 4.0),
+            y_range=(0.0, 4.0),
+        )
+        quarter = rotate_stack(source, 90.0)
+        self.assertEqual(quarter.data.shape, (2, 21, 21))
+        # Row 0 is at the top: counter-clockwise takes it above the centre.
+        for layer in quarter.data:
+            self.assertEqual(
+                np.unravel_index(np.nanargmax(layer), layer.shape), (2, 10)
+            )
+        back = rotate_stack(source, -90.0)
+        self.assertEqual(
+            np.unravel_index(np.nanargmax(back.data[0]), (21, 21)), (18, 10)
+        )
+        tilted = rotate_stack(source, 30.0)
+        # The image grows to hold its corners; outside the source is NaN;
+        # pixel spacing and the centre stay.
+        self.assertEqual(tilted.data.shape, (2, 29, 29))
+        self.assertTrue(np.isnan(tilted.data[0, 0, 0]))
+        np.testing.assert_allclose(np.diff(tilted.x_coords), 0.2)
+        self.assertAlmostEqual(
+            float(np.mean(tilted.x_coords)), float(np.mean(source.x_coords))
+        )
+        values_top = np.zeros((1, 21, 21))
+        values_top[0, 3, 10] = 1.0
+        flipped = rotate_stack(ImageStack(values_top), 0.0, flip_y=True)
+        self.assertEqual(
+            np.unravel_index(np.nanargmax(flipped.data[0]), (21, 21)), (17, 10)
+        )
+        with self.assertRaisesRegex(ValueError, "finite"):
+            rotate_stack(source, float("nan"))
+
+    def test_metadata_rotation_is_a_flip_and_a_rotate_by_fovrot(self):
+        values = np.random.default_rng(2).random((1, 9, 12))
+        source = ImageStack(values)
+        source.data_array.attrs["FoVRot"] = 25.0
+        rotated, applied = rotate_image_from_metadata(source)
+        self.assertEqual(applied, -25.0)
+        np.testing.assert_array_equal(
+            rotated.data, rotate_stack(source, 25.0, flip_y=True).data
+        )
+
+    def test_centre_histograms_subtracts_each_layers_gaussian_centre(self):
+        rng = np.random.default_rng(4)
+        values = np.stack(
+            [rng.normal(0.3, 0.05, (60, 60)), rng.normal(-0.2, 0.02, (60, 60))]
+        )
+        values[0, 0, 0] = np.nan
+        centre, fitted = gaussian_histogram_centre(values[0])
+        self.assertTrue(fitted)
+        self.assertAlmostEqual(centre, 0.3, delta=0.01)
+        result, shifts, unfitted = centre_stack_histograms(ImageStack(values))
+        self.assertEqual(unfitted, [])
+        self.assertAlmostEqual(shifts[0], 0.3, delta=0.01)
+        self.assertAlmostEqual(shifts[1], -0.2, delta=0.005)
+        np.testing.assert_allclose(result.data, values - np.reshape(shifts, (2, 1, 1)))
+        self.assertTrue(np.isnan(result.data[0, 0, 0]))
+        # A flat image has no histogram to fit: it falls back.
+        flat, fitted = gaussian_histogram_centre(np.full((4, 4), 7.0))
+        self.assertEqual((flat, fitted), (7.0, False))
+        with self.assertRaisesRegex(ValueError, "no finite"):
+            gaussian_histogram_centre(np.full((3, 3), np.nan))
+
+    def test_normalize_stack_by_stack_layerwise_single_layer_or_average(self):
+        source = ImageStack(np.ones((3, 2, 2)))
+        reference = ImageStack(
+            np.stack([np.full((2, 2), 2.0), np.full((2, 2), 4.0), np.zeros((2, 2))])
+        )
+        np.testing.assert_allclose(
+            normalize_stack_by_stack(source, reference).data[:, 0, 0],
+            [0.5, 0.25, np.nan],
+        )
+        np.testing.assert_allclose(
+            normalize_stack_by_stack(source, reference, layers=1).data[:, 0, 0],
+            [0.25, 0.25, 0.25],
+        )
+        np.testing.assert_allclose(
+            normalize_stack_by_stack(source, reference, layers=(0, 1)).data[:, 0, 0],
+            [1 / 3, 1 / 3, 1 / 3],
+        )
+        with self.assertRaisesRegex(ValueError, "same number of layers"):
+            normalize_stack_by_stack(ImageStack(np.ones((2, 2, 2))), reference)
+        with self.assertRaisesRegex(ValueError, "X/Y shape"):
+            normalize_stack_by_stack(ImageStack(np.ones((3, 2, 3))), reference)
+        self.assertIsNone(parse_reference_layers("  ", 3))
+        self.assertEqual(parse_reference_layers("2", 3), 2)
+        self.assertEqual(parse_reference_layers("0 - 1", 3), (0, 1))
+        for bad in ("3", "2-1", "0-3", "x", "1,2"):
+            with self.assertRaises(ValueError):
+                parse_reference_layers(bad, 3)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 import re
 import struct
@@ -971,6 +972,73 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
 def _natural_path_key(path: Path) -> tuple[Any, ...]:
     parts = re.split(r"(\d+)", path.name.casefold())
     return tuple(int(part) if part.isdigit() else part for part in parts)
+
+
+MATCHABLE_IMAGE_SUFFIXES = frozenset(
+    {".dat", ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff"}
+)
+_WILDCARD_CHARACTERS = frozenset("*?[")
+
+
+def filename_pattern_regex(pattern: str) -> re.Pattern[str]:
+    """Case-insensitive regex for a filename pattern (Igor's ``ListMatch``):
+    ``*`` is any text, ``?`` one character, ``[abc]`` one of those. A
+    pattern without wildcards matches names that contain it."""
+    text = str(pattern).strip()
+    if not text:
+        raise ValueError("Enter a filename pattern, such as *-0042-*.")
+    if not _WILDCARD_CHARACTERS.intersection(text):
+        text = f"*{text}*"
+    return re.compile(fnmatch.translate(text.casefold()))
+
+
+def find_files_matching(
+    folder: str | Path,
+    pattern: str,
+    *,
+    include_subfolders: bool = False,
+    suffixes=MATCHABLE_IMAGE_SUFFIXES,
+) -> list[Path]:
+    """Image files in ``folder`` whose names match ``pattern``, naturally
+    sorted (see :func:`filename_pattern_regex`)."""
+    root = Path(folder).expanduser()
+    if not root.is_dir():
+        raise ValueError(f"Not a folder: {root}")
+    regex = filename_pattern_regex(pattern)
+    candidates = root.rglob("*") if include_subfolders else root.iterdir()
+    matches = [
+        path
+        for path in candidates
+        if path.is_file()
+        and path.suffix.casefold() in suffixes
+        and regex.fullmatch(path.name.casefold())
+    ]
+
+    def order(path: Path) -> tuple[Any, ...]:
+        # Files in the folder itself first, then subfolder by subfolder.
+        parts = path.relative_to(root).parts
+        return (
+            len(parts) - 1,
+            tuple(_natural_path_key(Path(part)) for part in parts),
+        )
+
+    matches.sort(key=order)
+    return matches
+
+
+def stack_name_from_pattern(pattern: str, fallback: str) -> str:
+    """A dataset name from a filename pattern: its longest literal part,
+    without the extension (``*-0042-*.dat`` gives ``w0042``)."""
+    pieces = re.split(r"\*|\?|\[[^\]]*\]", str(pattern).strip())
+    pieces = [piece for piece in pieces if piece and not piece.startswith(".")]
+    core = max(pieces, key=len, default="")
+    core = Path(core).stem if Path(core).suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES else core
+    core = re.sub(r"[^0-9A-Za-z_]+", "_", core).strip("_")
+    if not core:
+        core = re.sub(r"[^0-9A-Za-z_]+", "_", str(fallback)).strip("_") or "matched"
+    if core[0].isdigit():
+        core = f"w{core}"
+    return core
 
 
 def list_dat_files_in_folder(path: str | Path) -> list[Path]:

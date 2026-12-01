@@ -137,6 +137,16 @@ Profilers
    Opens the XPS profiler. Calibrate the dispersive axis with Low KE, High KE,
    STV, EPP, photon energy, and work-function controls before sampling.
 
+``XPS profiles from saved settings``
+   Right-click images in the Data Browser (or use the command palette): each
+   selected image gets an XPS profile ``<name>_xps`` with the line, width
+   and XPS scale saved by **Presets > Save current parameters** in an XPS
+   profile window, as Igor athina's "Extract XPS profile from saved
+   settings". Start voltage, photon energy, energy per pixel and work
+   function come from each image's metadata when it has them, from the
+   saved settings otherwise. Stacks, and images the saved line does not fit,
+   are skipped with a note.
+
 Profile graph windows
 ---------------------
 
@@ -144,7 +154,8 @@ Profile graph windows
    Saves the current profile curve and its acquisition geometry.
 
 ``Presets``
-   Restores saved profiler settings when available.
+   Saves the profiler settings, or restores them on the active image. XPS
+   profile settings are kept with the experiment.
 
 ``Width``
    Sets the sampling width for line, plane, and XPS profiles. This is a data
@@ -300,6 +311,23 @@ Processing operations
 ``Normalise by line``
    Divides each image line or compatible stack axis by a selected 1D reference.
 
+``Normalise by stack``
+   Divides the active stack by the stack selected in the Data Browser, as a
+   new dataset ``<name>_norm_stack`` (Igor athina's "Stack with stack"). A
+   prompt asks which reference layers to use: leave it empty to divide layer
+   by layer (both stacks need the same number of layers), enter ``N`` to
+   divide every layer by reference layer N, or ``N1-N2`` to divide by the
+   average of layers N1 to N2 (layers count from 0). Pixels where the
+   divisor is zero become NaN.
+
+``Centre histogram``
+   Subtracts from each layer the centre of a Gaussian fitted to its
+   histogram (256 bins from the minimum to the maximum), so XMCD and XMLD
+   images are centred on zero, as Igor athina's "Center image histogram".
+   The dataset changes; ``Restore`` undoes it. The History lists the shift
+   of each layer. When a fit fails, that layer uses its fullest histogram
+   bin and the status bar says so.
+
 ``Calculate``
    Calculates a new dataset from two selected datasets using an expression such
    as ``w1 + 2*log(w2)``.
@@ -345,6 +373,22 @@ Processing operations
    magnitude is not normalised; values that are not finite count as the
    layer's mean. For 4D data: the chunk shown, or every chunk with **All
    chunks**.
+
+``Rotate image…``
+   Rotates the image or stack by any angle, as Igor athina's "Image
+   rotation". Drag the slider (−180° to 180°, counter-clockwise) or type the
+   angle; **Flip y-axis** reverses the rows first. The window previews the
+   layer shown (scroll over it, or **Layer**, for others). **Save copy**
+   makes ``<name>_rot`` and opens it; **Overwrite** replaces the dataset and
+   keeps a backup (``Restore`` undoes it); **Reset** returns to 0°. The
+   image grows to hold the rotated corners, pixels outside the source are
+   NaN, and the pixel size and the image centre stay. For 4D data, Save
+   copy rotates the chunk shown (or every chunk with **All chunks**);
+   Overwrite rotates every chunk.
+
+   .. figure:: _static/manual/image-rotation.png
+      :alt: The Rotate image window with the angle slider and a preview.
+      :width: 560px
 
 ``Set Rectangular ROI``
    Shows the ROI used for ROI-based operations.

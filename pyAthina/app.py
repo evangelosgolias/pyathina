@@ -78,6 +78,7 @@ from pyAthina.experiment import (
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
     SAVED_RECT_ROI_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
+    SAVED_XPS_PROFILE_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
@@ -98,6 +99,7 @@ from pyAthina.image_operations import (
     append_operation_name,
     average_stack,
     bin_stack,
+    centre_stack_histograms,
     crop_stack_to_roi,
     detect_image_edges,
     fft_magnitude_stack,
@@ -109,17 +111,21 @@ from pyAthina.image_operations import (
     remove_background_by_flattening,
     normalize_stack_by_image,
     normalize_stack_by_line,
+    normalize_stack_by_stack,
+    parse_reference_layers,
     resample_stack,
     reverse_stack,
     rgb_stack_to_grayscale,
     rotate_axes,
     rotate_image_from_metadata,
+    rotate_stack,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
 )
 from pyAthina.image_export import export_image_item
 from pyAthina.fft_filter import FFTFilterWindow
+from pyAthina.image_rotation import ImageRotationWindow
 from pyAthina.pca_background import PCABackgroundWindow
 from pyAthina.figure_clipboard import install_figure_copy_shortcut
 from pyAthina.qt_exit import install_application_event_filter
@@ -155,12 +161,15 @@ from pyAthina.igor_io import (
     skipped_waves_summary,
 )
 from pyAthina.io import (
+    MATCHABLE_IMAGE_SUFFIXES,
+    find_files_matching,
     list_dat_files_in_folder,
     HDF5_FILE_EXTENSIONS,
     load_all_stacks_from_h5,
     load_dat_folder,
     load_stack_auto,
     load_stacks_from_files,
+    stack_name_from_pattern,
 )
 from pyAthina.lineprofile import LineProfileWindow
 from pyAthina.lineslice import LineSliceWindow
@@ -170,6 +179,7 @@ from pyAthina.chunks import ChunkRunCancelled
 from pyAthina.models import ImageStack, format_axis_value
 from pyAthina.xpsprofile import (
     XPSProfileWindow,
+    XPSScale,
     metadata_number,
     photon_energy_from_metadata,
     start_voltage_from_metadata,
@@ -471,6 +481,7 @@ class MainWindow(QMainWindow):
         )
         self.metadata_windows: dict[str, MetadataDialog] = {}
         self.fft_filter_windows: list[FFTFilterWindow] = []
+        self.image_rotation_windows: dict[str, ImageRotationWindow] = {}
         self.pca_background_windows: list[PCABackgroundWindow] = []
         self.spectral_pca_windows: list[SpectralPCAWindow] = []
         self.profile_baseline_windows: list[BaselineSubtractionWindow] = []
@@ -968,6 +979,19 @@ class MainWindow(QMainWindow):
         self.workspace.load_id_stack_requested.connect(
             self.load_id_stack_from_root
         )
+        self.workspace.xps_from_saved_settings_requested.connect(
+            self.xps_profiles_from_saved_settings
+        )
+        self.workspace.xps_saved_settings_provider = (
+            lambda: isinstance(
+                (self._saved_xps_parameters() or {}).get("scale"), dict
+            )
+        )
+        self.workspace.load_pattern_stack_requested.connect(
+            lambda pattern, subfolders: self.load_pattern_stack_from_root(
+                pattern, include_subfolders=subfolders
+            )
+        )
         self.workspace.browse_experiment_requested.connect(
             self.browse_experiment_dialog
         )
@@ -1136,6 +1160,15 @@ class MainWindow(QMainWindow):
         )
         self.processing.normalize_by_line_requested.connect(
             self.normalize_active_stack_by_line
+        )
+        self.processing.normalize_by_stack_requested.connect(
+            self.normalize_active_stack_by_stack
+        )
+        self.processing.centre_histogram_requested.connect(
+            self.centre_active_histogram
+        )
+        self.processing.rotate_image_requested.connect(
+            self.open_image_rotation
         )
         self.processing.image_calculation_requested.connect(
             self.calculate_selected_image_expression
@@ -3092,6 +3125,13 @@ class MainWindow(QMainWindow):
                 has_active,
             ),
             UserCommand(
+                "xps_from_saved_settings",
+                "XPS profiles from saved settings",
+                self.xps_profiles_from_saved_settings,
+                "Profilers",
+                has_selection,
+            ),
+            UserCommand(
                 "line_slice",
                 "Plot plane profile",
                 self.plot_line_slice,
@@ -3233,6 +3273,33 @@ class MainWindow(QMainWindow):
                 self.open_fft_filter,
                 "Image processing",
                 has_selection,
+            ),
+            UserCommand(
+                "rotate_image",
+                "Rotate image (interactive)",
+                self.open_image_rotation,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "centre_histogram",
+                "Centre histogram (Gaussian fit)",
+                self.centre_active_histogram,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "normalise_by_stack",
+                "Normalise by stack",
+                self.normalize_active_stack_by_stack,
+                "Image processing",
+                has_active,
+            ),
+            UserCommand(
+                "load_matching_files",
+                "Load files matching a pattern",
+                self.show_pattern_loader,
+                "Data",
             ),
             UserCommand(
                 "linked_view",
@@ -5057,6 +5124,9 @@ class MainWindow(QMainWindow):
         for window in list(self.fft_filter_windows):
             window.close()
         self.fft_filter_windows.clear()
+        for window in list(self.image_rotation_windows.values()):
+            window.close()
+        self.image_rotation_windows.clear()
         for _item_id, window in list(self._all_stack_display_entries()):
             window.close()
         self.stack_display_windows.clear()
@@ -5340,16 +5410,6 @@ class MainWindow(QMainWindow):
                 "The current loader root directory is not available.",
             )
             return
-        supported_suffixes = {
-            ".dat",
-            ".npy",
-            ".h5",
-            ".hdf5",
-            ".hdf",
-            ".ptyr",
-            ".tif",
-            ".tiff",
-        }
         marker = f"-{identifier}-"
         matches = [
             path
@@ -5357,7 +5417,7 @@ class MainWindow(QMainWindow):
             if (
                 path.is_file()
                 and marker in path.name
-                and path.suffix.casefold() in supported_suffixes
+                and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
             )
         ]
         if not matches:
@@ -5385,6 +5445,75 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Added {stack.name} from {len(matches)} matching file(s)"
         )
+
+    def show_pattern_loader(self) -> None:
+        """Open the Import window at its "Load files by name" pattern."""
+        self.workspace.show_import_window()
+        self.workspace.pattern_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.workspace.pattern_edit.selectAll()
+
+    def load_pattern_stack_from_root(
+        self,
+        pattern: str,
+        *,
+        include_subfolders: bool = False,
+    ) -> str | None:
+        """Load the image files in the loader root whose names match a
+        pattern into one stack (Igor athina "Filename pattern matching to
+        stack"): ``*`` is any text, ``?`` one character; a pattern without
+        wildcards matches names that contain it."""
+        title = "Load files matching a pattern"
+        pattern = str(pattern).strip()
+        if not pattern:
+            QMessageBox.information(
+                self, title, "Enter a filename pattern, such as *-0042-*."
+            )
+            return None
+        root = Path(self.workspace.root_edit.text()).expanduser()
+        if not root.is_dir():
+            QMessageBox.warning(
+                self, title, "The current loader root directory is not available."
+            )
+            return None
+        try:
+            matches = find_files_matching(
+                root, pattern, include_subfolders=include_subfolders
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return None
+        where = "in and below" if include_subfolders else "directly in"
+        if not matches:
+            QMessageBox.information(
+                self,
+                title,
+                f"No image files matching {pattern} were found {where} {root}.",
+            )
+            return None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            stack = load_stacks_from_files(
+                matches,
+                name=stack_name_from_pattern(pattern, root.name),
+            )
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            logger.exception("Load files matching a pattern failed")
+            QMessageBox.critical(self, title, str(exc))
+            return None
+        QApplication.restoreOverrideCursor()
+        stack.data_array.attrs["load_pattern"] = pattern
+        stack.data_array.attrs["load_pattern_search_root"] = str(root.resolve())
+        stack.data_array.attrs["load_pattern_search_scope"] = (
+            "subfolders" if include_subfolders else "root_only"
+        )
+        item_id = self.add_stack_to_experiment(stack)
+        item = self.experiment.get(item_id)
+        name = item.name if item is not None else stack.name
+        self.statusBar().showMessage(
+            f"Added {name} from {len(matches)} file(s) matching {pattern}"
+        )
+        return item_id
 
     @staticmethod
     def _expand_loader_paths(paths: list[str | Path]) -> list[Path]:
@@ -7382,6 +7511,139 @@ class MainWindow(QMainWindow):
             f"Normalised {item.name} by {reference.name} as {saved.name}."
         )
 
+    def normalize_active_stack_by_stack(self) -> None:
+        """Igor athina "Stack with stack": divide the active stack by the
+        stack selected in the Data Browser, layer by layer, by one of its
+        layers, or by the average of a range of its layers."""
+        title = "Normalise by stack"
+        context = self._active_context()
+        if context is None:
+            return
+        item, _display = context
+        reference = self._selected_single_reference_item(
+            title=title,
+            require_image=True,
+        )
+        if reference is None:
+            return
+        assert item.stack is not None
+        assert reference.stack is not None
+        text, accepted = QInputDialog.getText(
+            self,
+            title,
+            f"Divide {item.name} by {reference.name} "
+            f"({reference.stack.n_images} layer(s)):\n"
+            "leave empty for layer by layer,\n"
+            "N to use reference layer N,\n"
+            "N1-N2 to use the average of layers N1 to N2 (0-based).",
+        )
+        if not accepted:
+            return
+        try:
+            layers = parse_reference_layers(text, reference.stack.n_images)
+            result = self._per_chunk(
+                item,
+                lambda stack: normalize_stack_by_stack(
+                    stack, reference.stack, layers=layers
+                ),
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot normalise by stack", str(exc))
+            return
+        if layers is None:
+            used = "layer by layer"
+        elif isinstance(layers, tuple):
+            used = f"average of layers {layers[0]}-{layers[1]}"
+        else:
+            used = f"layer {layers}"
+        self._record_image_operation(
+            result,
+            item,
+            "normalise_by_stack",
+            function_name="normalize_stack_by_stack",
+            reference=source_metadata(
+                reference,
+                data_browser_path=self.experiment.item_path(
+                    reference.item_id
+                ),
+            ),
+            reference_layers=(
+                None if layers is None
+                else list(layers) if isinstance(layers, tuple)
+                else int(layers)
+            ),
+            mode=used,
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_norm_stack",
+            kind="normalised image stack",
+        )
+        self.statusBar().showMessage(
+            f"Normalised {item.name} by {reference.name} ({used}) as "
+            f"{saved.name}."
+        )
+
+    def centre_active_histogram(self) -> None:
+        """Igor athina "Center image histogram": subtract from every layer
+        the centre of a Gaussian fitted to its histogram, in place (Restore
+        from backup undoes it). Useful to make XMCD/XMLD images symmetric
+        about zero."""
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        # Per chunk index: every chunk of 4D data runs the shown one first.
+        by_chunk: dict[int, tuple[list[float], list[int]]] = {}
+
+        def centre(stack: ImageStack) -> ImageStack:
+            result, layer_shifts, failed = centre_stack_histograms(stack)
+            info = stack.chunk_info
+            by_chunk[info.index if info is not None else 0] = (
+                layer_shifts, failed
+            )
+            return result
+
+        try:
+            result = self._per_chunk(item, centre, in_place=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot centre histogram", str(exc))
+            return
+        shifts = [by_chunk[index][0] for index in sorted(by_chunk)]
+        unfitted = [by_chunk[index][1] for index in sorted(by_chunk)]
+        single = len(shifts) == 1
+        self._record_image_operation(
+            result,
+            item,
+            "centre_histogram",
+            function_name="centre_stack_histograms",
+            method="subtract the centre of a Gaussian fitted to a 256-bin "
+            "histogram of each layer",
+            shifts=shifts[0] if single else shifts,
+            unfitted_layers=unfitted[0] if single else unfitted,
+        )
+        if not self._ensure_processing_backup(item, display):
+            return
+        self._replace_active_processed_stack(item, display, result)
+        failed = sum(len(layers) for layers in unfitted)
+        if single and len(shifts[0]) == 1:
+            message = (
+                f"Centred the histogram of {item.name}: subtracted "
+                f"{shifts[0][0]:.6g}."
+            )
+        else:
+            message = (
+                f"Centred the histograms of {item.name} layer by layer "
+                "(shifts in the History)."
+            )
+        if failed:
+            message += (
+                f" The Gaussian fit failed for {failed} layer(s); those "
+                "used their fullest histogram bin."
+            )
+        self.statusBar().showMessage(message)
+
     def remove_active_background(self) -> None:
         context = self._active_context()
         if context is None:
@@ -7952,6 +8214,139 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def open_image_rotation(self) -> None:
+        """Igor athina "Image rotation": rotate the active image or stack by
+        any angle in a window with a live preview."""
+        context = self._active_context()
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        existing = self.image_rotation_windows.get(item.item_id)
+        if existing is not None:
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return
+        levels = colormap = None
+        try:
+            levels = tuple(float(v) for v in display.viewer.hist.getLevels())
+            colormap = display.viewer.hist.gradient.colorMap()
+        except Exception:  # the preview falls back to its own contrast
+            logger.debug("Rotation preview without the window's colours", exc_info=True)
+        window = ImageRotationWindow(
+            item.item_id,
+            item.stack,
+            name=item.name,
+            initial_layer=display.current_index,
+            levels=levels,
+            colormap=colormap,
+            parent=self,
+        )
+        window.save_copy_requested.connect(self._save_rotated_copy)
+        window.overwrite_requested.connect(self._overwrite_with_rotation)
+        window.closed.connect(self._remove_image_rotation_window)
+        self.image_rotation_windows[item.item_id] = window
+        place_beside(window, display)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _remove_image_rotation_window(self, window) -> None:
+        for key, value in list(self.image_rotation_windows.items()):
+            if value is window:
+                del self.image_rotation_windows[key]
+
+    def _rotated_stack(
+        self,
+        item: ExperimentItem,
+        angle: float,
+        flip_y: bool,
+        *,
+        in_place: bool,
+    ) -> ImageStack | None:
+        # A copy of 4D data rotates the chunk shown (or every chunk with
+        # "All chunks"); overwriting rotates every chunk, as all chunks
+        # share one size.
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: rotate_stack(stack, angle, flip_y=flip_y),
+                in_place=in_place,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot rotate image", str(exc))
+            return None
+        self._record_image_operation(
+            result,
+            item,
+            "rotate_image",
+            function_name="rotate_stack",
+            angle_degrees_counterclockwise=float(angle),
+            vertical_flip=bool(flip_y),
+            interpolation="linear",
+            outside_value="NaN",
+            source_shape=list(item.stack.data.shape),
+            result_shape=list(result.data.shape),
+        )
+        return result
+
+    def _save_rotated_copy(self, item_id: str, angle: float, flip_y: bool) -> None:
+        item = self.experiment.get(str(item_id))
+        if item is None or item.stack is None:
+            QMessageBox.information(
+                self, "Rotate image", "The dataset is no longer in the experiment."
+            )
+            return
+        result = self._rotated_stack(item, angle, flip_y, in_place=False)
+        if result is None:
+            return
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_rot",
+            kind="rotated image",
+        )
+        self.display_experiment_item(saved.item_id)
+        flip = ", y flipped" if flip_y else ""
+        self.statusBar().showMessage(
+            f"Saved {item.name} rotated by {angle:g}°{flip} as {saved.name}."
+        )
+
+    def _overwrite_with_rotation(self, item_id: str, angle: float, flip_y: bool) -> None:
+        item = self.experiment.get(str(item_id))
+        display = self.stack_display_windows.get(str(item_id))
+        if item is None or item.stack is None or display is None:
+            QMessageBox.information(
+                self,
+                "Rotate image",
+                "Open the dataset's image window to overwrite it; Save copy "
+                "works without it.",
+            )
+            return
+        if angle == 0.0 and not flip_y:
+            self.statusBar().showMessage("Rotate image: 0° and no flip; nothing changed.")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Overwrite with the rotated image?",
+            f"Replace {item.name} with the rotated data? Restore from backup "
+            "undoes it.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        result = self._rotated_stack(item, angle, flip_y, in_place=True)
+        if result is None or not self._ensure_processing_backup(item, display):
+            return
+        self._replace_active_processed_stack(item, display, result)
+        updated = self.experiment.get(item.item_id)
+        window = self.image_rotation_windows.get(item.item_id)
+        if window is not None and updated is not None and updated.stack is not None:
+            window.set_stack(updated.stack, updated.name)
+        flip = ", y flipped" if flip_y else ""
+        self.statusBar().showMessage(
+            f"Rotated {item.name} by {angle:g}°{flip}; backup retained."
+        )
 
     def _remove_fft_filter_window(self, window) -> None:
         if window in self.fft_filter_windows:
@@ -13113,10 +13508,24 @@ class MainWindow(QMainWindow):
                 "high_ke_xy": tuple(float(value) for value in scale.high_ke_xy),
             },
         }
+        # Kept with the experiment too, as Igor athina's defaults are, for
+        # "XPS profiles from saved settings".
+        self.experiment.metadata[SAVED_XPS_PROFILE_METADATA_KEY] = json.loads(
+            json.dumps(self._saved_xps_profile_parameters)
+        )
+        self._mark_experiment_dirty("save_xps_profile_parameters")
         self.statusBar().showMessage("Saved XPS-profile parameters.")
 
+    def _saved_xps_parameters(self) -> dict | None:
+        """The XPS-profile parameters saved in this experiment, else the
+        ones saved earlier in this session."""
+        saved = self.experiment.metadata.get(SAVED_XPS_PROFILE_METADATA_KEY)
+        if isinstance(saved, dict) and saved.get("line_points"):
+            return saved
+        return self._saved_xps_profile_parameters or None
+
     def restore_xps_profile_parameters(self) -> None:
-        params = self._saved_xps_profile_parameters
+        params = self._saved_xps_parameters()
         if not params:
             return
         context = self._active_context(show_message=True)
@@ -13224,6 +13633,162 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "Restored XPS-profile parameters on the active dataset."
         )
+
+    def xps_profiles_from_saved_settings(
+        self,
+        item_ids: list[str] | None = None,
+    ) -> list[str]:
+        """Igor athina "Extract XPS profile from saved settings": an XPS
+        profile ``<name>_xps`` from every image selected in the Data
+        Browser, with the line, width and XPS scale saved in an XPS profile
+        window (Presets > Save current parameters). Each image's own start
+        voltage, photon energy, energy per pixel and work function are used
+        when its metadata has them; the saved values otherwise. Returns the
+        new profiles' ids."""
+        title = "XPS profiles from saved settings"
+        params = self._saved_xps_parameters()
+        scale_points = params.get("scale") if isinstance(params, dict) else None
+        if not isinstance(scale_points, dict):
+            QMessageBox.information(
+                self,
+                title,
+                "Save the parameters of an XPS profile first: draw its line, "
+                "set the XPS scale, then choose Presets > Save current "
+                "parameters in the XPS profile window.",
+            )
+            return []
+        ids = (
+            list(item_ids)
+            if item_ids is not None
+            else self.workspace.selected_item_ids()
+        )
+        selected = [
+            item for item in (self.experiment.get(i) for i in ids)
+            if item is not None
+        ]
+        images = [
+            item
+            for item in selected
+            if item.stack is not None
+            and not item.is_4d
+            and item.stack.n_images == 1
+        ]
+        if not images:
+            QMessageBox.information(
+                self,
+                title,
+                "Select one or more images (single-layer datasets) in the "
+                "Data Browser.",
+            )
+            return []
+        image_ids = {item.item_id for item in images}
+        skipped = [
+            f"{item.name}: not a single image"
+            for item in selected
+            if item.item_id not in image_ids
+        ]
+        saved_ids: list[str] = []
+        for item in images:
+            try:
+                saved_ids.append(
+                    self._xps_profile_from_saved_parameters(item, params)
+                )
+            except ValueError as exc:
+                skipped.append(f"{item.name}: {exc}")
+        if skipped:
+            QMessageBox.information(
+                self,
+                title,
+                f"Made {len(saved_ids)} XPS profile(s). Skipped:\n"
+                + "\n".join(skipped),
+            )
+        self.statusBar().showMessage(
+            f"Made {len(saved_ids)} XPS profile(s) from saved settings."
+        )
+        return saved_ids
+
+    def _xps_profile_from_saved_parameters(
+        self,
+        item: ExperimentItem,
+        params: dict,
+    ) -> str:
+        assert item.stack is not None
+        settings = params.get("settings") or {}
+        values = {
+            key: self._xps_parameter_value_for_item(
+                item, 0, settings, key, names
+            )
+            for key, names in (
+                ("start_voltage", ()),
+                ("energy_per_pixel", (
+                    "Energy Per Pixel", "EPP", "energy_per_pixel",
+                    "energy per pixel",
+                )),
+                ("photon_energy", ()),
+                ("work_function", (
+                    "Work Function", "Wf", "WF", "work_function",
+                    "work function",
+                )),
+            )
+        }
+        missing = [key.replace("_", " ") for key, value in values.items() if value is None]
+        if missing:
+            raise ValueError("no " + ", ".join(missing))
+        (start_xy, end_xy) = params["line_points"]
+        start_xy = tuple(float(value) for value in start_xy)
+        end_xy = tuple(float(value) for value in end_xy)
+        x_low, x_high = sorted((float(item.stack.x_coords[0]), float(item.stack.x_coords[-1])))
+        y_low, y_high = sorted((float(item.stack.y_coords[0]), float(item.stack.y_coords[-1])))
+        for x, y in (start_xy, end_xy):
+            if not (x_low <= x <= x_high and y_low <= y <= y_high):
+                raise ValueError("the saved line lies outside this image")
+        scale_points = params["scale"]
+        scale = XPSScale(
+            low_ke_xy=tuple(float(value) for value in scale_points["low_ke_xy"]),
+            high_ke_xy=tuple(float(value) for value in scale_points["high_ke_xy"]),
+            start_voltage=float(values["start_voltage"]),
+            energy_per_pixel=float(values["energy_per_pixel"]),
+            photon_energy=float(values["photon_energy"]),
+            work_function=float(values["work_function"]),
+            mode=str(settings.get("mode", "KE")),
+        )
+        sample = sample_xps_profile_from_points(
+            item.stack,
+            0,
+            start_xy,
+            end_xy,
+            width_px=max(1, int(params.get("profile_width", 1))),
+            scale=scale,
+        )
+        energy, mode, rejected = xps_display_axis(
+            sample.kinetic_energy,
+            scale,
+            min_binding_energy=XPS_MIN_BINDING_ENERGY_EV,
+        )
+        if rejected:
+            scale = replace(scale, mode="KE")
+        metadata = self._xps_profile_metadata(
+            item,
+            0,
+            sample,
+            scale,
+            mode,
+            saved_settings=True,
+        )
+        profile = line_profile_data_array(
+            energy,
+            sample.profile,
+            metadata=metadata,
+            distance_attrs=metadata["result"]["distance_axis_attrs"],
+        )
+        saved = self._save_line_analysis(
+            profile,
+            name=f"{item.name}_xps",
+            kind="line profile",
+        )
+        metadata = self._annotate_saved_analysis(saved, show_on_source=False)
+        self._refresh_profile_overview_for_metadata(metadata)
+        return saved.item_id
 
     @staticmethod
     def _distance_axis_attrs(item: ExperimentItem) -> dict:
@@ -14141,6 +14706,67 @@ class MainWindow(QMainWindow):
             source_display=display,
         )
 
+    def _xps_profile_metadata(
+        self,
+        item: ExperimentItem,
+        frame_index: int,
+        sample,
+        scale: XPSScale,
+        mode: str,
+        **extra_parameters,
+    ) -> dict:
+        """Analysis metadata of an XPS profile: line geometry, the energy
+        scale it used, and how it was sampled."""
+        axis_label = xps_axis_label(mode)
+        geometry = line_roi_metadata(
+            item,
+            sample.start_xy,
+            sample.end_xy,
+            sample.start_px,
+            sample.end_px,
+            sample.width_px,
+        )
+        geometry["xps_scale"] = {
+            "low_ke_physical": tuple(
+                float(value) for value in scale.low_ke_xy
+            ),
+            "high_ke_physical": tuple(
+                float(value) for value in scale.high_ke_xy
+            ),
+            "low_ke_pixel": tuple(float(value) for value in sample.low_px),
+            "high_ke_pixel": tuple(float(value) for value in sample.high_px),
+            "start_voltage": float(scale.start_voltage),
+            "energy_per_pixel": float(scale.energy_per_pixel),
+            "photon_energy": float(scale.photon_energy),
+            "work_function": float(scale.work_function),
+            "mode": mode,
+        }
+        return analysis_metadata(
+            "xps_profile",
+            item,
+            geometry,
+            data_browser_path=self.experiment.item_path(item.item_id),
+            parameters={
+                "frame_index": int(frame_index),
+                "frame_value": item.stack.z_value(int(frame_index)),
+                "interpolation_order": 1,
+                "averaging": "mean across perpendicular line width",
+                "xps_scale": dict(geometry["xps_scale"]),
+                **extra_parameters,
+            },
+            result={
+                "x_label": axis_label,
+                "y_label": "Signal",
+                "distance_axis_attrs": {
+                    "long_name": axis_label.replace(" (eV)", "").casefold(),
+                    "units": "eV",
+                },
+                "frame_axis_attrs": dict(
+                    item.stack.data_array.coords["z"].attrs
+                ),
+            },
+        )
+
     def plot_xps_profile(
         self,
         *,
@@ -14210,52 +14836,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "XPS profile error", str(exc))
             return
         axis_label = xps_axis_label(mode)
-        geometry = line_roi_metadata(
-            item,
-            sample.start_xy,
-            sample.end_xy,
-            sample.start_px,
-            sample.end_px,
-            sample.width_px,
-        )
-        geometry["xps_scale"] = {
-            "low_ke_physical": tuple(
-                float(value) for value in scale.low_ke_xy
-            ),
-            "high_ke_physical": tuple(
-                float(value) for value in scale.high_ke_xy
-            ),
-            "low_ke_pixel": tuple(float(value) for value in sample.low_px),
-            "high_ke_pixel": tuple(float(value) for value in sample.high_px),
-            "start_voltage": float(scale.start_voltage),
-            "energy_per_pixel": float(scale.energy_per_pixel),
-            "photon_energy": float(scale.photon_energy),
-            "work_function": float(scale.work_function),
-            "mode": mode,
-        }
-        metadata = analysis_metadata(
-            "xps_profile",
-            item,
-            geometry,
-            data_browser_path=self.experiment.item_path(item.item_id),
-            parameters={
-                "frame_index": int(display.current_index),
-                "frame_value": item.stack.z_value(display.current_index),
-                "interpolation_order": 1,
-                "averaging": "mean across perpendicular line width",
-                "xps_scale": dict(geometry["xps_scale"]),
-            },
-            result={
-                "x_label": axis_label,
-                "y_label": "Signal",
-                "distance_axis_attrs": {
-                    "long_name": axis_label.replace(" (eV)", "").casefold(),
-                    "units": "eV",
-                },
-                "frame_axis_attrs": dict(
-                    item.stack.data_array.coords["z"].attrs
-                ),
-            },
+        metadata = self._xps_profile_metadata(
+            item, int(display.current_index), sample, scale, mode
         )
         window.set_profile(
             energy,

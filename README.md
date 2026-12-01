@@ -1,7 +1,8 @@
-# pyAthina
+# Athina
 
-pyAthina is a lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
-pyAthina is a python version emulating the functionalities of the in-house developed athina package for Igor Pro (see https://gitlab.com/evangelosgolias/athina).
+Athina is a lightweight PyQt6 + pyqtgraph skeleton for **P**hoto**E**mission **E**lectron **M**icroscopy image processing workflows.
+Athina is a Python version of the in-house developed athina package for Igor Pro (see https://gitlab.com/evangelosgolias/athina).
+It installs as the Python package `pyAthina`, which also names the command.
 
 ## Install
 
@@ -75,7 +76,7 @@ session.add(image.mean("z"), name="mean image", sources=["root/source"])
 
 Datasets are changed only through explicit `session.add()` and
 `session.apply()` calls. Derived datasets record their source IDs and browser
-paths, operation, parameters, timestamp, interface, and pyAthina version.
+paths, operation, parameters, timestamp, interface, and Athina version.
 
 Optional Jupyter support is installed with:
 
@@ -83,7 +84,7 @@ Optional Jupyter support is installed with:
 pip install -r requirements-jupyter.txt
 ```
 
-Then choose **Utilities > Scripting > Start Jupyter kernel**. pyAthina copies a connection
+Then choose **Utilities > Scripting > Start Jupyter kernel**. Athina copies a connection
 command to the clipboard and exposes the same live namespace to the kernel.
 
 The standalone CLI works without launching Qt:
@@ -148,7 +149,7 @@ When scale or skew is enabled, the registration model becomes affine.
 The stack import layer creates an `xarray.DataArray` with dims `(z, y, x)`.
 
 No sample data or synthetic coordinate ranges are enabled by default.
-When file metadata is missing, pyAthina falls back to:
+When file metadata is missing, Athina falls back to:
 
 - `x`: pixel index (`0 .. nx-1`)
 - `y`: pixel index (`0 .. ny-1`)
@@ -220,7 +221,7 @@ places the same high-resolution rendered view on the system clipboard for
 direct pasting into applications such as PowerPoint.
 
 **Cmd+C** (macOS) or **Ctrl+C** (Windows/Linux) copies a figure from the
-front window, axes included, in every pyAthina graph or image window:
+front window, axes included, in every Athina graph or image window:
 image displays, line/Z/XPS/saved profiles, the plane profile, XMLD
 inspection, spectral PCA, and the analysis tools. In windows with several
 graphs it copies the one under the mouse pointer (or, failing that, the
@@ -252,7 +253,7 @@ samples use their finite samples, and when the amplitude would violate the
 constrained chi-square minimum and fits a 1024 x 1024 map in under a second.
 Pixels with fewer than three usable samples, and any other fit expression,
 use the iterative fitter. The number of exactly solved pixels is recorded in
-the output metadata, and a summary line is written to the pyAthina log. Press
+the output metadata, and a summary line is written to the Athina log. Press
 **Abort** in the progress dialog to stop a running fit; no maps are created.
 The operation creates linked offset,
 amplitude, phase, chi-square, and success maps, records the source dataset and
@@ -263,7 +264,7 @@ its header, with the cyclic `twilight_shifted` colormap over -90 to 90 deg
 profile with its fitted curve and coefficients. **Inspect XMLD fit**, beside
 the fitting button, reopens this view independently from either the selected
 source stack or any selected linked fit map. With no unambiguous selection,
-pyAthina prompts for one of the saved fits.
+Athina prompts for one of the saved fits.
 
 ### Spectral PCA and clusters
 
@@ -284,7 +285,7 @@ dragged, individually or by data folder, into the main Data Browser; from a
 `.pxp`, 1D waves come as profiles, and text, complex and empty waves are left
 out (the status bar says how many).
 
-Igor wave dimensions are converted from `(x, y[, z[, t]])` to pyAthina's
+Igor wave dimensions are converted from `(x, y[, z[, t]])` to Athina's
 `([t,] z, y, x)` representation. Dimension scaling, units, labels, wave notes,
 and available HDF5 attributes are retained in the xarray coordinates and
 `igor_wave` metadata.
@@ -319,7 +320,7 @@ ordered `(index, filepath)` list used to build the stack.
 
 ## Experiment browser
 
-pyAthina now uses two compact control windows:
+Athina now uses two compact control windows:
 
 - The **Data Browser** window holds the experiment tree; file loading opens
   in a separate **Import** window.
@@ -343,7 +344,7 @@ metadata display and linear x/y/z scaling with editable labels and units.
 
 Drag a dataset row onto a folder row to move it into that data folder. The File
 menu provides **Open Experiment**, **Save Experiment**, and **Save Experiment
-As** actions. A pyAthina HDF5 experiment stores the complete folder tree,
+As** actions. An Athina HDF5 experiment stores the complete folder tree,
 current data folder, current and original stack data, xarray coordinates, axis
 labels and units, source paths, dataset types, and xarray metadata. Changes made
 after opening remain in memory until the experiment is saved again.
@@ -368,20 +369,20 @@ python -m pyAthina.batch_align input.h5 aligned_stack.tif \
 
 The CLI supports `--method correlation`, `--method phase_correlation`,
 `--method image_registration`, and `--method feature_registration`. Add
-`--auto-roi` to let pyAthina choose and robustly combine several feature-rich
+`--auto-roi` to let Athina choose and robustly combine several feature-rich
 ROIs automatically, or pass `--roi X Y W H` to keep using a specific pixel ROI.
 Its worker count also defaults to all available CPUs.
 
 ## License
 
-pyAthina is free software: you can redistribute it and/or modify it under the
+Athina is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version.
 
-pyAthina is distributed in the hope that it will be useful, but WITHOUT ANY
+Athina is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the [GNU General Public License](LICENSE) for more
 details.
 
-Copyright (C) 2026 Evangelos Golias and pyAthina contributors.
+Copyright (C) 2026 Evangelos Golias and Athina contributors.

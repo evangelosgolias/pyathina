@@ -107,7 +107,7 @@ Command line
 Dimensions
 ^^^^^^^^^^
 
-Igor's dimensions are pyAthina's axes:
+Igor's dimensions are Athina's axes:
 
 .. list-table::
    :header-rows: 1
@@ -117,7 +117,7 @@ Igor's dimensions are pyAthina's axes:
      - Name
      - Index
      - Scaled value
-     - pyAthina axis
+     - Athina axis
    * - 0
      - rows
      - ``p``
@@ -143,7 +143,7 @@ A single image (one layer) is a 2D wave and a stack with one chunk a 3D wave;
 profiles are 1D. Elements are ``w[row][column][layer][chunk]``, so
 ``stack[100][200][p]`` is the spectrum at x index 100, y index 200, and
 ``Make/N=(rows, columns, layers, chunks)`` sizes a new wave the same way.
-Scaling (``SetScale``, ``DimOffset``, ``DimDelta``) is the pyAthina axis
+Scaling (``SetScale``, ``DimOffset``, ``DimDelta``) is the Athina axis
 calibration.
 
 4D waves work as in Igor: ``ts = s`` numbers the chunks, ``SetScale/P t 0,
@@ -156,7 +156,7 @@ calibration.
 Wave assignments
 ^^^^^^^^^^^^^^^^
 
-The right side is evaluated for every point of the destination (pyAthina does
+The right side is evaluated for every point of the destination (Athina does
 all points at once). ``p q r`` are the point's row, column and layer and
 ``x y z`` their scaled values. A wave named on the right side gives its value
 at the same ``p q r``; ``w[i][j]`` reads point numbers and ``w(x)(y)`` scaled
@@ -281,7 +281,7 @@ Flags follow the operation name (``/O``, ``/N=(10,20)``, ``/R=[0,99]``,
        ``pwd``, ``Dir``
    * - Windows
      - ``Display``, ``NewImage``, ``AppendToGraph``, ``AppendImage`` open a
-       pyAthina viewer per wave; ``Edit`` opens Edit data
+       Athina viewer per wave; ``Edit`` opens Edit data
    * - Others
      - ``FastOp`` and ``MultiThread`` (run the assignment), ``Abort``,
        ``DoAlert`` (prints its message), ``Silent``, ``PauseUpdate``,
@@ -342,7 +342,7 @@ optional X range (``mean(w, x1, x2)``) and, like Igor, treat images and stacks
 as 1D (rows varying fastest). ``Commands`` lists everything with its syntax,
 and :doc:`console_guide` describes each one.
 
-pyAthina additions
+Athina additions
 ^^^^^^^^^^^^^^^^^^
 
 * ``new = expression`` with a name that does not exist makes a wave (array
@@ -359,12 +359,12 @@ pyAthina additions
 * ``w1.xr``, ``np.mean(w1)`` and other Python attributes and functions can be
   used in expressions; ``W("root:other:name")`` returns any wave.
 * The Igor wave note (``Note``, ``note()``) is the dataset note shown in
-  pyAthina's metadata window.
+  Athina's metadata window.
 
 Differences from Igor Pro
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* pyAthina waves are numeric and real with one to four dimensions: no text
+* Athina waves are numeric and real with one to four dimensions: no text
   or complex waves (complex variables work). A single image counts as 2D even
   if it came from a 3D wave, and one chunk as 3D (``Make/N=(10,10,5,1)`` is a
   3D wave).

@@ -38,7 +38,9 @@ XPS profiles
 
 **Plot XPS profile** (Profilers tab): place the Low KE and High KE crosshairs,
 set STV/EPP, and supply photon energy and work function for binding energy.
-See :doc:`profilers`.
+**Presets > Save current parameters** keeps the settings with the experiment;
+right-click images in the Data Browser and choose **XPS profiles from saved
+settings** to profile them all the same way. See :doc:`profilers`.
 
 Process a curve
 ----------------

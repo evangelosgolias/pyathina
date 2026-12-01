@@ -1,7 +1,7 @@
 Custom HDF5 files
 =================
 
-Every beamline writes HDF5 differently. An **import profile** tells pyAthina
+Every beamline writes HDF5 differently. An **import profile** tells Athina
 where the images, axes and metadata are. Make it once, reuse it for every
 file.
 
@@ -11,7 +11,7 @@ file.
 
    **File > Set HDF Import Profile...**
 
-1. **Open HDF5 file…** — pick one of your files. pyAthina guesses the image
+1. **Open HDF5 file…** — pick one of your files. Athina guesses the image
    data, the axes and the metadata.
 2. **File structure** — browse the groups and datasets to check the guess.
 3. **Data path** — the 2D/3D image dataset. Every field stays editable.
@@ -35,6 +35,6 @@ Good to know
 * **Preset** switches between saved profiles; **Delete profile** removes one
   (after asking).
 * **Load profile…** reads a profile shared as a JSON file.
-* Profiles live in pyAthina's preferences, so they work in every experiment.
+* Profiles live in Athina's preferences, so they work in every experiment.
 
 See also: :doc:`importing` · :doc:`../file_formats`

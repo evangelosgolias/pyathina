@@ -4,7 +4,7 @@ Provenance and metadata
 Traceability principle
 ----------------------
 
-pyAthina treats metadata as part of the dataset, not as optional display
+Athina treats metadata as part of the dataset, not as optional display
 information. Derived results should answer:
 
 * Which source dataset or datasets were used?
@@ -48,7 +48,7 @@ Scripting provenance
 
 Datasets created through :class:`pyAthina.scripting.PyAthinaSession` additionally
 store ``pyathina_script_operation`` with timestamp, interface, operation,
-parameters, source identifiers, and the pyAthina scripting version.
+parameters, source identifiers, and the Athina scripting version.
 
 User-authored context
 ---------------------

@@ -131,7 +131,7 @@ Python and the scripting API
    * - ``data["root/source"]``
      - a copy of a dataset as xarray
    * - ``session.apply("bin", "root/source", name="b", z=1, y=2, x=2)``
-     - run a pyAthina operation with provenance
+     - run an Athina operation with provenance
 
 Igor Pro emulation
 ------------------
@@ -157,12 +157,12 @@ Igor Pro's command line: one line, commands separated by ;, // starts a comment.
    * - ``ImageStats/BEAM/R=roi stack``
      - average spectrum inside an ROI → W\_ISBeamAvg
    * - ``Undo``
-     - revert the last command line (pyAthina)
+     - revert the last command line (Athina)
 
 Dimensions and points
 ~~~~~~~~~~~~~~~~~~~~~
 
-Rows are pyAthina's x axis, columns its y axis, layers its z axis (often energy) and chunks the t axis of 4D data (often time). A single image is 2D, a profile 1D.
+Rows are Athina's x axis, columns its y axis, layers its z axis (often energy) and chunks the t axis of 4D data (often time). A single image is 2D, a profile 1D.
 
 .. list-table::
    :widths: 45 55
@@ -423,8 +423,8 @@ Operations: windows and others
    * - ``DFREF d = path``
      - accepted, no effect on the command line
 
-pyAthina operations
-~~~~~~~~~~~~~~~~~~~
+Athina operations
+~~~~~~~~~~~~~~~~~
 
 Command syntax changes the wave; call syntax makes a new one: Bin w1, 2 or w2 = Bin(w1, 2).
 
@@ -772,8 +772,8 @@ Functions: objects and folders
    * - ``CountObjects(sourceFolderStr, objectType)``
      - 1 waves, 2 variables, 3 strings, 4 folders
 
-pyAthina additions
-~~~~~~~~~~~~~~~~~~
+Athina additions
+~~~~~~~~~~~~~~~~
 
 .. list-table::
    :widths: 45 55

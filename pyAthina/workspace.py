@@ -3080,6 +3080,7 @@ class WorkspaceDock(QWidget):
     load_paths_requested = pyqtSignal(object)
     load_stack_paths_requested = pyqtSignal(object)
     load_id_stack_requested = pyqtSignal()
+    load_pattern_stack_requested = pyqtSignal(str, bool)
     browse_experiment_requested = pyqtSignal()
     browse_paths_requested = pyqtSignal(object)
     import_experiment_nodes_requested = pyqtSignal(object, str)
@@ -3108,6 +3109,7 @@ class WorkspaceDock(QWidget):
     make_stack_requested = pyqtSignal(list)
     combine_4d_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
+    xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
     root_changed = pyqtSignal(str)
     selection_changed = pyqtSignal(list)
@@ -3136,6 +3138,8 @@ class WorkspaceDock(QWidget):
         self._loader_back_stack: list[str] = []
         self._loader_forward_stack: list[str] = []
         self.profile_graph_targets_provider = None
+        # Set by the main window: are XPS-profile parameters saved?
+        self.xps_saved_settings_provider = None
 
         # The Data Browser fills this panel; file loading lives in a
         # separate "Import" window opened from the browser or Operations menu.
@@ -3172,7 +3176,11 @@ class WorkspaceDock(QWidget):
         root_row = QHBoxLayout()
         self.root_edit = QLineEdit()
         self.root_edit.setPlaceholderText("Root directory")
-        self.btn_set_root = QPushButton("Set root...")
+        self.btn_set_root = QPushButton("Set root")
+        self.btn_set_root.setToolTip(
+            "Make the folder selected in the list the root folder. With no "
+            "folder selected, choose one in a dialog."
+        )
         root_row.addWidget(self.root_edit, stretch=1)
         root_row.addWidget(self.btn_set_root)
 
@@ -3184,10 +3192,6 @@ class WorkspaceDock(QWidget):
         self.btn_loader_forward.setToolTip("Go forward")
         self.btn_loader_up = QPushButton("Up")
         self.btn_loader_up.setToolTip("Go to parent folder")
-        self.btn_loader_set_root = QPushButton("Use as root")
-        self.btn_loader_set_root.setToolTip(
-            "Use the selected folder as the loader root"
-        )
         for button, name in (
             (self.btn_loader_back, "chevron-left"),
             (self.btn_loader_forward, "chevron-right"),
@@ -3197,17 +3201,15 @@ class WorkspaceDock(QWidget):
             button.setFixedWidth(36)
             button.setAccessibleName(button.toolTip())
         set_icon(self.btn_loader_up, "arrow-up")
-        for button in (self.btn_loader_up, self.btn_loader_set_root):
-            button.setMinimumWidth(0)
-            button.setSizePolicy(
-                QSizePolicy.Policy.Maximum,
-                QSizePolicy.Policy.Fixed,
-            )
+        self.btn_loader_up.setMinimumWidth(0)
+        self.btn_loader_up.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Fixed,
+        )
         navigation_row.addWidget(self.btn_loader_back)
         navigation_row.addWidget(self.btn_loader_forward)
         navigation_row.addWidget(self.btn_loader_up)
         navigation_row.addStretch()
-        navigation_row.addWidget(self.btn_loader_set_root)
 
         self.file_model = ImportFileModel(self)
         self.file_model.setFilter(
@@ -3275,6 +3277,45 @@ class WorkspaceDock(QWidget):
         button_row.addWidget(self.btn_load_id_stack)
         button_row.addWidget(self.btn_browse_experiment)
 
+        # Igor athina "Filename pattern matching to stack".
+        self.pattern_group = QGroupBox("Load files by name")
+        pattern_layout = QGridLayout(self.pattern_group)
+        pattern_layout.setContentsMargins(8, 6, 8, 8)
+        pattern_layout.setHorizontalSpacing(6)
+        pattern_layout.setVerticalSpacing(4)
+        self.pattern_edit = QLineEdit()
+        self.pattern_edit.setPlaceholderText("*-0042-* or part of a name")
+        self.pattern_edit.setClearButtonEnabled(True)
+        self.pattern_edit.setToolTip(
+            "Filename pattern: * is any text, ? one character, [abc] one of "
+            "those letters. Without them, names that contain the text match. "
+            "Case does not matter."
+        )
+        self.chk_pattern_subfolders = QCheckBox("Subfolders")
+        self.chk_pattern_subfolders.setToolTip(
+            "Search the folders below the root folder too."
+        )
+        self.btn_load_pattern_stack = QPushButton("Load matching")
+        self.btn_load_pattern_stack.setToolTip(
+            "Combine the image files in the root folder whose names match "
+            "the pattern into one stack, sorted by file name."
+        )
+        set_button_role(
+            self.btn_load_pattern_stack, "neutral", padding="3px 10px"
+        )
+        pattern_hint = QLabel(
+            "* any text, ? one character; without them, names that contain "
+            "it. Searches the root folder; the files become one stack."
+        )
+        pattern_hint.setWordWrap(True)
+        set_label_role(pattern_hint, "hint")
+        pattern_layout.addWidget(QLabel("Pattern"), 0, 0)
+        pattern_layout.addWidget(self.pattern_edit, 0, 1)
+        pattern_layout.addWidget(self.chk_pattern_subfolders, 0, 2)
+        pattern_layout.addWidget(self.btn_load_pattern_stack, 0, 3)
+        pattern_layout.addWidget(pattern_hint, 1, 0, 1, 4)
+        pattern_layout.setColumnStretch(1, 1)
+
         self.loader_help_text = QLabel("Hover over Loader or buttons for help.")
         set_label_role(self.loader_help_text, "hint")
         self.loader_help_text.setToolTip(self._loader_help_text())
@@ -3296,22 +3337,26 @@ class WorkspaceDock(QWidget):
         layout.addLayout(navigation_row)
         layout.addWidget(self.file_tree, stretch=1)
         layout.addWidget(self.loader_help_text)
+        layout.addWidget(self.pattern_group)
         layout.addLayout(button_row)
 
-        self.btn_set_root.clicked.connect(self._choose_root)
+        self.btn_set_root.clicked.connect(self._set_root)
         self.root_edit.returnPressed.connect(
             lambda: self.set_root_path(self.root_edit.text())
         )
         self.btn_loader_back.clicked.connect(self._go_loader_back)
         self.btn_loader_forward.clicked.connect(self._go_loader_forward)
         self.btn_loader_up.clicked.connect(self._go_loader_up)
-        self.btn_loader_set_root.clicked.connect(
-            self._set_selected_loader_root
-        )
         self.btn_load_selected.clicked.connect(self._emit_selected_paths)
         self.btn_load_stack.clicked.connect(self._emit_selected_stack_paths)
         self.btn_load_id_stack.clicked.connect(
             self.load_id_stack_requested
+        )
+        self.btn_load_pattern_stack.clicked.connect(
+            self._emit_pattern_stack_request
+        )
+        self.pattern_edit.returnPressed.connect(
+            self._emit_pattern_stack_request
         )
         self.btn_browse_experiment.clicked.connect(
             self._emit_selected_browse_paths
@@ -3326,12 +3371,16 @@ class WorkspaceDock(QWidget):
     @staticmethod
     def _loader_help_text() -> str:
         return (
+            "Set root: make the selected folder the root folder; with no "
+            "folder selected, choose one in a dialog.\n"
             "Load: import each selected file separately; selected folders "
             "contribute their DAT files separately.\n"
             "Load as stack: combine all selected files and DAT-folder "
             "contents into one stack.\n"
             "Load ID: search only the current root directory for files named "
             "*-ID-* and combine them as wID.\n"
+            "Load matching: combine the image files whose names match the "
+            "pattern (* any text, ? one character) into one stack.\n"
             "Browse: open the selected experiment file (.h5, .hdf5, .h5xp, "
             ".pxp, .ptyr) in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
@@ -3657,14 +3706,29 @@ class WorkspaceDock(QWidget):
         if current.parent != current:
             self.set_root_path(current.parent)
 
+    def _set_root(self) -> None:
+        """Set root: the folder selected in the list, else one from a dialog."""
+        folder = self._selected_folder()
+        if folder is not None:
+            self.set_root_path(folder)
+        else:
+            self._choose_root()
+
     def _choose_root(self) -> None:
         folder = QFileDialog.getExistingDirectory(
             self,
-            "Set loader root directory",
+            "Set root folder",
             self.root_edit.text(),
         )
         if folder:
             self.set_root_path(folder)
+
+    def _selected_folder(self) -> str | None:
+        """The one folder selected in the Import list, if that is the selection."""
+        paths = self._selected_paths()
+        if len(paths) == 1 and Path(paths[0]).is_dir():
+            return paths[0]
+        return None
 
     def _selected_paths(self) -> list[str]:
         paths: list[str] = []
@@ -3675,10 +3739,6 @@ class WorkspaceDock(QWidget):
         return paths
 
     def _update_loader_selection_actions(self, *_args) -> None:
-        paths = self._selected_paths()
-        self.btn_loader_set_root.setEnabled(
-            len(paths) == 1 and Path(paths[0]).is_dir()
-        )
         self.btn_browse_experiment.setEnabled(
             bool(self._selected_browse_paths())
         )
@@ -3697,11 +3757,6 @@ class WorkspaceDock(QWidget):
         if paths:
             self.browse_paths_requested.emit(paths)
 
-    def _set_selected_loader_root(self) -> None:
-        paths = self._selected_paths()
-        if len(paths) == 1 and Path(paths[0]).is_dir():
-            self.set_root_path(paths[0])
-
     def _emit_selected_paths(self) -> None:
         paths = self._selected_paths()
         browse_only = [
@@ -3714,6 +3769,12 @@ class WorkspaceDock(QWidget):
             self.browse_paths_requested.emit(browse_only)
         if loadable:
             self.load_paths_requested.emit(loadable)
+
+    def _emit_pattern_stack_request(self) -> None:
+        self.load_pattern_stack_requested.emit(
+            self.pattern_edit.text().strip(),
+            self.chk_pattern_subfolders.isChecked(),
+        )
 
     def _emit_selected_stack_paths(self) -> None:
         paths = self._selected_paths()
@@ -4885,6 +4946,18 @@ class WorkspaceDock(QWidget):
                         ),
                     ),
                     DataBrowserMenuAction(
+                        "XPS profiles from saved settings",
+                        lambda: self.xps_from_saved_settings_requested.emit(
+                            self.selected_item_ids()
+                        ),
+                        enabled=(
+                            is_image
+                            and not is_backup
+                            and callable(self.xps_saved_settings_provider)
+                            and bool(self.xps_saved_settings_provider())
+                        ),
+                    ),
+                    DataBrowserMenuAction(
                         "Remove from experiment",
                         self._emit_remove_selected,
                         separator_before=True,
@@ -4978,6 +5051,9 @@ class ProcessingPanel(QWidget):
     grayscale_to_rgb_requested = pyqtSignal()
     normalize_by_image_requested = pyqtSignal()
     normalize_by_line_requested = pyqtSignal()
+    normalize_by_stack_requested = pyqtSignal()
+    centre_histogram_requested = pyqtSignal()
+    rotate_image_requested = pyqtSignal()
     image_calculation_requested = pyqtSignal()
     interactive_image_calculation_requested = pyqtSignal()
     remove_background_requested = pyqtSignal()
@@ -5750,6 +5826,26 @@ class ProcessingPanel(QWidget):
             text="Normalise by line",
             tooltip="Normalise by line",
         )
+        self.btn_normalize_by_stack = QPushButton("Normalise by stack")
+        self._compact_action_button(
+            self.btn_normalize_by_stack,
+            text="Normalise by stack",
+            tooltip=(
+                "Divide the active stack by the stack selected in the Data "
+                "Browser: layer by layer, by one of its layers, or by the "
+                "average of a range of its layers. Makes <name>_norm_stack."
+            ),
+        )
+        self.btn_centre_histogram = QPushButton("Centre histogram")
+        self._compact_action_button(
+            self.btn_centre_histogram,
+            text="Centre histogram",
+            tooltip=(
+                "Subtract from each layer the centre of a Gaussian fitted to "
+                "its histogram, so XMCD/XMLD images are symmetric about "
+                "zero. Changes the dataset; Restore from backup undoes it."
+            ),
+        )
         self.btn_interactive_image_calculation = QPushButton(
             "Interactive calculation"
         )
@@ -5808,6 +5904,11 @@ class ProcessingPanel(QWidget):
             "or of every layer of a stack, as a new dataset <name>_fft; zero "
             "frequency in the centre, axes in 1/(x and y units)."
         )
+        self.btn_rotate_image = QPushButton("Rotate image…")
+        self.btn_rotate_image.setToolTip(
+            "Rotate the image or stack by any angle, with a live preview; "
+            "save a rotated copy (<name>_rot) or overwrite the dataset."
+        )
         self.btn_partition_image = QPushButton("Partition layer")
         self.btn_partition_image.setToolTip(
             "Like Partition wave, but only the layer shown in the image window."
@@ -5838,7 +5939,7 @@ class ProcessingPanel(QWidget):
                     (self.btn_flip_stack, self.btn_rotate_axes),
                     (self.btn_bin_image, self.btn_resample_image),
                     (self.btn_partition_stack, self.btn_partition_image),
-                    (self.btn_fft,),
+                    (self.btn_fft, self.btn_rotate_image),
                     (self.chk_operations_roi,),
                 ],
             )
@@ -5856,6 +5957,7 @@ class ProcessingPanel(QWidget):
                 "Normalise / calculate",
                 [
                     (self.btn_normalize_by_image, self.btn_normalize_by_line),
+                    (self.btn_normalize_by_stack, self.btn_centre_histogram),
                     (
                         self.btn_image_calculation,
                         self.btn_interactive_image_calculation,
@@ -5904,6 +6006,13 @@ class ProcessingPanel(QWidget):
         self.btn_normalize_by_line.clicked.connect(
             self.normalize_by_line_requested
         )
+        self.btn_normalize_by_stack.clicked.connect(
+            self.normalize_by_stack_requested
+        )
+        self.btn_centre_histogram.clicked.connect(
+            self.centre_histogram_requested
+        )
+        self.btn_rotate_image.clicked.connect(self.rotate_image_requested)
         self.btn_interactive_image_calculation.clicked.connect(
             self.interactive_image_calculation_requested
         )
@@ -6585,6 +6694,8 @@ class ProcessingPanel(QWidget):
             self.btn_resample_image,
             self.btn_normalize_by_image,
             self.btn_normalize_by_line,
+            self.btn_normalize_by_stack,
+            self.btn_centre_histogram,
             self.btn_image_calculation,
             self.btn_interactive_image_calculation,
             self.btn_remove_background,
@@ -6615,6 +6726,7 @@ class ProcessingPanel(QWidget):
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
+            self.btn_rotate_image,
             self.chk_cumulative_alignment,
         ):
             widget.setEnabled(enabled)
@@ -6667,6 +6779,8 @@ class ProcessingPanel(QWidget):
             self.btn_resample_image,
             self.btn_normalize_by_image,
             self.btn_normalize_by_line,
+            self.btn_normalize_by_stack,
+            self.btn_centre_histogram,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
@@ -6785,6 +6899,8 @@ class ProcessingPanel(QWidget):
             self.btn_resample_image,
             self.btn_normalize_by_image,
             self.btn_normalize_by_line,
+            self.btn_normalize_by_stack,
+            self.btn_centre_histogram,
             self.btn_remove_background,
             self.btn_flatten_background,
             self.btn_filter_image,
@@ -6815,6 +6931,7 @@ class ProcessingPanel(QWidget):
             self.btn_remove_scale_bar,
             self.btn_partition_stack,
             self.btn_partition_image,
+            self.btn_rotate_image,
         ):
             widget.setEnabled(enabled)
         self._set_measurement_controls_active(

@@ -65,6 +65,7 @@ from pyAthina.ui_features import UserCommand
 from pyAthina.experiment import (
     COPY_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
+    SAVED_XPS_PROFILE_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
@@ -74,8 +75,10 @@ from pyAthina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
     STACKED_DATA_METADATA_KEY,
+    rotate_stack,
 )
 from pyAthina.fft_filter import FFTFilterWindow
+from pyAthina.image_rotation import ImageRotationWindow
 from pyAthina.pca_background import (
     PCABackgroundModel,
     PCABackgroundWindow,
@@ -332,7 +335,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(workspace.btn_loader_back.icon().isNull())
         self.assertFalse(workspace.btn_loader_forward.icon().isNull())
         self.assertEqual(workspace.btn_loader_back.accessibleName(), "Go back")
-        self.assertEqual(workspace.btn_loader_set_root.text(), "Use as root")
+        self.assertIn("Set root:", workspace.loader_page.toolTip())
+        # One root button: "Set root" took over "Use as root".
+        self.assertEqual(workspace.btn_set_root.text(), "Set root")
+        root_buttons = [
+            button.text()
+            for button in workspace.loader_page.findChildren(QPushButton)
+            if "root" in button.text().casefold()
+        ]
+        self.assertEqual(root_buttons, ["Set root"])
 
     def test_data_browser_inline_rename_dataset_and_folder(self) -> None:
         folder = self.window.experiment.create_folder("old folder")
@@ -3044,20 +3055,63 @@ class WorkspaceTests(unittest.TestCase):
                 | QItemSelectionModel.SelectionFlag.Rows,
             )
             self.app.processEvents()
-            self.assertTrue(
-                self.window.workspace.btn_loader_set_root.isEnabled()
-            )
+            self.assertTrue(self.window.workspace.btn_set_root.isEnabled())
 
             with patch(
                 "pyAthina.workspace.QFileDialog.getExistingDirectory",
             ) as choose_directory:
-                self.window.workspace.btn_loader_set_root.click()
+                self.window.workspace.btn_set_root.click()
 
             choose_directory.assert_not_called()
             self.assertEqual(
                 Path(self.window.workspace.root_edit.text()),
                 selected.resolve(),
             )
+
+    def test_set_root_without_selected_folder_asks_for_a_folder(self) -> None:
+        workspace = self.window.workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "root"
+            chosen = Path(directory) / "chosen"
+            root.mkdir()
+            chosen.mkdir()
+            data_file = root / "image.npy"
+            np.save(data_file, np.zeros((3, 4), dtype=np.float32))
+            workspace.set_root_path(root)
+            self.app.processEvents()
+            selection = workspace.file_tree.selectionModel()
+
+            # Nothing selected: the dialog opens at the current root.
+            selection.clearSelection()
+            with patch(
+                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+                return_value=str(chosen),
+            ) as choose_directory:
+                workspace.btn_set_root.click()
+            choose_directory.assert_called_once()
+            self.assertEqual(
+                Path(choose_directory.call_args.args[2]), root.resolve()
+            )
+            self.assertEqual(Path(workspace.root_edit.text()), chosen.resolve())
+
+            # A file selected, not a folder: the dialog too; Cancel keeps
+            # the root.
+            workspace.set_root_path(root)
+            self.app.processEvents()
+            index = workspace.file_model.index(str(data_file))
+            self.assertTrue(index.isValid())
+            selection.select(
+                index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+            with patch(
+                "pyAthina.workspace.QFileDialog.getExistingDirectory",
+                return_value="",
+            ) as choose_directory:
+                workspace.btn_set_root.click()
+            choose_directory.assert_called_once()
+            self.assertEqual(Path(workspace.root_edit.text()), root.resolve())
 
     def test_load_selected_imports_files_individually_and_stays_on_loader(
         self,
@@ -3371,6 +3425,269 @@ class WorkspaceTests(unittest.TestCase):
                 stack.data_array.attrs["load_id_search_scope"],
                 "root_only",
             )
+
+    def test_load_files_matching_a_pattern_from_the_import_section(self) -> None:
+        workspace = self.window.workspace
+        self.assertEqual(workspace.pattern_group.title(), "Load files by name")
+        self.assertEqual(workspace.btn_load_pattern_stack.text(), "Load matching")
+        self.assertIn("Load matching:", workspace.loader_page.toolTip())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sub").mkdir()
+            for name, value in (
+                ("img-0042-10.npy", 10.0),
+                ("img-0042-2.npy", 2.0),
+                ("img-0043-1.npy", 99.0),
+                ("sub/img-0042-1.npy", 1.0),
+            ):
+                np.save(root / name, np.full((3, 4), value, dtype=np.float32))
+            workspace.set_root_path(root)
+            workspace.pattern_edit.setText("*-0042-*")
+            workspace.btn_load_pattern_stack.click()
+            items = self.window.experiment.items()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].name, "w0042")
+            stack = items[0].stack
+            np.testing.assert_array_equal(stack.data[:, 0, 0], [2.0, 10.0])
+            attrs = stack.data_array.attrs
+            self.assertEqual(attrs["load_pattern"], "*-0042-*")
+            self.assertEqual(attrs["load_pattern_search_scope"], "root_only")
+            self.assertEqual(
+                attrs["load_pattern_search_root"], str(root.resolve())
+            )
+
+            # Subfolders too; Return in the field loads.
+            workspace.chk_pattern_subfolders.setChecked(True)
+            QTest.keyClick(workspace.pattern_edit, Qt.Key.Key_Return)
+            deep = [
+                item for item in self.window.experiment.items()
+                if item.stack.data_array.attrs.get("load_pattern_search_scope")
+                == "subfolders"
+            ]
+            self.assertEqual(len(deep), 1)
+            np.testing.assert_array_equal(
+                deep[0].stack.data[:, 0, 0], [1.0, 2.0, 10.0]
+            )
+
+            with patch("pyAthina.app.QMessageBox.information") as information:
+                workspace.pattern_edit.setText("*-9999-*")
+                workspace.btn_load_pattern_stack.click()
+            information.assert_called_once()
+            self.assertEqual(len(self.window.experiment.items()), 2)
+
+        # The command opens the Import window at the pattern.
+        self.window.run_command("load_matching_files")
+        self.assertTrue(workspace.import_window.isVisible())
+        workspace.import_window.close()
+
+    def test_rotate_image_window_previews_saves_a_copy_and_overwrites(self) -> None:
+        values = np.random.default_rng(1).random((2, 8, 10))
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(values, name="tilt")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        processing = self.window.processing
+        self.assertEqual(processing.btn_rotate_image.text(), "Rotate image…")
+        self.assertTrue(processing.btn_rotate_image.isEnabled())
+        processing.btn_rotate_image.click()
+        window = self.window.image_rotation_windows[item_id]
+        self.assertIsInstance(window, ImageRotationWindow)
+
+        window.slider.setValue(900)
+        self.assertEqual(window.angle(), 90.0)
+        window.update_preview()
+        self.assertEqual(window.image_item.image.shape, (10, 8))
+        window.spin_angle.setValue(30.0)
+        self.assertEqual(window.slider.value(), 300)
+        window.chk_flip.setChecked(True)
+        window.chk_flip.setChecked(False)
+
+        window.btn_save_copy.click()
+        copies = [i for i in self.window.experiment.items() if i.name == "tilt_rot"]
+        self.assertEqual(len(copies), 1)
+        expected = rotate_stack(ImageStack(values, name="tilt"), 30.0)
+        np.testing.assert_allclose(
+            copies[0].stack.data, expected.data, equal_nan=True
+        )
+        record = copies[0].stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(record["operation"], "rotate_image")
+        self.assertEqual(record["angle_degrees_counterclockwise"], 30.0)
+        self.assertFalse(record["vertical_flip"])
+        self.assertIsNotNone(
+            self.window.stack_display_windows.get(copies[0].item_id)
+        )
+
+        with patch(
+            "pyAthina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            window.btn_overwrite.click()
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(item.stack.data.shape, expected.data.shape)
+        np.testing.assert_allclose(item.stack.data, expected.data, equal_nan=True)
+        self.assertIsNotNone(self.window.experiment.backup_for(item_id))
+        self.assertEqual(window.angle(), 0.0)
+        self.assertEqual(window.stack.data.shape, expected.data.shape)
+
+        # A second launch brings the same window forward; closing forgets it.
+        self.window._set_active_window(item_id, display)
+        processing.btn_rotate_image.click()
+        self.assertIs(self.window.image_rotation_windows[item_id], window)
+        window.close()
+        QApplication.processEvents()
+        self.assertNotIn(item_id, self.window.image_rotation_windows)
+
+    def test_centre_histogram_shifts_each_layer_in_place_with_a_backup(self) -> None:
+        rng = np.random.default_rng(5)
+        values = np.stack(
+            [rng.normal(0.3, 0.05, (40, 40)), rng.normal(-0.1, 0.05, (40, 40))]
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(values, name="xmcd")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.assertTrue(self.window.processing.btn_centre_histogram.isEnabled())
+        self.window.processing.btn_centre_histogram.click()
+        item = self.window.experiment.get(item_id)
+        record = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(record["operation"], "centre_histogram")
+        self.assertAlmostEqual(record["shifts"][0], 0.3, delta=0.02)
+        self.assertAlmostEqual(record["shifts"][1], -0.1, delta=0.02)
+        self.assertEqual(record["unfitted_layers"], [])
+        np.testing.assert_allclose(
+            item.stack.data,
+            values - np.reshape(record["shifts"], (2, 1, 1)),
+            rtol=1e-6,
+            atol=1e-6,
+        )
+        self.assertIsNotNone(self.window.experiment.backup_for(item_id))
+
+    def test_normalise_by_stack_uses_the_selected_stack_and_layers(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((3, 4, 5), 6.0), name="signal")
+        )
+        reference_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.stack([np.full((4, 5), value) for value in (2.0, 3.0, 6.0)]),
+                name="flat",
+            )
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id, display)
+        button = self.window.processing.btn_normalize_by_stack
+        self.assertTrue(button.isEnabled())
+
+        def run(text: str) -> None:
+            with patch.object(
+                self.window.workspace,
+                "selected_item_ids",
+                return_value=[reference_id],
+            ), patch(
+                "pyAthina.app.QInputDialog.getText", return_value=(text, True)
+            ):
+                button.click()
+
+        def results() -> list:
+            return [
+                item for item in self.window.experiment.items()
+                if item.name.startswith("signal_norm_stack")
+            ]
+
+        run("")
+        self.assertEqual(len(results()), 1)
+        np.testing.assert_allclose(results()[0].stack.data[:, 0, 0], [3.0, 2.0, 1.0])
+        record = results()[0].stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(record["operation"], "normalise_by_stack")
+        self.assertIsNone(record["reference_layers"])
+        self.assertEqual(record["reference"]["name"], "flat")
+
+        run("0-1")
+        averaged = [
+            item for item in results()
+            if item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1][
+                "reference_layers"
+            ] == [0, 1]
+        ]
+        self.assertEqual(len(averaged), 1)
+        np.testing.assert_allclose(averaged[0].stack.data, 6.0 / 2.5)
+
+        with patch("pyAthina.app.QMessageBox.warning") as warning:
+            run("7")
+        warning.assert_called_once()
+        self.assertEqual(len(results()), 2)
+
+    def test_xps_profiles_from_saved_settings_for_selected_images(self) -> None:
+        def image(name: str, start_voltage: float) -> str:
+            data = np.broadcast_to(
+                start_voltage + np.arange(12, dtype=np.float64), (1, 8, 12)
+            ).copy()
+            stack = ImageStack(data, name=name)
+            stack.data_array.attrs["Start Voltage"] = {
+                "value": start_voltage,
+                "units": "V",
+            }
+            stack.data_array.attrs["Photon Energy"] = {
+                "value": 100.0,
+                "units": "eV",
+            }
+            return self.window.add_stack_to_experiment(stack)
+
+        first = image("spec_a", 10.0)
+        second = image("spec_b", 30.0)
+        layered = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 12)), name="layers")
+        )
+        provider = self.window.workspace.xps_saved_settings_provider
+        self.assertFalse(provider())
+        with patch("pyAthina.app.QMessageBox.information") as information:
+            self.assertEqual(
+                self.window.xps_profiles_from_saved_settings([first]), []
+            )
+        information.assert_called_once()
+
+        self.window.display_experiment_item(first)
+        display = self.window.stack_display_windows[first]
+        self.window._set_active_window(first, display)
+        display.viewer._set_line_roi_points(QPointF(2.0, 2.0), QPointF(6.0, 2.0))
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.launch_xps_profile()
+        xps_window = self.window.xps_profile_window
+        display.viewer.show_xps_scale_markers((2.0, 2.0), (6.0, 2.0))
+        xps_window.spin_epp.setValue(0.25)
+        self.window.set_xps_scale_from_markers(xps_window)
+        self.window.save_xps_profile_parameters(xps_window)
+        self.assertTrue(provider())
+        saved = self.window.experiment.metadata[SAVED_XPS_PROFILE_METADATA_KEY]
+        np.testing.assert_allclose(saved["line_points"], [[2.0, 2.0], [6.0, 2.0]])
+        json.dumps(saved)  # kept in the experiment file as JSON
+
+        with patch("pyAthina.app.QMessageBox.information") as information:
+            made = self.window.xps_profiles_from_saved_settings(
+                [first, second, layered]
+            )
+        information.assert_called_once()  # the stack was skipped
+        self.assertIn("layers", information.call_args.args[2])
+        profiles = [self.window.experiment.get(item_id) for item_id in made]
+        self.assertEqual([item.name for item in profiles], ["spec_a_xps", "spec_b_xps"])
+        for item, start_voltage in zip(profiles, (10.0, 30.0)):
+            energy = item.profile.coords[item.profile.dims[0]].values
+            np.testing.assert_allclose(
+                energy,
+                np.linspace(start_voltage - 0.5, start_voltage + 0.5, energy.size),
+            )
+            np.testing.assert_allclose(
+                item.profile.values,
+                start_voltage + np.linspace(2.0, 6.0, energy.size),
+            )
+            metadata = get_analysis_metadata(item)
+            self.assertTrue(metadata["parameters"]["saved_settings"])
 
     def test_loader_folder_expansion_uses_natural_dat_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -2284,19 +2284,19 @@ def op_abort(runtime, cursor, name) -> None:
     raise IgorError(message)
 
 
-@operation("Undo", summary="Undo: revert the last command line that changed waves (pyAthina)")
+@operation("Undo", summary="Undo: revert the last command line that changed waves (Athina)")
 def op_undo(runtime, cursor, name) -> None:
     cursor.end()
     runtime.console._helpers["undo"]()
 
 
-@operation("ls", summary="ls: waves and folders here, with sizes (pyAthina)")
+@operation("ls", summary="ls: waves and folders here, with sizes (Athina)")
 def op_ls(runtime, cursor, name) -> None:
     cursor.end()
     runtime.console._helpers["wavelist"]()
 
 
-@operation("Commands", summary="Commands: this list (pyAthina)")
+@operation("Commands", summary="Commands: this list (Athina)")
 def op_commands(runtime, cursor, name) -> None:
     cursor.end()
     from pyAthina import console_help

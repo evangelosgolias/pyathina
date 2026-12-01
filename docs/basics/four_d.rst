@@ -132,13 +132,13 @@ Saving and large files
 ----------------------
 
 * Projects keep 4D data and the chunk shown. A project with 4D data needs
-  pyAthina 1.3 or later; projects without stay readable by earlier versions.
+  Athina 1.3 or later; projects without stay readable by earlier versions.
 * **Export > TIFF** of the whole dataset writes all chunks (axes ``TZYX``,
-  read back as 4D by pyAthina and tifffile); one image comes from the chunk
+  read back as 4D by Athina and tifffile); one image comes from the chunk
   shown.
 * 4D data of 1 GB or more are not loaded into memory: from HDF5, NumPy,
   TIFF and Igor files, and from a saved experiment when it is opened again.
-  pyAthina copies them once, a chunk at a time, into a temporary file on the
+  Athina copies them once, a chunk at a time, into a temporary file on the
   local disk (which needs that much free space) and reads the parts in use
   from there; the temporary file is deleted when no longer needed. The
   original file is never read in place, so files on network or cloud drives

@@ -26,7 +26,7 @@ Z profiles
 
 Choose an ROI statistic, then press ``Plot z-profile``. The default statistic
 is ``mean value``: each layer contributes the mean intensity inside the ROI.
-If no ROI is already present, pyAthina selects rectangle drawing and waits for
+If no ROI is already present, Athina selects rectangle drawing and waits for
 you to draw the ROI before plotting.
 
 Rectangular, circular, elliptical, and polygonal ROIs can be used for z
@@ -76,6 +76,13 @@ Use the Low KE and High KE crosshairs to calibrate the energy direction, set
 fixed from Low KE to High KE; the sampled line can be redrawn or moved without
 changing the energy calibration. Saved XPS profile geometry can be restored on
 demand with ``All saved``.
+
+To profile many images the same way, set up one XPS profile and choose
+**Presets > Save current parameters**; the line, width and XPS scale are
+kept with the experiment. Then select the images in the Data Browser and
+right-click **XPS profiles from saved settings**: each image gets its own
+``<name>_xps`` profile, with its own start voltage, photon energy, energy per
+pixel and work function when its metadata has them.
 
 Measuring distances in profile graphs
 -------------------------------------

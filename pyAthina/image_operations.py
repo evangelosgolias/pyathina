@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import re
 from typing import Any
+import warnings
 
 import cv2
 import numpy as np
@@ -238,6 +239,180 @@ def normalize_stack_by_line(
     return _stack_with_replaced_data(stack, result)
 
 
+def parse_reference_layers(
+    text: str,
+    n_images: int,
+) -> int | tuple[int, int] | None:
+    """Read Igor athina's normalisation prompt: empty means layer by layer,
+    ``N`` one layer, ``N1-N2`` the average of an inclusive range (0-based)."""
+    value = str(text).strip()
+    if not value:
+        return None
+    single = re.fullmatch(r"\d+", value)
+    interval = re.fullmatch(r"(\d+)\s*-\s*(\d+)", value)
+    if single:
+        layer = int(value)
+        if layer >= n_images:
+            raise ValueError(
+                f"Layer {layer} does not exist: the reference has "
+                f"{n_images} layer(s), numbered from 0."
+            )
+        return layer
+    if interval:
+        start, stop = int(interval.group(1)), int(interval.group(2))
+        if stop < start:
+            raise ValueError(f"Layer range '{value}' must run from low to high.")
+        if stop >= n_images:
+            raise ValueError(
+                f"Layer {stop} does not exist: the reference has "
+                f"{n_images} layer(s), numbered from 0."
+            )
+        return (start, stop)
+    raise ValueError(
+        f"Invalid entry '{value}'. Leave it empty, or enter N or N1-N2."
+    )
+
+
+def normalize_stack_by_stack(
+    stack: ImageStack,
+    reference: ImageStack,
+    *,
+    layers: int | tuple[int, int] | None = None,
+) -> ImageStack:
+    """Divide a stack by another stack (Igor athina "Stack with stack").
+
+    ``layers`` None divides layer by layer, so both stacks need the same
+    number of layers; an int divides every layer by that reference layer; a
+    ``(first, last)`` pair by the average of those reference layers. Pixels
+    where the divisor is zero become NaN.
+    """
+    if stack.shape2d != reference.shape2d:
+        raise ValueError(
+            "The reference stack must have the same X/Y shape as the "
+            f"source: {reference.shape2d} instead of {stack.shape2d}."
+        )
+    source = np.asarray(stack.data, dtype=np.float64)
+    divisor_stack = np.asarray(reference.data, dtype=np.float64)
+    if layers is None:
+        if reference.n_images != stack.n_images:
+            raise ValueError(
+                "Layer-by-layer normalisation needs the same number of "
+                f"layers: the source has {stack.n_images}, the reference "
+                f"{reference.n_images}. Enter a reference layer or range "
+                "instead."
+            )
+        denominator = divisor_stack
+    elif isinstance(layers, tuple):
+        first, last = (int(value) for value in layers)
+        if not 0 <= first <= last < reference.n_images:
+            raise ValueError(
+                f"Reference layers {first}-{last} are outside 0-"
+                f"{reference.n_images - 1}."
+            )
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            denominator = np.nanmean(
+                divisor_stack[first:last + 1], axis=0
+            )[np.newaxis, :, :]
+    else:
+        layer = int(layers)
+        if not 0 <= layer < reference.n_images:
+            raise ValueError(
+                f"Reference layer {layer} is outside 0-"
+                f"{reference.n_images - 1}."
+            )
+        denominator = divisor_stack[layer][np.newaxis, :, :]
+    denominator = np.broadcast_to(denominator, source.shape)
+    result = np.full(source.shape, np.nan, dtype=np.float64)
+    np.divide(source, denominator, out=result, where=denominator != 0.0)
+    return _stack_with_replaced_data(stack, result)
+
+
+HISTOGRAM_CENTRE_BINS = 256
+
+
+def _gaussian_with_offset(x, y0, amplitude, x0, width):
+    """Igor's ``gauss`` fit function: y0 + A·exp(-((x - x0)/width)²)."""
+    return y0 + amplitude * np.exp(-(((x - x0) / width) ** 2))
+
+
+def gaussian_histogram_centre(
+    image: np.ndarray,
+    *,
+    bins: int = HISTOGRAM_CENTRE_BINS,
+) -> tuple[float, bool]:
+    """Centre of a Gaussian fitted to an image's histogram.
+
+    As Igor athina: ``ImageHistogram`` (256 bins from the minimum to the
+    maximum) and a ``CurveFit gauss``. Returns ``(centre, fitted)``;
+    ``fitted`` is False when the fit fails and the centre is the fullest
+    bin instead.
+    """
+    from scipy.optimize import curve_fit
+
+    values = np.asarray(image, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        raise ValueError("The image has no finite values.")
+    low, high = float(values.min()), float(values.max())
+    if high <= low:
+        return low, False
+    counts, edges = np.histogram(values, bins=int(bins), range=(low, high))
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    peak = int(np.argmax(counts))
+    fallback = float(centres[peak])
+    weights = counts.astype(np.float64)
+    total = float(weights.sum())
+    mean = float(np.sum(weights * centres) / total)
+    spread = float(np.sqrt(np.sum(weights * (centres - mean) ** 2) / total))
+    width = max(spread * np.sqrt(2.0), float(edges[1] - edges[0]))
+    guess = (
+        float(counts.min()),
+        float(counts.max() - counts.min()) or 1.0,
+        fallback,
+        width,
+    )
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            coefficients, _ = curve_fit(
+                _gaussian_with_offset,
+                centres,
+                weights,
+                p0=guess,
+                maxfev=5000,
+            )
+    except (RuntimeError, ValueError, TypeError):
+        return fallback, False
+    centre = float(coefficients[2])
+    if not np.isfinite(centre) or not low <= centre <= high:
+        return fallback, False
+    return centre, True
+
+
+def centre_stack_histograms(
+    stack: ImageStack,
+) -> tuple[ImageStack, list[float], list[int]]:
+    """Subtract from each layer the centre of a Gaussian fitted to its
+    histogram (Igor athina "Center image histogram"); useful to make XMCD
+    and XMLD images symmetric about zero.
+
+    Returns the result, the shift subtracted from each layer, and the
+    layers whose fit failed (shifted by their fullest histogram bin).
+    """
+    source = np.asarray(stack.data, dtype=np.float64)
+    shifts: list[float] = []
+    unfitted: list[int] = []
+    result = np.empty_like(source)
+    for index, image in enumerate(source):
+        centre, fitted = gaussian_histogram_centre(image)
+        shifts.append(centre)
+        if not fitted:
+            unfitted.append(index)
+        result[index] = image - centre
+    return _stack_with_replaced_data(stack, result), shifts, unfitted
+
+
 def append_operation_name(
     attrs: dict[str, Any],
     operation: str,
@@ -346,11 +521,38 @@ def rotate_image_from_metadata(
     """Flip Y, then rotate by -FoVRot while preserving physical distances."""
     fov_rotation = fov_rotation_from_metadata(stack)
     applied_rotation = -float(fov_rotation)
+    rotated = rotate_stack(
+        stack,
+        float(fov_rotation),
+        flip_y=True,
+        interpolation=interpolation,
+    )
+    return rotated, applied_rotation
+
+
+def rotate_stack(
+    stack: ImageStack,
+    angle: float,
+    *,
+    flip_y: bool = False,
+    interpolation: str = "linear",
+) -> ImageStack:
+    """Rotate every layer by ``angle`` degrees counter-clockwise as displayed.
+
+    Displayed means row 0 at the top, as in the image windows (Igor's
+    ``ImageRotate/A=(-angle)`` on an image shown with ``NewImage``). With
+    ``flip_y`` the rows are reversed first (Igor athina's "Flip y-axis").
+    The result grows to hold the whole rotated image; pixels outside the
+    source are NaN. Physical pixel spacing and the image centre are kept.
+    """
     method = str(interpolation).strip().casefold()
     if method not in RESAMPLING_ORDERS:
         raise ValueError(
             "Interpolation method must be nearest, linear, or cubic."
         )
+    angle = float(angle)
+    if not np.isfinite(angle):
+        raise ValueError("The rotation angle must be a finite number.")
 
     da = stack.data_array
     assert da is not None
@@ -360,9 +562,12 @@ def rotate_image_from_metadata(
     y_step = _linear_axis_step(y_values, "y")
     x_spacing = abs(x_step)
     y_spacing = abs(y_step)
-    angle = np.deg2rad(applied_rotation)
-    cosine = float(np.cos(angle))
-    sine = float(np.sin(angle))
+    # The sampling matrix maps output (row, column) to source positions:
+    # a positive angle here turns the picture clockwise with row 0 at the
+    # top, so counter-clockwise rotation uses -angle.
+    radians = np.deg2rad(-angle)
+    cosine = float(np.cos(radians))
+    sine = float(np.sin(radians))
 
     ny, nx = stack.shape2d
     source_width = max(0, nx - 1) * x_spacing
@@ -399,7 +604,9 @@ def rotate_image_from_metadata(
     )
     offset = source_center - matrix @ output_center
     order = RESAMPLING_ORDERS[method]
-    flipped = np.flip(np.asarray(stack.data, dtype=np.float64), axis=1)
+    source = np.asarray(stack.data, dtype=np.float64)
+    if flip_y:
+        source = np.flip(source, axis=1)
     rotated = np.stack(
         [
             ndimage.affine_transform(
@@ -412,7 +619,7 @@ def rotate_image_from_metadata(
                 cval=np.nan,
                 prefilter=order > 1,
             )
-            for image in flipped
+            for image in source
         ],
         axis=0,
     )
@@ -446,13 +653,10 @@ def rotate_image_from_metadata(
         attrs=deepcopy(dict(da.attrs)),
         name=da.name,
     )
-    return (
-        ImageStack.from_xarray(
-            result,
-            name=stack.name,
-            source_path=stack.source_path,
-        ),
-        applied_rotation,
+    return ImageStack.from_xarray(
+        result,
+        name=stack.name,
+        source_path=stack.source_path,
     )
 
 
