@@ -474,6 +474,18 @@ Explore
 ``Add...`` and ``Remove`` scale bar
    Add or remove a scale bar from the active image display.
 
+``Add...`` and ``Remove`` color wheel
+   Add or remove a color wheel at the top-right of the active image: the
+   colormap folded around a circle, as a key for maps of angles. The popup
+   asks for the first and last value, one turn of the colormap (at most 360
+   apart). Each direction on the wheel, counted in degrees anticlockwise from
+   the right, has the color of that angle in the image. For ``-90`` to ``90``
+   (an axis, where θ and θ + 180° are the same) every color appears twice, on
+   opposite sides; for ``0`` to ``360`` it appears once. Use a cyclic colormap
+   such as ``twilight_shifted``. The wheel follows the colormap and the
+   histogram levels, stays round and the same size when zooming, is copied
+   with the image and is saved with the dataset.
+
 Magnetism and ferroelectric tools
 ---------------------------------
 

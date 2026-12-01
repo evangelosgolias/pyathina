@@ -29,7 +29,8 @@ the apply buttons to apply to all visible image windows.
 
 **Distance** or **Angle** (key **I**) opens the measurement window: drag the
 cursors, press **Save** to mark the result on the image, **Undo** or **Clear**
-to remove markings. **Add scale bar...** adds a calibrated reference length.
+to remove markings. **Add scale bar...** adds a calibrated reference length; **Color wheel
+Add...** adds a key for maps of angles.
 Measurement **Set scale...** does not rewrite dataset coordinates. More:
 :doc:`how_to_display_export`, :doc:`how_to_profiles`.
 

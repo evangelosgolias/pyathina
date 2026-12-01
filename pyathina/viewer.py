@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.color_wheel import ColorWheelItem
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
@@ -120,8 +121,10 @@ def build_histogram_row(
     for label, edit in (low, high):
         pair = QWidget()
         pair_layout = QHBoxLayout(pair)
-        pair_layout.setContentsMargins(0, 0, 0, 0)
-        pair_layout.setSpacing(3)
+        # A gap before each label keeps it apart from Lock and the field
+        # to its left.
+        pair_layout.setContentsMargins(14, 0, 0, 0)
+        pair_layout.setSpacing(6)
         pair_layout.addWidget(label)
         pair_layout.addWidget(edit)
         layout.addWidget(pair)
@@ -732,6 +735,14 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.plot.addItem(item, ignoreBounds=True)
         self.plot.vb.sigRangeChanged.connect(self._update_scale_bar)
         self.plot.vb.sigRangeChanged.connect(self._place_analysis_tags)
+        # Key for maps of angles: drawn in screen pixels over the image.
+        self.color_wheel = ColorWheelItem(
+            self.plot.vb,
+            self.hist,
+            image_rect=lambda: (
+                self._image_rect() if self.current_image is not None else None
+            ),
+        )
         self.plot.vb.sigResized.connect(self._place_analysis_tags)
         self.plot.vb.sigRangeChanged.connect(
             self._sync_measurement_edge_handles
@@ -780,6 +791,25 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.scale_bar_outline.hide()
         self.scale_bar_foreground.hide()
         self.scale_bar_label.hide()
+
+    def set_color_wheel(self, first: float, last: float) -> None:
+        """Show the color wheel for values ``first``…``last`` (one turn
+        of the colormap; see pyathina.color_wheel)."""
+        self.color_wheel.set_range(first, last)
+        self.color_wheel.show()
+        self.color_wheel.place()
+
+    def hide_color_wheel(self) -> None:
+        self.color_wheel.hide()
+
+    def color_wheel_state(self) -> dict:
+        """Return the serializable state of the color wheel."""
+        return {
+            "first": self.color_wheel.first,
+            "last": self.color_wheel.last,
+            "visible": bool(self.color_wheel.isVisible()),
+            "position": "top-right",
+        }
 
     def scale_bar_state(self) -> dict:
         """Return the serializable state of the image scale bar."""
@@ -1529,9 +1559,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.linked_view_marker.hide()
         self.hide_xps_trace_marker()
         self.hide_scale_bar()
+        self.hide_color_wheel()
 
     def cleanup_for_close(self) -> None:
         """Detach interactive graphics items before Qt destroys the scene."""
+        self.color_wheel.disconnect_sources()
         self._layer_wheel_callback = None
         self._xps_trace_changed_callback = None
         self._measurement_changed_callback = None
@@ -1640,6 +1672,18 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.image_item.set_histogram_image(image)
         self.hist.imageChanged(autoLevel=False)
         return image
+
+    def contrast_region_key(self) -> tuple | None:
+        """Identifies the pixels contrast_image_data() returns: the same
+        key means the same pixels of the same image."""
+        image = self.contrast_image_data()
+        if image.size == 0:
+            return None
+        return (
+            id(self.current_image),
+            image.__array_interface__["data"][0],
+            image.shape,
+        )
 
     def contrast_image_data(self) -> np.ndarray:
         """Pixels used for Auto / µ±3σ: a region the window asks for (the

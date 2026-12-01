@@ -184,6 +184,7 @@ BROWSABLE_SUFFIXES = frozenset(
 BROWSE_ONLY_SUFFIXES = frozenset({".h5xp", ".pxp"})
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
+COLOR_WHEEL_METADATA_KEY = "pyathina_color_wheel"
 # New image windows open with square pixels unless more elongated than this.
 LAUNCH_MAX_ELONGATION = 5.0
 
@@ -5293,6 +5294,8 @@ class ProcessingPanel(QWidget):
     inverse_two_pi_toggled = pyqtSignal(bool)
     add_scale_bar_requested = pyqtSignal()
     remove_scale_bar_requested = pyqtSignal()
+    add_color_wheel_requested = pyqtSignal()
+    remove_color_wheel_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -6543,6 +6546,33 @@ class ProcessingPanel(QWidget):
         )
         scale_bar_layout.addWidget(self.btn_add_scale_bar)
         scale_bar_layout.addWidget(self.btn_remove_scale_bar)
+        color_wheel_group = QGroupBox("Color wheel")
+        color_wheel_layout = QHBoxLayout(color_wheel_group)
+        self.btn_add_color_wheel = QPushButton("Add color wheel...")
+        self.btn_remove_color_wheel = QPushButton("Remove color wheel")
+        self._compact_action_button(
+            self.btn_add_color_wheel,
+            text="Add...",
+            tooltip="Add color wheel...",
+            expand=True,
+        )
+        self._compact_action_button(
+            self.btn_remove_color_wheel,
+            text="Remove",
+            tooltip="Remove color wheel",
+            expand=True,
+        )
+        self._button_role(self.btn_add_color_wheel, "neutral")
+        self._button_role(self.btn_remove_color_wheel, "neutral")
+        self.btn_add_color_wheel.setToolTip(
+            "Add a top-right color wheel: the colormap folded around a "
+            "circle, each direction in the color of that angle."
+        )
+        self.btn_remove_color_wheel.setToolTip(
+            "Remove the color wheel from the active image."
+        )
+        color_wheel_layout.addWidget(self.btn_add_color_wheel)
+        color_wheel_layout.addWidget(self.btn_remove_color_wheel)
         self.btn_linked_view.setToolTip(
             "Link the active image window to another displayed window. "
             "Zooming either window synchronizes the physical view; hold "
@@ -6572,6 +6602,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(transform_group)
         layout.addWidget(measurement_group)
         layout.addWidget(scale_bar_group)
+        layout.addWidget(color_wheel_group)
         layout.addStretch()
         self.btn_save_roi_view.clicked.connect(
             self.save_roi_view_requested
@@ -6619,6 +6650,12 @@ class ProcessingPanel(QWidget):
         )
         self.btn_remove_scale_bar.clicked.connect(
             self.remove_scale_bar_requested
+        )
+        self.btn_add_color_wheel.clicked.connect(
+            self.add_color_wheel_requested
+        )
+        self.btn_remove_color_wheel.clicked.connect(
+            self.remove_color_wheel_requested
         )
         self._update_linked_view_style()
         return tab
@@ -6927,6 +6964,8 @@ class ProcessingPanel(QWidget):
             self.chk_reciprocal_measurement,
             self.btn_add_scale_bar,
             self.btn_remove_scale_bar,
+            self.btn_add_color_wheel,
+            self.btn_remove_color_wheel,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -7133,6 +7172,8 @@ class ProcessingPanel(QWidget):
             self.chk_reciprocal_measurement,
             self.btn_add_scale_bar,
             self.btn_remove_scale_bar,
+            self.btn_add_color_wheel,
+            self.btn_remove_color_wheel,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -8234,6 +8275,7 @@ class StackDisplayWindow(QMainWindow):
     measurement_annotations_changed = pyqtSignal(str, object)
     measurement_mode_changed = pyqtSignal(str, str)
     scale_bar_changed = pyqtSignal(str, object)
+    color_wheel_changed = pyqtSignal(str, object)
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
 
@@ -8251,6 +8293,8 @@ class StackDisplayWindow(QMainWindow):
         self.current_index = 0
         self._contrast_mode = "mean_sigma"
         self._has_contrast_levels = False
+        # The pixels the contrast was last taken from (contrast_region_key).
+        self._contrast_region = None
         self._suspend_contrast_updates = False
         self._measurement_mode = "distance"
         self._measurement_scale = 1.0
@@ -8451,7 +8495,7 @@ class StackDisplayWindow(QMainWindow):
         self._contrast_update_timer.setSingleShot(True)
         self._contrast_update_timer.setInterval(30)
         self._contrast_update_timer.timeout.connect(
-            self._update_visible_contrast
+            self._update_contrast_after_view_change
         )
         self._tight_resize_timer = QTimer(self)
         self._tight_resize_timer.setSingleShot(True)
@@ -8625,6 +8669,7 @@ class StackDisplayWindow(QMainWindow):
         self._set_aspect_locked(self.chk_lock_aspect.isChecked())
         self._load_measurement_annotations()
         self._load_scale_bar()
+        self._load_color_wheel()
         self.viewer.set_measurement_annotation_layer(self.current_index)
         self._update_layer_controls()
         self._update_chunk_controls()
@@ -9056,6 +9101,35 @@ class StackDisplayWindow(QMainWindow):
             self.viewer.set_scale_bar(
                 float(value),
                 self.stack.axis_units("x").strip(),
+            )
+        except (TypeError, ValueError):
+            return
+
+    def set_color_wheel(self, first: float, last: float) -> dict:
+        """Show the color wheel and return its metadata record."""
+        self.viewer.set_color_wheel(first, last)
+        state = self.viewer.color_wheel_state()
+        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
+        self.color_wheel_changed.emit(self.item_id, state)
+        return state
+
+    def remove_color_wheel(self) -> dict:
+        """Hide the color wheel and return its updated metadata record."""
+        self.viewer.hide_color_wheel()
+        state = self.viewer.color_wheel_state()
+        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
+        self.color_wheel_changed.emit(self.item_id, state)
+        return state
+
+    def _load_color_wheel(self) -> None:
+        """Restore the dataset's saved color wheel."""
+        self.viewer.hide_color_wheel()
+        state = self.stack.data_array.attrs.get(COLOR_WHEEL_METADATA_KEY, {})
+        if not isinstance(state, dict) or not state.get("visible"):
+            return
+        try:
+            self.viewer.set_color_wheel(
+                float(state.get("first")), float(state.get("last"))
             )
         except (TypeError, ValueError):
             return
@@ -9651,6 +9725,7 @@ class StackDisplayWindow(QMainWindow):
         self._update_chunk_controls()
         self.set_frame(self.current_index)
         self._load_scale_bar()
+        self._load_color_wheel()
 
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)
@@ -9978,7 +10053,19 @@ class StackDisplayWindow(QMainWindow):
         self._has_contrast_levels = True
         self._update_histogram_level_fields()
 
+    def _update_contrast_after_view_change(self) -> None:
+        """After a zoom, pan or 1:1: new contrast only when other pixels
+        are in view, so levels the user typed survive a view change that
+        shows the same image region."""
+        if (
+            self._has_contrast_levels
+            and self.viewer.contrast_region_key() == self._contrast_region
+        ):
+            return
+        self._update_visible_contrast()
+
     def _update_visible_contrast(self, *, force: bool = False) -> None:
+        self._contrast_region = self.viewer.contrast_region_key()
         image = self.viewer.update_histogram_from_visible_image()
         finite = np.asarray(image, dtype=np.float64)
         finite = finite[np.isfinite(finite)]

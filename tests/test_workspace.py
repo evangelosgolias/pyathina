@@ -9536,6 +9536,40 @@ class WorkspaceTests(unittest.TestCase):
             [a.text() for a in display.viewer.build_roi_menu().actions()],
         )
 
+    def test_aspect_toggle_keeps_typed_levels_when_the_view_shows_the_same_pixels(
+        self,
+    ) -> None:
+        image = np.linspace(-200.0, 200.0, 20 * 40).reshape(1, 20, 40)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(image, name="typed-levels")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.btn_hist.setChecked(True)
+        display.chk_lock_aspect.setChecked(False)
+        QTest.qWait(80)
+        self.assertFalse(display.chk_lock_levels.isChecked())
+        display.edit_hist_low.setText("-90")
+        display.edit_hist_high.setText("90")
+        display.edit_hist_low.editingFinished.emit()
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), [-90, 90])
+
+        display.chk_lock_aspect.setChecked(True)
+        QTest.qWait(80)
+        display.chk_lock_aspect.setChecked(False)
+        QTest.qWait(80)
+
+        # The whole image stayed in view, so the typed levels stay.
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), [-90, 90])
+        # Showing other pixels still takes new levels.
+        display.viewer.plot.vb.setRange(
+            xRange=(-0.5, 9.5), yRange=(-0.5, 4.5), padding=0.0
+        )
+        QTest.qWait(80)
+        self.assertFalse(
+            np.allclose(display.viewer.hist.getLevels(), [-90, 90])
+        )
+
     def _marquee_test_display(self, name: str):
         data = np.arange(3 * 10 * 10, dtype=float).reshape(3, 10, 10)
         item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))

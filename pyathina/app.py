@@ -242,6 +242,7 @@ from pyathina.cloud_files import (
     online_only_files,
     total_size,
 )
+from pyathina.color_wheel import check_wheel_range
 from pyathina.workers import (
     AlignmentWorker,
     BackgroundCall,
@@ -271,6 +272,7 @@ from pyathina.workspace import (
     IndividualProcessingWindow,
     MEASUREMENT_METADATA_KEY,
     SCALE_BAR_METADATA_KEY,
+    COLOR_WHEEL_METADATA_KEY,
     FolderNoteDialog,
     MetadataDialog,
     NotebookWindow,
@@ -1312,6 +1314,12 @@ class MainWindow(QMainWindow):
         )
         self.processing.add_scale_bar_requested.connect(
             self.add_active_scale_bar
+        )
+        self.processing.add_color_wheel_requested.connect(
+            self.add_active_color_wheel
+        )
+        self.processing.remove_color_wheel_requested.connect(
+            self.remove_active_color_wheel
         )
         self.processing.remove_scale_bar_requested.connect(
             self.remove_active_scale_bar
@@ -7659,6 +7667,73 @@ class MainWindow(QMainWindow):
             f"{action} scale bar for {item.name}; metadata updated."
         )
 
+    def add_active_color_wheel(self) -> None:
+        """Ask for the first and last value and show the color wheel."""
+        display = self._active_measurement_window()
+        if display is None:
+            return
+        state = display.viewer.color_wheel_state()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Add color wheel")
+        form = QFormLayout(dialog)
+        form.addRow(QLabel(
+            "One turn of the colormap, from the first to the last value.\n"
+            "Each direction on the wheel (degrees, anticlockwise from the\n"
+            "right) shows the color of that angle: for -90 to 90 every\n"
+            "color appears twice, on opposite sides."
+        ))
+        edit_first = QLineEdit(f"{state['first']:.10g}")
+        edit_last = QLineEdit(f"{state['last']:.10g}")
+        form.addRow("First value:", edit_first)
+        form.addRow("Last value:", edit_last)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        form.addRow(buttons)
+
+        def accept() -> None:
+            try:
+                first = float(edit_first.text())
+                last = float(edit_last.text())
+                check_wheel_range(first, last)
+            except ValueError as exc:
+                message = (
+                    str(exc) if "could not convert" not in str(exc)
+                    else "The first and last values must be numbers."
+                )
+                QMessageBox.warning(dialog, "Cannot add color wheel", message)
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(accept)
+        buttons.rejected.connect(dialog.reject)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        display.set_color_wheel(
+            float(edit_first.text()), float(edit_last.text())
+        )
+
+    def remove_active_color_wheel(self) -> None:
+        """Remove the color wheel from the active image window."""
+        display = self._active_measurement_window()
+        if display is not None:
+            display.remove_color_wheel()
+
+    def _save_color_wheel_state(self, item_id: str, state) -> None:
+        """Keep the color wheel in the dataset's metadata."""
+        item = self.experiment.get(str(item_id))
+        if item is None or item.stack is None or not isinstance(state, dict):
+            return
+        attrs = dict(item.stack.data_array.attrs)
+        attrs[COLOR_WHEEL_METADATA_KEY] = dict(state)
+        item.stack.data_array.attrs = attrs
+        self._refresh_browser(select_id=item.item_id)
+        action = "Added" if state.get("visible") else "Removed"
+        self.statusBar().showMessage(
+            f"{action} color wheel for {item.name}; metadata updated."
+        )
+
     def bin_active_image(self) -> None:
         context = self._active_context()
         if context is None:
@@ -11106,6 +11181,7 @@ class MainWindow(QMainWindow):
             )
         )
         window.scale_bar_changed.connect(self._save_scale_bar_state)
+        window.color_wheel_changed.connect(self._save_color_wheel_state)
         window.signals.left_clicked.connect(
             lambda x, y, item_id=item.item_id: (
                 self._on_display_left_clicked(item_id, x, y)
