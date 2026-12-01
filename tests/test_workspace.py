@@ -3114,6 +3114,38 @@ class WorkspaceTests(unittest.TestCase):
             choose_directory.assert_called_once()
             self.assertEqual(Path(workspace.root_edit.text()), root.resolve())
 
+    def test_import_list_shows_other_files_greyed_and_unloadable(self) -> None:
+        workspace = self.window.workspace
+        model = workspace.file_model
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            data = root / "scan.npy"
+            np.save(data, np.zeros((3, 4), dtype=np.float32))
+            other = root / "MAXIV_R1_ID.json"
+            other.write_text("{}")
+            workspace.set_root_path(root)
+            root_index = model.index(str(root))
+            self.assertTrue(self._wait_until(lambda: model.rowCount(root_index) == 2))
+            other_index = model.index(str(other))
+            data_index = model.index(str(data))
+
+            # Listed, not hidden, but greyed: a folder never looks empty.
+            self.assertTrue(other_index.isValid())
+            self.assertFalse(model.flags(other_index) & Qt.ItemFlag.ItemIsEnabled)
+            self.assertTrue(model.flags(data_index) & Qt.ItemFlag.ItemIsEnabled)
+            kind = model.index(other_index.row(), 2, other_index.parent())
+            self.assertTrue(self._wait_until(lambda: model.data(kind) == "JSON file"))
+
+            # Neither Select all nor a double-click loads it.
+            workspace.file_tree.selectAll()
+            self.assertEqual(workspace._selected_paths(), [str(data)])
+            requested: list = []
+            workspace.load_paths_requested.connect(requested.append)
+            workspace._load_double_clicked_file(other_index)
+            self.assertEqual(requested, [])
+            workspace._load_double_clicked_file(data_index)
+            self.assertEqual(requested, [[str(data)]])
+
     def _simulate_online_only(self, *names: str) -> threading.Event:
         """Treat the files with these names as kept online only; their
         download waits until the returned event is set."""

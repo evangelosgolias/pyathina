@@ -15,7 +15,8 @@ Bring files from disk into your experiment.
    ‹ and › go back and forward, **Up** to the parent folder. Your experiment
    is not affected.
 2. **Files** — click one; Shift- or ⌘-click several. **Kind** names the
-   format, and **Size** matches the Data Browser.
+   format, and **Size** matches the Data Browser. Files Athina cannot import
+   (documents, JSON…) are greyed: you see them, but they do not load.
 3. **Load files by name** — type a filename pattern and press **Load
    matching** (or Return): the image files in the root folder whose names
    match become one stack, sorted by file name. ``*`` is any text, ``?`` one

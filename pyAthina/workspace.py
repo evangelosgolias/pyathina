@@ -3347,7 +3347,9 @@ class WorkspaceDock(QWidget):
             | QDir.Filter.NoDotAndDotDot
         )
         self.file_model.setNameFilters(list(SUPPORTED_FILE_PATTERNS))
-        self.file_model.setNameFilterDisables(False)
+        # Files Athina cannot import stay in the list, greyed and not
+        # selectable: a folder never looks emptier than in the Finder.
+        self.file_model.setNameFilterDisables(True)
 
         self.file_tree = QTreeView()
         self.file_tree.setModel(self.file_model)
@@ -3514,7 +3516,8 @@ class WorkspaceDock(QWidget):
             ".pxp, .ptyr) in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
             "Double-click a single file to load it; double-click folders only "
-            "to expand or collapse them."
+            "to expand or collapse them.\n"
+            "Greyed files are ones Athina cannot import."
         )
 
     def _build_data_browser_tab(self) -> QWidget:
@@ -3862,6 +3865,8 @@ class WorkspaceDock(QWidget):
     def _selected_paths(self) -> list[str]:
         paths: list[str] = []
         for index in self.file_tree.selectionModel().selectedRows(0):
+            if not self._importable_index(index):
+                continue
             path = self.file_model.filePath(index)
             if path and path not in paths:
                 paths.append(path)
@@ -3910,7 +3915,13 @@ class WorkspaceDock(QWidget):
         if paths:
             self.load_stack_paths_requested.emit(paths)
 
+    def _importable_index(self, index: QModelIndex) -> bool:
+        """False for a greyed row: a file Athina cannot import."""
+        return bool(self.file_model.flags(index) & Qt.ItemFlag.ItemIsEnabled)
+
     def _load_double_clicked_file(self, index: QModelIndex) -> None:
+        if not self._importable_index(index):
+            return
         path = self.file_model.filePath(index)
         if not path or not Path(path).is_file():
             return
