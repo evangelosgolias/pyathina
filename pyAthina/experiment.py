@@ -5,7 +5,7 @@ from __future__ import annotations
 import weakref
 from collections import OrderedDict
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -88,6 +88,8 @@ class ExperimentFolder:
     folder_id: str
     name: str
     parent_id: str | None = ROOT_FOLDER_ID
+    # The user's folder note (plain text; "" = none).
+    note: str = ""
 
 
 @dataclass
@@ -339,8 +341,7 @@ class Experiment:
         copy.metadata = deepcopy(self.metadata)
         copy.current_folder_id = self.current_folder_id
         copy._folders = OrderedDict(
-            (key, ExperimentFolder(folder.folder_id, folder.name, folder.parent_id))
-            for key, folder in self._folders.items()
+            (key, replace(folder)) for key, folder in self._folders.items()
         )
         copy._notebooks = OrderedDict(
             (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
@@ -543,6 +544,13 @@ class Experiment:
                 f"A data folder named '{folder_name}' already exists here."
             )
         folder.name = folder_name
+        return folder
+
+    def set_folder_note(self, folder_id: str, text: str) -> ExperimentFolder:
+        """Set a folder's note; blank text removes it. Root has one too."""
+        folder = self._folders[str(folder_id)]
+        note = str(text).replace("\r\n", "\n").replace("\r", "\n")
+        folder.note = note if note.strip() else ""
         return folder
 
     def set_current_folder(self, folder_id: str) -> ExperimentFolder:

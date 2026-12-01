@@ -274,7 +274,7 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest``
      - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave)
    * - ``Note [/K /NOCR] wave [, "text"]``
-     - add to the wave note (the dataset note); /K clears it
+     - add to the wave note (the dataset note); /K clears it; a data folder path ending in : (root:a:, :) adds to the folder's note
 
 Operations: analysis
 ~~~~~~~~~~~~~~~~~~~~

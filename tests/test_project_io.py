@@ -64,6 +64,40 @@ class ProjectIOTests(unittest.TestCase):
             self.assertEqual(restored.name, "processed alias")
             self.assertEqual(restored.stack.source_path, str(source))
 
+    def test_folder_notes_round_trip(self) -> None:
+        experiment = Experiment()
+        sample = experiment.create_folder("Sample A")
+        empty = experiment.create_folder("Empty")
+        experiment.set_folder_note(
+            sample.folder_id, "Fe/Ni bilayer\r\nannealed at 300 °C"
+        )
+        experiment.set_folder_note(experiment.root_folder_id, "Beamtime 2026")
+        experiment.set_folder_note(empty.folder_id, "  \n ")
+        self.assertEqual(sample.note, "Fe/Ni bilayer\nannealed at 300 °C")
+        self.assertEqual(empty.note, "")  # blank text is no note
+        # Saving works on a snapshot: it must keep the notes.
+        self.assertEqual(
+            experiment.snapshot().get_folder(sample.folder_id).note,
+            sample.note,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "notes.h5"
+            save_experiment_hdf5(experiment, path)
+            with h5py.File(path, "r") as h5:
+                folders = h5["folders"]
+                self.assertEqual(
+                    folders[sample.folder_id].attrs["note"], sample.note
+                )
+                # No attribute without a note: such files stay as before,
+                # and older files load with no notes.
+                self.assertNotIn("note", folders[empty.folder_id].attrs)
+            loaded = load_experiment_hdf5(path)
+
+        self.assertEqual(loaded.get_folder(sample.folder_id).note, sample.note)
+        self.assertEqual(loaded.root_folder().note, "Beamtime 2026")
+        self.assertEqual(loaded.get_folder(empty.folder_id).note, "")
+
     def test_round_trip_preserves_tree_stacks_and_metadata(self) -> None:
         experiment = Experiment()
         notebook = experiment.add_notebook(

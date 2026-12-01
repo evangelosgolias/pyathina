@@ -392,6 +392,34 @@ class IgorEmulationTests(_ConsoleCase):
             return values[0].T
         return values.transpose(2, 1, 0)
 
+    def test_note_on_a_data_folder_path_sets_the_folder_note(self) -> None:
+        folder = self.experiment.create_folder("Sample A")
+        self.run_lines(
+            "Note root:'Sample A':, \"first\"",
+            "Note root:'Sample A':, \"second\"",
+        )
+        self.assertEqual(folder.note, "first\nsecond")
+        self.assertIn(None, self.changed)
+        # ":" is the current data folder; /NOCR, /K as for waves.
+        self.run_lines(
+            "SetDataFolder root:'Sample A'",
+            'Note/NOCR :, "!"',
+            "SetDataFolder root:",
+            'Note/K root:, "root note"',
+        )
+        self.assertEqual(folder.note, "first\nsecond!")
+        self.assertEqual(self.experiment.root_folder().note, "root note")
+        # A wave name still means the wave.
+        self.run_lines('Note w, "wave note"')
+        self.assertEqual(
+            self.item("w").metadata["pyathina_user_note"]["text"],
+            "wave note",
+        )
+        self.assertIn(
+            "no data folder named 'Missing'",
+            self.run_lines('Note root:Missing:, "x"'),
+        )
+
     def test_operators_follow_igor(self) -> None:
         self.assertEqual(
             self.printed(

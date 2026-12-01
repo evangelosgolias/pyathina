@@ -261,6 +261,7 @@ from pyAthina.workspace import (
     IndividualProcessingWindow,
     MEASUREMENT_METADATA_KEY,
     SCALE_BAR_METADATA_KEY,
+    FolderNoteDialog,
     MetadataDialog,
     NotebookWindow,
     OneDOperationsPanel,
@@ -480,6 +481,7 @@ class MainWindow(QMainWindow):
             self.additional_saved_profile_windows,
         )
         self.metadata_windows: dict[str, MetadataDialog] = {}
+        self.folder_note_windows: dict[str, FolderNoteDialog] = {}
         self.fft_filter_windows: list[FFTFilterWindow] = []
         self.image_rotation_windows: dict[str, ImageRotationWindow] = {}
         self.pca_background_windows: list[PCABackgroundWindow] = []
@@ -1025,6 +1027,7 @@ class MainWindow(QMainWindow):
             self.set_current_data_folder
         )
         self.workspace.show_metadata_requested.connect(self.show_item_metadata)
+        self.workspace.show_folder_note_requested.connect(self.show_folder_note)
         self.workspace.edit_data_requested.connect(self.show_data_editor)
         self.workspace.selection_changed.connect(
             self._update_saved_drift_selection
@@ -1413,6 +1416,10 @@ class MainWindow(QMainWindow):
         entries.extend(
             (f"metadata:{item_id}", window)
             for item_id, window in self.metadata_windows.items()
+        )
+        entries.extend(
+            (f"folder_note:{folder_id}", window)
+            for folder_id, window in self.folder_note_windows.items()
         )
         entries.extend(
             (f"notebook:{notebook_id}", window)
@@ -4507,6 +4514,7 @@ class MainWindow(QMainWindow):
                     ),
                     parent_id=parent_id,
                 )
+                created.note = folder.note
                 folder_map[folder.folder_id] = created.folder_id
                 pending.remove(folder)
                 progressed = True
@@ -5146,7 +5154,9 @@ class MainWindow(QMainWindow):
             window.close()
         self.saved_profile_overview_windows.clear()
         metadata_windows = list(self.metadata_windows.values())
+        metadata_windows.extend(self.folder_note_windows.values())
         self.metadata_windows.clear()
+        self.folder_note_windows.clear()
         for window in metadata_windows:
             try:
                 window.close()
@@ -6015,6 +6025,53 @@ class MainWindow(QMainWindow):
         self._refresh_browser_preview()
         self.statusBar().showMessage(f"Saved note for {item.name}")
 
+    def show_folder_note(self, folder_id: str) -> None:
+        """Open the note window of a Data Browser folder."""
+        folder = self.experiment.get_folder(folder_id)
+        if folder is None:
+            return
+        dialog = self.folder_note_windows.get(folder.folder_id)
+        if dialog is None:
+            dialog = FolderNoteDialog(
+                folder,
+                self.experiment.folder_path(folder.folder_id),
+                self,
+            )
+            dialog.closed.connect(self._on_folder_note_closed)
+            dialog.note_saved.connect(self.save_folder_note)
+            self.folder_note_windows[folder.folder_id] = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_folder_note_closed(self, folder_id: str) -> None:
+        self.folder_note_windows.pop(str(folder_id), None)
+
+    def save_folder_note(self, folder_id: str, text: str) -> None:
+        folder = self.experiment.get_folder(folder_id)
+        if folder is None:
+            return
+        self.experiment.set_folder_note(folder.folder_id, text)
+        self._mark_experiment_dirty("folder_note")
+        self.workspace.update_folder_node(folder)
+        self.statusBar().showMessage(f"Saved note for folder {folder.name}")
+
+    def _sync_folder_note_windows(self) -> None:
+        """Keep open folder notes on their folders: follow renames and
+        moves; close the window of a removed folder."""
+        for folder_id, dialog in list(self.folder_note_windows.items()):
+            folder = self.experiment.get_folder(folder_id)
+            if folder is None:
+                self.folder_note_windows.pop(folder_id, None)
+                try:
+                    dialog.close()
+                except RuntimeError:
+                    pass
+                continue
+            dialog.update_folder(
+                folder, self.experiment.folder_path(folder.folder_id)
+            )
+
     def create_notebook(self) -> None:
         title, accepted = QInputDialog.getText(
             self,
@@ -6144,7 +6201,7 @@ class MainWindow(QMainWindow):
         add_json(self.experiment.current_folder_id)
         for folder in self.experiment.folders():
             add_json(
-                (folder.folder_id, folder.name, folder.parent_id)
+                (folder.folder_id, folder.name, folder.parent_id, folder.note)
             )
         open_notebooks = {
             notebook_id: window.editor_values()
@@ -11674,6 +11731,7 @@ class MainWindow(QMainWindow):
             if not self.workspace.reveal_node("dataset", select_id):
                 self.workspace.reveal_node("folder", select_id)
         self._refresh_browser_preview()
+        self._sync_folder_note_windows()
         self._schedule_modified_marker()
         self._update_saved_drift_selection()
 

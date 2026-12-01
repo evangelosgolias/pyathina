@@ -414,18 +414,42 @@ def op_copyscales(runtime, cursor, name) -> None:
         _store(runtime, item, new)
 
 
-@operation("Note", summary='Note [/K/NOCR] wave [, "text"]')
+def _note_folder_target(runtime, cursor) -> str | None:
+    """The folder id when Note's target is a data folder path (it ends in
+    ``:``: ``root:a:``, ``:``, ``::``); else None, nothing read."""
+    start = cursor.parser.index
+    try:
+        spec = cursor.parser.folder_spec()
+    except Exception:
+        spec = None
+    if isinstance(spec, str) and spec.endswith(":"):
+        return runtime.folder_from_path(spec)
+    cursor.parser.index = start
+    return None
+
+
+@operation("Note", summary='Note [/K/NOCR] wave|folder: [, "text"]')
 def op_note(runtime, cursor, name) -> None:
+    # Igor notes waves only; a data folder path sets Athina's folder note.
     flags = cursor.flags()
-    item = cursor.wave()
+    folder_id = _note_folder_target(runtime, cursor)
+    item = cursor.wave() if folder_id is None else None
     text = None
     if cursor.accept(","):
         text = cursor.string()
     cursor.end()
-    current = "" if "K" in flags else runtime.wave_note(runtime.read(item))
+    if folder_id is not None:
+        folder_note = runtime.experiment.get_folder(folder_id).note
+        current = "" if "K" in flags else folder_note.replace("\n", "\r")
+    else:
+        current = "" if "K" in flags else runtime.wave_note(runtime.read(item))
     if text is not None:
         separator = "" if (not current or "NOCR" in flags) else "\r"
         current = current + separator + text
+    if folder_id is not None:
+        runtime.experiment.set_folder_note(folder_id, current)
+        runtime.session._notify_changed(None)
+        return
     now = datetime.now(timezone.utc).isoformat()
     existing = item.metadata.get(USER_NOTE_METADATA_KEY, {})
     created = existing.get("created_utc", now) if isinstance(existing, dict) else now

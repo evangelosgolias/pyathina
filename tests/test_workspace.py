@@ -3704,6 +3704,134 @@ class WorkspaceTests(unittest.TestCase):
                 ["frame2.dat", "frame10.dat"],
             )
 
+    def _folder_menu_texts(self, folder_id: str) -> list[str]:
+        workspace = self.window.workspace
+        node = workspace._browser_nodes[("folder", folder_id)]
+        workspace.data_tree.setCurrentItem(node)
+        self.app.processEvents()
+        captured: list[str] = []
+
+        def capture_actions(menu, *_args, **_kwargs) -> None:
+            captured.extend(action.text() for action in menu.actions())
+
+        with patch.object(QMenu, "exec", new=capture_actions):
+            workspace._show_data_context_menu(
+                workspace.data_tree.visualItemRect(node).center()
+            )
+        return captured
+
+    def test_folder_note_written_from_the_data_browser(self) -> None:
+        workspace = self.window.workspace
+        experiment = self.window.experiment
+        folder = experiment.create_folder("Sample A")
+        self.window._refresh_browser(select_id=folder.folder_id)
+        self.window.show()
+        self.app.processEvents()
+
+        # Every folder, root too, has Folder note… in its menu.
+        self.assertIn("Folder note…", self._folder_menu_texts(folder.folder_id))
+        self.assertIn(
+            "Folder note…",
+            self._folder_menu_texts(experiment.root_folder_id),
+        )
+
+        # Show metadata on a folder opens its note window.
+        node = workspace._browser_nodes[("folder", folder.folder_id)]
+        workspace.data_tree.setCurrentItem(node)
+        self.app.processEvents()
+        self.assertTrue(workspace.btn_metadata.isEnabled())
+        workspace.btn_metadata.click()
+        dialog = self.window.folder_note_windows[folder.folder_id]
+        self.assertEqual(dialog.windowTitle(), "Folder note - Sample A")
+        self.assertEqual(dialog.path_label.text(), "root/Sample A")
+        self.assertEqual(dialog.note_edit.toPlainText(), "")
+
+        self.window._experiment_dirty = False
+        dialog.note_edit.setPlainText("Fe/Ni bilayer\nannealed at 300 °C")
+        dialog.btn_save_note.click()
+
+        self.assertEqual(folder.note, "Fe/Ni bilayer\nannealed at 300 °C")
+        self.assertTrue(self.window._experiment_dirty)
+        self.assertEqual(
+            node.toolTip(0),
+            "Data folder\n\nNote:\nFe/Ni bilayer\nannealed at 300 °C",
+        )
+        # The selection stays; details and Inspector show the note.
+        self.assertEqual(
+            workspace.selected_node(), ("folder", folder.folder_id)
+        )
+        self.assertIn(
+            "Note: Fe/Ni bilayer …", workspace.preview_details.text()
+        )
+        self.assertEqual(
+            workspace.inspector_view._metadata["Note"], folder.note
+        )
+        # The same window comes back.
+        self.window.show_folder_note(folder.folder_id)
+        self.assertIs(self.window.folder_note_windows[folder.folder_id], dialog)
+
+    def test_folder_note_window_follows_the_folder(self) -> None:
+        experiment = self.window.experiment
+        parent = experiment.create_folder("Beamtime")
+        folder = experiment.create_folder("Sample A", parent_id=parent.folder_id)
+        self.window._refresh_browser(select_id=folder.folder_id)
+        self.window.show_folder_note(folder.folder_id)
+        dialog = self.window.folder_note_windows[folder.folder_id]
+
+        self.window.rename_experiment_folder(folder.folder_id, "Sample B")
+        self.assertEqual(dialog.windowTitle(), "Folder note - Sample B")
+        self.assertEqual(dialog.path_label.text(), "root/Beamtime/Sample B")
+
+        self.window.remove_experiment_folder(folder.folder_id)
+        self.assertNotIn(folder.folder_id, self.window.folder_note_windows)
+
+    def test_folder_note_counts_as_an_unsaved_change(self) -> None:
+        folder = self.window.experiment.create_folder("Sample A")
+        before = self.window._experiment_fingerprint(include_arrays=False)
+        self.window.experiment.set_folder_note(folder.folder_id, "annealed")
+        self.assertNotEqual(
+            before, self.window._experiment_fingerprint(include_arrays=False)
+        )
+
+    def test_imported_and_browsed_folders_show_their_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.h5"
+            source = Experiment()
+            sample = source.create_folder("Sample A")
+            source.set_folder_note(sample.folder_id, "Fe/Ni bilayer")
+            source.add_stack(
+                ImageStack(np.ones((1, 3, 4)), name="scan"),
+                parent_id=sample.folder_id,
+            )
+            save_experiment_hdf5(source, path)
+
+            with patch.object(
+                self.window.workspace,
+                "_selected_paths",
+                return_value=[str(path)],
+            ):
+                self.window.workspace._update_loader_selection_actions()
+                self.window.workspace.btn_browse_experiment.click()
+            browser = self.window.experiment_browser_windows[0]
+            browsed = browser.tree.topLevelItem(0).child(0)
+            self.assertEqual(browsed.text(0), "Sample A")
+            self.assertIn("Fe/Ni bilayer", browsed.toolTip(0))
+
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [{"type": "folder", "id": sample.folder_id}],
+                },
+                self.window.experiment.root_folder_id,
+            )
+
+        imported = next(
+            folder
+            for folder in self.window.experiment.folders()
+            if folder.name == "Sample A"
+        )
+        self.assertEqual(imported.note, "Fe/Ni bilayer")
+
     def test_browse_experiment_opens_separate_source_window(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.h5"

@@ -74,6 +74,8 @@ Experiments
 datasets. An :class:`pyAthina.experiment.ExperimentItem` contains either an
 image stack or a one-dimensional xarray profile. Names are unique within a
 folder, while immutable item identifiers provide stable provenance links.
+An :class:`pyAthina.experiment.ExperimentFolder` has a name, a parent and an
+optional ``note`` (set with ``Experiment.set_folder_note``).
 
 The experiment also stores notebooks and experiment-wide metadata, including
 saved workspace layouts.

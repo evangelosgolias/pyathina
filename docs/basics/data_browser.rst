@@ -60,6 +60,10 @@ Everyday actions
    * - Show all metadata and a note
      - **Actions > Show metadata**
      - ⌘I
+   * - Write a folder note
+     - Right-click a folder > **Folder note…**, or select it and press ⌘I
+       (:ref:`folder notes <folder-notes>`)
+     - ⌘I
    * - Calibrate axes
      - **Actions > Set dataset scaling**
      -

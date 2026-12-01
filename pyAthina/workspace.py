@@ -1030,6 +1030,31 @@ def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
     tree_item.setIcon(_TYPE_COLUMN, icon(name, color=theme_tokens().muted, size=14))
 
 
+# A long folder note is cut in tooltips and the preview; the note window
+# shows all of it.
+_NOTE_PREVIEW_LINES = 12
+_NOTE_PREVIEW_CHARACTERS = 600
+
+
+def _note_preview(note: str) -> str:
+    """The start of a note, cut at a line or character limit."""
+    text = str(note).strip()
+    lines = text.splitlines()
+    cut = len(lines) > _NOTE_PREVIEW_LINES
+    text = "\n".join(lines[:_NOTE_PREVIEW_LINES])
+    if len(text) > _NOTE_PREVIEW_CHARACTERS:
+        text = text[:_NOTE_PREVIEW_CHARACTERS].rstrip()
+        cut = True
+    return text + " …" if cut else text
+
+
+def _folder_tooltip(folder: ExperimentFolder, *, current: bool) -> str:
+    text = "Current data folder" if current else "Data folder"
+    if folder.note:
+        text += "\n\nNote:\n" + _note_preview(folder.note)
+    return text
+
+
 def _item_type_text(item: ExperimentItem) -> str:
     if item.profile is not None:
         return "line"
@@ -1289,6 +1314,63 @@ class MetadataDialog(QDialog):
 
     def update_item(self, item: ExperimentItem) -> None:
         self.metadata_view.set_metadata(_metadata_dict(item))
+
+
+class FolderNoteDialog(QDialog):
+    """A Data Browser folder's note, written like a dataset note."""
+
+    closed = pyqtSignal(str)
+    note_saved = pyqtSignal(str, str)
+
+    def __init__(
+        self,
+        folder: ExperimentFolder,
+        folder_path: str,
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.folder_id = str(folder.folder_id)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(520, 380)
+        layout = QVBoxLayout(self)
+        self.path_label = QLabel()
+        set_label_role(self.path_label, "hint")
+        self.path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        note_group = QGroupBox("Folder note")
+        note_layout = QVBoxLayout(note_group)
+        self.note_edit = QPlainTextEdit()
+        self.note_edit.setPlaceholderText(
+            "Sample, conditions, observations: what this folder holds..."
+        )
+        self.note_edit.setPlainText(folder.note)
+        self.btn_save_note = QPushButton("Save note")
+        self.btn_save_note.clicked.connect(
+            lambda: self.note_saved.emit(
+                self.folder_id,
+                self.note_edit.toPlainText(),
+            )
+        )
+        note_layout.addWidget(self.note_edit)
+        note_layout.addWidget(
+            self.btn_save_note,
+            alignment=Qt.AlignmentFlag.AlignRight,
+        )
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        self.finished.connect(
+            lambda _result: self.closed.emit(self.folder_id)
+        )
+        layout.addWidget(self.path_label)
+        layout.addWidget(note_group, stretch=1)
+        layout.addWidget(buttons)
+        self.update_folder(folder, folder_path)
+
+    def update_folder(self, folder: ExperimentFolder, folder_path: str) -> None:
+        """Follow a rename or move; the text being written stays."""
+        self.setWindowTitle(f"Folder note - {folder.name}")
+        self.path_label.setText(folder_path)
 
 
 class NotebookWindow(QMainWindow):
@@ -2689,6 +2771,8 @@ class ExperimentSourceTree(QTreeWidget):
         font = tree_item.font(0)
         font.setBold(True)
         tree_item.setFont(0, font)
+        if folder.note:
+            tree_item.setToolTip(0, _folder_tooltip(folder, current=False))
         tree_item.setData(
             0,
             Qt.ItemDataRole.UserRole,
@@ -3094,6 +3178,7 @@ class WorkspaceDock(QWidget):
     create_folder_requested = pyqtSignal(str)
     set_current_folder_requested = pyqtSignal(str)
     show_metadata_requested = pyqtSignal(str)
+    show_folder_note_requested = pyqtSignal(str)
     edit_data_requested = pyqtSignal(str)
     files_dropped = pyqtSignal(list, str, QPoint)
     show_analysis_geometry_requested = pyqtSignal(str)
@@ -3944,6 +4029,8 @@ class WorkspaceDock(QWidget):
         "Rename dataset": "browser_rename",
         "Rename folder": "browser_rename",
         "Show metadata": "browser_info",
+        # Show metadata on a folder opens its note.
+        "Folder note…": "browser_info",
         "Make a copy": "browser_duplicate",
         "Make stack": "browser_make_stack",
         "Remove": "browser_remove",
@@ -4246,12 +4333,28 @@ class WorkspaceDock(QWidget):
         tree_item.setData(0, Qt.ItemDataRole.UserRole, folder.folder_id)
         tree_item.setData(0, Qt.ItemDataRole.UserRole + 1, "folder")
         tree_item.setData(0, Qt.ItemDataRole.UserRole + 2, folder.name)
-        tree_item.setToolTip(0, "Data folder")
-        if folder.folder_id == self._current_folder_id:
+        is_current = folder.folder_id == self._current_folder_id
+        tree_item.setToolTip(0, _folder_tooltip(folder, current=is_current))
+        if is_current:
             tree_item.setIcon(0, self._folder_icons["current"])
-            tree_item.setToolTip(0, "Current data folder")
         self._browser_nodes[("folder", folder.folder_id)] = tree_item
         return tree_item
+
+    def update_folder_node(self, folder: ExperimentFolder) -> None:
+        """Show a folder's changed note without rebuilding the tree, so the
+        selection stays where it is."""
+        tree_item = self._browser_nodes.get(("folder", folder.folder_id))
+        if tree_item is not None:
+            tree_item.setToolTip(
+                0,
+                _folder_tooltip(
+                    folder,
+                    current=folder.folder_id == self._current_folder_id,
+                ),
+            )
+        selected = self.selected_node()
+        if selected is not None and selected == ("folder", folder.folder_id):
+            self._update_preview()
 
     def _make_dataset_item(
         self,
@@ -4496,13 +4599,25 @@ class WorkspaceDock(QWidget):
         self.thumbnail.clear_preview("Data folder")
         child_folders = len(self._experiment.folders(folder.folder_id))
         child_items = len(self._experiment.items(folder.folder_id))
+        folder_path = self._experiment.folder_path(folder.folder_id)
+        contents = f"{child_folders} folder(s), {child_items} dataset(s)"
         suffix = ""
         if folder.folder_id == self._experiment.current_folder_id:
             suffix = "\nCurrent data folder"
-        self.preview_details.setText(
-            f"{self._experiment.folder_path(folder.folder_id)}\n"
-            f"{child_folders} folder(s), {child_items} dataset(s){suffix}"
-        )
+        if folder.note:
+            first_line = folder.note.strip().splitlines()[0]
+            if len(first_line) > 80:
+                first_line = first_line[:80].rstrip() + " …"
+            elif "\n" in folder.note.strip():
+                first_line += " …"
+            suffix += f"\nNote: {first_line}"
+        self.preview_details.setText(f"{folder_path}\n{contents}{suffix}")
+        # The Inspector shows the folder, not the last dataset selected.
+        inspector = {"Folder": folder_path, "Contents": contents}
+        if folder.note:
+            inspector["Note"] = folder.note
+        self.inspector_view.set_metadata(inspector)
+        self.history_text.clear()
 
     def _handle_data_selection_changed(self) -> None:
         selected_ids = self.selected_item_ids()
@@ -4568,7 +4683,8 @@ class WorkspaceDock(QWidget):
         )
         self.btn_display.setEnabled(is_dataset)
         self.btn_make_stack.setEnabled(can_make_stack)
-        self.btn_metadata.setEnabled(is_dataset)
+        # On a folder, Show metadata opens its note.
+        self.btn_metadata.setEnabled(is_dataset or is_folder)
         self.btn_scaling.setEnabled(
             selected_item is not None
             and not is_backup
@@ -4578,19 +4694,23 @@ class WorkspaceDock(QWidget):
         self.action_set_current_folder.setEnabled(is_folder)
         self.action_rename.setEnabled(self.btn_rename.isEnabled())
         self.action_make_stack.setEnabled(can_make_stack)
-        self.action_metadata.setEnabled(is_dataset)
+        self.action_metadata.setEnabled(self.btn_metadata.isEnabled())
         self.action_scaling.setEnabled(self.btn_scaling.isEnabled())
         self.action_remove.setEnabled(self.btn_remove.isEnabled())
         self.btn_actions_menu.setEnabled(
             can_make_stack
             or is_dataset
+            or self.btn_metadata.isEnabled()
             or self.btn_scaling.isEnabled()
             or self.btn_remove.isEnabled()
         )
         disabled_reasons = {
             self.btn_display: "Select one dataset to display.",
             self.btn_make_stack: "Select at least two image datasets.",
-            self.btn_metadata: "Select one dataset to inspect metadata.",
+            self.btn_metadata: (
+                "Select a dataset to inspect its metadata, or a folder for "
+                "its note."
+            ),
             self.btn_scaling: (
                 "Select one non-backup dataset to edit coordinate scaling."
             ),
@@ -4648,7 +4768,16 @@ class WorkspaceDock(QWidget):
         self._emit_for_selected_item(self.display_requested)
 
     def _emit_metadata_selected(self) -> None:
+        selected = self.selected_node()
+        if selected is not None and selected[0] == "folder":
+            self.show_folder_note_requested.emit(selected[1])
+            return
         self._emit_for_selected_item(self.show_metadata_requested)
+
+    def _emit_folder_note_selected(self) -> None:
+        selected = self.selected_node()
+        if selected is not None and selected[0] == "folder":
+            self.show_folder_note_requested.emit(selected[1])
 
     def _emit_scaling_selected(self) -> None:
         self._emit_for_selected_item(self.set_scaling_requested)
@@ -4733,6 +4862,10 @@ class WorkspaceDock(QWidget):
                         self._emit_set_current_folder,
                     ),
                     DataBrowserMenuAction(
+                        "Folder note…",
+                        self._emit_folder_note_selected,
+                    ),
+                    DataBrowserMenuAction(
                         "Rename folder",
                         self._emit_rename_selected,
                         separator_before=True,
@@ -4751,6 +4884,10 @@ class WorkspaceDock(QWidget):
                     DataBrowserMenuAction(
                         "Set as current folder",
                         self._emit_set_current_folder,
+                    ),
+                    DataBrowserMenuAction(
+                        "Folder note…",
+                        self._emit_folder_note_selected,
                     ),
                 ]
             populate_menu(menu, folder_entries, self._menu_shortcut_hints())

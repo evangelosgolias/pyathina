@@ -376,6 +376,8 @@ def save_experiment_hdf5(
                 group = folders_group.create_group(folder.folder_id)
                 group.attrs["name"] = folder.name
                 group.attrs["parent_id"] = folder.parent_id or ""
+                if folder.note:
+                    group.attrs["note"] = folder.note
 
             items_group = h5.create_group("datasets", track_order=True)
             for item in experiment.items():
@@ -448,6 +450,7 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                     folder_id=str(folder_id),
                     name=_attr_text(group.attrs["name"]),
                     parent_id=parent_id,
+                    note=_attr_text(group.attrs.get("note", "")),
                 )
             )
         if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):

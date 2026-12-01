@@ -38,6 +38,25 @@ Where to look
    * - **Notebooks**
      - Experiment-wide notes: **Utilities > Notebooks > New notebook...**
 
+.. _folder-notes:
+
+Folder notes
+------------
+
+A folder can have a note too: the sample, the conditions, what you
+concluded from its data.
+
+1. Right-click the folder in the Data Browser > **Folder note…**, or select
+   it and choose **Show metadata** (⌘I). Every folder has one, root too.
+2. Write, then press **Save note**. Save the experiment to keep it.
+
+The note shows when you hover over the folder, in **Details** and in the
+**Inspector** tab. It stays with the folder when you rename or move it,
+and comes along when you drag the folder in from another experiment
+(**Browse…**). In the console, ``Note root:'Sample A':, "annealed"``
+adds a line to a folder's note; a path ending in ``:`` is a folder
+(:doc:`../console_guide`).
+
 Good to know
 ------------
 
@@ -45,6 +64,7 @@ Good to know
   with **Actions > Set dataset scaling**.
 * **ROI stats** in the image marquee menu reports region statistics
   (:doc:`image_window`).
-* Metadata, notes and history are saved inside the experiment ``.h5``.
+* Metadata, notes (dataset and folder) and history are saved inside the
+  experiment ``.h5``.
 
 See also: :doc:`data_browser` · :doc:`../data_model` · :doc:`../provenance`
