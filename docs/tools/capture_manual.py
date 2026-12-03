@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import h5py
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -439,10 +439,38 @@ capture(
     "Line profile: intensity along a line",
     [
         (line_window.spin_profile_width, "Width", "Pixels averaged across the line. Wider = less noise."),
+        (line_window.btn_point_trace, "Point trace", "The mouse over the graph shows its point on the image."),
         (line_window.btn_measure, "Measure", "Two cursors for distances and intensity differences."),
         (QPoint(420, 320), "Live curve", "Drag the line's ends or body on the image; the curve follows."),
         (line_window.btn_save_profile, "Save", "Keeps the curve and the line in the Data Browser."),
     ],
+)
+
+# ------------------------------------------------------ 8a point trace
+line_window.btn_measure.setChecked(True)
+trace_x = line_window._x
+trace_y = float(np.mean(line_window._y))
+line_window._move_crosshair(0, float(trace_x[-1]) * 0.25, trace_y)
+line_window._move_crosshair(1, float(trace_x[-1]) * 0.6, trace_y)
+trace_box = line_window.point_trace.view_box
+line_window.point_trace._mouse_moved(
+    trace_box.mapViewToScene(
+        QPointF(float(trace_x[-1]) * 0.85, float(np.mean(trace_box.viewRange()[1])))
+    )
+)
+trace_dots = {kind: (x, y) for x, y, kind in viewer.point_trace_dots()}
+capture(
+    "point-trace",
+    display,
+    "Point trace on the image",
+    [
+        (view_point(*trace_dots["hover"]) + QPoint(-14, -14), "Mouse", "The point of the graph under the mouse."),
+        (view_point(*trace_dots["cursor1"]) + QPoint(-14, -14), "Cursors", "With Measure on: cursor 1 (red) and cursor 2 (blue)."),
+    ],
+)
+line_window.btn_measure.setChecked(False)
+line_window.point_trace.eventFilter(
+    line_window.point_trace._viewport, QEvent(QEvent.Type.Leave)
 )
 line_window.hide()
 
@@ -465,6 +493,7 @@ capture(
     [
         (QPoint(330, 330), "Distance × layer image", "Across: distance along the line. Up: layer (energy, time…)."),
         (reverse, "Reverse", "Flip the direction of the line."),
+        (plane.btn_point_trace, "Point trace", "The mouse over the slice shows its distance on the image."),
         (save_plane, "Save", "Keeps the slice as an image dataset."),
     ],
 )

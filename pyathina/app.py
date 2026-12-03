@@ -13442,6 +13442,30 @@ class MainWindow(QMainWindow):
         window.set_trace_fraction(fraction)
         display.viewer.show_xps_trace_marker(*projected)
 
+    def _connect_point_trace(self, window) -> None:
+        """Draw a profile graph's Point trace dots on its source image."""
+        window.point_trace.changed.connect(
+            lambda dots, w=window: self._show_point_trace(w, dots)
+        )
+
+    def _show_point_trace(self, window, dots) -> None:
+        """Point trace: show the dots of the profile graph ``window`` on
+        the image (or plane profile) its line is drawn on, and take them
+        off the one it was drawn on before."""
+        display = self._display_for_profile_window(window) if dots else None
+        viewer = getattr(display, "viewer", None)
+        if not callable(getattr(viewer, "set_point_trace", None)):
+            viewer = None
+        previous = getattr(window, "_point_trace_viewer", None)
+        if previous is not None and previous is not viewer:
+            try:
+                previous.set_point_trace(window, [])
+            except RuntimeError:  # closed
+                pass
+        window._point_trace_viewer = viewer if dots else None
+        if viewer is not None:
+            viewer.set_point_trace(window, dots)
+
     def _drawing_target_for_mode(self, mode: str, *, show_message: bool):
         mode_key = str(mode).strip().lower()
         if mode_key in {"line", "clear", "select"}:
@@ -13573,6 +13597,7 @@ class MainWindow(QMainWindow):
     def _ensure_line_profile_window(self) -> LineProfileWindow:
         if self.line_profile_window is None:
             self.line_profile_window = LineProfileWindow(self)
+            self._connect_point_trace(self.line_profile_window)
             self.line_profile_window.profile_width_changed.connect(
                 lambda width: self._on_line_profile_width_changed(
                     width,
@@ -13661,6 +13686,7 @@ class MainWindow(QMainWindow):
             return self.xps_profile_window
 
         window = XPSProfileWindow(self)
+        self._connect_point_trace(window)
         if key:
             self.xps_profile_windows[key] = window
         self.xps_profile_window = window
@@ -13809,6 +13835,7 @@ class MainWindow(QMainWindow):
     def _ensure_line_slice_window(self) -> LineSliceWindow:
         if self.line_slice_window is None:
             self.line_slice_window = LineSliceWindow(self)
+            self._connect_point_trace(self.line_slice_window)
             self.line_slice_window.set_histogram_shortcut(
                 self._effective_command_shortcuts().get("range_panel", "R")
             )

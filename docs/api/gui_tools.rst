@@ -19,6 +19,13 @@ Cursor A (Show info)
    :members:
    :show-inheritance:
 
+Point trace
+-----------
+
+.. automodule:: pyathina.point_trace
+   :members:
+   :show-inheritance:
+
 Measurement marks
 -----------------
 

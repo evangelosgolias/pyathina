@@ -14,7 +14,9 @@ changes through a scan.
 1. **Distance × layer image** — the dashed line marks the layer shown in the
    image window.
 2. **Reverse** — flips the direction of the line.
-3. **Save** — keeps the slice as an image dataset.
+3. **Point trace** — the mouse over the slice shows its distance as a dot on
+   the line in the image (:ref:`point-trace`).
+4. **Save** — keeps the slice as an image dataset.
 
 Steps
 -----
@@ -32,7 +34,8 @@ Good to know
 * **Auto**, **µ±3σ**, **Hist** and **Lock** work as in the
   :doc:`image window <image_window>`; **Copy** copies the figure.
 * **Measure** (in the Explore panel) works on the slice too, for distances
-  between features.
+  between features; with **Point trace** on, its two cursors show on the
+  line in the image as red and blue dots.
 * **⌘I** shows cursor A on the slice: distance, layer value and the value
   there (:ref:`cursor-a`).
 

@@ -12,10 +12,12 @@ spacing.
 
 1. **Width** — pixels averaged across the line. Wider means less
    noise, but neighbouring features mix.
-2. **Measure** — two cursors for distances and intensity differences.
-3. **Live curve** — follows the line as you move it, and the layer as you
+2. **Point trace** — the mouse over the graph shows its point on the
+   image (on to start with).
+3. **Measure** — two cursors for distances and intensity differences.
+4. **Live curve** — follows the line as you move it, and the layer as you
    change it.
-4. **Save** — keeps the curve and the line in the :doc:`data_browser`.
+5. **Save** — keeps the curve and the line in the :doc:`data_browser`.
 
 Steps
 -----
@@ -25,6 +27,23 @@ Steps
 3. Press **L**, or **Plot line profile**.
 4. Drag the line's ends to change it, or its body to move it.
 5. Set **Width**, then **Save**.
+
+.. _point-trace:
+
+Point trace
+-----------
+
+.. figure:: ../_static/manual/point-trace.png
+   :alt: Dots on the line of an image: the mouse and the two cursors.
+   :width: 80%
+
+   Point trace: where the graph's mouse (1) and cursors (2) are on the line.
+
+With **Point trace** on, moving the mouse along the graph moves a magenta dot
+along the line on the image: the dot marks the sample under the mouse, and
+the graph shows the same dot on the curve. With **Measure** on, the two
+cursors show on the line too, as dots in their colors: red for cursor 1,
+blue for cursor 2. Press **Point trace** to turn the dots off.
 
 Good to know
 ------------

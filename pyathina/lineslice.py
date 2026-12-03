@@ -42,6 +42,11 @@ from pyathina.viewer import (
 from pyathina.profile_measurement import (
     TwoTargetDistanceMeasurement,
 )
+from pyathina.point_trace import (
+    PointTrace,
+    point_trace_button,
+    point_trace_marks,
+)
 from pyathina.theme import apply_plot_theme
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 
@@ -163,8 +168,15 @@ class LineSliceWindow(QMainWindow):
         self.lbl_hist_high.hide()
         width_field = captioned(self.spin_profile_width, "Width")
         self.lbl_profile_width = width_field.caption_label
+        self.btn_point_trace = point_trace_button()
+        self.btn_point_trace.setToolTip(
+            "Point trace: the mouse over the slice shows its distance on the "
+            "image as a dot on the line; with Measure on, the two cursors "
+            "show as red and blue dots"
+        )
         self.toolbar = Toolbar()
         self.toolbar.add_group(width_field, self.btn_reverse_line)
+        self.toolbar.add_group(self.btn_point_trace)
         self.toolbar.add_group(self.btn_hist)
         self.toolbar.add_end(self.btn_copy_display, self.btn_save_profile)
         self.histogram_row = build_histogram_row(
@@ -202,6 +214,20 @@ class LineSliceWindow(QMainWindow):
             lambda first, second: self.distance_measurement_changed.emit(
                 first, second
             ),
+        )
+        # Point trace: the distance under the mouse (and the Measure
+        # cursors) as dots on the image along the line.
+        self.point_trace = PointTrace(
+            self.plot,
+            self.graphics,
+            self,
+            samples=lambda: self._distance,
+            line=lambda: self._line_points,
+            cursors=self._point_trace_cursors,
+            button=self.btn_point_trace,
+        )
+        self.distance_measurement_changed.connect(
+            lambda *_points: self.point_trace.update()
         )
         self.line_profile_band = QGraphicsPolygonItem(self.plot.vb.childGroup)
         self.line_profile_band.setBrush(QBrush(QColor(255, 0, 0, 70)))
@@ -432,6 +458,7 @@ class LineSliceWindow(QMainWindow):
         self.plot.setLabel("bottom", self._x_label)
         self.edit_hist_low.clear()
         self.edit_hist_high.clear()
+        self.point_trace.update()
 
     def set_line_width(self, width_px: int) -> None:
         self._line_profile_width_px = max(1, int(width_px))
@@ -709,6 +736,18 @@ class LineSliceWindow(QMainWindow):
 
     def stop_distance_measurement(self) -> None:
         self._distance_measurement.set_enabled(False)
+        self.point_trace.update()
+
+    def _point_trace_cursors(self) -> list[float]:
+        """The distances of the Measure cursors shown (Point trace)."""
+        if not self._distance_measurement.targets[0].isVisible():
+            return []
+        return [x for x, _y in self._distance_measurement.points()]
+
+    def set_point_trace(self, source, dots) -> None:
+        """Show the dots of a line profile drawn on this slice (see
+        pyathina.point_trace); [] removes ``source``'s dots."""
+        point_trace_marks(self, self.plot).set_dots(source, dots)
 
     def distance_measurement_values(self) -> dict:
         first, second = self._distance_measurement.points()
@@ -807,6 +846,7 @@ class LineSliceWindow(QMainWindow):
         self.plot.setTitle("Plane profile along line ROI")
         self.autorange()
         self.update_histogram_from_visible_image()
+        self.point_trace.update()
 
     def make_info_cursor(self) -> InfoCursor:
         """Cursor A on the plane profile (⌘I): reads a value of the slice

@@ -35,6 +35,16 @@ from pyathina.profile_measurement import (
     style_measurement_state,
     measurement_readout_html,
 )
+from pyathina.point_trace import PointTrace, point_trace_button
+
+
+def _update_point_trace(window) -> None:
+    """Work out the window's Point trace dots again. The measurement
+    methods are shared with graphs that have none (z-profile, saved
+    profiles: see profileviewer)."""
+    trace = getattr(window, "point_trace", None)
+    if trace is not None:
+        trace.update()
 
 
 def _starting_cursor_points(view_box) -> list[tuple[float, float]]:
@@ -282,6 +292,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             "Measure", "measure", checkable=True,
             tooltip="Measure distances with two cursors",
         )
+        self.btn_point_trace = point_trace_button()
         self._create_profile_graph_controls()
         self.btn_measure_avg = ToolButton(
             "Spacing", "spacing", checkable=True,
@@ -333,7 +344,10 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.btn_reverse_line,
         )
         self.toolbar.add_group(
-            self.btn_measure, self.btn_scale_line, self.chk_compare_profile
+            self.btn_point_trace,
+            self.btn_measure,
+            self.btn_scale_line,
+            self.chk_compare_profile,
         )
         self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
         self.toolbar.add_end(self.btn_copy_figure, self.btn_save_profile)
@@ -410,6 +424,18 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self.plot_widget.profile_ids_dropped.connect(self.profiles_dropped)
         self.operations_bar.hide()
+        # Point trace: the mouse over the graph (and the Measure cursors)
+        # as dots on the image along the line.
+        self.point_trace = PointTrace(
+            self.plot_widget.getPlotItem(),
+            self.plot_widget,
+            self,
+            samples=lambda: self._x,
+            line=self.line_points,
+            cursors=self._point_trace_cursors,
+            curve=lambda: (self._x, self._y),
+            button=self.btn_point_trace,
+        )
 
         outer.addWidget(self.toolbar)
         outer.addWidget(self.measurement_toolbar)
@@ -487,6 +513,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.setTitle("")
         self._update_axis_labels()
         self.clear_measurements()
+        self.point_trace.update()
 
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
@@ -549,6 +576,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self.plot_widget.setTitle("Line profile for current frame")
         self.autoscale()
+        self.point_trace.update()
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
@@ -1020,6 +1048,12 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             and not self.btn_measure_avg.isChecked()
         )
 
+    def _point_trace_cursors(self) -> list[float]:
+        """Where the Measure cursors are on the x axis (Point trace)."""
+        if not self._default_measurement_mode_active():
+            return []
+        return [x for x, _y in self._measure_points_raw]
+
     def _update_measurement_action_states(self) -> None:
         default_mode = self._default_measurement_mode_active()
         self.btn_set_scale.setEnabled(default_mode)
@@ -1037,6 +1071,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.measurement_toolbar.setVisible(visible)
         self.measurement_label.setVisible(visible)
         self._update_measurement_action_states()
+        _update_point_trace(self)
 
     def _plot_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -1101,6 +1136,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._measure_guides.clear()
         self._measure_crosshairs.clear()
         self._update_measurement_action_states()
+        _update_point_trace(self)
         if not self._measure_points_raw:
             return
         points = [
@@ -1238,6 +1274,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             )
         finally:
             state["syncing"] = False
+        _update_point_trace(self)
         if len(self._measure_points_raw) != 2:
             return
         (x1, y1), (x2, y2) = [

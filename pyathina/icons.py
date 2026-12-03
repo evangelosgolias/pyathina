@@ -207,6 +207,14 @@ _PATHS: dict[str, str] = {
         '<circle cx="10" cy="10.5" r="2.5"/>'
         '<path d="M4 21h17M3 3v18"/>'
     ),
+    # A laser pointer, its beam and the dot it makes (Point trace).
+    "laser": (
+        '<rect x="2" y="15.3" width="11" height="4.4" rx="1.4" '
+        'transform="rotate(-45 7.5 17.5)"/>'
+        '<path d="M12.4 12.6l3.2-3.2" stroke-dasharray="1.2 2"/>'
+        '<circle cx="18" cy="6" r="2.2"/>'
+        '<path d="M18 1.5v1M22.5 6h-1M21.4 2.6l-.8.8"/>'
+    ),
 }
 
 # Squares with a label, painted with text: (label, filled). The label of a

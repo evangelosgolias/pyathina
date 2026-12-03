@@ -1319,6 +1319,17 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def hide_linked_view_marker(self) -> None:
         self.linked_view_marker.hide()
 
+    def set_point_trace(self, source, dots) -> None:
+        """Show the dots a profile graph's Point trace puts on this image
+        (see pyathina.point_trace); [] removes ``source``'s dots."""
+        from pyathina.point_trace import point_trace_marks
+
+        point_trace_marks(self, self.plot).set_dots(source, dots)
+
+    def point_trace_dots(self) -> list[tuple[float, float, str]]:
+        marks = getattr(self, "_point_trace_marks", None)
+        return [] if marks is None else marks.dots()
+
     def set_xps_trace_changed_callback(self, callback) -> None:
         self._xps_trace_changed_callback = callback
 
