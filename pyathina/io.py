@@ -33,10 +33,18 @@ _SUPPORTED_STACK_EXTENSIONS = {
     ".tiff",
     ".dat",
     ".ibw",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
 }
 
 # HDF5 file extensions, including PtyPy reconstruction files (``.ptyr``).
 HDF5_FILE_EXTENSIONS = frozenset({".h5", ".hdf5", ".hdf", ".ptyr"})
+
+# Ordinary pictures, read with Pillow. The frames of an animated GIF or PNG
+# become the layers of one stack.
+PICTURE_FILE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif"})
 
 # Real-valued images derived from complex datasets. The first entry is the
 # default when a single image is requested.
@@ -947,6 +955,150 @@ def _tiff_chunk_layout(shape, axes: str) -> tuple[tuple[int, int, int, int], boo
     return (t_size, z_size, sizes["Y"], sizes["X"]), frames_first
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_EXIF_ORIENTATION_TAG = 0x0112
+# Colour modes of pictures, as the metadata names them (Pillow's names
+# otherwise: RGB, RGBA, CMYK).
+_PICTURE_COLOR_MODE_NAMES = {"P": "palette", "PA": "palette"}
+
+
+def load_stack_from_picture(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load a PNG, JPEG or GIF picture.
+
+    The frames of an animated GIF or PNG become the layers of one stack.
+    Colour pictures are turned to gray (Rec. 709 luminance, as colour TIFF
+    files are); gray pictures saved in colour keep their values exactly.
+    A picture is turned as its EXIF orientation says, as viewers show it.
+    """
+    from PIL import Image, ImageSequence
+
+    path = Path(path)
+    data = None
+    converted = False
+    with Image.open(path) as picture:
+        picture_format = str(picture.format or "").upper()
+        source_mode = picture.mode
+        try:
+            orientation = int(picture.getexif().get(_EXIF_ORIENTATION_TAG, 1))
+        except Exception:  # a broken EXIF block leaves the picture as stored
+            orientation = 1
+        if (
+            picture_format == "PNG"
+            and int(getattr(picture, "n_frames", 1)) == 1
+            and _png_holds_16_bit_color(path)
+        ):
+            # Pillow reads 16-bit colour at 8 bits; OpenCV keeps all 16.
+            gray, converted = _gray_picture_values(_read_16_bit_color_png(path))
+            data = np.asarray(
+                _apply_exif_orientation(gray, orientation), dtype=dtype
+            )[np.newaxis]
+        else:
+            # A JPEG file's second frame (MPO) is a preview or the other half
+            # of a stereo pair, not a layer.
+            single = picture_format in {"JPEG", "MPO"}
+            count = 1 if single else int(getattr(picture, "n_frames", 1))
+            frames = [picture] if single else ImageSequence.Iterator(picture)
+            filled = 0
+            for frame in frames:
+                if filled == count:
+                    break
+                gray, frame_converted = _picture_frame_values(frame)
+                gray = _apply_exif_orientation(gray, orientation)
+                if data is None:
+                    data = np.empty((count, *gray.shape), dtype=dtype)
+                elif gray.shape != data.shape[1:]:
+                    raise ValueError(f"The frames of {path.name} differ in size.")
+                data[filled] = gray
+                converted = converted or frame_converted
+                filled += 1
+            if data is None:
+                raise ValueError(f"{path.name} holds no image.")
+            data = data[:filled]
+    metadata: dict[str, Any] = {
+        "user_metadata": {},
+        "source_format": "jpeg" if picture_format == "MPO" else picture_format.lower(),
+    }
+    if converted:
+        metadata["source_color_mode"] = _PICTURE_COLOR_MODE_NAMES.get(
+            source_mode, source_mode
+        )
+        metadata["color_conversion"] = "Rec. 709 luminance"
+    data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
+    return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
+
+
+def _picture_frame_values(frame) -> tuple[np.ndarray, bool]:
+    """One picture frame (a Pillow image) as a 2-D array, and whether its
+    colours were turned to luminance."""
+    mode = frame.mode
+    if mode == "1":
+        return np.asarray(frame, dtype=np.uint8), False
+    if mode in {"L", "I", "F"} or mode.startswith("I;16"):
+        return np.asarray(frame), False
+    if mode == "LA":
+        return np.asarray(frame)[..., 0], False
+    if mode not in {"RGB", "RGBA"}:
+        # Palette (GIF, PNG) and CMYK (JPEG) pictures. Via RGBA, a palette's
+        # transparency raises no warning; alpha is ignored either way.
+        has_alpha = mode == "PA" or "transparency" in frame.info
+        frame = frame.convert("RGBA" if has_alpha else "RGB")
+    return _gray_picture_values(np.asarray(frame))
+
+
+def _gray_picture_values(samples: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Gray values from colour samples (last axis; alpha is ignored), and
+    whether they were turned to luminance: equal channels are a gray
+    picture saved in colour, and keep their values exactly."""
+    red, green, blue = samples[..., 0], samples[..., 1], samples[..., 2]
+    if np.array_equal(red, green) and np.array_equal(green, blue):
+        return red, False
+    return rgb_to_grayscale(samples), True
+
+
+def _png_holds_16_bit_color(path: Path) -> bool:
+    """Whether a PNG file holds 16-bit colour samples, from its header
+    (the IHDR chunk follows the signature)."""
+    with open(path, "rb") as handle:
+        head = handle.read(26)
+    return (
+        len(head) == 26
+        and head[:8] == _PNG_SIGNATURE
+        and head[12:16] == b"IHDR"
+        and head[24] == 16  # bit depth
+        and head[25] in (2, 6)  # colour type: RGB, RGB with alpha
+    )
+
+
+def _read_16_bit_color_png(path: Path) -> np.ndarray:
+    """The red, green and blue samples of a 16-bit colour PNG file."""
+    import cv2
+
+    raw = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if raw is None or raw.ndim != 3 or raw.shape[-1] not in (3, 4):
+        raise ValueError(f"{path.name} could not be read as a 16-bit colour PNG.")
+    return raw[..., 2::-1]  # OpenCV gives blue, green, red (and alpha)
+
+
+def _apply_exif_orientation(image: np.ndarray, orientation: int) -> np.ndarray:
+    """An image turned as its EXIF orientation says to show it: the steps
+    of Pillow's ``ImageOps.exif_transpose``, on the first two axes."""
+    if orientation == 2:
+        return image[:, ::-1]
+    if orientation == 3:
+        return image[::-1, ::-1]
+    if orientation == 4:
+        return image[::-1]
+    if orientation == 5:
+        return np.swapaxes(image, 0, 1)
+    if orientation == 6:
+        return np.rot90(image, -1)
+    if orientation == 7:
+        return np.swapaxes(image[::-1, ::-1], 0, 1)
+    if orientation == 8:
+        return np.rot90(image, 1)
+    return image
+
+
 def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
     """Load an Elmitec/UView DAT file with instrument metadata."""
     path = Path(path)
@@ -976,7 +1128,7 @@ def _natural_path_key(path: Path) -> tuple[Any, ...]:
 
 MATCHABLE_IMAGE_SUFFIXES = frozenset(
     {".dat", ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff"}
-)
+) | PICTURE_FILE_EXTENSIONS
 _WILDCARD_CHARACTERS = frozenset("*?[")
 
 
@@ -1283,6 +1435,8 @@ def load_stack_auto(
         return load_stack_from_npy(path, dtype=dtype)
     if suffix in {".tif", ".tiff"}:
         return load_stack_from_tiff(path, dtype=dtype)
+    if suffix in PICTURE_FILE_EXTENSIONS:
+        return load_stack_from_picture(path, dtype=dtype)
     if suffix == ".dat":
         return load_stack_from_dat(path, dtype=dtype)
     if suffix == ".ibw":

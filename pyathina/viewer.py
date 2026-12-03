@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.color_wheel import ColorWheelItem
+from pyathina.drawing import DrawingLayer
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
@@ -709,40 +709,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._measurement_annotation_editing = False
         self._selected_measurement_annotation: str | None = None
         self._measurement_annotations_changed_callback = None
-        self._scale_bar_value: float | None = None
-        self._scale_bar_units = ""
         self._layer_wheel_callback = None
         self._layer_wheel_enabled = False
-        self.scale_bar_outline = pg.PlotCurveItem(
-            pen=pg.mkPen("#000000", width=9)
-        )
-        self.scale_bar_foreground = pg.PlotCurveItem(
-            pen=pg.mkPen("#ffffff", width=5)
-        )
-        self.scale_bar_label = pg.TextItem(
-            color="#ffffff",
-            anchor=(0.5, 1.0),
-            fill=pg.mkBrush(0, 0, 0, 190),
-            border=pg.mkPen("#000000", width=1),
-        )
-        for item in (
-            self.scale_bar_outline,
-            self.scale_bar_foreground,
-            self.scale_bar_label,
-        ):
-            item.setZValue(70)
-            item.hide()
-            self.plot.addItem(item, ignoreBounds=True)
-        self.plot.vb.sigRangeChanged.connect(self._update_scale_bar)
         self.plot.vb.sigRangeChanged.connect(self._place_analysis_tags)
-        # Key for maps of angles: drawn in screen pixels over the image.
-        self.color_wheel = ColorWheelItem(
-            self.plot.vb,
-            self.hist,
-            image_rect=lambda: (
-                self._image_rect() if self.current_image is not None else None
-            ),
-        )
         self.plot.vb.sigResized.connect(self._place_analysis_tags)
         self.plot.vb.sigRangeChanged.connect(
             self._sync_measurement_edge_handles
@@ -753,6 +722,17 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self, self.plot.vb, autoscale=self.fit_image_tight
         )
         self.plot.autoscale = self.marquee.autoscale  # the "A" button
+        # Text, shapes, scale bars and color wheels drawn over the image
+        # (pyathina.drawing). They take the mouse and keys only while the
+        # drawing tools are open for this window; then ⌘A selects them all,
+        # ⌘Z / ⇧⌘Z undo and redo. Color wheels show the image's colormap.
+        self.drawing_layer = DrawingLayer(self.plot.vb, parent=self)
+        self.drawing_layer.set_color_source(self.hist)
+        self.drawing_layer.image_rect = lambda: (
+            self._image_rect() if self.current_image is not None else None
+        )
+        self.drawing_layer.active_changed.connect(self._drawing_active_changed)
+        self.marquee.shortcut_handler = self._drawing_shortcut
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
         # area) shows them too, with Remove ROI.
@@ -774,84 +754,42 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._layer_wheel_callback = callback
         self._layer_wheel_enabled = enabled
 
-    def set_scale_bar(self, value: float, units: str = "") -> None:
-        """Show a bottom-right scale bar with a length in X-axis units."""
-        length = float(value)
-        if not np.isfinite(length) or length <= 0.0:
-            raise ValueError("Scale-bar length must be a positive number.")
-        self._scale_bar_value = length
-        self._scale_bar_units = str(units).strip()
-        self.scale_bar_outline.show()
-        self.scale_bar_foreground.show()
-        self.scale_bar_label.show()
-        self._update_scale_bar()
-
-    def hide_scale_bar(self) -> None:
-        """Hide the scale bar while retaining its last configured value."""
-        self.scale_bar_outline.hide()
-        self.scale_bar_foreground.hide()
-        self.scale_bar_label.hide()
-
-    def set_color_wheel(self, first: float, last: float) -> None:
-        """Show the color wheel for values ``first``…``last`` (one turn
-        of the colormap; see pyathina.color_wheel)."""
-        self.color_wheel.set_range(first, last)
-        self.color_wheel.show()
-        self.color_wheel.place()
-
-    def hide_color_wheel(self) -> None:
-        self.color_wheel.hide()
-
-    def color_wheel_state(self) -> dict:
-        """Return the serializable state of the color wheel."""
-        return {
-            "first": self.color_wheel.first,
-            "last": self.color_wheel.last,
-            "visible": bool(self.color_wheel.isVisible()),
-            "position": "top-right",
-        }
-
-    def scale_bar_state(self) -> dict:
-        """Return the serializable state of the image scale bar."""
-        return {
-            "value": self._scale_bar_value,
-            "units": self._scale_bar_units,
-            "visible": bool(self.scale_bar_foreground.isVisible()),
-            "position": "bottom-right",
-            "style": {
-                "foreground": "#ffffff",
-                "outline": "#000000",
-            },
-        }
-
-    def _update_scale_bar(self, *_args) -> None:
-        """Keep the calibrated bar anchored inside the visible image view."""
-        if (
-            self._scale_bar_value is None
-            or not self.scale_bar_foreground.isVisible()
-        ):
+    # ------------------------------------------------------------ drawing
+    def _drawing_active_changed(self, active: bool) -> None:
+        """One mouse mode at a time: opening the drawing tools stops an
+        unfinished ROI or line-profile drawing and the marquee."""
+        if not active:
             return
-        x_range, y_range = self.plot.vb.viewRange()
-        x_low, x_high = sorted(float(value) for value in x_range)
-        y_low, y_high = sorted(float(value) for value in y_range)
-        visible_width = x_high - x_low
-        visible_height = y_high - y_low
-        if visible_width <= 0.0 or visible_height <= 0.0:
-            return
-        right = x_high - 0.05 * visible_width
-        left = right - self._scale_bar_value
-        bottom = y_high - 0.07 * visible_height
-        for item in (
-            self.scale_bar_outline,
-            self.scale_bar_foreground,
-        ):
-            item.setData([left, right], [bottom, bottom])
-        suffix = f" {self._scale_bar_units}" if self._scale_bar_units else ""
-        self.scale_bar_label.setText(f"{self._scale_bar_value:.7g}{suffix}")
-        self.scale_bar_label.setPos(
-            0.5 * (left + right),
-            bottom - 0.025 * visible_height,
-        )
+        self._draw_mode = None
+        self._draw_drag_active = False
+        self._line_draw_mode = False
+        self._line_drag_active = False
+        self._roi_drag_active = False
+        self._roi_drag_moved = False
+        self._polygon_points.clear()
+        self.polygon_preview.hide()
+        self.marquee.clear_marquee()
+        self.clear_linked_cursor()
+
+    def _stop_drawing_layer(self) -> None:
+        """An ROI, line-profile or measurement tool takes the mouse."""
+        layer = getattr(self, "drawing_layer", None)
+        if layer is not None:
+            layer.set_active(False)
+
+    def _drawing_shortcut(self, command: str, run: bool) -> bool:
+        """⌘A, ⌘Z and ⇧⌘Z while the drawing tools are open here."""
+        layer = self.drawing_layer
+        if not layer.is_active():
+            return False
+        if run:
+            if command == "autoscale":
+                layer.select_all()
+            elif command == "back":
+                layer.undo()
+            elif command == "redo":
+                layer.redo()
+        return command in {"autoscale", "back", "redo"}
 
     def set_measurement_changed_callback(self, callback) -> None:
         self._measurement_changed_callback = callback
@@ -862,6 +800,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         )
         if self.current_image is None:
             return
+        self._stop_drawing_layer()
         x0, x1 = float(self.x_coords[0]), float(self.x_coords[-1])
         y0, y1 = float(self.y_coords[0]), float(self.y_coords[-1])
         if not self.measurement_targets[0].isVisible():
@@ -1511,7 +1450,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.setLabel("top", labels.get("x", "x"))
         self.plot.setLabel("left", labels.get("y", "y"))
         self._update_line_profile_band()
-        self._update_scale_bar()
         if reset_view is True or (reset_view is None and first_image):
             self.fit_image_tight()
 
@@ -1558,12 +1496,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._hide_line_endpoint_labels()
         self.linked_view_marker.hide()
         self.hide_xps_trace_marker()
-        self.hide_scale_bar()
-        self.hide_color_wheel()
 
     def cleanup_for_close(self) -> None:
         """Detach interactive graphics items before Qt destroys the scene."""
-        self.color_wheel.disconnect_sources()
+        self.drawing_layer.cleanup()
         self._layer_wheel_callback = None
         self._xps_trace_changed_callback = None
         self._measurement_changed_callback = None
@@ -1577,7 +1513,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         except (RuntimeError, TypeError):
             pass
         for signal, slot in (
-            (self.plot.vb.sigRangeChanged, self._update_scale_bar),
             (self.plot.vb.sigRangeChanged, self._place_analysis_tags),
             (self.plot.vb.sigResized, self._place_analysis_tags),
         ):
@@ -1907,6 +1842,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             "point", "line", "rectangle", "circle", "ellipse", "polygon"
         }:
             raise ValueError(f"Unsupported drawing mode: {mode}")
+        self._stop_drawing_layer()
         self._hide_drawing_selections()
         self._draw_mode = mode_key
         self._draw_drag_active = False
@@ -2154,6 +2090,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return bool(self.roi.isVisible())
 
     def start_line_profile_drawing(self) -> None:
+        self._stop_drawing_layer()
         self._hide_drawing_selections()
         self._draw_mode = "line"
         self._line_draw_mode = True
@@ -2614,6 +2551,29 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     self._layer_wheel_callback(1 if delta > 0 else -1)
             event.accept()
             return True
+        layer = getattr(self, "drawing_layer", None)
+        if (
+            layer is not None
+            and layer.is_active()
+            and watched in {self, self.viewport()}
+        ):
+            etype = event.type()
+            if etype == QEvent.Type.ShortcutOverride and layer.wants_key(event):
+                # The drawing gets the key, not a window shortcut.
+                event.accept()
+                return True
+            if etype == QEvent.Type.KeyPress and layer.handle_key(event):
+                event.accept()
+                return True
+            if watched is self.viewport() and etype in {
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+                QEvent.Type.MouseButtonDblClick,
+                QEvent.Type.MouseMove,
+            }:
+                # The drawing canvas in the scene takes the mouse; the ROI
+                # tools and Shift-drag ROI below stay out of it.
+                return super().eventFilter(watched, event)
         if watched in {self, self.viewport()}:
             etype = event.type()
             if (
@@ -3005,6 +2965,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             if 0 <= iy < self.current_image.shape[0] and 0 <= ix < self.current_image.shape[1]:
                 value = float(self.current_image[iy, ix])
         self.signals.mouse_moved.emit(x, y, value)
+        if self.drawing_layer.is_active():
+            return  # Shift constrains the drawing there: no linked cursor
         if self._shift_mouse_active or (
             QApplication.keyboardModifiers()
             & Qt.KeyboardModifier.ShiftModifier
@@ -3012,6 +2974,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.signals.linked_cursor_moved.emit(x, y)
 
     def _mouse_clicked(self, event) -> None:
+        if self.drawing_layer.is_active():
+            return  # clicks draw; no click-to-drift or point inspection
         pos = self.plot.vb.mapSceneToView(event.scenePos())
         x, y = float(pos.x()), float(pos.y())
         if event.double():

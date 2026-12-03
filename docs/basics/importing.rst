@@ -53,8 +53,13 @@ Browser. The files are copied into the experiment; nothing is moved.
 Good to know
 ------------
 
-* **Formats:** TIFF, Elmitec DAT, NumPy NPY, HDF5, Igor IBW, Igor
-  experiments (H5XP, PXP). Details in :doc:`../file_formats`.
+* **Formats:** TIFF, PNG, JPEG, GIF, Elmitec DAT, NumPy NPY, HDF5, Igor
+  IBW, Igor experiments (H5XP, PXP). Details in :doc:`../file_formats`.
+* **Stacks in one file:** a multi-page TIFF or an animated GIF loads as one
+  stack, a layer per page or frame. **Load as stack** joins several such
+  files, or single pictures, into one stack.
+* **Colour pictures** become gray (luminance); see
+  :doc:`../file_formats`.
 * **Igor packed experiments (.pxp):** the browser shows their data folders,
   with 1D waves as profiles. Text, complex and empty waves are left out; the
   status bar says how many.

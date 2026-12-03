@@ -24,6 +24,7 @@ dependencies = [
     "h5py",
     "igor2",
     "tifffile",
+    "pillow",
     "opencv-python-headless",
     "xarray",
 ]

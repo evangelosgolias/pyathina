@@ -29,8 +29,9 @@ the apply buttons to apply to all visible image windows.
 
 **Distance** or **Angle** (key **I**) opens the measurement window: drag the
 cursors, press **Save** to mark the result on the image, **Undo** or **Clear**
-to remove markings. **Add scale bar...** adds a calibrated reference length; **Color wheel
-Add...** adds a key for maps of angles.
+to remove markings. **⌘T** opens the drawing tools for text, arrows and
+shapes on the image, a calibrated scale bar and a color wheel (a key for maps
+of angles) (:ref:`drawing`).
 Measurement **Set scale...** does not rewrite dataset coordinates. More:
 :doc:`how_to_display_export`, :doc:`how_to_profiles`.
 
@@ -135,8 +136,9 @@ For angular stacks, verify that Z contains the intended angles, choose
 **Fit XMLD map**, review the model/settings, and run the fit. Use **Inspect
 XMLD fit** on a saved result to check how the model describes the data.
 **Segment** separates domains; **Polar plot** combines an angle map with a
-matching radius map. Choose angle units and periodicity before interpreting
-the plot. More: :doc:`how_to_xmcd_domains`.
+matching radius map; **Angle histogram** counts the pixels of an angle map
+per direction, as a rose that follows the image. Choose angle units and
+periodicity before interpreting the plot. More: :doc:`how_to_xmcd_domains`.
 
 Experimental analysis
 ----------------------

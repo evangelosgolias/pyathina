@@ -60,11 +60,14 @@ with the experiment.
 Display annotations
 -------------------
 
-Saved image measurements use ``pyathina_measurements``. Scale-bar settings use
-``pyathina_scale_bar`` and record the calibrated X-axis length, units,
-visibility, screen anchor, style, and update time. These annotations therefore
-remain associated with the dataset when its display window or experiment is
-reopened.
+Saved image measurements use ``pyathina_measurements``. Drawings over the
+image (text, shapes, scale bars and color wheels) use ``pyathina_drawing``:
+one record per object with its kind, points, pin, style and, for a scale bar,
+its length in X-axis units. Earlier versions kept the scale bar in
+``pyathina_scale_bar`` and the color wheel in ``pyathina_color_wheel``; such
+datasets show them as drawing objects and move them to ``pyathina_drawing`` at
+the next change. These annotations therefore remain associated with the
+dataset when its display window or experiment is reopened.
 
 Profile and image measurement scale settings are intentionally display
 metadata. Setting a scale changes reported and marked distances, but it does

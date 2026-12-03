@@ -87,6 +87,7 @@ from pyathina.experiment import (
     format_size,
 )
 from pyathina.data_browser_menu import show_shortcut_hint
+from pyathina.angle_histogram import AngleHistogramWindow
 from pyathina.domain_polar import (
     DomainPolarDialog,
     DomainPolarPlotWindow,
@@ -242,7 +243,12 @@ from pyathina.cloud_files import (
     online_only_files,
     total_size,
 )
-from pyathina.color_wheel import check_wheel_range
+from pyathina.drawing import (
+    DRAWING_METADATA_KEY,
+    LEGACY_COLOR_WHEEL_KEY,
+    LEGACY_SCALE_BAR_KEY,
+)
+from pyathina.drawing_palette import DrawingPalette
 from pyathina.workers import (
     AlignmentWorker,
     BackgroundCall,
@@ -271,8 +277,6 @@ from pyathina.workspace import (
     ImageFilterDialog,
     IndividualProcessingWindow,
     MEASUREMENT_METADATA_KEY,
-    SCALE_BAR_METADATA_KEY,
-    COLOR_WHEEL_METADATA_KEY,
     FolderNoteDialog,
     MetadataDialog,
     NotebookWindow,
@@ -486,6 +490,11 @@ class MainWindow(QMainWindow):
             StackDisplayWindow,
         ] = {}
         self._active_stack_display_window: StackDisplayWindow | None = None
+        # One floating drawing-tools panel; it works on the active window.
+        self.drawing_palette: DrawingPalette | None = None
+        # One angle histogram; it follows the active window, as the
+        # drawing tools do.
+        self.angle_histogram_window: AngleHistogramWindow | None = None
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.additional_saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.saved_profile_registry = SavedProfileWindowRegistry(
@@ -1312,18 +1321,6 @@ class MainWindow(QMainWindow):
         self.processing.inverse_two_pi_toggled.connect(
             self.set_active_measurement_two_pi
         )
-        self.processing.add_scale_bar_requested.connect(
-            self.add_active_scale_bar
-        )
-        self.processing.add_color_wheel_requested.connect(
-            self.add_active_color_wheel
-        )
-        self.processing.remove_color_wheel_requested.connect(
-            self.remove_active_color_wheel
-        )
-        self.processing.remove_scale_bar_requested.connect(
-            self.remove_active_scale_bar
-        )
         self.workspace.shortcuts_requested.connect(
             self.toggle_shortcut_cheatsheet
         )
@@ -1356,6 +1353,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.domain_polar_plot_requested.connect(
             self.make_domain_polar_plot
+        )
+        self.processing.angle_histogram_requested.connect(
+            self.show_angle_histogram
         )
         self.processing.combination_metadata_toggled.connect(
             self.set_combination_metadata_visible
@@ -3209,6 +3209,12 @@ class MainWindow(QMainWindow):
                 "Magnetism/FE",
             ),
             UserCommand(
+                "angle_histogram",
+                "Angle histogram",
+                self.show_angle_histogram,
+                "Magnetism/FE",
+            ),
+            UserCommand(
                 "xps_reference",
                 "XPS periodic table",
                 self.show_xps_reference,
@@ -3284,6 +3290,14 @@ class MainWindow(QMainWindow):
                 "Measurements",
                 has_active,
                 "I",
+            ),
+            UserCommand(
+                "drawing_tools",
+                "Drawing tools (text, arrows, shapes)",
+                self.toggle_drawing_tools,
+                "View",
+                None,
+                "Ctrl+T",
             ),
             UserCommand(
                 "extract_layers",
@@ -5237,7 +5251,8 @@ class MainWindow(QMainWindow):
             self,
             "Select image files to load as one stack",
             "",
-            "Stacks (*.npy *.h5 *.hdf5 *.hdf *.ptyr *.tif *.tiff *.dat *.ibw);;"
+            "Image files (*.npy *.h5 *.hdf5 *.hdf *.ptyr *.tif *.tiff *.dat "
+            "*.ibw *.png *.jpg *.jpeg *.gif);;"
             "All files (*)",
         )
         if paths:
@@ -7619,120 +7634,114 @@ class MainWindow(QMainWindow):
         item.stack.data_array.attrs = attrs
         self._refresh_browser(select_id=item.item_id)
 
-    def add_active_scale_bar(self) -> None:
-        """Prompt for and display a calibrated scale bar."""
-        display = self._active_measurement_window()
-        if display is None:
-            return
-        state = display.viewer.scale_bar_state()
-        current = state.get("value")
-        if current is None:
-            edges = display.stack.axis_edges("x")
-            current = abs(float(edges[-1]) - float(edges[0])) / 5.0
-        units = display.stack.axis_units("x").strip()
-        unit_text = f" ({units})" if units else " (X-axis units)"
-        value, accepted = QInputDialog.getDouble(
-            self,
-            "Add scale bar",
-            f"Scale-bar length{unit_text}:",
-            max(float(current), 1e-12),
-            1e-12,
-            1e300,
-            8,
-        )
-        if not accepted:
-            return
+    # ------------------------------------------------------ drawing tools
+    def _drawing_target(self) -> StackDisplayWindow | None:
+        """The image window the drawing tools work on: the active one,
+        unless it shows a protected backup."""
+        window = self._active_stack_display_window
+        if window is None:
+            return None
         try:
-            display.set_scale_bar(value)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot add scale bar", str(exc))
+            window.isVisible()
+        except RuntimeError:  # closed meanwhile
+            return None
+        item = self.experiment.get(str(window.item_id))
+        if item is None or item.kind == "backup" or item.stack is None:
+            return None
+        return window
 
-    def remove_active_scale_bar(self) -> None:
-        """Remove the scale bar from the active image window."""
-        display = self._active_measurement_window()
-        if display is not None:
-            display.remove_scale_bar()
-
-    def _save_scale_bar_state(self, item_id: str, state) -> None:
-        """Persist scale-bar display settings in dataset metadata."""
-        item = self.experiment.get(str(item_id))
-        if item is None or item.stack is None or not isinstance(state, dict):
-            return
-        attrs = dict(item.stack.data_array.attrs)
-        attrs[SCALE_BAR_METADATA_KEY] = dict(state)
-        item.stack.data_array.attrs = attrs
-        self._refresh_browser(select_id=item.item_id)
-        action = "Added" if state.get("visible") else "Removed"
-        self.statusBar().showMessage(
-            f"{action} scale bar for {item.name}; metadata updated."
+    def _drawing_tools_open_on(self, window) -> bool:
+        palette = self.drawing_palette
+        return bool(
+            palette is not None
+            and palette.isVisible()
+            and window is not None
+            and palette.layer is window.viewer.drawing_layer
         )
 
-    def add_active_color_wheel(self) -> None:
-        """Ask for the first and last value and show the color wheel."""
-        display = self._active_measurement_window()
-        if display is None:
-            return
-        state = display.viewer.color_wheel_state()
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Add color wheel")
-        form = QFormLayout(dialog)
-        form.addRow(QLabel(
-            "One turn of the colormap, from the first to the last value.\n"
-            "Each direction on the wheel (degrees, anticlockwise from the\n"
-            "right) shows the color of that angle: for -90 to 90 every\n"
-            "color appears twice, on opposite sides."
-        ))
-        edit_first = QLineEdit(f"{state['first']:.10g}")
-        edit_last = QLineEdit(f"{state['last']:.10g}")
-        form.addRow("First value:", edit_first)
-        form.addRow("Last value:", edit_last)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        form.addRow(buttons)
-
-        def accept() -> None:
-            try:
-                first = float(edit_first.text())
-                last = float(edit_last.text())
-                check_wheel_range(first, last)
-            except ValueError as exc:
-                message = (
-                    str(exc) if "could not convert" not in str(exc)
-                    else "The first and last values must be numbers."
-                )
-                QMessageBox.warning(dialog, "Cannot add color wheel", message)
+    def toggle_drawing_tools(
+        self, window: StackDisplayWindow | None = None
+    ) -> None:
+        """Show or hide the drawing tools (⌘T): text, arrows, shapes,
+        scale bars and color wheels on the active image window, or on
+        ``window`` (its right-click menu). While open they follow the
+        active image window."""
+        palette = self.drawing_palette
+        if window is None:
+            if palette is not None and palette.isVisible():
+                palette.close()
                 return
-            dialog.accept()
+            target = self._drawing_target()
+        else:
+            if self._drawing_tools_open_on(window):
+                palette.close()
+                return
+            item = self.experiment.get(str(window.item_id))
+            if item is None or item.kind == "backup":
+                QMessageBox.information(
+                    self,
+                    "Backup is protected",
+                    "Make a copy of regular data to draw on it.",
+                )
+                return
+            target = window
+        if palette is None:
+            palette = DrawingPalette(self)
+            self.drawing_palette = palette
+        palette.set_layer(
+            target.viewer.drawing_layer if target is not None else None,
+            target.windowTitle() if target is not None else "",
+        )
+        if not palette.isVisible():
+            palette.adjustSize()
+            place_beside(palette, target if target is not None else self)
+        palette.show()
+        palette.raise_()
+        if target is not None:
+            self.statusBar().showMessage(
+                "Drawing tools: pick a tool and draw on the image. "
+                "Done gives the mouse back to the image."
+            )
 
-        buttons.accepted.connect(accept)
-        buttons.rejected.connect(dialog.reject)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+    def _retarget_drawing_palette(self) -> None:
+        """While open, the drawing tools follow the active image window."""
+        palette = self.drawing_palette
+        if palette is None or not palette.isVisible():
             return
-        display.set_color_wheel(
-            float(edit_first.text()), float(edit_last.text())
+        target = self._drawing_target()
+        palette.set_layer(
+            target.viewer.drawing_layer if target is not None else None,
+            target.windowTitle() if target is not None else "",
         )
 
-    def remove_active_color_wheel(self) -> None:
-        """Remove the color wheel from the active image window."""
-        display = self._active_measurement_window()
-        if display is not None:
-            display.remove_color_wheel()
+    def _update_drawing_tools_action(self, action, window) -> None:
+        """The image menu's Drawing tools item: checked while open there."""
+        action.setCheckable(True)
+        action.setChecked(self._drawing_tools_open_on(window))
+        show_shortcut_hint(
+            action,
+            self._effective_command_shortcuts().get("drawing_tools", ""),
+        )
 
-    def _save_color_wheel_state(self, item_id: str, state) -> None:
-        """Keep the color wheel in the dataset's metadata."""
+    def _save_drawing_state(self, item_id: str, records) -> None:
+        """Keep the drawing in the dataset's metadata; the dataset's other
+        windows show the change."""
         item = self.experiment.get(str(item_id))
-        if item is None or item.stack is None or not isinstance(state, dict):
+        if item is None or item.stack is None or not isinstance(records, list):
             return
         attrs = dict(item.stack.data_array.attrs)
-        attrs[COLOR_WHEEL_METADATA_KEY] = dict(state)
+        if records:
+            attrs[DRAWING_METADATA_KEY] = [dict(record) for record in records]
+        else:
+            attrs.pop(DRAWING_METADATA_KEY, None)
+        # A scale bar or color wheel saved before they were drawing objects
+        # is one of the records now (or was removed with the tools).
+        attrs.pop(LEGACY_SCALE_BAR_KEY, None)
+        attrs.pop(LEGACY_COLOR_WHEEL_KEY, None)
         item.stack.data_array.attrs = attrs
-        self._refresh_browser(select_id=item.item_id)
-        action = "Added" if state.get("visible") else "Removed"
-        self.statusBar().showMessage(
-            f"{action} color wheel for {item.name}; metadata updated."
-        )
+        for window in self._stack_displays_for_item(item.item_id):
+            window.load_drawing()
+        self._schedule_modified_marker()
 
     def bin_active_image(self) -> None:
         context = self._active_context()
@@ -8376,7 +8385,8 @@ class MainWindow(QMainWindow):
                 saved = self.experiment.add_profile(array, name=name, kind="spectral_pca", parent_id=folder.folder_id)
             else:
                 saved = self.experiment.add_stack(ImageStack.from_xarray(array, name=name),
-                                                   name=name, kind="spectral_pca", parent_id=folder.folder_id)
+                                                   name=name, kind="spectral_pca", parent_id=folder.folder_id,
+                                                   derived=True)
         self._refresh_browser(select_id=saved.item_id)
         self._mark_experiment_dirty("spectral_pca")
         self.statusBar().showMessage(f"Saved {len(outputs)} PCA datasets in {folder.name}.")
@@ -8459,6 +8469,7 @@ class MainWindow(QMainWindow):
             result,
             name=name,
             kind=kind,
+            derived=True,
             parent_id=source.parent_id,
         )
         self._refresh_browser(select_id=saved.item_id)
@@ -8531,6 +8542,7 @@ class MainWindow(QMainWindow):
             result,
             name=f"{source.name}_particles",
             kind="particle label map",
+            derived=True,
             parent_id=source.parent_id,
         )
         self._refresh_browser(select_id=saved.item_id)
@@ -8842,6 +8854,7 @@ class MainWindow(QMainWindow):
             result,
             name=result.name,
             kind="FFT filtered image",
+            derived=True,
             parent_id=source.parent_id,
         )
         self._refresh_browser(select_id=saved.item_id)
@@ -9439,6 +9452,7 @@ class MainWindow(QMainWindow):
             result,
             name=result.name,
             kind="saved layer",
+            derived=True,
             parent_id=item.parent_id,
         )
         self._refresh_browser(select_id=saved.item_id)
@@ -9515,6 +9529,7 @@ class MainWindow(QMainWindow):
                     result,
                     name=result.name,
                     kind="extracted image",
+                    derived=True,
                     parent_id=folder.folder_id,
                 )
             )
@@ -9822,6 +9837,59 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def _angle_histogram_target(self) -> StackDisplayWindow | None:
+        """The image window the angle histogram counts: the active one."""
+        window = self._active_stack_display_window
+        if window is None:
+            return None
+        try:
+            window.isVisible()
+        except RuntimeError:  # closed meanwhile
+            return None
+        item = self.experiment.get(str(window.item_id))
+        if item is None or item.stack is None:
+            return None
+        return window
+
+    def show_angle_histogram(self) -> None:
+        """Show the angle histogram: pixels per angle of the active image
+        as a rose plot, following the active image window."""
+        window = self.angle_histogram_window
+        if window is None:
+            window = AngleHistogramWindow(
+                self,
+                # Opening a file replaces self.experiment: look it up each time.
+                item_for=lambda item_id: self.experiment.get(item_id),
+                image_items=lambda: [
+                    item for item in self.experiment.items() if item.is_image
+                ],
+                selected_items=lambda: [
+                    item
+                    for item in (
+                        self.experiment.get(item_id)
+                        for item_id in self.workspace.selected_item_ids()
+                    )
+                    if item is not None and item.is_image
+                ],
+                save_profile=lambda profile, name: self._save_line_analysis(
+                    profile, name=name, kind="angle histogram"
+                ),
+            )
+            self.angle_histogram_window = window
+        target = self._angle_histogram_target()
+        window.set_target(target)
+        if not window.isVisible():
+            place_beside(window, target if target is not None else self)
+        window.show()
+        window.raise_()
+
+    def _retarget_angle_histogram(self) -> None:
+        """While open, the angle histogram follows the active image window."""
+        window = self.angle_histogram_window
+        if window is None or not window.isVisible():
+            return
+        window.set_target(self._angle_histogram_target())
 
     def _remove_domain_polar_window(self, window) -> None:
         if window in self.domain_polar_windows:
@@ -11080,6 +11148,7 @@ class MainWindow(QMainWindow):
             stack,
             name=name,
             kind=kind,
+            derived=True,
             parent_id=self.experiment.current_folder_id,
         )
         self._refresh_browser(select_id=item.item_id)
@@ -11180,8 +11249,7 @@ class MainWindow(QMainWindow):
                 item_id
             )
         )
-        window.scale_bar_changed.connect(self._save_scale_bar_state)
-        window.color_wheel_changed.connect(self._save_color_wheel_state)
+        window.drawing_changed.connect(self._save_drawing_state)
         window.signals.left_clicked.connect(
             lambda x, y, item_id=item.item_id: (
                 self._on_display_left_clicked(item_id, x, y)
@@ -11830,6 +11898,11 @@ class MainWindow(QMainWindow):
         window: StackDisplayWindow,
     ) -> None:
         """Unregister one display without affecting sibling instances."""
+        palette = self.drawing_palette
+        if palette is not None and palette.layer is window.viewer.drawing_layer:
+            palette.set_layer(None)  # until another image window is active
+        if self.angle_histogram_window is not None:
+            self.angle_histogram_window.forget(window)
         item_id = str(window.item_id)
         display_id = str(getattr(window, "display_id", item_id))
         self._unlink_view(display_id)
@@ -11989,6 +12062,8 @@ class MainWindow(QMainWindow):
         self._active_stack_display_window = (
             window if isinstance(window, StackDisplayWindow) else None
         )
+        self._retarget_drawing_palette()
+        self._retarget_angle_histogram()
         if isinstance(window, StackDisplayWindow):
             window.set_measurement_annotation_editing(
                 self.processing.btn_edit_measurement_markings.isChecked()
@@ -14347,6 +14422,14 @@ class MainWindow(QMainWindow):
             lambda i=item_id: self._apply_saved_rect_roi(i),
             enabled=self._has_saved_rect_roi,
         )
+        viewer.add_context_separator()
+        viewer.add_context_action(
+            "Drawing tools",
+            lambda target=window: self.toggle_drawing_tools(target),
+            update=lambda action, target=window: (
+                self._update_drawing_tools_action(action, target)
+            ),
+        )
         # Igor athina's "Delete backup wave" and "Close and delete".
         viewer.add_context_separator()
         viewer.add_context_action(
@@ -15580,6 +15663,7 @@ class MainWindow(QMainWindow):
             stack,
             name=stack.name,
             kind=kind,
+            derived=True,
             parent_id=self.experiment.current_folder_id,
         )
         self._refresh_browser(select_id=item.item_id)
@@ -16258,6 +16342,7 @@ class MainWindow(QMainWindow):
                     chunk,
                     name=chunk.name,
                     kind="extracted chunk",
+                    derived=True,
                     parent_id=folder.folder_id,
                 )
             )
@@ -16601,6 +16686,7 @@ class MainWindow(QMainWindow):
             result,
             name=settings["name"],
             kind="4D",
+            derived=True,
             parent_id=items[0].parent_id,
         )
         self._refresh_browser(select_id=saved.item_id)

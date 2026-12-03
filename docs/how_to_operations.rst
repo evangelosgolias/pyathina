@@ -106,7 +106,7 @@ Image display windows
 Profilers
 ---------
 
-``Draw``
+``ROI Draw``
    Select ``Line``, ``Rectangle``, ``Circle``, ``Ellipse``, or ``Polygon``.
    The selected button turns yellow. ``Clear`` removes the active drawing
    selection immediately.
@@ -471,20 +471,10 @@ Explore
 ``Adjust inverse scale by 2π``
    Applies the common reciprocal-space ``2π`` scaling factor.
 
-``Add...`` and ``Remove`` scale bar
-   Add or remove a scale bar from the active image display.
-
-``Add...`` and ``Remove`` color wheel
-   Add or remove a color wheel at the top-right of the active image: the
-   colormap folded around a circle, as a key for maps of angles. The popup
-   asks for the first and last value, one turn of the colormap (at most 360
-   apart). Each direction on the wheel, counted in degrees anticlockwise from
-   the right, has the color of that angle in the image. For ``-90`` to ``90``
-   (an axis, where θ and θ + 180° are the same) every color appears twice, on
-   opposite sides; for ``0`` to ``360`` it appears once. Use a cyclic colormap
-   such as ``twilight_shifted``. The wheel follows the colormap and the
-   histogram levels, stays round and the same size when zooming, is copied
-   with the image and is saved with the dataset.
+Scale bar and color wheel
+   Added with the drawing tools (⌘T > **Scale bar…** or **Color wheel…**),
+   where they can be moved, resized and removed like the other drawing
+   objects; see :ref:`drawing`.
 
 Magnetism and ferroelectric tools
 ---------------------------------
@@ -519,6 +509,11 @@ Magnetism and ferroelectric tools
 
 ``Polar plot``
    Builds a domain polar profile from angle and radius datasets.
+
+``Angle histogram``
+   Counts the pixels of the active angle map per direction and draws them as
+   a rose in the image's colors. It follows the image's layer, ROI and
+   levels; see :ref:`angle-histogram`.
 
 ``Fit XMLD map``
    Fits an angular XMLD model independently at each pixel. The default

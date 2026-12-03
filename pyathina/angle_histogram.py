@@ -1,0 +1,1182 @@
+"""Angle histogram: how many pixels of an angle map point each way.
+
+A rose plot, one wedge per angular bin, that follows the active image
+window: its layer, its ROI, its colormap and levels. Angles count
+anticlockwise from the right, as on the color wheel, and each wedge has the
+color its direction has on the image (on the image's color wheel, if it has
+one). A series puts one rose per layer, or per dataset, side by side on one
+scale.
+"""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Callable
+from dataclasses import dataclass
+from math import ceil, gcd, sqrt
+from pathlib import Path
+import re
+from typing import Any
+
+import numpy as np
+import pyqtgraph as pg
+import xarray as xr
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGraphicsItem,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
+from pyathina.color_wheel import lut_colors, wheel_values
+from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.settings import app_settings
+from pyathina.theme import apply_plot_theme, set_label_role, tokens
+
+PERIODS = (360, 180, 90)
+DEFAULT_BIN_WIDTH = 5.0
+DEGREE_LABELS = tuple(f"{angle}°" for angle in range(0, 360, 45))
+_SETTINGS_PREFIX = "angle_histogram"
+_LIMIT = 1.45  # view half-width: the rose has radius 1, labels sit at 1.2
+
+
+@dataclass(frozen=True)
+class AngleHistogram:
+    """Pixels per angular bin over one period, in degrees from 0."""
+
+    counts: np.ndarray
+    period: int
+
+    @property
+    def bins(self) -> int:
+        return int(len(self.counts))
+
+    @property
+    def bin_width(self) -> float:
+        return float(self.period) / self.bins
+
+    @property
+    def centers(self) -> np.ndarray:
+        return (np.arange(self.bins) + 0.5) * self.bin_width
+
+    @property
+    def total(self) -> int:
+        return int(np.sum(self.counts))
+
+    @property
+    def percent(self) -> np.ndarray:
+        total = self.total
+        if not total:
+            return np.zeros(self.bins, dtype=np.float64)
+        return np.asarray(self.counts, dtype=np.float64) * (100.0 / total)
+
+    def values(self, radius: str) -> np.ndarray:
+        """Wedge values: ``"percent"`` of the pixels counted, or ``"pixels"``."""
+        if radius == "pixels":
+            return np.asarray(self.counts, dtype=np.float64)
+        return self.percent
+
+
+def count_angles(
+    angles,
+    *,
+    period: int = 180,
+    bin_width: float = DEFAULT_BIN_WIDTH,
+    unit: str = "degrees",
+    mask=None,
+) -> AngleHistogram:
+    """Count the finite values of an angle map (inside ``mask``, if given)
+    in bins of about ``bin_width`` degrees over one ``period``. Angles a
+    period apart count in the same bin: with 180°, θ and θ + 180°."""
+    period = int(period)
+    if period not in PERIODS:
+        raise ValueError("The symmetry must be 360°, 180° or 90°.")
+    width = float(bin_width)
+    if not np.isfinite(width) or width <= 0.0:
+        raise ValueError("The bin width must be above 0°.")
+    bins = max(1, int(round(period / width)))
+    values = np.asarray(angles, dtype=np.float64)
+    selected = np.isfinite(values)
+    if mask is not None:
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != values.shape:
+            raise ValueError("The mask must have the image's size.")
+        selected &= mask
+    values = values[selected]
+    if str(unit).casefold() in {"radians", "radian", "rad"}:
+        values = np.degrees(values)
+    folded = np.mod(values, float(period))
+    index = np.minimum((folded * (bins / period)).astype(np.int64), bins - 1)
+    counts = np.bincount(index, minlength=bins).astype(np.int64)
+    return AngleHistogram(counts=counts, period=period)
+
+
+def guess_angle_unit(values, units: str = "") -> str:
+    """``"radians"`` or ``"degrees"`` for an angle map: from its units, else
+    from its values (radians when they all lie within ±2π and spread over
+    more than half a radian)."""
+    text = str(units or "").strip().casefold()
+    if text in {"rad", "radian", "radians"}:
+        return "radians"
+    if text in {"deg", "degree", "degrees", "°"}:
+        return "degrees"
+    finite = np.asarray(values, dtype=np.float64)
+    finite = finite[np.isfinite(finite)]
+    if (
+        finite.size
+        and float(np.max(np.abs(finite))) <= 2.0 * np.pi + 1e-9
+        and float(np.ptp(finite)) > 0.5
+    ):
+        return "radians"
+    return "degrees"
+
+
+def direction_colors(
+    directions,
+    color_source,
+    *,
+    unit: str = "degrees",
+    wheel_range: tuple[float, float] | None = None,
+) -> np.ndarray:
+    """RGB (uint8) of directions (degrees, anticlockwise from the right) as
+    the image shows them. A direction takes the color of the value it
+    stands for: on the image's color wheel (``wheel_range``, in degrees),
+    else folded into the image's levels (one turn at most)."""
+    directions = np.asarray(directions, dtype=np.float64)
+    radians = str(unit).casefold().startswith("rad")
+    if color_source is None:
+        return lut_colors(None, np.mod(directions, 360.0))
+    if wheel_range is not None and not radians:
+        first, last = (float(value) for value in wheel_range)
+    else:
+        low, high = (float(value) for value in color_source.getLevels())
+        if radians:
+            low, high = np.degrees(low), np.degrees(high)
+        span = high - low
+        if not np.isfinite(span) or span <= 0.0 or span > 360.0:
+            span = 360.0
+        first, last = low, low + span
+    values = wheel_values(directions, first, last)
+    if radians:
+        values = np.radians(values)
+    return lut_colors(color_source, values)
+
+
+# ------------------------------------------------------------ crystal labels
+
+def parse_direction(text: str) -> tuple[int, ...]:
+    """Miller indices from text such as ``[1-10]``, ``[-1 1 0]`` or ``110``."""
+    body = str(text).strip().strip("[]<>()").strip()
+    if not body:
+        raise ValueError("Enter a direction, such as [100].")
+    try:
+        if re.search(r"[\s,]", body):
+            indices = tuple(int(part) for part in re.split(r"[\s,]+", body) if part)
+        elif re.fullmatch(r"(-?\d)+", body):
+            indices = tuple(int(part) for part in re.findall(r"-?\d", body))
+        else:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"{text!r} is not a direction. Write it as [1-10] or [1 -1 0]."
+        ) from None
+    if not 2 <= len(indices) <= 4:
+        raise ValueError(f"{text!r} needs two to four indices.")
+    if not any(indices):
+        raise ValueError("A direction can't be all zeros.")
+    return indices
+
+
+def _reduced(vector: tuple[int, ...]) -> tuple[int, ...]:
+    divisor = 0
+    for value in vector:
+        divisor = gcd(divisor, abs(value))
+    return tuple(value // divisor for value in vector) if divisor else vector
+
+
+def direction_html(indices: tuple[int, ...]) -> str:
+    """``[1̄10]`` as rich text: a negative index has a bar over it."""
+    separator = " " if any(abs(value) > 9 for value in indices) else ""
+    parts = [
+        f'<span style="text-decoration: overline">{abs(value)}</span>'
+        if value < 0
+        else str(value)
+        for value in indices
+    ]
+    return "[" + separator.join(parts) + "]"
+
+
+def crystal_direction_labels(first: str, second: str) -> list[str]:
+    """Rich-text labels for 0°, 45°, …, 315°: ``first`` at 0° and ``second``
+    at 90°. The diagonals are the directions between them when the two are
+    perpendicular and equally long (as [100] and [010] are), else blank."""
+    a, b = parse_direction(first), parse_direction(second)
+    if len(a) != len(b):
+        raise ValueError("Both directions need the same number of indices.")
+
+    def plus(u, v):
+        return tuple(x + y for x, y in zip(u, v))
+
+    def minus(u):
+        return tuple(-x for x in u)
+
+    labels: list[tuple[int, ...] | None] = [a, None, b, None, minus(a), None, minus(b), None]
+    if sum(x * x for x in a) == sum(x * x for x in b) and not sum(
+        x * y for x, y in zip(a, b)
+    ):
+        labels[1] = _reduced(plus(a, b))
+        labels[3] = _reduced(plus(b, minus(a)))
+        labels[5] = _reduced(minus(plus(a, b)))
+        labels[7] = _reduced(plus(a, minus(b)))
+    return [direction_html(label) if label is not None else "" for label in labels]
+
+
+# ---------------------------------------------------------------- drawing
+
+def _wedge_path(start_degrees: float, width_degrees: float, radius: float) -> QPainterPath:
+    steps = max(2, int(ceil(width_degrees / 2.0)))
+    angles = np.radians(np.linspace(start_degrees, start_degrees + width_degrees, steps + 1))
+    polygon = QPolygonF([QPointF(0.0, 0.0)])
+    for angle in angles:
+        polygon.append(QPointF(radius * np.cos(angle), radius * np.sin(angle)))
+    path = QPainterPath()
+    path.addPolygon(polygon)
+    path.closeSubpath()
+    return path
+
+
+class _RoseItem(QGraphicsItem):
+    """The wedges, spokes and rings of a rose, painted in one item (view
+    coordinates: the rose has radius 1, y up)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._wedges: list[tuple[QPainterPath, QColor]] = []
+        self._rings: list[float] = []
+        self._guide = QColor("#9aa1aa")
+        self._gap: QColor | None = None
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
+        return QRectF(-1.05, -1.05, 2.1, 2.1)
+
+    def set_content(self, wedges, rings, *, guide: QColor, gap: QColor | None) -> None:
+        self._wedges = list(wedges)
+        self._rings = list(rings)
+        self._guide = QColor(guide)
+        self._gap = QColor(gap) if gap is not None else None
+        self.update()
+
+    def paint(self, painter, _option, _widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        faint = QColor(self._guide)
+        faint.setAlphaF(0.45)
+        guide_pen = QPen(faint)
+        guide_pen.setCosmetic(True)
+        guide_pen.setWidthF(0.8)
+        painter.setPen(guide_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for angle in np.radians(np.arange(0, 360, 45)):
+            painter.drawLine(QPointF(0.0, 0.0), QPointF(np.cos(angle), np.sin(angle)))
+        for radius in self._rings[:-1]:
+            painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
+        if self._gap is not None:
+            gap_pen = QPen(self._gap)
+            gap_pen.setCosmetic(True)
+            gap_pen.setWidthF(0.7)
+            painter.setPen(gap_pen)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+        for path, color in self._wedges:
+            painter.setBrush(color)
+            painter.drawPath(path)
+        outline = QPen(self._guide)
+        outline.setCosmetic(True)
+        outline.setWidthF(1.0)
+        painter.setPen(outline)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self._rings:
+            painter.drawEllipse(QPointF(0.0, 0.0), self._rings[-1], self._rings[-1])
+
+
+def _format_value(value: float, radius: str) -> str:
+    if radius == "pixels":
+        return f"{int(round(value)):,}"
+    return f"{value:.3g}%"
+
+
+class RoseCanvas:
+    """Draws an angle histogram as a rose in a pyqtgraph PlotItem."""
+
+    def __init__(self, plot: pg.PlotItem) -> None:
+        self.plot = plot
+        plot.setAspectLocked(True)
+        plot.hideAxis("left")
+        plot.hideAxis("bottom")
+        plot.setMouseEnabled(x=False, y=False)
+        plot.setMenuEnabled(False)
+        plot.hideButtons()
+        plot.vb.disableAutoRange()
+        plot.vb.setRange(xRange=(-_LIMIT, _LIMIT), yRange=(-_LIMIT, _LIMIT), padding=0)
+        self.rose = _RoseItem()
+        plot.addItem(self.rose)
+        self._texts: list[pg.TextItem] = []
+
+    def _text(self, html: str, x: float, y: float, anchor, *, fill=None) -> None:
+        item = pg.TextItem(html=html, anchor=anchor, fill=fill)
+        item.setPos(x, y)
+        item.setZValue(10)
+        self.plot.addItem(item)
+        self._texts.append(item)
+
+    def draw(
+        self,
+        histogram: AngleHistogram | None,
+        colors: np.ndarray | None = None,
+        *,
+        radius: str = "percent",
+        area_true: bool = False,
+        labels=DEGREE_LABELS,
+        scale: float | None = None,
+        caption: str = "",
+        message: str = "",
+    ) -> None:
+        """Draw ``histogram`` (None: guides only). ``colors`` holds the RGB
+        of each wedge around the full circle; ``scale`` is the value at the
+        outer ring (default: the largest)."""
+        for item in self._texts:
+            self.plot.removeItem(item)
+        self._texts = []
+        theme = tokens()
+        foreground, muted = theme.plot_fg, theme.muted
+        wedges = []
+        rings = [1.0]
+        if histogram is not None and histogram.total:
+            values = histogram.values(radius)
+            top = float(scale) if scale else float(np.max(values))
+            if top > 0.0:
+                repeats = 360 // histogram.period
+                width = histogram.bin_width
+                for index in range(histogram.bins * repeats):
+                    fraction = min(1.0, float(values[index % histogram.bins]) / top)
+                    if fraction <= 0.0:
+                        continue
+                    length = sqrt(fraction) if area_true else fraction
+                    if colors is not None:
+                        red, green, blue = (int(c) for c in colors[index][:3])
+                        color = QColor(red, green, blue)
+                    else:
+                        color = QColor(theme.accent)
+                    wedges.append((_wedge_path(index * width, width, length), color))
+                half = sqrt(0.5) if area_true else 0.5
+                rings = [half, 1.0]
+                background = QColor(theme.plot_bg)
+                background.setAlpha(190)
+                for ring, value in ((half, top / 2.0), (1.0, top)):
+                    angle = np.radians(67.5)
+                    self._text(
+                        f'<span style="color:{muted}">{_format_value(value, radius)}</span>',
+                        ring * np.cos(angle),
+                        ring * np.sin(angle),
+                        (0.0, 1.0),
+                        fill=pg.mkBrush(background),
+                    )
+        gap = QColor(theme.plot_bg) if histogram is not None and histogram.bin_width >= 3.0 else None
+        self.rose.set_content(wedges, rings, guide=QColor(muted), gap=gap)
+        for index, label in enumerate(labels):
+            if not label:
+                continue
+            angle = np.radians(45.0 * index)
+            self._text(
+                f'<span style="color:{foreground}">{label}</span>',
+                1.2 * np.cos(angle),
+                1.2 * np.sin(angle),
+                (0.5, 0.5),
+            )
+        if caption:
+            self._text(
+                f'<span style="color:{foreground}">{caption}</span>',
+                -_LIMIT + 0.04,
+                -_LIMIT + 0.04,
+                (0.0, 1.0),
+            )
+        if message:
+            self._text(f'<span style="color:{muted}">{message}</span>', 0.0, 0.0, (0.5, 0.5))
+
+
+# ----------------------------------------------------------------- windows
+
+class _RefreshingComboBox(QComboBox):
+    """A combo box that refills its list just before it opens."""
+
+    def __init__(self, refresh: Callable[[], None], parent=None) -> None:
+        super().__init__(parent)
+        self._refresh = refresh
+
+    def showPopup(self) -> None:  # noqa: N802 (Qt API)
+        self._refresh()
+        super().showPopup()
+
+
+def area_selection(viewer) -> dict | None:
+    """The image's visible area selection (rectangle, ellipse or polygon),
+    or None: a line or a point is no area to count in."""
+    geometry = viewer.selection_geometry()
+    kind = (geometry or {}).get("type")
+    polygon = getattr(viewer, "polygon_roi", None)
+    visible = {
+        "rectangle": viewer.roi.isVisible(),
+        "circle": viewer.ellipse_roi.isVisible(),
+        "ellipse": viewer.ellipse_roi.isVisible(),
+        "polygon": polygon is not None and polygon.isVisible(),
+    }
+    return geometry if visible.get(kind, False) else None
+
+
+def _layer_label(stack, index: int) -> str:
+    """A layer's z value and unit (``1.6 nm``), or its number."""
+    units = str(stack.axis_units("z") or "").strip()
+    if units in {"", "index"}:
+        return f"layer {index}"
+    return f"{stack.z_value(index):.6g} {units}"
+
+
+def _write_csv(path: Path, entries: list[tuple[str, AngleHistogram]]) -> None:
+    first = entries[0][1]
+    header = ["angle_deg"]
+    for name, _ in entries:
+        prefix = f"{name} " if len(entries) > 1 else ""
+        header += [f"{prefix}count", f"{prefix}percent"]
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for index, center in enumerate(first.centers):
+            row = [f"{center:.6g}"]
+            for _, histogram in entries:
+                row += [int(histogram.counts[index]), f"{histogram.percent[index]:.6g}"]
+            writer.writerow(row)
+
+
+def _csv_destination(parent, title: str, name: str) -> Path | None:
+    settings = app_settings()
+    folder = Path(str(settings.value("export/last_directory", str(Path.home()))))
+    path, _ = QFileDialog.getSaveFileName(
+        parent,
+        title,
+        str(folder / f"{name}.csv"),
+        "CSV files (*.csv);;All files (*)",
+    )
+    if not path:
+        return None
+    destination = Path(path).expanduser()
+    if destination.suffix.lower() != ".csv":
+        destination = destination.with_suffix(".csv")
+    settings.setValue("export/last_directory", str(destination.parent))
+    return destination
+
+
+class AngleHistogramWindow(QMainWindow):
+    """Pixels per angle of the active image window, as a rose plot that
+    follows its layer, ROI, colormap and levels."""
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        item_for: Callable[[str], Any],
+        image_items: Callable[[], list],
+        selected_items: Callable[[], list],
+        save_profile: Callable[[xr.DataArray, str], Any],
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Angle histogram")
+        self._item_for = item_for
+        self._image_items = image_items
+        self._selected_items = selected_items
+        self._save_profile = save_profile
+        self._target = None
+        self._connections: list[tuple[Any, Callable]] = []
+        self.histogram: AngleHistogram | None = None
+        self._pixel_note = ""
+        self.series_windows: list[AngleSeriesWindow] = []
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self.refresh)
+
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+        self.lbl_target = QLabel()
+        self.lbl_target.setWordWrap(True)
+        layout.addWidget(self.lbl_target)
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(4)
+        self.cmb_pixels = QComboBox()
+        self.cmb_pixels.addItem("Whole image", "all")
+        self.cmb_pixels.addItem("Inside the ROI", "roi")
+        form.addRow("Pixels", self.cmb_pixels)
+
+        self.cmb_only = _RefreshingComboBox(self._fill_only_where)
+        self.cmb_only.addItem("All pixels", "")
+        self.cmb_only.setToolTip(
+            "Count only pixels where another map (an amplitude, say) is at "
+            "least the value given: angles in weak pixels are mostly noise."
+        )
+        self.spin_threshold = QDoubleSpinBox()
+        self.spin_threshold.setRange(-1e12, 1e12)
+        self.spin_threshold.setDecimals(4)
+        self.spin_threshold.setSingleStep(0.01)
+        self.spin_threshold.setKeyboardTracking(False)
+        only_row = QHBoxLayout()
+        only_row.addWidget(self.cmb_only, stretch=1)
+        only_row.addWidget(QLabel("≥"))
+        only_row.addWidget(self.spin_threshold)
+        form.addRow("Only where", only_row)
+
+        self.cmb_unit = QComboBox()
+        self.cmb_unit.addItem("Degrees", "degrees")
+        self.cmb_unit.addItem("Radians", "radians")
+        form.addRow("Angles in", self.cmb_unit)
+
+        self.spin_bin = QDoubleSpinBox()
+        self.spin_bin.setRange(1.0, 30.0)
+        self.spin_bin.setDecimals(1)
+        self.spin_bin.setSingleStep(1.0)
+        self.spin_bin.setSuffix("°")
+        self.spin_bin.setKeyboardTracking(False)
+        self.cmb_period = QComboBox()
+        for period in PERIODS:
+            self.cmb_period.addItem(f"{period}°", period)
+        self.cmb_period.setToolTip(
+            "360°: every direction apart. 180°: θ and θ + 180° count as one "
+            "axis. 90°: fourfold."
+        )
+        bin_row = QHBoxLayout()
+        bin_row.addWidget(self.spin_bin)
+        bin_row.addSpacing(10)
+        bin_row.addWidget(QLabel("Symmetry"))
+        bin_row.addWidget(self.cmb_period)
+        bin_row.addStretch()
+        form.addRow("Bin width", bin_row)
+
+        self.cmb_radius = QComboBox()
+        self.cmb_radius.addItem("% of pixels", "percent")
+        self.cmb_radius.addItem("Pixels", "pixels")
+        self.chk_area = QCheckBox("Area-true")
+        self.chk_area.setToolTip(
+            "Wedge area, not length, in proportion to the pixels: lengths "
+            "grow as the square root."
+        )
+        radius_row = QHBoxLayout()
+        radius_row.addWidget(self.cmb_radius)
+        radius_row.addWidget(self.chk_area)
+        radius_row.addStretch()
+        form.addRow("Wedge length", radius_row)
+
+        self.cmb_labels = QComboBox()
+        self.cmb_labels.addItem("Degrees", "degrees")
+        self.cmb_labels.addItem("Crystal directions", "crystal")
+        self.edit_first = QLineEdit()
+        self.edit_second = QLineEdit()
+        for edit in (self.edit_first, self.edit_second):
+            edit.setMaximumWidth(70)
+            edit.setToolTip("A direction such as [100] or [1-10]; -1 is drawn as 1̄.")
+        self.lbl_first = QLabel("0°")
+        self.lbl_second = QLabel("90°")
+        labels_row = QHBoxLayout()
+        labels_row.addWidget(self.cmb_labels)
+        for widget in (self.lbl_first, self.edit_first, self.lbl_second, self.edit_second):
+            labels_row.addWidget(widget)
+        labels_row.addStretch()
+        form.addRow("Labels", labels_row)
+        layout.addLayout(form)
+
+        self.plot_widget = pg.PlotWidget()
+        apply_plot_theme(self.plot_widget)
+        add_corner_copy_button(self.plot_widget)
+        self.plot_widget.setMinimumSize(300, 300)
+        self.canvas = RoseCanvas(self.plot_widget.getPlotItem())
+        layout.addWidget(self.plot_widget, stretch=1)
+        self.lbl_count = QLabel()
+        self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.lbl_count)
+        self.lbl_error = QLabel()
+        self.lbl_error.setWordWrap(True)
+        set_label_role(self.lbl_error, "warning")
+        self.lbl_error.hide()
+        layout.addWidget(self.lbl_error)
+
+        buttons = QHBoxLayout()
+        self.btn_series = QPushButton("Series")
+        series_menu = QMenu(self.btn_series)
+        self.act_series_layers = series_menu.addAction("One rose per layer")
+        self.act_series_layers.triggered.connect(
+            lambda _checked=False: self.show_layer_series()
+        )
+        self.act_series_datasets = series_menu.addAction(
+            "One rose per selected dataset"
+        )
+        self.act_series_datasets.triggered.connect(
+            lambda _checked=False: self.show_dataset_series()
+        )
+        self.btn_series.setMenu(series_menu)
+        self.btn_save_data = QPushButton("Save data…")
+        self.btn_save_profile = QPushButton("Save as profile")
+        for button in (self.btn_series, self.btn_save_data, self.btn_save_profile):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+        self.setCentralWidget(central)
+
+        self._restore_settings()
+        for combo in (self.cmb_pixels, self.cmb_only, self.cmb_unit, self.cmb_period,
+                      self.cmb_radius, self.cmb_labels):
+            combo.currentIndexChanged.connect(self._options_changed)
+        for spin in (self.spin_threshold, self.spin_bin):
+            spin.valueChanged.connect(self._options_changed)
+        self.chk_area.toggled.connect(self._options_changed)
+        for edit in (self.edit_first, self.edit_second):
+            edit.editingFinished.connect(self._options_changed)
+        self.btn_save_data.clicked.connect(self.save_data)
+        self.btn_save_profile.clicked.connect(self.save_as_profile)
+        self._update_option_visibility()
+        self.resize(400, 640)
+        self.refresh()
+
+    # ------------------------------------------------------------ settings
+    def _restore_settings(self) -> None:
+        settings = app_settings()
+        key = _SETTINGS_PREFIX
+        try:
+            bin_width = float(settings.value(f"{key}/bin_width", DEFAULT_BIN_WIDTH))
+        except (TypeError, ValueError):
+            bin_width = DEFAULT_BIN_WIDTH
+        self.spin_bin.setValue(bin_width)
+        self._select(self.cmb_period, settings.value(f"{key}/period", 180), int)
+        self._select(self.cmb_radius, settings.value(f"{key}/radius", "percent"), str)
+        self.chk_area.setChecked(settings.value(f"{key}/area_true", False, type=bool))
+        self._select(self.cmb_labels, settings.value(f"{key}/labels", "degrees"), str)
+        self.edit_first.setText(str(settings.value(f"{key}/first", "[100]")))
+        self.edit_second.setText(str(settings.value(f"{key}/second", "[010]")))
+
+    @staticmethod
+    def _select(combo: QComboBox, value, kind) -> None:
+        try:
+            index = combo.findData(kind(value))
+        except (TypeError, ValueError):
+            index = -1
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _store_settings(self) -> None:
+        settings = app_settings()
+        key = _SETTINGS_PREFIX
+        settings.setValue(f"{key}/bin_width", float(self.spin_bin.value()))
+        settings.setValue(f"{key}/period", int(self.cmb_period.currentData()))
+        settings.setValue(f"{key}/radius", str(self.cmb_radius.currentData()))
+        settings.setValue(f"{key}/area_true", bool(self.chk_area.isChecked()))
+        settings.setValue(f"{key}/labels", str(self.cmb_labels.currentData()))
+        settings.setValue(f"{key}/first", self.edit_first.text().strip())
+        settings.setValue(f"{key}/second", self.edit_second.text().strip())
+
+    def _options_changed(self, *_args) -> None:
+        self._update_option_visibility()
+        self._store_settings()
+        self.schedule_refresh()
+
+    def _update_option_visibility(self) -> None:
+        crystal = self.cmb_labels.currentData() == "crystal"
+        for widget in (self.lbl_first, self.edit_first, self.lbl_second, self.edit_second):
+            widget.setVisible(crystal)
+        self.spin_threshold.setEnabled(bool(self.cmb_only.currentData()))
+
+    # -------------------------------------------------------------- target
+    @property
+    def target(self):
+        """The image window followed, or None."""
+        window = self._target
+        if window is None:
+            return None
+        try:
+            window.isVisible()
+        except RuntimeError:  # its window was deleted
+            self._target = None
+            self._connections = []
+            return None
+        return window
+
+    def set_target(self, window) -> None:
+        """Follow ``window`` (an image window), or nothing."""
+        if window is self._target:
+            self.schedule_refresh()
+            return
+        self._disconnect()
+        self._target = window
+        if window is not None:
+            viewer = window.viewer
+            self._connect(viewer.image_item.sigImageChanged, self.schedule_refresh)
+            self._connect(viewer.signals.roi_changed, self.schedule_refresh)
+            self._connect(viewer.hist.sigLevelsChanged, self.schedule_refresh)
+            self._connect(viewer.hist.sigLookupTableChanged, self.schedule_refresh)
+            self._connect(window.frame_changed, self.schedule_refresh)
+            self._connect(viewer.drawing_layer.changed, self.schedule_refresh)
+            self._guess_unit()
+        self._fill_only_where()
+        self.schedule_refresh()
+
+    def forget(self, window) -> None:
+        """``window`` is closing: stop following it."""
+        if window is self._target:
+            self.set_target(None)
+
+    def _connect(self, signal, slot) -> None:
+        signal.connect(slot)
+        self._connections.append((signal, slot))
+
+    def _disconnect(self) -> None:
+        for signal, slot in self._connections:
+            try:
+                signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._connections = []
+
+    def _target_item(self):
+        window = self.target
+        return self._item_for(str(window.item_id)) if window is not None else None
+
+    def _guess_unit(self) -> None:
+        window = self.target
+        item = self._target_item()
+        if window is None or window.viewer.current_image is None:
+            return
+        units = ""
+        if item is not None and item.stack is not None:
+            units = str(item.stack.data_array.attrs.get("units", ""))
+        unit = guess_angle_unit(window.viewer.current_image, units)
+        self.cmb_unit.blockSignals(True)
+        self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
+        self.cmb_unit.blockSignals(False)
+
+    def _fill_only_where(self) -> None:
+        """The maps that can pick pixels: same size as the image, one layer
+        or as many layers as it has."""
+        current = str(self.cmb_only.currentData() or "")
+        window = self.target
+        candidates = []
+        if window is not None and window.viewer.current_image is not None:
+            shape = tuple(window.viewer.current_image.shape)
+            layers = window.stack.n_images
+            for item in self._image_items():
+                stack = item.stack
+                if (
+                    stack is None
+                    or item.item_id == window.item_id
+                    or stack.is_4d
+                    or tuple(stack.shape2d) != shape
+                    or stack.n_images not in {1, layers}
+                ):
+                    continue
+                candidates.append((item.name, item.item_id))
+        self.cmb_only.blockSignals(True)
+        self.cmb_only.clear()
+        self.cmb_only.addItem("All pixels", "")
+        for name, item_id in candidates:
+            self.cmb_only.addItem(name, item_id)
+        index = self.cmb_only.findData(current)
+        self.cmb_only.setCurrentIndex(max(0, index))
+        self.cmb_only.blockSignals(False)
+        self._update_option_visibility()
+
+    # -------------------------------------------------------------- counting
+    def schedule_refresh(self, *_args) -> None:
+        self._timer.start()
+
+    @property
+    def unit(self) -> str:
+        return str(self.cmb_unit.currentData())
+
+    @property
+    def period(self) -> int:
+        return int(self.cmb_period.currentData())
+
+    @property
+    def radius(self) -> str:
+        return str(self.cmb_radius.currentData())
+
+    def _labels(self) -> list[str]:
+        if self.cmb_labels.currentData() != "crystal":
+            return list(DEGREE_LABELS)
+        try:
+            labels = crystal_direction_labels(self.edit_first.text(), self.edit_second.text())
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return list(DEGREE_LABELS)
+        return labels
+
+    def _show_error(self, text: str) -> None:
+        self.lbl_error.setText(text)
+        self.lbl_error.setVisible(bool(text))
+
+    def _pixel_mask(self, window, shape, layer: int):
+        """Which pixels count on one layer of the image (None: all), and a
+        note when none can: no ROI, a map of another size."""
+        mask = None
+        if self.cmb_pixels.currentData() == "roi":
+            viewer = window.viewer
+            if area_selection(viewer) is None:
+                raise LookupError(
+                    "No ROI on the image. Draw one with ROI Draw in the "
+                    "Profilers tab."
+                )
+            mask = np.asarray(viewer.selection_mask(), dtype=bool)
+            if mask.shape != tuple(shape):
+                raise LookupError("The ROI belongs to an image of another size.")
+        item_id = str(self.cmb_only.currentData() or "")
+        if item_id:
+            item = self._item_for(item_id)
+            if item is None or item.stack is None:
+                raise LookupError("The map for Only where is no longer in the experiment.")
+            stack = item.stack
+            if tuple(stack.shape2d) != tuple(shape):
+                raise LookupError(f"{item.name} has another size than the image.")
+            values = np.asarray(stack.data[layer if stack.n_images > 1 else 0])
+            threshold = float(self.spin_threshold.value())
+            with np.errstate(invalid="ignore"):
+                keep = np.isfinite(values) & (values >= threshold)
+            mask = keep if mask is None else mask & keep
+        return mask
+
+    def _wedge_colors(self, histogram: AngleHistogram) -> np.ndarray | None:
+        window = self.target
+        if window is None:
+            return None
+        viewer = window.viewer
+        wheels = [
+            item.record
+            for item in viewer.drawing_layer.items()
+            if item.kind == "colorwheel"
+        ]
+        wheel = (float(wheels[-1]["first"]), float(wheels[-1]["last"])) if wheels else None
+        repeats = 360 // histogram.period
+        directions = (np.arange(histogram.bins * repeats) + 0.5) * histogram.bin_width
+        return direction_colors(directions, viewer.hist, unit=self.unit, wheel_range=wheel)
+
+    def count(self, image, window, layer: int) -> AngleHistogram:
+        """The histogram of one layer's image, counted as the window says."""
+        mask = self._pixel_mask(window, np.shape(image), layer)
+        return count_angles(
+            image,
+            period=self.period,
+            bin_width=float(self.spin_bin.value()),
+            unit=self.unit,
+            mask=mask,
+        )
+
+    def refresh(self) -> None:
+        """Count the active image's pixels again and redraw."""
+        self._timer.stop()
+        self._show_error("")
+        labels = self._labels()
+        window = self.target
+        item = self._target_item()
+        if window is None or item is None or window.viewer.current_image is None:
+            self.histogram = None
+            self.lbl_target.setText("No image window is active.")
+            self.lbl_count.setText("")
+            self.canvas.draw(None, labels=labels, message="Click an image window")
+            return
+        stack = window.stack
+        layer = int(window.current_index)
+        text = item.name
+        if stack.n_images > 1:
+            text += f" · layer {layer}/{stack.n_images - 1}"
+        self.lbl_target.setText(text)
+        try:
+            histogram = self.count(window.viewer.current_image, window, layer)
+        except LookupError as exc:
+            self.histogram = None
+            self.lbl_count.setText("")
+            self.canvas.draw(None, labels=labels)
+            self._show_error(str(exc))
+            return
+        self.histogram = histogram
+        where = " inside the ROI" if self.cmb_pixels.currentData() == "roi" else ""
+        self.lbl_count.setText(f"{histogram.total:,} pixels counted{where}")
+        self.canvas.draw(
+            histogram,
+            self._wedge_colors(histogram),
+            radius=self.radius,
+            area_true=self.chk_area.isChecked(),
+            labels=labels,
+            message="" if histogram.total else "No pixels to count",
+        )
+
+    # ---------------------------------------------------------------- output
+    def save_data(self) -> None:
+        item = self._target_item()
+        if self.histogram is None or item is None:
+            return
+        destination = _csv_destination(self, "Save angle histogram", f"{item.name}_angles")
+        if destination is None:
+            return
+        try:
+            _write_csv(destination, [(item.name, self.histogram)])
+        except OSError as exc:
+            QMessageBox.warning(self, "Save angle histogram", str(exc))
+            return
+        self.statusBar().showMessage(f"Saved {destination.name}")
+
+    def profile_array(self) -> xr.DataArray | None:
+        """The histogram shown, as a profile: wedge values against angle,
+        with where it came from."""
+        window = self.target
+        item = self._target_item()
+        histogram = self.histogram
+        if histogram is None or window is None or item is None or item.stack is None:
+            return None
+        geometry = {"type": "whole_image"}
+        if self.cmb_pixels.currentData() == "roi":
+            geometry = dict(area_selection(window.viewer) or geometry)
+        only_id = str(self.cmb_only.currentData() or "")
+        only = self._item_for(only_id) if only_id else None
+        parameters = {
+            "layer": int(window.current_index),
+            "angle_unit": self.unit,
+            "symmetry_degrees": histogram.period,
+            "bin_width_degrees": histogram.bin_width,
+            "radius": self.radius,
+            "only_where": (
+                {"name": only.name, "item_id": only.item_id,
+                 "minimum": float(self.spin_threshold.value())}
+                if only is not None else None
+            ),
+        }
+        if item.stack.is_4d:  # the window shows one chunk of it
+            parameters["chunk"] = int(window.current_chunk)
+        metadata = analysis_metadata(
+            "angle_histogram",
+            item,
+            geometry,
+            parameters=parameters,
+            result={
+                "pixels_counted": histogram.total,
+                "counts": [int(value) for value in histogram.counts],
+            },
+        )
+        units = "%" if self.radius == "percent" else "pixels"
+        return xr.DataArray(
+            histogram.values(self.radius),
+            dims=("angle",),
+            coords={
+                "angle": xr.DataArray(
+                    histogram.centers,
+                    dims=("angle",),
+                    attrs={"long_name": "angle", "units": "deg"},
+                )
+            },
+            attrs={
+                "analysis_type": "angle_histogram",
+                "long_name": "pixels" if units == "pixels" else "share of pixels",
+                "units": units,
+                ANALYSIS_METADATA_KEY: metadata,
+            },
+            name="signal",
+        )
+
+    def save_as_profile(self) -> None:
+        item = self._target_item()
+        profile = self.profile_array()
+        if profile is None or item is None:
+            return
+        self._save_profile(profile, f"{item.name}_angles")
+
+    # ---------------------------------------------------------------- series
+    def show_layer_series(self) -> None:
+        """One rose per layer of the active image, on one scale."""
+        window = self.target
+        item = self._target_item()
+        if window is None or item is None:
+            return
+        stack = window.stack
+        if stack.n_images < 2:
+            QMessageBox.information(
+                self, "Angle histogram series", "The active image has one layer."
+            )
+            return
+        entries = []
+        try:
+            for layer in range(stack.n_images):
+                histogram = self.count(np.asarray(stack.data[layer]), window, layer)
+                entries.append((_layer_label(stack, layer), histogram))
+        except LookupError as exc:
+            QMessageBox.information(self, "Angle histogram series", str(exc))
+            return
+        self._open_series(entries, f"{item.name}: angles per layer")
+
+    def show_dataset_series(self) -> None:
+        """One rose per dataset selected in the Data Browser (their first
+        layers), counted as the window counts, on one scale."""
+        window = self.target
+        items = [
+            item for item in self._selected_items()
+            if item.stack is not None and not item.stack.is_4d
+        ]
+        if window is None or len(items) < 2:
+            QMessageBox.information(
+                self,
+                "Angle histogram series",
+                "Select two or more angle maps in the Data Browser, and keep "
+                "one of them, or a map like them, as the active image.",
+            )
+            return
+        entries = []
+        try:
+            for item in items:
+                entries.append(
+                    (item.name, self.count(np.asarray(item.stack.data[0]), window, 0))
+                )
+        except LookupError as exc:
+            QMessageBox.information(self, "Angle histogram series", str(exc))
+            return
+        self._open_series(entries, "Angles per dataset")
+
+    def _open_series(self, entries, title: str) -> None:
+        colors = self._wedge_colors(entries[0][1])
+        series = AngleSeriesWindow(
+            entries,
+            colors=colors,
+            radius=self.radius,
+            area_true=self.chk_area.isChecked(),
+            labels=self._labels(),
+            title=title,
+            parent=self,
+        )
+        self.series_windows.append(series)
+        series.destroyed.connect(
+            lambda *_args, w=series: self.series_windows.remove(w)
+            if w in self.series_windows else None
+        )
+        series.show()
+        series.raise_()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self._timer.stop()
+        self.set_target(None)
+        super().closeEvent(event)
+
+
+class AngleSeriesWindow(QMainWindow):
+    """Several angle histograms side by side, on one scale (a figure)."""
+
+    def __init__(
+        self,
+        entries: list[tuple[str, AngleHistogram]],
+        *,
+        colors,
+        radius: str,
+        area_true: bool,
+        labels,
+        title: str,
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(title)
+        self.entries = list(entries)
+        self._colors = colors
+        self._radius = radius
+        self._area_true = bool(area_true)
+        self._labels = list(labels)
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(8, 6, 8, 8)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Layout"))
+        self.cmb_layout = QComboBox()
+        for text, value in (("Column", "column"), ("Row", "row"), ("Grid", "grid")):
+            self.cmb_layout.addItem(text, value)
+        self.cmb_layout.setCurrentIndex(0 if len(self.entries) <= 3 else 2)
+        controls.addWidget(self.cmb_layout)
+        self.btn_save_data = QPushButton("Save data…")
+        controls.addWidget(self.btn_save_data)
+        controls.addStretch()
+        layout.addLayout(controls)
+        self.view = pg.GraphicsLayoutWidget()
+        apply_plot_theme(self.view)
+        add_corner_copy_button(self.view)
+        layout.addWidget(self.view, stretch=1)
+        self.setCentralWidget(central)
+        self.canvases: list[RoseCanvas] = []
+        self.cmb_layout.currentIndexChanged.connect(self._arrange)
+        self.btn_save_data.clicked.connect(self._save_data)
+        self._arrange()
+
+    @property
+    def scale(self) -> float:
+        """The value at every rose's outer ring: the largest of them all."""
+        values = [float(np.max(h.values(self._radius))) for _, h in self.entries if h.total]
+        return max(values) if values else 0.0
+
+    def _columns(self) -> int:
+        mode = self.cmb_layout.currentData()
+        count = len(self.entries)
+        if mode == "row":
+            return count
+        if mode == "grid":
+            return max(1, int(ceil(sqrt(count))))
+        return 1
+
+    def _arrange(self, *_args) -> None:
+        self.view.clear()
+        self.canvases = []
+        columns = self._columns()
+        scale = self.scale or None
+        for index, (name, histogram) in enumerate(self.entries):
+            plot = self.view.addPlot(row=index // columns, col=index % columns)
+            canvas = RoseCanvas(plot)
+            canvas.draw(
+                histogram,
+                self._colors,
+                radius=self._radius,
+                area_true=self._area_true,
+                labels=self._labels,
+                scale=scale,
+                caption=name,
+            )
+            self.canvases.append(canvas)
+        rows = int(ceil(len(self.entries) / columns))
+        cell = 240
+        screen = self.screen().availableGeometry() if self.screen() is not None else None
+        width, height = columns * cell + 30, rows * cell + 60
+        if screen is not None:
+            width, height = min(width, screen.width() - 40), min(height, screen.height() - 60)
+        self.resize(max(width, 300), max(height, 300))
+
+    def _save_data(self) -> None:
+        destination = _csv_destination(self, "Save angle histograms", "angle_histograms")
+        if destination is None:
+            return
+        try:
+            _write_csv(destination, self.entries)
+        except OSError as exc:
+            QMessageBox.warning(self, "Save angle histograms", str(exc))
+            return
+        self.statusBar().showMessage(f"Saved {destination.name}")

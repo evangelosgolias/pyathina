@@ -46,10 +46,17 @@ Imported image formats
    older Igor versions and from PowerPC Macs open too.
 
 ``.tif``, ``.tiff``
-   Single images and stacks, and hyperstacks with time frames and slices
-   (ImageJ ``TZYX``) as 4D data. Four-dimensional files without a time axis
-   (channels, for example) are not opened. Exporting a 4D dataset as TIFF
+   Single images and stacks (each page a layer), and hyperstacks with time
+   frames and slices (ImageJ ``TZYX``) as 4D data. Four-dimensional files
+   without a time axis (channels, for example) are not opened. Colour images
+   become gray (see `Colour pictures`_). Exporting a 4D dataset as TIFF
    writes all chunks (axes ``TZYX``).
+
+``.png``, ``.jpg``, ``.jpeg``, ``.gif``
+   Pictures. The frames of an animated GIF or PNG become the layers of one
+   stack; a JPEG file gives one image (a camera's second, preview frame is
+   left out). 16-bit PNG files keep all 16 bits. A picture is turned as its
+   EXIF orientation says, as image viewers show it.
 
 ``.npy``
    NumPy arrays normalized to the canonical ``(z, y, x)`` representation, or
@@ -57,6 +64,16 @@ Imported image formats
 
 ``.ibw``
    Igor binary waves of two to four dimensions; Igor's chunks become ``t``.
+
+Colour pictures
+---------------
+
+athina keeps one value per pixel. Colour TIFF, PNG, JPEG and GIF images
+become gray when they load: Rec. 709 luminance (0.2126 R + 0.7152 G +
+0.0722 B), with transparency ignored. The dataset's metadata says so
+(``source_color_mode``, such as ``RGB`` or ``palette``, and
+``color_conversion``). A gray picture saved in colour, with equal channels,
+keeps its values exactly and has no such metadata.
 
 Igor axis conversion
 --------------------

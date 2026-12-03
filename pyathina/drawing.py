@@ -1,0 +1,1928 @@
+"""Drawing layer: text and shapes drawn over an image, like Igor's draw layer.
+
+Objects belong to the dataset: their records are kept in the dataset's
+metadata (``DRAWING_METADATA_KEY``) and drawn on every layer of a stack.
+
+Each object is pinned either to the image (points in data coordinates, so
+it stays on a feature when zooming) or to the window (points as fractions of
+the image area, so it stays put on screen). Objects are drawn in screen
+pixels as children of the ViewBox: line widths, arrow heads and text keep
+their size at any zoom, the ViewBox clips them to the image area, and the
+image export includes them.
+
+The mouse belongs to the drawing objects only while the layer is active (the
+drawing tools are open for the window); otherwise the image behaves exactly
+as without them.
+
+A record::
+
+    {
+        "id": "3f2c…",
+        "kind": "text" | "line" | "rectangle" | "ellipse" | "polygon"
+                | "scalebar" | "colorwheel",
+        "pin": "image" | "window",
+        "points": [[x, y], …],   # text: its top-left corner
+        "text": "…",             # text only
+        "style": {…},            # see DEFAULT_STYLE
+    }
+
+The scale bar and the color wheel are keys to the image. A scale bar adds
+``"length"`` (X-axis units; its pixel length follows the zoom), a color
+wheel ``"radius"`` (screen pixels), ``"first"`` and ``"last"`` (one turn of
+the colormap, see pyathina.color_wheel). Both have one point and an
+``"anchor"`` ([0, 0.5 or 1] for left/centre/right, then top/middle/bottom)
+saying which point of the object it is: the side nearest the edge of the
+view, so a scale bar grows away from that edge when zooming in.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import uuid
+from collections.abc import Callable
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPolygonF,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+)
+
+from pyathina.color_wheel import (
+    WHEEL_MARGIN,
+    WHEEL_RADIUS,
+    check_wheel_range,
+    lut_colors,
+    render_wheel,
+)
+
+DRAWING_METADATA_KEY = "pyathina_drawing"
+# Where athina kept the scale bar and the color wheel before they were
+# drawing objects; such datasets show them as drawing objects.
+LEGACY_SCALE_BAR_KEY = "pyathina_scale_bar"
+LEGACY_COLOR_WHEEL_KEY = "pyathina_color_wheel"
+
+KINDS = (
+    "text", "line", "rectangle", "ellipse", "polygon", "scalebar", "colorwheel",
+)
+# Keys to the image: they stay true on images made from it.
+KEY_KINDS = ("scalebar", "colorwheel")
+# Tools: "arrow" draws a line with a head at its end.
+TOOLS = ("select", "text", "line", "arrow", "rectangle", "ellipse", "polygon")
+PINS = ("image", "window")
+DASHES = ("solid", "dash", "dot")
+_MIN_POINTS = {
+    "text": 1, "line": 2, "rectangle": 2, "ellipse": 2, "polygon": 3,
+    "scalebar": 1, "colorwheel": 1,
+}
+
+DEFAULT_STYLE: dict = {
+    "line_color": "#ff3b30",
+    "line_width": 2.0,
+    "dash": "solid",
+    "fill_color": None,  # None: no fill (text: no box)
+    "fill_opacity": 0.35,
+    "arrow_start": False,
+    "arrow_end": False,
+    "font_size": 16.0,  # pixels on screen
+    "bold": False,
+}
+# A scale bar: line = the bar, fill = the box behind its label. A color
+# wheel: line = its rim.
+KIND_STYLES: dict[str, dict] = {
+    "scalebar": {
+        **DEFAULT_STYLE,
+        "line_color": "#ffffff",
+        "line_width": 5.0,
+        "fill_color": "#000000",
+        "fill_opacity": 0.75,
+        "font_size": 13.0,
+    },
+    "colorwheel": {**DEFAULT_STYLE, "line_color": "#000000", "line_width": 1.5},
+}
+
+_ARROWS = {  # arrow key: (dx, dy) in screen pixels
+    Qt.Key.Key_Left: (-1.0, 0.0),
+    Qt.Key.Key_Right: (1.0, 0.0),
+    Qt.Key.Key_Up: (0.0, -1.0),
+    Qt.Key.Key_Down: (0.0, 1.0),
+}
+
+HANDLE_SIZE = 8.0
+_HIT_WIDTH = 10.0  # outline pick tolerance, pixels
+_MIN_DRAG = 3.0  # shorter drags do not make a shape
+_UNDO_DEPTH = 100
+_OBJECT_Z = 100.0
+_CANVAS_Z = 50.0
+_TEXT_PADDING = 4.0
+_BAR_OUTLINE = 2.0  # black edge around a scale bar, pixels
+_LABEL_GAP = 3.0  # between a scale bar and its label
+_LABEL_PADDING = (5.0, 2.0)  # around a scale bar's label (x, y)
+_MIN_WHEEL_RADIUS = 8.0
+_MAX_WHEEL_RADIUS = 400.0
+
+
+# ------------------------------------------------------------------ records
+def _color_or(value, default):
+    if value is None:
+        return default
+    color = QColor(str(value))
+    return color.name() if color.isValid() else default
+
+
+def _float_in(value, default: float, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return min(high, max(low, number))
+
+
+def normalize_style(style, base: dict | None = None) -> dict:
+    """A complete, valid style from a partial or saved one; what is missing
+    comes from ``base`` (the default style)."""
+    base = DEFAULT_STYLE if base is None else base
+    source = style if isinstance(style, dict) else {}
+    result = dict(base)
+    result["line_color"] = _color_or(source.get("line_color"), base["line_color"])
+    result["line_width"] = _float_in(
+        source.get("line_width"), base["line_width"], 0.5, 30.0
+    )
+    dash = str(source.get("dash", base["dash"]))
+    result["dash"] = dash if dash in DASHES else base["dash"]
+    if "fill_color" in source:
+        fill = source.get("fill_color")
+        result["fill_color"] = (
+            None if fill in (None, "") else _color_or(fill, None)
+        )
+    result["fill_opacity"] = _float_in(
+        source.get("fill_opacity"), base["fill_opacity"], 0.0, 1.0
+    )
+    for key in ("arrow_start", "arrow_end", "bold"):
+        result[key] = bool(source.get(key, base[key]))
+    result["font_size"] = _float_in(
+        source.get("font_size"), base["font_size"], 6.0, 200.0
+    )
+    return result
+
+
+def _positive(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0.0 else None
+
+
+def _anchor(value, default: tuple[float, float]) -> list[float]:
+    """An object's anchor: for x and y, 0, 0.5 or 1 (the nearest)."""
+    try:
+        values = [float(value[0]), float(value[1])]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return list(default)
+    if not all(math.isfinite(v) for v in values):
+        return list(default)
+    return [min((0.0, 0.5, 1.0), key=lambda step: abs(step - v)) for v in values]
+
+
+def nice_length(value: float) -> float:
+    """``value`` rounded to 1, 2 or 5 times a power of ten; 0 when it is
+    not a positive number."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (math.isfinite(value) and value > 0.0):
+        return 0.0
+    power = 10.0 ** math.floor(math.log10(value))
+    mantissa = value / power
+    step = min((1.0, 2.0, 5.0, 10.0), key=lambda s: abs(math.log(s / mantissa)))
+    return float(f"{step * power:.12g}")
+
+
+def normalize_record(value) -> dict | None:
+    """A valid record from a saved one, or None when it cannot be drawn."""
+    if not isinstance(value, dict):
+        return None
+    kind = str(value.get("kind", ""))
+    if kind not in KINDS:
+        return None
+    points = []
+    for point in value.get("points") or []:
+        try:
+            x, y = float(point[0]), float(point[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            return None
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        points.append([x, y])
+    if len(points) < _MIN_POINTS[kind]:
+        return None
+    if kind in ("line", "rectangle", "ellipse"):
+        points = points[:2]
+    elif kind in ("text", "scalebar", "colorwheel"):
+        points = points[:1]
+    record = {
+        "id": str(value.get("id") or uuid.uuid4().hex),
+        "kind": kind,
+        "pin": "window" if value.get("pin") == "window" else "image",
+        "points": points,
+        "style": normalize_style(value.get("style"), KIND_STYLES.get(kind)),
+    }
+    if kind == "text":
+        text = str(value.get("text", ""))
+        if not text.strip():
+            return None
+        record["text"] = text
+    elif kind == "scalebar":
+        length = _positive(value.get("length"))
+        if length is None:
+            return None
+        record["length"] = length
+        record["anchor"] = _anchor(value.get("anchor"), (1.0, 0.5))
+    elif kind == "colorwheel":
+        record["radius"] = _float_in(
+            value.get("radius"), WHEEL_RADIUS,
+            _MIN_WHEEL_RADIUS, _MAX_WHEEL_RADIUS,
+        )
+        first, last = value.get("first", -90.0), value.get("last", 90.0)
+        try:
+            check_wheel_range(first, last)
+            first, last = float(first), float(last)
+        except (TypeError, ValueError):
+            first, last = -90.0, 90.0
+        record["first"], record["last"] = first, last
+        record["anchor"] = _anchor(value.get("anchor"), (1.0, 0.0))
+    return record
+
+
+def normalize_records(values) -> list[dict]:
+    """The drawable records among saved ones, ids made unique."""
+    records: list[dict] = []
+    seen: set[str] = set()
+    for value in values if isinstance(values, (list, tuple)) else []:
+        record = normalize_record(value)
+        if record is None:
+            continue
+        if record["id"] in seen:
+            record["id"] = uuid.uuid4().hex
+        seen.add(record["id"])
+        records.append(record)
+    return records
+
+
+def legacy_key_records(attrs) -> list[dict]:
+    """The scale bar and color wheel of a dataset saved before they were
+    drawing objects, as drawing records in their old corners."""
+    attrs = attrs if hasattr(attrs, "get") else {}
+    records = []
+    bar = attrs.get(LEGACY_SCALE_BAR_KEY)
+    if isinstance(bar, dict) and bar.get("visible"):
+        records.append(normalize_record({
+            "id": "legacy-scalebar",
+            "kind": "scalebar",
+            "pin": "window",
+            "points": [[0.95, 0.93]],
+            "anchor": [1.0, 0.5],
+            "length": bar.get("value"),
+        }))
+    wheel = attrs.get(LEGACY_COLOR_WHEEL_KEY)
+    if isinstance(wheel, dict) and wheel.get("visible"):
+        records.append(normalize_record({
+            "id": "legacy-colorwheel",
+            "kind": "colorwheel",
+            "pin": "window",
+            "points": [[0.97, 0.035]],
+            "anchor": [1.0, 0.0],
+            "first": wheel.get("first"),
+            "last": wheel.get("last"),
+        }))
+    return [record for record in records if record is not None]
+
+
+# ---------------------------------------------------------------- geometry
+def _rect(points: list[QPointF]) -> QRectF:
+    return QRectF(points[0], points[1]).normalized()
+
+
+def _rect_handles(rect: QRectF) -> list[QPointF]:
+    """Corners and edge middles, clockwise from the top-left."""
+    left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
+    middle_x, middle_y = rect.center().x(), rect.center().y()
+    return [
+        QPointF(left, top), QPointF(middle_x, top), QPointF(right, top),
+        QPointF(right, middle_y), QPointF(right, bottom),
+        QPointF(middle_x, bottom), QPointF(left, bottom),
+        QPointF(left, middle_y),
+    ]
+
+
+def _resize_rect(rect: QRectF, handle: int, delta: QPointF) -> QRectF:
+    left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
+    if handle in (0, 6, 7):
+        left += delta.x()
+    if handle in (2, 3, 4):
+        right += delta.x()
+    if handle in (0, 1, 2):
+        top += delta.y()
+    if handle in (4, 5, 6):
+        bottom += delta.y()
+    return QRectF(QPointF(left, top), QPointF(right, bottom))
+
+
+def _snap_45(origin: QPointF, point: QPointF) -> QPointF:
+    """``point`` moved onto the nearest 45° direction from ``origin``."""
+    dx, dy = point.x() - origin.x(), point.y() - origin.y()
+    length = math.hypot(dx, dy)
+    if length == 0.0:
+        return QPointF(point)
+    angle = round(math.atan2(dy, dx) / (math.pi / 4.0)) * (math.pi / 4.0)
+    return QPointF(
+        origin.x() + length * math.cos(angle),
+        origin.y() + length * math.sin(angle),
+    )
+
+
+def _square(origin: QPointF, point: QPointF) -> QPointF:
+    """``point`` moved so that it spans a square with ``origin``."""
+    dx, dy = point.x() - origin.x(), point.y() - origin.y()
+    side = max(abs(dx), abs(dy))
+    return QPointF(
+        origin.x() + math.copysign(side, dx or 1.0),
+        origin.y() + math.copysign(side, dy or 1.0),
+    )
+
+
+def _arrow_size(width: float) -> tuple[float, float]:
+    """Head length and half width for a line ``width`` pixels wide."""
+    return 7.0 + 3.0 * width, 3.5 + 1.6 * width
+
+
+def _arrow_head(tip: QPointF, tail: QPointF, width: float) -> QPolygonF | None:
+    dx, dy = tip.x() - tail.x(), tip.y() - tail.y()
+    length = math.hypot(dx, dy)
+    if length == 0.0:
+        return None
+    ux, uy = dx / length, dy / length
+    head, half = _arrow_size(width)
+    base = QPointF(tip.x() - ux * head, tip.y() - uy * head)
+    normal = QPointF(-uy * half, ux * half)
+    return QPolygonF([tip, base + normal, base - normal])
+
+
+def text_font(style: dict) -> QFont:
+    font = QFont(QApplication.font())
+    font.setPixelSize(max(1, int(round(float(style["font_size"])))))
+    font.setBold(bool(style["bold"]))
+    return font
+
+
+def _text_flags() -> Qt.AlignmentFlag:
+    return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+
+
+def _pen(style: dict) -> QPen:
+    pen = QPen(QColor(style["line_color"]))
+    pen.setWidthF(float(style["line_width"]))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    if style["dash"] == "dash":
+        pen.setStyle(Qt.PenStyle.DashLine)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    elif style["dash"] == "dot":
+        pen.setStyle(Qt.PenStyle.DotLine)
+    return pen
+
+
+def _fill(style: dict) -> QBrush:
+    if style["fill_color"] is None:
+        return QBrush(Qt.BrushStyle.NoBrush)
+    color = QColor(style["fill_color"])
+    color.setAlphaF(float(style["fill_opacity"]))
+    return QBrush(color)
+
+
+# ------------------------------------------------------------------- items
+class DrawingItem(pg.GraphicsObject):
+    """One drawing object, painted in the ViewBox's pixel coordinates."""
+
+    def __init__(self, layer: "DrawingLayer", record: dict) -> None:
+        super().__init__(layer.view_box)
+        self.layer = layer
+        self.record = record
+        self.selected = False
+        self._points: list[QPointF] = []
+        self._text_rect = QRectF()  # text; a scale bar's label
+        self._ends = (QPointF(), QPointF())  # a scale bar's ends
+        self._wheel_rect = QRectF()
+        self._bounds = QRectF()
+        self.setAcceptHoverEvents(True)
+        self.relayout()
+
+    # ------------------------------------------------------------- state
+    @property
+    def object_id(self) -> str:
+        return str(self.record["id"])
+
+    @property
+    def kind(self) -> str:
+        return str(self.record["kind"])
+
+    @property
+    def style(self) -> dict:
+        return self.record["style"]
+
+    def screen_points(self) -> list[QPointF]:
+        return [QPointF(point) for point in self._points]
+
+    def relayout(self) -> None:
+        """Recompute the drawing after the view or the record changed."""
+        self.prepareGeometryChange()
+        pin = self.record["pin"]
+        self._points = [
+            self.layer.to_screen(point, pin) for point in self.record["points"]
+        ]
+        if self.kind == "text":
+            metrics = QFontMetricsF(text_font(self.style))
+            size = metrics.boundingRect(
+                QRectF(0.0, 0.0, 100000.0, 100000.0),
+                int(_text_flags()),
+                self.record.get("text", ""),
+            ).size()
+            padding = _TEXT_PADDING
+            self._text_rect = QRectF(
+                self._points[0],
+                QPointF(
+                    self._points[0].x() + size.width() + 2.0 * padding,
+                    self._points[0].y() + size.height() + 2.0 * padding,
+                ),
+            )
+        elif self.kind == "scalebar":
+            self._layout_scale_bar()
+        elif self.kind == "colorwheel":
+            self._layout_color_wheel()
+        self._bounds = self._outline_rect().adjusted(
+            *(-self._margin(),) * 2, *(self._margin(),) * 2
+        )
+        self.update()
+
+    def label(self) -> str:
+        """A scale bar's label: its length and the X-axis units."""
+        return self.layer.scale_bar_label(float(self.record["length"]))
+
+    def _layout_scale_bar(self) -> None:
+        point = self._points[0]
+        length = self.layer.length_pixels(float(self.record["length"]))
+        left = point.x() - float(self.record["anchor"][0]) * length
+        self._ends = (
+            QPointF(left, point.y()), QPointF(left + length, point.y())
+        )
+        metrics = QFontMetricsF(text_font(self.style))
+        pad_x, pad_y = _LABEL_PADDING
+        width = metrics.horizontalAdvance(self.label()) + 2.0 * pad_x
+        height = metrics.height() + 2.0 * pad_y
+        bottom = (
+            point.y() - float(self.style["line_width"]) / 2.0
+            - _BAR_OUTLINE - _LABEL_GAP
+        )
+        self._text_rect = QRectF(
+            left + length / 2.0 - width / 2.0, bottom - height, width, height
+        )
+
+    def _layout_color_wheel(self) -> None:
+        point = self._points[0]
+        side = 2.0 * float(self.record["radius"])
+        anchor_x, anchor_y = self.record["anchor"]
+        self._wheel_rect = QRectF(
+            point.x() - anchor_x * side, point.y() - anchor_y * side, side, side
+        )
+
+    def _bar_rect(self) -> QRectF:
+        """A scale bar with its black edge."""
+        left, right = self._ends
+        half = float(self.style["line_width"]) / 2.0 + _BAR_OUTLINE
+        return QRectF(
+            left.x() - _BAR_OUTLINE, left.y() - half,
+            right.x() - left.x() + 2.0 * _BAR_OUTLINE, 2.0 * half,
+        )
+
+    def _margin(self) -> float:
+        width = float(self.style["line_width"])
+        head, _half = _arrow_size(width)
+        return max(width, head) + HANDLE_SIZE + 2.0
+
+    def _outline_rect(self) -> QRectF:
+        if self.kind == "text":
+            return QRectF(self._text_rect)
+        if self.kind == "scalebar":
+            return self._bar_rect().united(self._text_rect)
+        if self.kind == "colorwheel":
+            return QRectF(self._wheel_rect)
+        if not self._points:
+            return QRectF()
+        polygon = QPolygonF(self._points)
+        return polygon.boundingRect()
+
+    def outline_rect(self) -> QRectF:
+        """The object's extent on screen, without margins or handles."""
+        return self._outline_rect()
+
+    # ---------------------------------------------------------- painting
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
+        return QRectF(self._bounds)
+
+    def _geometry_path(self) -> QPainterPath:
+        path = QPainterPath()
+        points = self._points
+        if self.kind in ("text", "scalebar"):
+            path.addRect(self._outline_rect())
+        elif self.kind == "colorwheel":
+            path.addEllipse(self._wheel_rect)
+        elif self.kind == "line":
+            path.moveTo(points[0])
+            path.lineTo(points[1])
+        elif self.kind == "rectangle":
+            path.addRect(_rect(points))
+        elif self.kind == "ellipse":
+            path.addEllipse(_rect(points))
+        elif self.kind == "polygon":
+            path.addPolygon(QPolygonF(points))
+            path.closeSubpath()
+        return path
+
+    def shape(self) -> QPainterPath:  # noqa: N802 (Qt API)
+        geometry = self._geometry_path()
+        stroker = QPainterPathStroker()
+        stroker.setWidth(max(_HIT_WIDTH, float(self.style["line_width"]) + 4.0))
+        path = stroker.createStroke(geometry)
+        filled = (
+            self.kind in ("text", "scalebar", "colorwheel")
+            or self.style["fill_color"] is not None
+        )
+        if filled:
+            path = path.united(geometry)
+        if self.kind == "line":
+            for head in self._arrow_heads():
+                head_path = QPainterPath()
+                head_path.addPolygon(head)
+                path = path.united(head_path)
+        if self.selected:
+            # United one by one: added to the path, a handle over the
+            # outline or a fill would make a hole there (odd-even rule).
+            for handle in self.handle_points():
+                handle_path = QPainterPath()
+                handle_path.addRect(self._handle_rect(handle))
+                path = path.united(handle_path)
+        return path
+
+    def _arrow_heads(self) -> list[QPolygonF]:
+        if self.kind != "line" or len(self._points) < 2:
+            return []
+        start, end = self._points[0], self._points[1]
+        width = float(self.style["line_width"])
+        heads = []
+        if self.style["arrow_end"]:
+            head = _arrow_head(end, start, width)
+            if head is not None:
+                heads.append(head)
+        if self.style["arrow_start"]:
+            head = _arrow_head(start, end, width)
+            if head is not None:
+                heads.append(head)
+        return heads
+
+    def _line_ends(self) -> tuple[QPointF, QPointF]:
+        """The line's ends, pulled back under the arrow heads so the line
+        does not poke out of their tips."""
+        start, end = QPointF(self._points[0]), QPointF(self._points[1])
+        dx, dy = end.x() - start.x(), end.y() - start.y()
+        length = math.hypot(dx, dy)
+        if length == 0.0:
+            return start, end
+        ux, uy = dx / length, dy / length
+        head, _half = _arrow_size(float(self.style["line_width"]))
+        pull = min(0.8 * head, 0.45 * length)
+        if self.style["arrow_end"]:
+            end = QPointF(end.x() - ux * pull, end.y() - uy * pull)
+        if self.style["arrow_start"]:
+            start = QPointF(start.x() + ux * pull, start.y() + uy * pull)
+        return start, end
+
+    def paint(self, painter: QPainter, *_args) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        style = self.style
+        if self.kind == "text":
+            self._paint_text(painter)
+        elif self.kind == "scalebar":
+            self._paint_scale_bar(painter)
+        elif self.kind == "colorwheel":
+            self._paint_color_wheel(painter)
+        elif self.kind == "line":
+            painter.setPen(_pen(style))
+            start, end = self._line_ends()
+            painter.drawLine(start, end)
+            heads = self._arrow_heads()
+            if heads:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(style["line_color"]))
+                for head in heads:
+                    painter.drawPolygon(head)
+        else:
+            painter.setPen(_pen(style))
+            painter.setBrush(_fill(style))
+            if self.kind == "rectangle":
+                painter.drawRect(_rect(self._points))
+            elif self.kind == "ellipse":
+                painter.drawEllipse(_rect(self._points))
+            elif self.kind == "polygon":
+                painter.drawPolygon(QPolygonF(self._points))
+        if self.selected and self.layer.decorations_visible:
+            self._paint_selection(painter)
+
+    def _paint_text(self, painter: QPainter) -> None:
+        style = self.style
+        if style["fill_color"] is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_fill(style))
+            painter.drawRoundedRect(self._text_rect, 3.0, 3.0)
+        painter.setFont(text_font(style))
+        painter.setPen(QColor(style["line_color"]))
+        padding = _TEXT_PADDING
+        painter.drawText(
+            self._text_rect.adjusted(padding, padding, -padding, -padding),
+            int(_text_flags()),
+            self.record.get("text", ""),
+        )
+
+    def _paint_scale_bar(self, painter: QPainter) -> None:
+        style = self.style
+        left, right = self._ends
+        width = float(style["line_width"])
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#000000"))
+        painter.drawRect(self._bar_rect())
+        painter.setBrush(QColor(style["line_color"]))
+        painter.drawRect(
+            QRectF(left.x(), left.y() - width / 2.0, right.x() - left.x(), width)
+        )
+        if style["fill_color"] is not None:
+            painter.setPen(QPen(QColor("#000000"), 1.0))
+            painter.setBrush(_fill(style))
+            painter.drawRect(self._text_rect)
+        painter.restore()
+        painter.setFont(text_font(style))
+        painter.setPen(QColor(style["line_color"]))
+        painter.drawText(
+            self._text_rect, int(Qt.AlignmentFlag.AlignCenter), self.label()
+        )
+
+    def _paint_color_wheel(self, painter: QPainter) -> None:
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawImage(self._wheel_rect, self.layer.wheel_image(self.record))
+        painter.setPen(
+            QPen(QColor(self.style["line_color"]), float(self.style["line_width"]))
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(self._wheel_rect)
+
+    def handle_points(self) -> list[QPointF]:
+        if self.kind in ("line", "polygon"):
+            return self.screen_points()
+        if self.kind in ("rectangle", "ellipse"):
+            return _rect_handles(_rect(self._points))
+        if self.kind == "scalebar":
+            return [QPointF(point) for point in self._ends]
+        if self.kind == "colorwheel":
+            rect = self._wheel_rect  # clockwise from the top-left
+            return [
+                rect.topLeft(), rect.topRight(),
+                rect.bottomRight(), rect.bottomLeft(),
+            ]
+        return []
+
+    @staticmethod
+    def _handle_rect(point: QPointF) -> QRectF:
+        half = HANDLE_SIZE / 2.0
+        return QRectF(point.x() - half, point.y() - half, HANDLE_SIZE, HANDLE_SIZE)
+
+    def handle_at(self, position: QPointF) -> int | None:
+        if not self.selected:
+            return None
+        for index, point in enumerate(self.handle_points()):
+            if self._handle_rect(point).adjusted(-2, -2, 2, 2).contains(position):
+                return index
+        return None
+
+    def _paint_selection(self, painter: QPainter) -> None:
+        outline = QPen(QColor("#1e88e5"))
+        outline.setWidthF(1.0)
+        outline.setStyle(Qt.PenStyle.DashLine)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.kind in ("text", "rectangle", "ellipse", "scalebar", "colorwheel"):
+            painter.setPen(outline)
+            painter.drawRect(self._outline_rect())
+        painter.setPen(QPen(QColor("#1e88e5"), 1.2))
+        painter.setBrush(QColor("#ffffff"))
+        for point in self.handle_points():
+            painter.drawRect(self._handle_rect(point))
+
+    # ------------------------------------------------------------- mouse
+    def _hit(self, position: QPointF) -> bool:
+        return self.shape().contains(position)
+
+    def hoverEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if event.isExit() or not self.layer.accepts_object_mouse():
+            self.unsetCursor()
+            return
+        if not self._hit(event.pos()):
+            self.unsetCursor()
+            return
+        event.acceptDrags(Qt.MouseButton.LeftButton)
+        event.acceptClicks(Qt.MouseButton.LeftButton)
+        event.acceptClicks(Qt.MouseButton.RightButton)
+        handle = self.handle_at(event.pos())
+        self.setCursor(
+            Qt.CursorShape.CrossCursor
+            if handle is not None
+            else Qt.CursorShape.SizeAllCursor
+        )
+
+    def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if not self.layer.accepts_object_mouse() or not self._hit(event.pos()):
+            event.ignore()
+            return
+        button = event.button()
+        if button == Qt.MouseButton.LeftButton:
+            event.accept()
+            if event.double():
+                self.layer.select([self.object_id])
+                self.layer.edit_object(self.object_id)
+                return
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.layer.toggle_selected(self.object_id)
+            else:
+                self.layer.select([self.object_id])
+        elif button == Qt.MouseButton.RightButton:
+            event.accept()
+            if self.object_id not in self.layer.selected_ids():
+                self.layer.select([self.object_id])
+            self.layer.show_context_menu(event.screenPos().toPoint())
+        else:
+            event.ignore()
+
+    def mouseDragEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if (
+            event.button() != Qt.MouseButton.LeftButton
+            or not self.layer.accepts_object_mouse()
+        ):
+            event.ignore()
+            return
+        if event.isStart():
+            if not self._hit(event.buttonDownPos()):
+                event.ignore()
+                return
+            handle = self.handle_at(event.buttonDownPos())
+            if handle is None and self.object_id not in self.layer.selected_ids():
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self.layer.toggle_selected(self.object_id)
+                else:
+                    self.layer.select([self.object_id])
+            self.layer.begin_drag(self.object_id, handle)
+        event.accept()
+        delta = event.pos() - event.buttonDownPos()
+        self.layer.drag_to(
+            delta,
+            constrain=bool(
+                event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+            ),
+        )
+        if event.isFinish():
+            self.layer.end_drag()
+
+
+class _DrawingCanvas(pg.GraphicsObject):
+    """Covers the image area while the tools are open: makes new objects,
+    and with the selection tool clears the selection or drags a selection
+    rectangle. Hidden otherwise, so the image keeps its own mouse use."""
+
+    def __init__(self, layer: "DrawingLayer") -> None:
+        super().__init__(layer.view_box)
+        self.layer = layer
+        self.band: QRectF | None = None
+        self.setZValue(_CANVAS_Z)
+        self.setAcceptHoverEvents(True)
+        self.hide()
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
+        return QRectF(self.layer.view_box.boundingRect())
+
+    def refresh(self) -> None:
+        self.prepareGeometryChange()
+        self.update()
+
+    def paint(self, painter: QPainter, *_args) -> None:
+        if self.band is None:
+            return
+        pen = QPen(QColor("#1e88e5"), 1.0)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        fill = QColor("#1e88e5")
+        fill.setAlphaF(0.12)
+        painter.setBrush(fill)
+        painter.drawRect(self.band)
+
+    def hoverEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        if event.isExit():
+            return
+        if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            return  # Option-drag pans the view
+        event.acceptDrags(Qt.MouseButton.LeftButton)
+        event.acceptClicks(Qt.MouseButton.LeftButton)
+        self.setCursor(
+            Qt.CursorShape.ArrowCursor
+            if self.layer.tool() == "select"
+            else Qt.CursorShape.CrossCursor
+        )
+        self.layer.canvas_hover(event.pos())
+
+    def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        self.layer.canvas_click(event)
+
+    def mouseDragEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
+        self.layer.canvas_drag(event)
+
+
+# ------------------------------------------------------------------- layer
+def ask_text(parent, text: str = "") -> str | None:
+    """Ask for an object's text; None when cancelled."""
+    value, accepted = QInputDialog.getMultiLineText(
+        parent, "Text", "Text:", text
+    )
+    return str(value) if accepted else None
+
+
+def ask_scale_bar_length(parent, current: float, units: str) -> float | None:
+    """Ask for a scale bar's length in X-axis units; None when cancelled."""
+    unit_text = f" ({units})" if units else " (X-axis units)"
+    value, accepted = QInputDialog.getDouble(
+        parent,
+        "Scale bar",
+        f"Scale-bar length{unit_text}:",
+        max(float(current), 1e-12),
+        1e-12,
+        1e300,
+        8,
+    )
+    return float(value) if accepted and value > 0.0 else None
+
+
+def ask_wheel_range(
+    parent, first: float, last: float
+) -> tuple[float, float] | None:
+    """Ask for a color wheel's first and last value; None when cancelled."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Color wheel")
+    form = QFormLayout(dialog)
+    form.addRow(QLabel(
+        "One turn of the colormap, from the first to the last value.\n"
+        "Each direction on the wheel (degrees, anticlockwise from the\n"
+        "right) shows the color of that angle: for -90 to 90 every\n"
+        "color appears twice, on opposite sides."
+    ))
+    edit_first = QLineEdit(f"{float(first):.10g}")
+    edit_last = QLineEdit(f"{float(last):.10g}")
+    form.addRow("First value:", edit_first)
+    form.addRow("Last value:", edit_last)
+    buttons = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok
+        | QDialogButtonBox.StandardButton.Cancel
+    )
+    form.addRow(buttons)
+
+    def accept() -> None:
+        try:
+            check_wheel_range(float(edit_first.text()), float(edit_last.text()))
+        except ValueError as exc:
+            message = (
+                str(exc) if "could not convert" not in str(exc)
+                else "The first and last values must be numbers."
+            )
+            QMessageBox.warning(dialog, "Cannot set the color wheel", message)
+            return
+        dialog.accept()
+
+    buttons.accepted.connect(accept)
+    buttons.rejected.connect(dialog.reject)
+    try:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return float(edit_first.text()), float(edit_last.text())
+    finally:
+        dialog.deleteLater()
+
+
+class DrawingLayer(QObject):
+    """The drawing objects of one image view, their selection and tools."""
+
+    changed = pyqtSignal(list)  # the records, after each change by the user
+    selection_changed = pyqtSignal()
+    tool_changed = pyqtSignal(str)
+    active_changed = pyqtSignal(bool)
+
+    def __init__(
+        self,
+        view_box: pg.ViewBox,
+        *,
+        parent=None,
+        text_editor: Callable[[object, str], str | None] | None = None,
+        length_editor: Callable[[object, float, str], float | None]
+        | None = None,
+        range_editor: Callable[[object, float, float], tuple | None]
+        | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.view_box = view_box
+        self._dialog_parent = parent
+        self._ask_text = text_editor or ask_text
+        self._ask_length = length_editor or ask_scale_bar_length
+        self._ask_range = range_editor or ask_wheel_range
+        self.x_units = ""  # for scale bar labels
+        # The image's extent in data coordinates (None: no image); new scale
+        # bars and wheels go in the corners of its visible part.
+        self.image_rect: Callable[[], QRectF | None] | None = None
+        self._color_source = None  # the image's HistogramLUTItem
+        self._wheel_images: dict[tuple, object] = {}
+        self._items: list[DrawingItem] = []  # bottom to top
+        self._selected: list[str] = []
+        self._active = False
+        self._tool = "select"
+        self.pin = "image"  # for new objects
+        self.default_style = dict(DEFAULT_STYLE)
+        self.decorations_visible = True
+        self._undo: list[list[dict]] = []
+        self._redo: list[list[dict]] = []
+        self._drag: dict | None = None
+        self._creating: DrawingItem | None = None
+        self._create_origin = QPointF()
+        self._polygon: DrawingItem | None = None
+        self._band_origin: QPointF | None = None
+        self._band_base: list[str] = []
+        self.canvas = _DrawingCanvas(self)
+        view_box.sigTransformChanged.connect(self.relayout)
+        view_box.sigResized.connect(self.relayout)
+
+    def cleanup(self) -> None:
+        for signal in (
+            self.view_box.sigTransformChanged,
+            self.view_box.sigResized,
+        ):
+            try:
+                signal.disconnect(self.relayout)
+            except (RuntimeError, TypeError):
+                pass
+        self._disconnect_color_source()
+
+    # ------------------------------------------------- keys to the image
+    def set_color_source(self, source) -> None:
+        """Color wheels take their colors from ``source``, the image's
+        HistogramLUTItem (its lookup table and levels)."""
+        self._disconnect_color_source()
+        self._color_source = source
+        if source is not None:
+            source.sigLevelsChanged.connect(self._colors_changed)
+            source.sigLookupTableChanged.connect(self._colors_changed)
+        self._colors_changed()
+
+    def _disconnect_color_source(self) -> None:
+        source, self._color_source = self._color_source, None
+        if source is None:
+            return
+        for signal in (source.sigLevelsChanged, source.sigLookupTableChanged):
+            try:
+                signal.disconnect(self._colors_changed)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _colors_changed(self, *_args) -> None:
+        self._wheel_images.clear()
+        for item in self._items:
+            if item.kind == "colorwheel":
+                item.update()
+
+    def wheel_image(self, record: dict):
+        """A color wheel's picture in the image's current colors."""
+        # Drawn a little larger than needed and scaled down: resizing a wheel
+        # does not render it again at every pixel.
+        radius = math.ceil(float(record["radius"]) / 8.0) * 8.0
+        key = (radius, float(record["first"]), float(record["last"]))
+        image = self._wheel_images.get(key)
+        if image is None:
+            if len(self._wheel_images) > 24:
+                self._wheel_images.clear()
+            source = self._color_source
+            image = render_wheel(
+                radius, key[1], key[2],
+                lambda values: lut_colors(source, values),
+            )
+            self._wheel_images[key] = image
+        return image
+
+    def _pixels_per_unit(self) -> float:
+        """Screen pixels per X-axis unit."""
+        origin = self.view_box.mapFromView(QPointF(0.0, 0.0))
+        unit = self.view_box.mapFromView(QPointF(1.0, 0.0))
+        if origin is None or unit is None:
+            return 0.0
+        scale = abs(float(unit.x()) - float(origin.x()))
+        return scale if math.isfinite(scale) else 0.0
+
+    def length_pixels(self, length: float) -> float:
+        """Screen pixels for ``length`` along the X axis."""
+        return self._pixels_per_unit() * float(length)
+
+    def pixels_to_length(self, pixels: float) -> float:
+        scale = self._pixels_per_unit()
+        return float(pixels) / scale if scale > 0.0 else 0.0
+
+    def scale_bar_label(self, length: float) -> str:
+        return f"{float(length):.7g} {self.x_units}".strip()
+
+    def _visible_image_area(self) -> QRectF:
+        """The visible part of the image, in screen pixels (the whole view
+        when there is no image or only a sliver of it shows)."""
+        area = QRectF(self.view_box.boundingRect())
+        rect = self.image_rect() if callable(self.image_rect) else None
+        if rect is None:
+            return area
+        corners = [
+            self.view_box.mapFromView(point)
+            for point in (rect.topLeft(), rect.bottomRight())
+        ]
+        if any(corner is None for corner in corners):
+            return area
+        shown = QRectF(corners[0], corners[1]).normalized().intersected(area)
+        if shown.width() < 60.0 or shown.height() < 60.0:
+            return area
+        return shown
+
+    def add_scale_bar(self, length: float | None = None) -> str | None:
+        """Add a scale bar at the bottom right of the visible image, pinned
+        to the window; asks for its length unless given. Returns its id."""
+        area = self._visible_image_area()
+        if length is None:
+            suggested = nice_length(self.pixels_to_length(0.2 * area.width()))
+            length = self._ask_length(
+                self._dialog_parent, suggested or 1.0, self.x_units
+            )
+            if length is None:
+                return None
+        point = QPointF(
+            area.right() - 0.05 * area.width(),
+            area.bottom() - 0.07 * area.height(),
+        )
+        self.set_tool("select")
+        return self.add_record({
+            "kind": "scalebar",
+            "pin": "window",
+            "points": [self.from_screen(point, "window")],
+            "anchor": [1.0, 0.5],
+            "length": float(length),
+            "style": dict(KIND_STYLES["scalebar"]),
+        })
+
+    def add_color_wheel(
+        self, first: float | None = None, last: float | None = None
+    ) -> str | None:
+        """Add a color wheel at the top right of the visible image, pinned
+        to the window; asks for its range unless given. Returns its id."""
+        if first is None or last is None:
+            wheels = [i.record for i in self._items if i.kind == "colorwheel"]
+            current = (
+                (wheels[-1]["first"], wheels[-1]["last"]) if wheels
+                else (-90.0, 90.0)
+            )
+            answer = self._ask_range(self._dialog_parent, *current)
+            if answer is None:
+                return None
+            first, last = answer
+        check_wheel_range(first, last)
+        area = self._visible_image_area()
+        point = QPointF(area.right() - WHEEL_MARGIN, area.top() + WHEEL_MARGIN)
+        self.set_tool("select")
+        return self.add_record({
+            "kind": "colorwheel",
+            "pin": "window",
+            "points": [self.from_screen(point, "window")],
+            "anchor": [1.0, 0.0],
+            "radius": WHEEL_RADIUS,
+            "first": float(first),
+            "last": float(last),
+            "style": dict(KIND_STYLES["colorwheel"]),
+        })
+
+    def _reanchor(self, item: "DrawingItem") -> None:
+        """Keep a scale bar's or wheel's point on its side nearest the edge
+        of the view: a scale bar then grows away from that edge when
+        zooming in, and a wheel keeps its corner when the window resizes."""
+        area = self.view_box.boundingRect()
+        if area.width() <= 0.0 or area.height() <= 0.0:
+            return
+
+        def third(position: float, low: float, size: float) -> float:
+            if position < low + size / 3.0:
+                return 0.0
+            if position > low + 2.0 * size / 3.0:
+                return 1.0
+            return 0.5
+
+        if item.kind == "scalebar":
+            left, right = item.handle_points()
+            anchor_x = third(0.5 * (left.x() + right.x()), area.left(), area.width())
+            anchor_y = 0.5
+            point = QPointF(left.x() + anchor_x * (right.x() - left.x()), left.y())
+        else:
+            box = item.outline_rect()
+            anchor_x = third(box.center().x(), area.left(), area.width())
+            anchor_y = third(box.center().y(), area.top(), area.height())
+            point = QPointF(
+                box.left() + anchor_x * box.width(),
+                box.top() + anchor_y * box.height(),
+            )
+        item.record["anchor"] = [anchor_x, anchor_y]
+        item.record["points"] = [self.from_screen(point, item.record["pin"])]
+        item.relayout()
+
+    # ------------------------------------------------------- coordinates
+    def to_screen(self, point, pin: str) -> QPointF:
+        x, y = float(point[0]), float(point[1])
+        if pin == "window":
+            area = self.view_box.boundingRect()
+            return QPointF(
+                area.left() + x * area.width(), area.top() + y * area.height()
+            )
+        mapped = self.view_box.mapFromView(QPointF(x, y))
+        return QPointF(mapped) if mapped is not None else QPointF(x, y)
+
+    def from_screen(self, position: QPointF, pin: str) -> list[float]:
+        if pin == "window":
+            area = self.view_box.boundingRect()
+            width = area.width() or 1.0
+            height = area.height() or 1.0
+            return [
+                (position.x() - area.left()) / width,
+                (position.y() - area.top()) / height,
+            ]
+        mapped = self.view_box.mapToView(QPointF(position))
+        return [float(mapped.x()), float(mapped.y())]
+
+    # ------------------------------------------------------------ records
+    def records(self) -> list[dict]:
+        return [copy.deepcopy(item.record) for item in self._items]
+
+    def set_records(self, records) -> None:
+        """Show saved records (no undo step, no change signal)."""
+        self._cancel_creation()
+        for item in self._items:
+            self._discard_item(item)
+        self._items = []
+        self._selected = []
+        self._undo.clear()
+        self._redo.clear()
+        for record in normalize_records(records):
+            self._items.append(self._make_item(record))
+        self._restack()
+        self.selection_changed.emit()
+
+    def _make_item(self, record: dict) -> DrawingItem:
+        return DrawingItem(self, record)
+
+    def _discard_item(self, item: DrawingItem) -> None:
+        scene = item.scene()
+        if scene is not None:
+            scene.removeItem(item)
+        else:
+            item.setParentItem(None)
+
+    def _restack(self) -> None:
+        for index, item in enumerate(self._items):
+            item.setZValue(_OBJECT_Z + index)
+
+    def item(self, object_id: str) -> DrawingItem | None:
+        for item in self._items:
+            if item.object_id == object_id:
+                return item
+        return None
+
+    def items(self) -> list[DrawingItem]:
+        return list(self._items)
+
+    def relayout(self, *_args) -> None:
+        for item in self._items:
+            item.relayout()
+        for item in (self._creating, self._polygon):
+            if item is not None:
+                item.relayout()
+        self.canvas.refresh()
+
+    # --------------------------------------------------------------- undo
+    def _snapshot(self) -> list[dict]:
+        return self.records()
+
+    def _commit(self, before: list[dict]) -> None:
+        if before == self.records():
+            return
+        self._undo.append(before)
+        del self._undo[:-_UNDO_DEPTH]
+        self._redo.clear()
+        self.changed.emit(self.records())
+
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> bool:
+        if not self._undo:
+            return False
+        self._redo.append(self.records())
+        self._restore(self._undo.pop())
+        return True
+
+    def redo(self) -> bool:
+        if not self._redo:
+            return False
+        self._undo.append(self.records())
+        self._restore(self._redo.pop())
+        return True
+
+    def _restore(self, records: list[dict]) -> None:
+        selected = list(self._selected)
+        undo, redo = list(self._undo), list(self._redo)  # set_records clears them
+        self.set_records(records)
+        self._undo, self._redo = undo, redo
+        self._selected = [
+            object_id for object_id in selected if self.item(object_id)
+        ]
+        self._update_selection_marks()
+        self.changed.emit(self.records())
+
+    # ---------------------------------------------------------- selection
+    def selected_ids(self) -> list[str]:
+        return list(self._selected)
+
+    def selected_records(self) -> list[dict]:
+        return [
+            copy.deepcopy(item.record)
+            for item in self._items
+            if item.object_id in self._selected
+        ]
+
+    def select(self, object_ids) -> None:
+        wanted = [str(object_id) for object_id in object_ids]
+        self._selected = [
+            item.object_id for item in self._items if item.object_id in wanted
+        ]
+        self._update_selection_marks()
+
+    def toggle_selected(self, object_id: str) -> None:
+        if object_id in self._selected:
+            self.select([i for i in self._selected if i != object_id])
+        else:
+            self.select([*self._selected, object_id])
+
+    def select_all(self) -> None:
+        self.select([item.object_id for item in self._items])
+
+    def clear_selection(self) -> None:
+        self.select([])
+
+    def _update_selection_marks(self) -> None:
+        for item in self._items:
+            selected = item.object_id in self._selected
+            if item.selected != selected:
+                item.selected = selected
+                item.relayout()
+        self.selection_changed.emit()
+
+    def set_decorations_visible(self, visible: bool) -> None:
+        """Hide selection marks (for an image export) or show them again."""
+        self.decorations_visible = bool(visible)
+        for item in self._items:
+            item.update()
+
+    # ------------------------------------------------------ mode and tool
+    def is_active(self) -> bool:
+        return self._active
+
+    def set_active(self, active: bool) -> None:
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        self._cancel_creation()
+        if not active:
+            self.clear_selection()
+            self.set_tool("select")
+        self.canvas.setVisible(active)
+        self.canvas.refresh()
+        for item in self._items:
+            item.unsetCursor()
+        self.active_changed.emit(active)
+
+    def tool(self) -> str:
+        return self._tool
+
+    def set_tool(self, tool: str) -> None:
+        tool = str(tool)
+        if tool not in TOOLS:
+            raise ValueError(f"Unknown drawing tool: {tool}")
+        if tool != self._tool:
+            self._cancel_creation()
+            self._tool = tool
+            if tool != "select":
+                self.clear_selection()
+            self.tool_changed.emit(tool)
+
+    def accepts_object_mouse(self) -> bool:
+        return self._active and self._tool == "select" and self._polygon is None
+
+    # -------------------------------------------------------- editing ops
+    def _new_record(self, kind: str, points: list[list[float]]) -> dict:
+        style = normalize_style(self.default_style)
+        if self._tool == "arrow":
+            style["arrow_start"], style["arrow_end"] = False, True
+        elif kind == "line":
+            style["arrow_start"] = style["arrow_end"] = False
+        return {
+            "id": uuid.uuid4().hex,
+            "kind": kind,
+            "pin": self.pin,
+            "points": points,
+            "style": style,
+        }
+
+    def add_record(self, record: dict, *, select: bool = True) -> str | None:
+        """Add an object (one undo step); returns its id."""
+        record = normalize_record(record)
+        if record is None:
+            return None
+        if self.item(record["id"]) is not None:
+            record["id"] = uuid.uuid4().hex
+        before = self._snapshot()
+        self._items.append(self._make_item(record))
+        self._restack()
+        if select:
+            self.select([record["id"]])
+        self._commit(before)
+        return record["id"]
+
+    def delete_selected(self) -> bool:
+        if not self._selected:
+            return False
+        before = self._snapshot()
+        for item in [i for i in self._items if i.object_id in self._selected]:
+            self._items.remove(item)
+            self._discard_item(item)
+        self._selected = []
+        self._restack()
+        self._update_selection_marks()
+        self._commit(before)
+        return True
+
+    def clear_all(self) -> bool:
+        """Remove every object, the scale bars and wheels too (one undo
+        step)."""
+        self._cancel_creation()
+        if not self._items:
+            return False
+        before = self._snapshot()
+        for item in self._items:
+            self._discard_item(item)
+        self._items = []
+        self._selected = []
+        self._update_selection_marks()
+        self._commit(before)
+        return True
+
+    def duplicate_selected(self, offset: float = 12.0) -> list[str]:
+        if not self._selected:
+            return []
+        before = self._snapshot()
+        new_ids = []
+        for item in [i for i in self._items if i.object_id in self._selected]:
+            record = copy.deepcopy(item.record)
+            record["id"] = uuid.uuid4().hex
+            record["points"] = [
+                self.from_screen(
+                    self.to_screen(point, record["pin"])
+                    + QPointF(offset, offset),
+                    record["pin"],
+                )
+                for point in record["points"]
+            ]
+            self._items.append(self._make_item(record))
+            new_ids.append(record["id"])
+        self._restack()
+        self.select(new_ids)
+        self._commit(before)
+        return new_ids
+
+    def bring_to_front(self) -> None:
+        self._reorder(front=True)
+
+    def send_to_back(self) -> None:
+        self._reorder(front=False)
+
+    def _reorder(self, *, front: bool) -> None:
+        if not self._selected:
+            return
+        before = self._snapshot()
+        chosen = [i for i in self._items if i.object_id in self._selected]
+        others = [i for i in self._items if i.object_id not in self._selected]
+        self._items = others + chosen if front else chosen + others
+        self._restack()
+        self._commit(before)
+
+    def apply_style(self, changes: dict) -> None:
+        """Change the style of the selected objects (one undo step) and of
+        objects drawn from now on (not when styling a scale bar or wheel)."""
+        changes = {k: v for k, v in dict(changes).items() if k in DEFAULT_STYLE}
+        chosen = [i for i in self._items if i.object_id in self._selected]
+        if not any(item.kind in KEY_KINDS for item in chosen):
+            self.default_style = normalize_style({**self.default_style, **changes})
+        if not chosen:
+            return
+        before = self._snapshot()
+        for item in chosen:
+            item.record["style"] = normalize_style(
+                {**item.record["style"], **changes},
+                KIND_STYLES.get(item.kind),
+            )
+            item.relayout()
+        self._commit(before)
+
+    def set_pin(self, pin: str) -> None:
+        """Pin the selected objects (and new ones) to the image or the
+        window, keeping them where they are on screen."""
+        pin = "window" if pin == "window" else "image"
+        self.pin = pin
+        if not self._selected:
+            return
+        before = self._snapshot()
+        for item in self._items:
+            if item.object_id in self._selected and item.record["pin"] != pin:
+                screen = item.screen_points()
+                item.record["pin"] = pin
+                item.record["points"] = [
+                    self.from_screen(point, pin) for point in screen
+                ]
+                item.relayout()
+        self._commit(before)
+
+    def nudge(self, dx: float, dy: float) -> bool:
+        if not self._selected:
+            return False
+        before = self._snapshot()
+        for item in self._items:
+            if item.object_id in self._selected:
+                self._move_item(item, item.screen_points(), QPointF(dx, dy))
+        self._commit(before)
+        return True
+
+    def edit_object(self, object_id: str) -> None:
+        """Double-click: change a text's text, a scale bar's length or a
+        color wheel's first and last value."""
+        item = self.item(object_id)
+        if item is None:
+            return
+        before = self._snapshot()
+        record = item.record
+        if item.kind == "text":
+            text = self._ask_text(self._dialog_parent, record.get("text", ""))
+            if text is None or not text.strip():
+                return
+            record["text"] = text
+        elif item.kind == "scalebar":
+            length = self._ask_length(
+                self._dialog_parent, float(record["length"]), self.x_units
+            )
+            if length is None or _positive(length) is None:
+                return
+            record["length"] = float(length)
+        elif item.kind == "colorwheel":
+            answer = self._ask_range(
+                self._dialog_parent, record["first"], record["last"]
+            )
+            if answer is None:
+                return
+            try:
+                check_wheel_range(*answer)
+            except (TypeError, ValueError):
+                return
+            record["first"], record["last"] = (float(v) for v in answer)
+        else:
+            return
+        item.relayout()
+        self._commit(before)
+
+    # --------------------------------------------------------- dragging
+    def _move_item(self, item: DrawingItem, start: list[QPointF], delta: QPointF):
+        pin = item.record["pin"]
+        item.record["points"] = [
+            self.from_screen(point + delta, pin) for point in start
+        ]
+        item.relayout()
+
+    def begin_drag(self, object_id: str, handle: int | None) -> None:
+        item = self.item(object_id)
+        if item is None:
+            return
+        moving = [item] if handle is not None else [
+            i for i in self._items if i.object_id in self._selected
+        ]
+        self._drag = {
+            "before": self._snapshot(),
+            "handle": handle,
+            "item": item,
+            "start": {i.object_id: i.screen_points() for i in moving},
+            "handles": item.handle_points(),
+        }
+
+    def drag_to(self, delta: QPointF, *, constrain: bool = False) -> None:
+        drag = self._drag
+        if drag is None:
+            return
+        handle = drag["handle"]
+        if handle is None:
+            for object_id, start in drag["start"].items():
+                item = self.item(object_id)
+                if item is not None:
+                    self._move_item(item, start, delta)
+            return
+        item = drag["item"]
+        if item.kind == "scalebar":
+            self._drag_bar_end(item, drag["handles"], handle, delta)
+            return
+        if item.kind == "colorwheel":
+            self._drag_wheel_corner(item, drag["handles"], handle, delta)
+            return
+        start = drag["start"][item.object_id]
+        points = [QPointF(point) for point in start]
+        if item.kind in ("line", "polygon"):
+            moved = points[handle] + delta
+            if constrain and item.kind == "line":
+                moved = _snap_45(points[1 - handle], moved)
+            points[handle] = moved
+        elif item.kind in ("rectangle", "ellipse"):
+            rect = _resize_rect(_rect(points), handle, delta)
+            points = [rect.topLeft(), rect.bottomRight()]
+        pin = item.record["pin"]
+        item.record["points"] = [self.from_screen(p, pin) for p in points]
+        item.relayout()
+
+    def _drag_bar_end(self, item, ends, handle: int, delta: QPointF) -> None:
+        """Drag a scale bar's end: the other end stays, and the length is
+        a round number (1, 2 or 5 times a power of ten)."""
+        fixed = QPointF(ends[1 - handle])
+        moved = ends[handle].x() + delta.x()
+        direction = 1.0 if moved > fixed.x() else -1.0
+        if moved == fixed.x():
+            direction = 1.0 if handle == 1 else -1.0
+        length = nice_length(self.pixels_to_length(max(abs(moved - fixed.x()), 4.0)))
+        if length <= 0.0:
+            return
+        item.record["length"] = length
+        item.record["anchor"] = [0.0 if direction > 0.0 else 1.0, 0.5]
+        item.record["points"] = [self.from_screen(fixed, item.record["pin"])]
+        item.relayout()
+
+    def _drag_wheel_corner(self, item, corners, handle: int, delta: QPointF):
+        """Drag a wheel's corner: the opposite corner stays, and the wheel
+        stays round."""
+        fixed = QPointF(corners[(handle + 2) % 4])
+        moved = corners[handle] + delta
+        dx, dy = moved.x() - fixed.x(), moved.y() - fixed.y()
+        side = max(abs(dx), abs(dy), 2.0 * _MIN_WHEEL_RADIUS)
+        item.record["radius"] = min(side / 2.0, _MAX_WHEEL_RADIUS)
+        item.record["anchor"] = [0.0 if dx >= 0.0 else 1.0, 0.0 if dy >= 0.0 else 1.0]
+        item.record["points"] = [self.from_screen(fixed, item.record["pin"])]
+        item.relayout()
+
+    def end_drag(self) -> None:
+        drag, self._drag = self._drag, None
+        if drag is None:
+            return
+        for object_id in drag["start"]:
+            item = self.item(object_id)
+            if item is None:
+                continue
+            if item.kind in ("rectangle", "ellipse"):
+                rect = _rect(item.screen_points())  # keep corners ordered
+                pin = item.record["pin"]
+                item.record["points"] = [
+                    self.from_screen(rect.topLeft(), pin),
+                    self.from_screen(rect.bottomRight(), pin),
+                ]
+                item.relayout()
+            elif item.kind in KEY_KINDS:
+                self._reanchor(item)
+        self._commit(drag["before"])
+
+    # ------------------------------------------------------- the canvas
+    def _cancel_creation(self) -> None:
+        for name in ("_creating", "_polygon"):
+            item = getattr(self, name)
+            if item is not None:
+                self._discard_item(item)
+                setattr(self, name, None)
+        self._band_origin = None
+        if self.canvas.band is not None:
+            self.canvas.band = None
+            self.canvas.update()
+
+    def _preview(self, record: dict) -> DrawingItem:
+        item = self._make_item(record)
+        item.setZValue(_OBJECT_Z + len(self._items) + 1)
+        return item
+
+    def canvas_hover(self, position: QPointF) -> None:
+        if self._polygon is not None:
+            pin = self._polygon.record["pin"]
+            self._polygon.record["points"][-1] = self.from_screen(position, pin)
+            self._polygon.relayout()
+
+    def canvas_click(self, event) -> None:
+        button = event.button()
+        if button != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
+        event.accept()
+        position = QPointF(event.pos())
+        tool = self._tool
+        if tool == "select":
+            if not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.clear_selection()
+        elif tool == "text":
+            self._create_text(position)
+        elif tool == "polygon":
+            if event.double():
+                self.finish_polygon()
+            else:
+                self._add_polygon_point(position)
+
+    def canvas_drag(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
+        if event.isStart() and event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            event.ignore()
+            return
+        event.accept()
+        tool = self._tool
+        start = QPointF(event.buttonDownPos())
+        current = QPointF(event.pos())
+        constrain = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if tool == "select":
+            self._band_drag(event, start, current)
+        elif tool in ("line", "arrow", "rectangle", "ellipse"):
+            self._shape_drag(event, tool, start, current, constrain)
+        elif tool == "polygon":
+            if event.isFinish():
+                self._add_polygon_point(current)
+        elif tool == "text" and event.isFinish():
+            self._create_text(start)
+
+    def _band_drag(self, event, start: QPointF, current: QPointF) -> None:
+        if event.isStart():
+            self._band_origin = start
+            shift = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+            self._band_base = list(self._selected) if shift else []
+        band = QRectF(start, current).normalized()
+        self.canvas.band = band
+        self.canvas.update()
+        hit = [
+            item.object_id
+            for item in self._items
+            if band.intersects(item.outline_rect())
+        ]
+        self.select([*self._band_base, *hit])
+        if event.isFinish():
+            self.canvas.band = None
+            self._band_origin = None
+            self.canvas.update()
+
+    def _shape_drag(self, event, tool, start, current, constrain) -> None:
+        kind = "line" if tool in ("line", "arrow") else tool
+        if event.isStart():
+            self._cancel_creation()
+            record = self._new_record(
+                kind,
+                [self.from_screen(start, self.pin)] * 2,
+            )
+            self._creating = self._preview(record)
+            self._create_origin = start
+        if self._creating is None:
+            return
+        end = QPointF(current)
+        if constrain:
+            end = (
+                _snap_45(start, end) if kind == "line" else _square(start, end)
+            )
+        pin = self._creating.record["pin"]
+        self._creating.record["points"] = [
+            self.from_screen(start, pin), self.from_screen(end, pin)
+        ]
+        self._creating.relayout()
+        if not event.isFinish():
+            return
+        item, self._creating = self._creating, None
+        record = copy.deepcopy(item.record)
+        self._discard_item(item)
+        span = end - start
+        if max(abs(span.x()), abs(span.y())) < _MIN_DRAG:
+            return
+        if kind in ("rectangle", "ellipse"):
+            rect = QRectF(start, end).normalized()
+            record["points"] = [
+                self.from_screen(rect.topLeft(), pin),
+                self.from_screen(rect.bottomRight(), pin),
+            ]
+        self.add_record(record)
+        self.set_tool("select")
+
+    def _create_text(self, position: QPointF) -> None:
+        text = self._ask_text(self._dialog_parent, "")
+        if text is None or not text.strip():
+            return
+        record = self._new_record("text", [self.from_screen(position, self.pin)])
+        record["text"] = text
+        self.add_record(record)
+        self.set_tool("select")
+
+    def _add_polygon_point(self, position: QPointF) -> None:
+        if self._polygon is None:
+            point = self.from_screen(position, self.pin)
+            record = self._new_record("polygon", [point, list(point)])
+            self._polygon = self._preview(record)
+            return
+        polygon = self._polygon
+        pin = polygon.record["pin"]
+        points = polygon.record["points"]
+        first = self.to_screen(points[0], pin)
+        # A click on the first corner closes the polygon.
+        if len(points) >= 4 and math.hypot(
+            position.x() - first.x(), position.y() - first.y()
+        ) <= HANDLE_SIZE:
+            self.finish_polygon()
+            return
+        points[-1] = self.from_screen(position, pin)
+        points.append(list(points[-1]))
+        polygon.relayout()
+
+    def polygon_in_progress(self) -> bool:
+        return self._polygon is not None
+
+    def finish_polygon(self) -> bool:
+        """Make the polygon from the corners clicked so far."""
+        polygon, self._polygon = self._polygon, None
+        if polygon is None:
+            return False
+        record = copy.deepcopy(polygon.record)
+        self._discard_item(polygon)
+        points = record["points"][:-1]  # the last one follows the mouse
+        # Drop repeats (a double-click adds its point twice).
+        unique: list[list[float]] = []
+        for point in points:
+            if not unique or not np.allclose(point, unique[-1]):
+                unique.append(point)
+        if len(unique) < 3:
+            return False
+        record["points"] = unique
+        self.add_record(record)
+        self.set_tool("select")
+        return True
+
+    # ------------------------------------------------------------- keys
+    @staticmethod
+    def _plain_key(event) -> tuple[int, bool] | None:
+        """(key, shift) for a key without ⌘, ⌥ or ⌃ (those stay
+        shortcuts, e.g. ⌘⌫); None otherwise. macOS marks arrow keys as
+        keypad keys, so that flag is ignored."""
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        if modifiers & ~Qt.KeyboardModifier.ShiftModifier:
+            return None
+        return event.key(), shift
+
+    def wants_key(self, event) -> bool:
+        """Whether ``handle_key`` would use this key, without using it: the
+        view then keeps it from window shortcuts (←/→ step the layers)."""
+        if not self._active:
+            return False
+        plain = self._plain_key(event)
+        if plain is None:
+            return False
+        key, _shift = plain
+        if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) or key in _ARROWS:
+            return bool(self._selected)
+        if key == Qt.Key.Key_Escape:
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            return self._polygon is not None
+        return False
+
+    def handle_key(self, event) -> bool:
+        """Keys for the drawing while its tools are open; True if used."""
+        if not self._active:
+            return False
+        plain = self._plain_key(event)
+        if plain is None:
+            return False
+        key, shift = plain
+        if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            return self.delete_selected()
+        if key == Qt.Key.Key_Escape:
+            if self._polygon is not None or self._creating is not None:
+                self._cancel_creation()
+            elif self._tool != "select":
+                self.set_tool("select")
+            else:
+                self.clear_selection()
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            return self.finish_polygon()
+        if key in _ARROWS:
+            dx, dy = _ARROWS[key]
+            step = 10.0 if shift else 1.0
+            return self.nudge(dx * step, dy * step)
+        return False
+
+    # ------------------------------------------------------ context menu
+    def build_context_menu(self, parent=None) -> QMenu:
+        menu = QMenu(parent)
+        selected = [i for i in self._items if i.object_id in self._selected]
+        edits = {
+            "text": "Edit text…",
+            "scalebar": "Edit length…",
+            "colorwheel": "Edit first and last value…",
+        }
+        if len(selected) == 1 and selected[0].kind in edits:
+            object_id = selected[0].object_id
+            menu.addAction(edits[selected[0].kind]).triggered.connect(
+                lambda _checked=False: self.edit_object(object_id)
+            )
+        menu.addAction("Duplicate").triggered.connect(
+            lambda _checked=False: self.duplicate_selected()
+        )
+        menu.addAction("Bring to front").triggered.connect(
+            lambda _checked=False: self.bring_to_front()
+        )
+        menu.addAction("Send to back").triggered.connect(
+            lambda _checked=False: self.send_to_back()
+        )
+        menu.addSeparator()
+        pins = {item.record["pin"] for item in selected}
+        for pin, text in (("image", "Pin to image"), ("window", "Pin to window")):
+            action = QAction(text, menu)
+            action.setCheckable(True)
+            action.setChecked(pins == {pin})
+            action.triggered.connect(
+                lambda _checked=False, pin=pin: self.set_pin(pin)
+            )
+            menu.addAction(action)
+        menu.addSeparator()
+        menu.addAction("Delete").triggered.connect(
+            lambda _checked=False: self.delete_selected()
+        )
+        return menu
+
+    def show_context_menu(self, screen_position) -> None:
+        menu = self.build_context_menu(self._dialog_parent)
+        menu.exec(screen_position)
+        menu.deleteLater()

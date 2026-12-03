@@ -46,7 +46,7 @@ Place and adjust the selection
 ------------------------------
 
 1. Activate the source image and choose **Line**, **Rectangle**, **Circle**,
-   **Ellipse**, or **Polygon** in Draw. Place the selection over your feature.
+   **Ellipse**, or **Polygon** in ROI Draw. Place the selection over your feature.
 2. Press the appropriate **Plot ... profile** button. If no suitable selection
    exists, pressing the plot button first enables drawing and waits for it.
 3. Move or resize the selection while watching the open profiler. For a line,

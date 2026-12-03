@@ -24,7 +24,7 @@ Steps
 
    * drag a marquee and choose **Z-profile** from its menu (done — skip step 3);
    * **Shift-drag** a rectangle;
-   * **Operations > Profilers > Draw**: rectangle, circle, ellipse or polygon.
+   * **Operations > Profilers > ROI Draw**: rectangle, circle, ellipse or polygon.
 
 3. Press **Z**, or **Plot z-profile** in the Profilers panel.
 4. Move or resize the ROI; the curve follows. Press **Save** to keep it.

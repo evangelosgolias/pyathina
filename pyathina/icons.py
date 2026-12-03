@@ -160,6 +160,40 @@ _PATHS: dict[str, str] = {
         '<path d="M5 8a8 8 0 1 1-1 7"/>'
     ),
     "check": '<path d="M5 12.5l4.5 4.5L19 7"/>',
+    "redo": (
+        '<path d="M15 8h4.5V3.5"/>'
+        '<path d="M19 8a8 8 0 1 0 1 7"/>'
+    ),
+    # Drawing tools.
+    "pointer": '<path d="M6 3.5l12 9-5.6 1.1 3.3 6.4-2.5 1.2-3.2-6.5L6 18.6z"/>',
+    "text": '<path d="M5 6.5V4h14v2.5"/><path d="M12 4v16"/><path d="M9 20h6"/>',
+    "line": '<path d="M5 19L19 5"/>',
+    "arrow": '<path d="M5 19L19 5"/><path d="M10.5 5H19v8.5"/>',
+    "rectangle": '<rect x="3.5" y="6" width="17" height="12" rx="1"/>',
+    "ellipse": '<ellipse cx="12" cy="12" rx="9" ry="6.5"/>',
+    "polygon": '<path d="M12 3.5l8.5 6.3-3.3 10H6.8l-3.3-10z"/>',
+    "front": (
+        '<path d="M15 8.5V3H3v12h5.5"/>'
+        '<rect x="9" y="9" width="12" height="12" rx="1"/>'
+        '<path d="M12 13h6M12 17h6"/>'
+    ),
+    "back": (
+        '<path d="M15 9h6v12H9v-6"/>'
+        '<rect x="3" y="3" width="12" height="12" rx="1"/>'
+        '<path d="M17.5 13v5M13 18h4.5"/>'
+    ),
+    "trash": (
+        '<path d="M4 7h16"/><path d="M9.5 7V4h5v3"/>'
+        '<path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/>'
+    ),
+    "scalebar": (
+        '<path d="M3.5 15.5h17"/><path d="M3.5 12v7M20.5 12v7"/>'
+        '<path d="M8.5 8h7"/>'
+    ),
+    "wheel": (
+        '<circle cx="12" cy="12" r="8.5"/>'
+        '<path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6L6 18"/>'
+    ),
     "atom": (
         '<circle cx="12" cy="12" r="1.8"/>'
         '<ellipse cx="12" cy="12" rx="9.5" ry="3.8"/>'

@@ -158,12 +158,17 @@ def general_entries() -> list[CheatsheetEntry]:
     keys = [
         ("Ctrl+K", "Search and run any command"),
         ("Ctrl+C", "Copy the front graph or image, with axes"),
-        ("Ctrl+A", "Autoscale the image or graph under the mouse"),
+        (
+            "Ctrl+A",
+            "Autoscale the image or graph under the mouse (drawing tools "
+            "open: select all drawn objects)",
+        ),
         (
             "Ctrl+Z",
             "Previous view of an image or graph (in the Data Browser: "
-            "undo the last move)",
+            "undo the last move; drawing tools open: undo drawing)",
         ),
+        ("Ctrl+Shift+Z", "Redo drawing (drawing tools open)"),
         (
             "Ctrl+Backspace",
             "In an image window: close it and remove its dataset, with its "

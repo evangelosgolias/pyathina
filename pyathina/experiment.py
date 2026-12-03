@@ -26,6 +26,28 @@ SAVED_ROI_VIEW_METADATA_KEY = "SavedROIView"
 SAVED_RECT_ROI_METADATA_KEY = "SavedRectROI"
 SAVED_XPS_PROFILE_METADATA_KEY = "SavedXPSProfileParameters"
 USER_NOTE_METADATA_KEY = "pyathina_user_note"
+# The drawing over an image and its keys to the image (as in
+# pyathina.drawing, which needs Qt): a new image made from another keeps
+# only those, its scale bars and color wheels.
+DRAWING_METADATA_KEY = "pyathina_drawing"
+DRAWING_KEY_KINDS = ("scalebar", "colorwheel")
+
+
+def keep_drawing_keys(attrs: dict) -> None:
+    """Of the drawing in ``attrs`` keep only the scale bars and color
+    wheels; text and shapes belong to the image they were drawn on."""
+    records = attrs.get(DRAWING_METADATA_KEY)
+    if records is None:
+        return
+    kept = [
+        dict(record)
+        for record in (records if isinstance(records, (list, tuple)) else [])
+        if isinstance(record, dict) and record.get("kind") in DRAWING_KEY_KINDS
+    ]
+    if kept:
+        attrs[DRAWING_METADATA_KEY] = kept
+    else:
+        attrs.pop(DRAWING_METADATA_KEY, None)
 
 
 def _utc_now_iso() -> str:
@@ -618,7 +640,11 @@ class Experiment:
         name: str | None = None,
         kind: str = "loaded",
         parent_id: str | None = None,
+        derived: bool = False,
     ) -> ExperimentItem:
+        """Add an image or stack. ``derived``: a new image made from
+        another one; of the drawing it came with it keeps only the scale
+        bars and color wheels (see keep_drawing_keys)."""
         parent = self._folder_or_current(parent_id)
         item_name = self._unique_name(
             name or stack.name,
@@ -626,6 +652,8 @@ class Experiment:
         )
         owned_stack = stack.owned_copy()
         owned_stack.name = item_name
+        if derived:
+            keep_drawing_keys(owned_stack.data_array.attrs)
         item = ExperimentItem(
             item_id=uuid4().hex,
             name=item_name,

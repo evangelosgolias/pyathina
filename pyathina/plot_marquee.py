@@ -84,6 +84,11 @@ class MarqueeController(QObject):
         # Return True while another click tool owns left clicks (for
         # example click-to-drift): the marquee menu then stays closed.
         self.menu_blocked: Callable[[], bool] | None = None
+        # (command, run) -> bool: lets the owner take ⌘A ("autoscale"),
+        # ⌘Z ("back") and ⇧⌘Z ("redo") first, for example while the
+        # drawing tools are open. Returns whether it takes the command;
+        # it runs it only when ``run`` is True.
+        self.shortcut_handler: Callable[[str, bool], bool] | None = None
 
         # White solid under black dashes: visible on dark and light data.
         self._items = [QGraphicsRectItem(), QGraphicsRectItem()]
@@ -439,10 +444,16 @@ class _ShortcutDispatcher(QObject):
             | Qt.KeyboardModifier.AltModifier
             | Qt.KeyboardModifier.MetaModifier
         )
+        key = event.key()
+        if modifiers == (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.ShiftModifier
+        ):
+            return "redo" if key == Qt.Key.Key_Z else None
         if modifiers != Qt.KeyboardModifier.ControlModifier:
             return None
         return {Qt.Key.Key_A: "autoscale", Qt.Key.Key_Z: "back"}.get(
-            Qt.Key(event.key())
+            Qt.Key(key)
         )
 
     @staticmethod
@@ -465,6 +476,15 @@ class _ShortcutDispatcher(QObject):
         controller = self.controller_for_active_window()
         if controller is None:
             return False
+        handler = controller.shortcut_handler
+        running = event.type() == QEvent.Type.KeyPress
+        if handler is not None and handler(command, False):
+            if running:
+                handler(command, True)
+            event.accept()
+            return True
+        if command == "redo":
+            return False  # ⇧⌘Z only means something to an owner's handler
         if event.type() == QEvent.Type.ShortcutOverride:
             # Take the key from any menu shortcut in this window.
             event.accept()

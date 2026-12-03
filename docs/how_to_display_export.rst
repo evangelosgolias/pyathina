@@ -73,7 +73,8 @@ Saving rendered images
 ----------------------
 
 For a publication-style figure, use ``Copy`` or Cmd+C/Ctrl+C in the image
-window. The rendered figure includes axes and visible annotations. This is
+window. The rendered figure includes axes, visible annotations and drawings
+(:ref:`drawing`). This is
 different from the main ``File > Export > Image/stack...`` command, which exports
 dataset values.
 
@@ -113,8 +114,8 @@ processing:
 RGB and grayscale conversion
 ----------------------------
 
-RGB/RGBA TIFF images loaded into athina are converted to a scalar luminance
-image for normal PEEM-style processing. The conversion uses standard Rec.709
+RGB/RGBA TIFF, PNG, JPEG and GIF images loaded into athina are converted to
+a scalar luminance image for normal PEEM-style processing. The conversion uses standard Rec.709
 luma weights so color channels become a false-scale grayscale intensity image.
 Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the
 file layout is not a color image.

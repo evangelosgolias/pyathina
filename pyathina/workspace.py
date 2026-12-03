@@ -127,6 +127,11 @@ from pyathina.icons import icon, set_icon
 from pyathina.window_placement import show_remembered
 from pyathina.ui_features import FlowLayout, defer_call
 from pyathina.preferences import Preferences
+from pyathina.drawing import (
+    DRAWING_METADATA_KEY,
+    legacy_key_records,
+    normalize_records,
+)
 from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
 from pyathina.theme import (
@@ -172,6 +177,10 @@ SUPPORTED_FILE_PATTERNS = (
     "*.tiff",
     "*.ibw",
     "*.IBW",
+    "*.png",
+    "*.jpg",
+    "*.jpeg",
+    "*.gif",
 )
 IMPORTABLE_SUFFIXES = frozenset(
     pattern[1:].casefold() for pattern in SUPPORTED_FILE_PATTERNS
@@ -183,8 +192,6 @@ BROWSABLE_SUFFIXES = frozenset(
 # Files that can only be browsed, not loaded as an image stack.
 BROWSE_ONLY_SUFFIXES = frozenset({".h5xp", ".pxp"})
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
-SCALE_BAR_METADATA_KEY = "pyathina_scale_bar"
-COLOR_WHEEL_METADATA_KEY = "pyathina_color_wheel"
 # New image windows open with square pixels unless more elongated than this.
 LAUNCH_MAX_ELONGATION = 5.0
 
@@ -2885,6 +2892,10 @@ IMPORT_FILE_KINDS = {
     ".h5xp": "Igor experiment",
     ".pxp": "Igor experiment",
     ".ibw": "Igor wave",
+    ".png": "PNG",
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".gif": "GIF",
 }
 
 
@@ -5234,6 +5245,7 @@ class ProcessingPanel(QWidget):
     xmld_inspect_requested = pyqtSignal()
     domain_segmentation_requested = pyqtSignal()
     domain_polar_plot_requested = pyqtSignal()
+    angle_histogram_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
@@ -5292,10 +5304,6 @@ class ProcessingPanel(QWidget):
     set_measurement_scale_requested = pyqtSignal()
     reciprocal_measurement_toggled = pyqtSignal(bool)
     inverse_two_pi_toggled = pyqtSignal(bool)
-    add_scale_bar_requested = pyqtSignal()
-    remove_scale_bar_requested = pyqtSignal()
-    add_color_wheel_requested = pyqtSignal()
-    remove_color_wheel_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -5531,7 +5539,7 @@ class ProcessingPanel(QWidget):
         self.chk_line_roi = QCheckBox("Set Line ROI")
         self.chk_profile_roi.hide()
         self.chk_line_roi.hide()
-        draw_group = QGroupBox("Draw")
+        draw_group = QGroupBox("ROI Draw")
         draw_layout = QGridLayout(draw_group)
         draw_layout.setContentsMargins(8, 8, 8, 8)
         draw_layout.setHorizontalSpacing(6)
@@ -6520,59 +6528,6 @@ class ProcessingPanel(QWidget):
         measurement_layout.addLayout(scale_row)
         measurement_layout.addWidget(self.chk_reciprocal_measurement)
         measurement_layout.addWidget(self.chk_inverse_two_pi)
-        scale_bar_group = QGroupBox("Scale bar")
-        scale_bar_layout = QHBoxLayout(scale_bar_group)
-        self.btn_add_scale_bar = QPushButton("Add scale bar...")
-        self.btn_remove_scale_bar = QPushButton("Remove scale bar")
-        self._compact_action_button(
-            self.btn_add_scale_bar,
-            text="Add...",
-            tooltip="Add scale bar...",
-            expand=True,
-        )
-        self._compact_action_button(
-            self.btn_remove_scale_bar,
-            text="Remove",
-            tooltip="Remove scale bar",
-            expand=True,
-        )
-        self._button_role(self.btn_add_scale_bar, "neutral")
-        self._button_role(self.btn_remove_scale_bar, "neutral")
-        self.btn_add_scale_bar.setToolTip(
-            "Add a bottom-right scale bar using calibrated X-axis units."
-        )
-        self.btn_remove_scale_bar.setToolTip(
-            "Remove the scale bar from the active image."
-        )
-        scale_bar_layout.addWidget(self.btn_add_scale_bar)
-        scale_bar_layout.addWidget(self.btn_remove_scale_bar)
-        color_wheel_group = QGroupBox("Color wheel")
-        color_wheel_layout = QHBoxLayout(color_wheel_group)
-        self.btn_add_color_wheel = QPushButton("Add color wheel...")
-        self.btn_remove_color_wheel = QPushButton("Remove color wheel")
-        self._compact_action_button(
-            self.btn_add_color_wheel,
-            text="Add...",
-            tooltip="Add color wheel...",
-            expand=True,
-        )
-        self._compact_action_button(
-            self.btn_remove_color_wheel,
-            text="Remove",
-            tooltip="Remove color wheel",
-            expand=True,
-        )
-        self._button_role(self.btn_add_color_wheel, "neutral")
-        self._button_role(self.btn_remove_color_wheel, "neutral")
-        self.btn_add_color_wheel.setToolTip(
-            "Add a top-right color wheel: the colormap folded around a "
-            "circle, each direction in the color of that angle."
-        )
-        self.btn_remove_color_wheel.setToolTip(
-            "Remove the color wheel from the active image."
-        )
-        color_wheel_layout.addWidget(self.btn_add_color_wheel)
-        color_wheel_layout.addWidget(self.btn_remove_color_wheel)
         self.btn_linked_view.setToolTip(
             "Link the active image window to another displayed window. "
             "Zooming either window synchronizes the physical view; hold "
@@ -6601,8 +6556,6 @@ class ProcessingPanel(QWidget):
         layout.addWidget(view_group)
         layout.addWidget(transform_group)
         layout.addWidget(measurement_group)
-        layout.addWidget(scale_bar_group)
-        layout.addWidget(color_wheel_group)
         layout.addStretch()
         self.btn_save_roi_view.clicked.connect(
             self.save_roi_view_requested
@@ -6644,18 +6597,6 @@ class ProcessingPanel(QWidget):
         )
         self.chk_inverse_two_pi.toggled.connect(
             self.inverse_two_pi_toggled
-        )
-        self.btn_add_scale_bar.clicked.connect(
-            self.add_scale_bar_requested
-        )
-        self.btn_remove_scale_bar.clicked.connect(
-            self.remove_scale_bar_requested
-        )
-        self.btn_add_color_wheel.clicked.connect(
-            self.add_color_wheel_requested
-        )
-        self.btn_remove_color_wheel.clicked.connect(
-            self.remove_color_wheel_requested
         )
         self._update_linked_view_style()
         return tab
@@ -6770,6 +6711,15 @@ class ProcessingPanel(QWidget):
             text="Polar plot",
             tooltip="Make domain polar plot",
         )
+        self.btn_angle_histogram = QPushButton("Angle histogram")
+        self._compact_action_button(
+            self.btn_angle_histogram,
+            text="Angle histogram",
+            tooltip=(
+                "Pixels per angle of the active image, as a rose plot that "
+                "follows its layer, ROI and colors"
+            ),
+        )
         self.btn_toggle_comb_metadata = QPushButton(
             "Toggle comb meta display"
         )
@@ -6816,6 +6766,7 @@ class ProcessingPanel(QWidget):
             (
                 (self.btn_domain_segmentation, self.btn_domain_polar_plot),
                 (self.btn_fit_xmld, self.btn_inspect_xmld),
+                (self.btn_angle_histogram,),
             ),
         )
 
@@ -6844,6 +6795,9 @@ class ProcessingPanel(QWidget):
         self.btn_inspect_xmld.clicked.connect(self.xmld_inspect_requested)
         self.btn_domain_segmentation.clicked.connect(
             self.domain_segmentation_requested
+        )
+        self.btn_angle_histogram.clicked.connect(
+            self.angle_histogram_requested
         )
         self.btn_domain_polar_plot.clicked.connect(
             self.domain_polar_plot_requested
@@ -6962,10 +6916,6 @@ class ProcessingPanel(QWidget):
             self.btn_clear_measurement_markings,
             self.btn_set_measurement_scale,
             self.chk_reciprocal_measurement,
-            self.btn_add_scale_bar,
-            self.btn_remove_scale_bar,
-            self.btn_add_color_wheel,
-            self.btn_remove_color_wheel,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -7170,10 +7120,6 @@ class ProcessingPanel(QWidget):
             self.btn_clear_measurement_markings,
             self.btn_set_measurement_scale,
             self.chk_reciprocal_measurement,
-            self.btn_add_scale_bar,
-            self.btn_remove_scale_bar,
-            self.btn_add_color_wheel,
-            self.btn_remove_color_wheel,
             self.btn_partition_stack,
             self.btn_partition_image,
             self.btn_fft,
@@ -8274,8 +8220,8 @@ class StackDisplayWindow(QMainWindow):
     measurement_saved = pyqtSignal(str, object)
     measurement_annotations_changed = pyqtSignal(str, object)
     measurement_mode_changed = pyqtSignal(str, str)
-    scale_bar_changed = pyqtSignal(str, object)
-    color_wheel_changed = pyqtSignal(str, object)
+    # The drawing's records after each change made with the drawing tools.
+    drawing_changed = pyqtSignal(str, object)
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
 
@@ -8668,8 +8614,10 @@ class StackDisplayWindow(QMainWindow):
         self.set_frame(0)
         self._set_aspect_locked(self.chk_lock_aspect.isChecked())
         self._load_measurement_annotations()
-        self._load_scale_bar()
-        self._load_color_wheel()
+        self.load_drawing()
+        self.viewer.drawing_layer.changed.connect(
+            lambda records: self.drawing_changed.emit(self.item_id, records)
+        )
         self.viewer.set_measurement_annotation_layer(self.current_index)
         self._update_layer_controls()
         self._update_chunk_controls()
@@ -9070,69 +9018,24 @@ class StackDisplayWindow(QMainWindow):
         if np.isfinite(low) and np.isfinite(high):
             self.viewer.hist.setLevels(float(low), float(high))
 
-    def set_scale_bar(self, value: float) -> dict:
-        """Display a calibrated scale bar and return its metadata record."""
-        units = self.stack.axis_units("x").strip()
-        self.viewer.set_scale_bar(value, units)
-        state = self.viewer.scale_bar_state()
-        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
-        self.scale_bar_changed.emit(self.item_id, state)
-        return state
-
-    def remove_scale_bar(self) -> dict:
-        """Hide the scale bar and return its updated metadata record."""
-        self.viewer.hide_scale_bar()
-        state = self.viewer.scale_bar_state()
-        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
-        self.scale_bar_changed.emit(self.item_id, state)
-        return state
-
-    def _load_scale_bar(self) -> None:
-        """Restore the dataset's saved scale-bar display state."""
-        self.viewer.hide_scale_bar()
-        state = self.stack.data_array.attrs.get(
-            SCALE_BAR_METADATA_KEY,
-            {},
-        )
-        if not isinstance(state, dict) or not state.get("visible"):
-            return
-        value = state.get("value")
-        try:
-            self.viewer.set_scale_bar(
-                float(value),
-                self.stack.axis_units("x").strip(),
-            )
-        except (TypeError, ValueError):
-            return
-
-    def set_color_wheel(self, first: float, last: float) -> dict:
-        """Show the color wheel and return its metadata record."""
-        self.viewer.set_color_wheel(first, last)
-        state = self.viewer.color_wheel_state()
-        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
-        self.color_wheel_changed.emit(self.item_id, state)
-        return state
-
-    def remove_color_wheel(self) -> dict:
-        """Hide the color wheel and return its updated metadata record."""
-        self.viewer.hide_color_wheel()
-        state = self.viewer.color_wheel_state()
-        state["updated_utc"] = datetime.now(timezone.utc).isoformat()
-        self.color_wheel_changed.emit(self.item_id, state)
-        return state
-
-    def _load_color_wheel(self) -> None:
-        """Restore the dataset's saved color wheel."""
-        self.viewer.hide_color_wheel()
-        state = self.stack.data_array.attrs.get(COLOR_WHEEL_METADATA_KEY, {})
-        if not isinstance(state, dict) or not state.get("visible"):
-            return
-        try:
-            self.viewer.set_color_wheel(
-                float(state.get("first")), float(state.get("last"))
-            )
-        except (TypeError, ValueError):
-            return
+    def load_drawing(self) -> None:
+        """Show the dataset's saved drawing: text, shapes, scale bars and
+        color wheels (one saved before they were drawing objects shows as
+        one). Unchanged records are left alone, so the selection and undo
+        steps stay."""
+        attrs = self.stack.data_array.attrs
+        saved = normalize_records(attrs.get(DRAWING_METADATA_KEY, []))
+        ids = {record["id"] for record in saved}
+        saved += [
+            record for record in legacy_key_records(attrs)
+            if record["id"] not in ids
+        ]
+        layer = self.viewer.drawing_layer
+        layer.x_units = self.stack.axis_units("x").strip()
+        if saved != layer.records():
+            layer.set_records(saved)
+        else:
+            layer.relayout()  # scale bar labels follow the X units
 
     def start_measurement(self, mode: str) -> None:
         self._measurement_mode = (
@@ -9446,10 +9349,13 @@ class StackDisplayWindow(QMainWindow):
         histogram_was_visible = self.viewer.hist.isVisible()
         if image_axes_only:
             self.viewer.hist.hide()
+        # The drawing is exported, its selection handles are not.
+        self.viewer.drawing_layer.set_decorations_visible(False)
         try:
             exporter.parameters()["width"] = int(width)
             image = exporter.export(toBytes=True)
         finally:
+            self.viewer.drawing_layer.set_decorations_visible(True)
             if image_axes_only:
                 self.viewer.hist.setVisible(histogram_was_visible)
         image.setText("Software", "athina")
@@ -9724,8 +9630,7 @@ class StackDisplayWindow(QMainWindow):
         self._update_layer_controls()
         self._update_chunk_controls()
         self.set_frame(self.current_index)
-        self._load_scale_bar()
-        self._load_color_wheel()
+        self.load_drawing()
 
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)
@@ -10095,5 +10000,7 @@ class StackDisplayWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.measurement_report.close()
-        self.closed.emit(self.item_id)
+        self.closed.emit(self.item_id)  # the drawing tools let go of it
+        self.viewer.drawing_layer.set_active(False)
+        self.viewer.drawing_layer.cleanup()
         super().closeEvent(event)

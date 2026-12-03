@@ -1,0 +1,424 @@
+"""The angle histogram: pixels per angle of an angle map, as a rose plot."""
+
+from __future__ import annotations
+
+import csv
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from pyathina.angle_histogram import (
+    AngleHistogramWindow,
+    count_angles,
+    crystal_direction_labels,
+    direction_colors,
+    guess_angle_unit,
+    parse_direction,
+)
+from pyathina.app import MainWindow
+from pyathina.colormaps import twilight_shifted
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.project_io import save_experiment_hdf5
+
+BAR = '<span style="text-decoration: overline">{}</span>'
+
+
+class CountingTests(unittest.TestCase):
+    def test_angles_a_period_apart_share_a_bin(self) -> None:
+        histogram = count_angles([1.0, 181.0, -179.0, 46.0, -134.0], period=180, bin_width=45)
+        np.testing.assert_array_equal(histogram.counts, [3, 2, 0, 0])
+        np.testing.assert_allclose(histogram.centers, [22.5, 67.5, 112.5, 157.5])
+        self.assertEqual(histogram.total, 5)
+        np.testing.assert_allclose(histogram.percent, [60, 40, 0, 0])
+
+    def test_full_turn_and_fourfold_symmetry(self) -> None:
+        angles = [10.0, 100.0, 190.0, 280.0]
+        np.testing.assert_array_equal(
+            count_angles(angles, period=360, bin_width=90).counts, [1, 1, 1, 1]
+        )
+        np.testing.assert_array_equal(
+            count_angles(angles, period=90, bin_width=45).counts, [4, 0]
+        )
+
+    def test_nan_pixels_and_the_mask_are_left_out(self) -> None:
+        angles = np.array([[10.0, np.nan], [20.0, 30.0]])
+        mask = np.array([[True, True], [False, True]])
+        histogram = count_angles(angles, period=180, bin_width=90, mask=mask)
+        self.assertEqual(histogram.total, 2)
+        with self.assertRaises(ValueError):
+            count_angles(angles, mask=np.ones((3, 3), dtype=bool))
+
+    def test_radians_and_bin_width_rounding(self) -> None:
+        histogram = count_angles(np.radians([10.0, 100.0]), unit="radians", period=180, bin_width=90)
+        np.testing.assert_array_equal(histogram.counts, [1, 1])
+        histogram = count_angles([0.0], period=180, bin_width=7.0)
+        self.assertEqual(histogram.bins, 26)
+        self.assertAlmostEqual(histogram.bin_width, 180 / 26)
+
+    def test_values_at_the_top_of_a_period_land_in_the_last_bin(self) -> None:
+        histogram = count_angles([np.nextafter(180.0, 0.0), -1e-12], period=180, bin_width=10)
+        self.assertEqual(histogram.counts[-1], 2)
+
+    def test_bad_settings_are_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            count_angles([1.0], period=120)
+        with self.assertRaises(ValueError):
+            count_angles([1.0], bin_width=0)
+
+    def test_unit_guess(self) -> None:
+        self.assertEqual(guess_angle_unit([0.0, 80.0], "rad"), "radians")
+        self.assertEqual(guess_angle_unit([0.0, 1.0], "deg"), "degrees")
+        self.assertEqual(guess_angle_unit(np.linspace(-1.5, 1.5, 9)), "radians")
+        self.assertEqual(guess_angle_unit(np.linspace(-90, 90, 9)), "degrees")
+        self.assertEqual(guess_angle_unit([0.1, 0.2]), "degrees")  # too little spread
+        self.assertEqual(guess_angle_unit([np.nan]), "degrees")
+
+
+class LabelTests(unittest.TestCase):
+    def test_directions_parse_in_the_usual_forms(self) -> None:
+        self.assertEqual(parse_direction("[1-10]"), (1, -1, 0))
+        self.assertEqual(parse_direction("[-1 1 0]"), (-1, 1, 0))
+        self.assertEqual(parse_direction("110"), (1, 1, 0))
+        self.assertEqual(parse_direction("<10, 0, 1>"), (10, 0, 1))
+        for text in ("", "[000]", "[1a0]", "[1]"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_direction(text)
+
+    def test_cubic_labels_as_in_a_figure(self) -> None:
+        labels = crystal_direction_labels("[100]", "[010]")
+        one_bar = BAR.format(1)
+        self.assertEqual(
+            labels,
+            [
+                "[100]", "[110]", "[010]", f"[{one_bar}10]",
+                f"[{one_bar}00]", f"[{one_bar}{one_bar}0]", f"[0{one_bar}0]", f"[1{one_bar}0]",
+            ],
+        )
+        rotated = crystal_direction_labels("[110]", "[1-10]")
+        self.assertEqual(rotated[1], "[100]")
+        self.assertEqual(rotated[3], f"[0{one_bar}0]")
+
+    def test_diagonals_need_equal_perpendicular_directions(self) -> None:
+        labels = crystal_direction_labels("[100]", "[011]")
+        self.assertEqual(labels[1], "")
+        self.assertEqual(labels[2], "[011]")
+        with self.assertRaises(ValueError):
+            crystal_direction_labels("[10]", "[010]")
+
+
+class _Levels:
+    """A stand-in for an image's histogram: gray from low to high."""
+
+    def __init__(self, low: float, high: float) -> None:
+        self.levels = (low, high)
+
+    def getLookupTable(self, n=512, alpha=False):  # noqa: N802 (pyqtgraph API)
+        ramp = np.linspace(0, 255, n).astype(np.uint8)
+        return np.repeat(ramp[:, None], 3, axis=1)
+
+    def getLevels(self):  # noqa: N802 (pyqtgraph API)
+        return self.levels
+
+
+class ColorTests(unittest.TestCase):
+    def test_a_direction_takes_the_color_of_its_value_in_the_levels(self) -> None:
+        source = _Levels(-90.0, 90.0)
+        # 135° on a −90…90 map is the value −45: a quarter of the way up.
+        colors = direction_colors([135.0, 315.0, 45.0], source)
+        self.assertEqual(int(colors[0, 0]), int(colors[1, 0]))
+        self.assertAlmostEqual(int(colors[0, 0]), 64, delta=2)
+        self.assertAlmostEqual(int(colors[2, 0]), 191, delta=2)
+
+    def test_the_color_wheel_range_wins_and_radians_convert(self) -> None:
+        source = _Levels(0.0, 360.0)
+        # 225° is −135 on a −180…180 wheel: below the levels, the lowest color.
+        on_wheel = direction_colors([225.0], source, wheel_range=(-180.0, 180.0))
+        on_levels = direction_colors([225.0], source)
+        self.assertEqual(int(on_wheel[0, 0]), 0)
+        self.assertAlmostEqual(int(on_levels[0, 0]), 159, delta=2)
+        radians = direction_colors([45.0], _Levels(-np.pi / 2, np.pi / 2), unit="radians")
+        self.assertAlmostEqual(int(radians[0, 0]), 191, delta=2)
+
+
+class WindowTests(unittest.TestCase):
+    """The angle histogram in the application."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+        rng = np.random.default_rng(5)
+        layers = []
+        for share in (0.25, 0.75):
+            angle = np.where(rng.random((30, 40)) < share, -45.0, 45.0)
+            angle += rng.normal(0.0, 3.0, angle.shape)
+            angle[0, 0] = np.nan
+            layers.append(angle)
+        self.layers = layers
+        coords = {
+            "z": xr.DataArray([2.0, 8.0], dims=("z",), attrs={"units": "nm"}),
+            "y": xr.DataArray(np.arange(30.0), dims=("y",)),
+            "x": xr.DataArray(np.arange(40.0), dims=("x",)),
+        }
+        data = xr.DataArray(
+            np.stack(layers).astype(np.float32), dims=("z", "y", "x"),
+            coords=coords, attrs={"units": "deg"}, name="intensity",
+        )
+        self.item_id = self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(data, name="phase")
+        )
+        self.amplitude = np.tile(np.linspace(0.0, 1.0, 40), (30, 1))
+        self.amp_id = self.window.add_stack_to_experiment(
+            ImageStack(self.amplitude[np.newaxis], name="amplitude")
+        )
+        self.window.display_experiment_item(self.item_id)
+        self.display = self.window.stack_display_windows[self.item_id]
+        self.window._set_active_window(self.item_id, self.display)
+        self.viewer = self.display.viewer
+        self.viewer.hist.gradient.setColorMap(twilight_shifted())
+        self.viewer.hist.setLevels(-90.0, 90.0)
+        self.app.processEvents()
+
+    def tearDown(self) -> None:
+        self.window._suppress_close_save_prompt = True
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def settle(self) -> None:
+        QTest.qWait(60)
+        self.app.processEvents()
+
+    def open_histogram(self) -> AngleHistogramWindow:
+        self.window.run_command("angle_histogram")
+        self.settle()
+        histogram = self.window.angle_histogram_window
+        self.assertTrue(histogram.isVisible())
+        return histogram
+
+    def test_the_domains_button_opens_it_on_the_active_image(self) -> None:
+        self.window.processing.btn_angle_histogram.click()
+        self.settle()
+        histogram = self.window.angle_histogram_window
+        self.assertTrue(histogram.isVisible())
+        self.assertIs(histogram.target, self.display)
+        self.assertEqual(histogram.histogram.total, int(np.isfinite(self.layers[0]).sum()))
+        self.assertEqual(histogram.cmb_unit.currentData(), "degrees")
+        self.assertIn("layer 0/1", histogram.lbl_target.text())
+
+    def test_it_follows_layers_and_the_roi(self) -> None:
+        histogram = self.open_histogram()
+        self.display.set_frame(1)
+        self.settle()
+        self.assertEqual(histogram.histogram.total, int(np.isfinite(self.layers[1]).sum()))
+        histogram.cmb_pixels.setCurrentIndex(histogram.cmb_pixels.findData("roi"))
+        self.settle()
+        self.assertIsNone(histogram.histogram)
+        self.assertIn("No ROI", histogram.lbl_error.text())
+        self.viewer.show_roi(True)
+        self.viewer.set_roi(5.0, 5.0, 10.0, 10.0)
+        self.settle()
+        expected = int((self.viewer.selection_mask() & np.isfinite(self.layers[1])).sum())
+        self.assertGreater(expected, 0)
+        self.assertEqual(histogram.histogram.total, expected)
+        self.assertFalse(histogram.lbl_error.isVisible())
+
+    def test_only_where_another_map_is_high_enough(self) -> None:
+        histogram = self.open_histogram()
+        histogram._fill_only_where()
+        index = histogram.cmb_only.findData(self.amp_id)
+        self.assertGreater(index, 0)
+        self.assertLess(histogram.cmb_only.findData(self.item_id), 0)
+        histogram.cmb_only.setCurrentIndex(index)
+        histogram.spin_threshold.setValue(0.5)
+        self.settle()
+        keep = np.isfinite(self.layers[0]) & (self.amplitude >= 0.5)
+        self.assertEqual(histogram.histogram.total, int(keep.sum()))
+
+    def test_it_follows_the_active_window_and_waits_when_none_is_left(self) -> None:
+        histogram = self.open_histogram()
+        self.window.display_experiment_item(self.amp_id)
+        other = self.window.stack_display_windows[self.amp_id]
+        self.window._set_active_window(self.amp_id, other)
+        self.settle()
+        self.assertIs(histogram.target, other)
+        self.assertIn("amplitude", histogram.lbl_target.text())
+        other.close()
+        self.display.close()
+        self.settle()
+        self.assertIsNone(histogram.target)
+        self.assertIsNone(histogram.histogram)
+        self.assertEqual(histogram.lbl_target.text(), "No image window is active.")
+        histogram.close()
+        self.window.display_experiment_item(self.item_id)
+        display = self.window.stack_display_windows[self.item_id]
+        self.window._set_active_window(self.item_id, display)
+        self.assertIsNone(histogram.target)  # closed: it follows nothing
+        histogram = self.open_histogram()
+        self.assertIs(histogram.target, display)
+
+    def test_it_counts_in_an_experiment_opened_after_it(self) -> None:
+        # Opening a file replaces the experiment; the window, open since
+        # before, must find the images of the file, which the first
+        # experiment never had.
+        histogram = self.open_histogram()
+        other = Experiment()
+        maps = other.add_stack(
+            ImageStack(np.stack([self.layers[1]]).astype(np.float32), name="xmld_map")
+        )
+        weights = other.add_stack(
+            ImageStack(self.amplitude[np.newaxis], name="xmld_map_amplitude")
+        )
+        self.assertIsNone(self.window.experiment.get(maps.item_id))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.h5"
+            save_experiment_hdf5(other, path)
+            opened = self.window.open_experiment_file(
+                path, confirm_unsaved=False, remember=False
+            )
+            self.assertTrue(opened)
+            self.settle()
+            self.window.display_experiment_item(maps.item_id)
+            display = self.window.stack_display_windows[maps.item_id]
+            self.window._set_active_window(maps.item_id, display)
+            self.settle()
+            self.assertEqual(histogram.lbl_target.text(), "xmld_map")
+            self.assertIsNotNone(histogram.histogram)
+            self.assertEqual(
+                histogram.histogram.total, int(np.isfinite(self.layers[1]).sum())
+            )
+            histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(weights.item_id))
+            histogram.spin_threshold.setValue(0.5)
+            self.settle()
+            keep = np.isfinite(self.layers[1]) & (self.amplitude >= 0.5)
+            self.assertEqual(histogram.histogram.total, int(keep.sum()))
+            histogram.save_as_profile()
+            self.assertTrue(
+                any(item.name == "xmld_map_angles" for item in self.window.experiment.items())
+            )
+
+    def test_wedge_colors_follow_the_image(self) -> None:
+        histogram = self.open_histogram()
+        before = histogram._wedge_colors(histogram.histogram)
+        self.viewer.hist.setLevels(0.0, 180.0)
+        self.settle()
+        self.assertFalse(np.array_equal(before, histogram._wedge_colors(histogram.histogram)))
+        self.viewer.drawing_layer.add_color_wheel(-180.0, 180.0)
+        self.settle()
+        wheel = histogram._wedge_colors(histogram.histogram)
+        expected = direction_colors(
+            (np.arange(len(wheel)) + 0.5) * histogram.histogram.bin_width,
+            self.viewer.hist,
+            wheel_range=(-180.0, 180.0),
+        )
+        np.testing.assert_array_equal(wheel, expected)
+
+    def test_layer_series_on_one_scale(self) -> None:
+        histogram = self.open_histogram()
+        histogram.show_layer_series()
+        self.settle()
+        series = histogram.series_windows[-1]
+        self.assertEqual([name for name, _ in series.entries], ["2 nm", "8 nm"])
+        self.assertEqual(len(series.canvases), 2)
+        largest = max(float(np.max(h.percent)) for _, h in series.entries)
+        self.assertAlmostEqual(series.scale, largest)
+        series.close()
+        self.settle()
+        self.assertEqual(histogram.series_windows, [])
+
+    def test_dataset_series_needs_two_selected(self) -> None:
+        histogram = self.open_histogram()
+        with patch.object(
+            self.window.workspace, "selected_item_ids", return_value=[self.item_id]
+        ), patch.object(QMessageBox, "information") as told:
+            histogram.show_dataset_series()
+        told.assert_called_once()
+        self.assertEqual(histogram.series_windows, [])
+        with patch.object(
+            self.window.workspace,
+            "selected_item_ids",
+            return_value=[self.item_id, self.amp_id],
+        ):
+            histogram.show_dataset_series()
+        self.settle()
+        series = histogram.series_windows[-1]
+        self.assertEqual([name for name, _ in series.entries], ["phase", "amplitude"])
+
+    def test_save_as_profile_and_csv(self) -> None:
+        histogram = self.open_histogram()
+        histogram.save_as_profile()
+        saved = [item for item in self.window.experiment.items() if item.profile is not None]
+        self.assertEqual(len(saved), 1)
+        profile = saved[0].profile
+        self.assertEqual(saved[0].name, "phase_angles")
+        self.assertEqual(profile.dims, ("angle",))
+        self.assertAlmostEqual(float(profile.sum()), 100.0)
+        metadata = profile.attrs["pyathina_analysis"]
+        self.assertEqual(metadata["analysis_type"], "angle_histogram")
+        self.assertEqual(metadata["result"]["pixels_counted"], histogram.histogram.total)
+        self.assertEqual(metadata["parameters"]["symmetry_degrees"], 180)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "angles.csv"
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                histogram.save_data()
+            with open(path, newline="", encoding="utf-8") as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(rows[0], ["angle_deg", "count", "percent"])
+        self.assertEqual(len(rows) - 1, histogram.histogram.bins)
+        self.assertEqual(sum(int(row[1]) for row in rows[1:]), histogram.histogram.total)
+
+    def test_options_are_remembered(self) -> None:
+        histogram = self.open_histogram()
+        histogram.spin_bin.setValue(10.0)
+        histogram.cmb_period.setCurrentIndex(histogram.cmb_period.findData(360))
+        histogram.cmb_labels.setCurrentIndex(histogram.cmb_labels.findData("crystal"))
+        self.settle()
+        self.assertEqual(histogram.histogram.bins, 36)
+        again = AngleHistogramWindow(
+            None,
+            item_for=lambda _id: None,
+            image_items=list,
+            selected_items=list,
+            save_profile=lambda *_args: None,
+        )
+        try:
+            self.assertEqual(again.spin_bin.value(), 10.0)
+            self.assertEqual(again.cmb_period.currentData(), 360)
+            self.assertEqual(again.cmb_labels.currentData(), "crystal")
+        finally:
+            histogram.spin_bin.setValue(5.0)
+            histogram.cmb_period.setCurrentIndex(histogram.cmb_period.findData(180))
+            histogram.cmb_labels.setCurrentIndex(histogram.cmb_labels.findData("degrees"))
+            again.close()
+            again.deleteLater()
+
+    def test_bad_crystal_direction_is_reported(self) -> None:
+        histogram = self.open_histogram()
+        histogram.cmb_labels.setCurrentIndex(histogram.cmb_labels.findData("crystal"))
+        histogram.edit_first.setText("[1x0]")
+        histogram.edit_first.editingFinished.emit()
+        self.settle()
+        self.assertIn("not a direction", histogram.lbl_error.text())
+        self.assertIsNotNone(histogram.histogram)  # still counted, degree labels
+        histogram.edit_first.setText("[100]")
+        histogram.cmb_labels.setCurrentIndex(histogram.cmb_labels.findData("degrees"))
+
+
+if __name__ == "__main__":
+    unittest.main()

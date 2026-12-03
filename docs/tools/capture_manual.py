@@ -308,6 +308,49 @@ save_plain("marquee-menu", viewer.marquee.build_menu())
 save_plain("roi-menu", viewer.build_roi_menu())
 viewer.marquee.clear_marquee()
 
+# ------------------------------------------------------ 5a drawing tools
+display.btn_hist.setChecked(False)
+viewer.roi.hide()
+window.toggle_drawing_tools(display)
+palette = window.drawing_palette
+layer = viewer.drawing_layer
+for record in (
+    {"kind": "text", "points": [[0.8, 0.8]], "text": "Domain wall",
+     "style": {"line_color": "#ffffff", "fill_color": "#000000",
+               "fill_opacity": 0.55, "font_size": 17, "bold": True}},
+    {"kind": "line", "points": [[4.2, 2.6], [7.4, 5.4]],
+     "style": {"line_color": "#ffd60a", "line_width": 3, "arrow_end": True}},
+    {"kind": "polygon",
+     "points": [[14.6, 7.6], [18.6, 7.0], [19.2, 11.2], [15.2, 11.8]],
+     "style": {"line_color": "#ff4fd8", "line_width": 2.5,
+               "fill_color": "#ff4fd8", "fill_opacity": 0.25}},
+    {"kind": "scalebar", "pin": "window", "points": [[0.95, 0.93]],
+     "anchor": [1.0, 0.5], "length": 5.0},
+    {"kind": "ellipse", "points": [[8.8, 4.2], [13.6, 8.2]],
+     "style": {"line_color": "#00e5ff", "line_width": 2.5, "dash": "dash"}},
+):
+    layer.add_record({"pin": "image", **record})
+settle()
+capture("drawing", display, "Drawing on the image", [])
+capture(
+    "drawing-tools",
+    palette,
+    "Drawing tools",
+    [
+        (palette.tool_buttons["arrow"], "Tools", "Select, text, line, arrow, rectangle, ellipse, polygon."),
+        (palette.btn_add_scale_bar, "Keys", "A scale bar or a color wheel in a corner of the image."),
+        (palette.spin_width, "Style", "Line, fill, arrow heads and text of the selection and of new objects."),
+        (palette.btn_pin_window, "Pin to", "Image: stays on its feature. Window: keeps its place."),
+        (palette.btn_delete, "Arrange", "Front, back, duplicate, delete, undo, redo."),
+        (palette.btn_clear_all, "Clear all", "Everything drawn on the image; ⌘Z brings it back."),
+    ],
+)
+layer.select_all()
+layer.delete_selected()  # the dataset keeps no drawing
+window.toggle_drawing_tools()
+viewer.roi.show()
+display.btn_hist.setChecked(True)
+
 # ------------------------------------------------------ 5b rotate image
 window._set_active_window(stack_id, display)
 window.open_image_rotation()
@@ -331,7 +374,7 @@ capture(
     "Profilers: pick a shape and a profile",
     [
         (p.lbl_profile_target, "Target", "The image the profilers use: check it first."),
-        (p.draw_shape_buttons["line"], "Draw", "Line for line and plane profiles; an area for a z-profile."),
+        (p.draw_shape_buttons["line"], "ROI Draw", "Line for line and plane profiles; an area for a z-profile."),
         (p.btn_z_profile, "Plot z-profile", "Intensity in the area, layer by layer.  Key: Z"),
         (p.btn_line_profile, "Plot line profile", "Intensity along the line.  Key: L"),
         (p.btn_line_slice, "Plot plane profile", "The line through every layer, as an image.  Key: P"),
@@ -550,6 +593,51 @@ capture(
     ],
 )
 prefs.close()
+
+# ------------------------------------------------------ 15 angle histogram
+# Last, so the extra dataset stays out of the other captures.
+from pyathina.colormaps import twilight_shifted  # noqa: E402
+
+rng = np.random.default_rng(11)
+stripes = np.sin(9 * xx + 3 * np.sin(5 * yy))
+walls = np.abs(np.sin(4 * xx - 6 * yy)) < 0.15
+phase_layers = []
+for shift in (0.4, 0.0, -0.4):  # more of the 45° domains layer by layer
+    phase = np.where(stripes > shift, 45.0, -45.0)
+    phase = np.where(walls, 0.0, phase) + rng.normal(0.0, 8.0, phase.shape)
+    phase_layers.append((phase + 90.0) % 180.0 - 90.0)
+phase_stack = calibrated(
+    np.asarray(phase_layers, dtype=np.float32),
+    "xmld_phase",
+    z=np.array([1.6, 5.0, 10.0]),
+    z_label="Thickness",
+    z_units="nm",
+)
+phase_stack.data_array.attrs["units"] = "deg"
+phase_id = window.add_stack_to_experiment(phase_stack)
+window.display_experiment_item(phase_id)
+phase_display = window.stack_display_windows[phase_id]
+phase_display.viewer.hist.gradient.setColorMap(twilight_shifted())
+phase_display.viewer.hist.setLevels(-90.0, 90.0)
+window._set_active_window(phase_id, phase_display)
+window.show_angle_histogram()
+roses = window.angle_histogram_window
+roses.cmb_labels.setCurrentIndex(roses.cmb_labels.findData("crystal"))
+roses.resize(400, 660)
+roses.refresh()
+capture(
+    "angle-histogram",
+    roses,
+    "Angle histogram",
+    [
+        (roses.cmb_pixels, "Pixels", "Whole image or inside the ROI; Only where another map is high enough."),
+        (roses.spin_bin, "Bins", "Bin width and symmetry: with 180°, θ and θ + 180° are one axis."),
+        (roses.edit_second, "Labels", "Degrees, or crystal directions at 0° and 90°."),
+        ((roses.plot_widget, QPoint(30, 24)), "Rose", "Share of the pixels per direction, in the image's colors."),
+        (roses.btn_series, "Series", "One rose per layer or per selected dataset, on one scale."),
+    ],
+)
+roses.close()
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

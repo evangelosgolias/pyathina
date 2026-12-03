@@ -101,6 +101,12 @@ Images and graphs
      - Next / previous chunk (4D data)
    * - **⌘⌫** in an image window
      - Close it and remove its dataset (asks first)
+   * - **⌘T**
+     - Drawing tools: text, arrows and shapes (:ref:`drawing`)
+
+While the drawing tools are open, **⌘A** selects every drawn object, **⌘Z**
+and **⇧⌘Z** undo and redo drawing, **⌫** deletes the selection, the arrow
+keys move it (⇧: 10 pixels) and **Esc** stops the current tool.
 
 On Windows and Linux, read **Ctrl** for ⌘ and **Alt** for Option.
 

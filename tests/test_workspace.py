@@ -108,7 +108,6 @@ from pyathina.workspace import (
     FlattenBackgroundDialog,
     HDF5ImportProfileDialog,
     MEASUREMENT_METADATA_KEY,
-    SCALE_BAR_METADATA_KEY,
     ThumbnailLabel,
     XMLDFitDialog,
 )
@@ -1513,8 +1512,6 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_operations_restore,
             self.window.processing.btn_save_roi_view,
             self.window.processing.btn_apply_roi_view,
-            self.window.processing.btn_add_scale_bar,
-            self.window.processing.btn_remove_scale_bar,
         ):
             self.assertGreater(button.maximumWidth(), 10000)
             self.assertEqual(button.maximumHeight(), 32)
@@ -1523,8 +1520,6 @@ class WorkspaceTests(unittest.TestCase):
             self.window.processing.btn_restore,
             self.window.processing.btn_operations_restore,
             self.window.processing.btn_save_roi_view,
-            self.window.processing.btn_add_scale_bar,
-            self.window.processing.btn_remove_scale_bar,
         ):
             self.assertIn("border-radius: 6px", button.styleSheet())
             self.assertIn("padding: 2px 8px", button.styleSheet())
@@ -1773,6 +1768,8 @@ class WorkspaceTests(unittest.TestCase):
         )
 
     def test_scale_bar_tracks_view_and_persists(self) -> None:
+        from pyathina.drawing import DRAWING_METADATA_KEY
+
         stack = ImageStack(
             np.zeros((1, 11, 11)),
             name="calibrated",
@@ -1785,51 +1782,50 @@ class WorkspaceTests(unittest.TestCase):
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
         self.window._set_active_window(item_id)
+        self.window.run_command("drawing_tools")
+        layer = display.viewer.drawing_layer
 
         with patch.object(
             QInputDialog,
             "getDouble",
             return_value=(2.0, True),
         ):
-            self.window.processing.btn_add_scale_bar.click()
+            self.window.drawing_palette.btn_add_scale_bar.click()
 
-        x_values, y_values = display.viewer.scale_bar_foreground.getData()
-        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 2.0)
-        self.assertAlmostEqual(float(y_values[1] - y_values[0]), 0.0)
-        self.assertTrue(display.viewer.scale_bar_foreground.isVisible())
-        state = self.window.experiment.get(
+        [record] = layer.records()
+        item = layer.item(record["id"])
+        self.assertEqual(item.label(), "2 um")
+
+        def length_in_data() -> float:
+            vb = display.viewer.plot.vb
+            left, right = (vb.mapToView(point) for point in item.handle_points())
+            self.assertAlmostEqual(float(left.y()), float(right.y()))
+            return float(right.x() - left.x())
+
+        self.assertAlmostEqual(length_in_data(), 2.0)
+        [saved] = self.window.experiment.get(
             item_id
-        ).stack.data_array.attrs[SCALE_BAR_METADATA_KEY]
-        self.assertEqual(state["value"], 2.0)
-        self.assertEqual(state["units"], "um")
-        self.assertTrue(state["visible"])
+        ).stack.data_array.attrs[DRAWING_METADATA_KEY]
+        self.assertEqual((saved["kind"], saved["length"]), ("scalebar", 2.0))
 
-        previous_right = float(x_values[1])
+        # Zooming: the same length in data, the same place in the window.
+        right = item.handle_points()[1]
         display.viewer.plot.vb.setRange(
             xRange=(2.0, 6.0),
             yRange=(1.0, 5.0),
             padding=0.0,
         )
         self.app.processEvents()
-        x_values, _ = display.viewer.scale_bar_foreground.getData()
-        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 2.0)
-        self.assertNotAlmostEqual(float(x_values[1]), previous_right)
+        self.assertAlmostEqual(length_in_data(), 2.0)
+        self.assertAlmostEqual(item.handle_points()[1].x(), right.x(), delta=1.0)
 
-        self.window.processing.btn_remove_scale_bar.click()
-        self.assertFalse(display.viewer.scale_bar_foreground.isVisible())
-        state = self.window.experiment.get(
-            item_id
-        ).stack.data_array.attrs[SCALE_BAR_METADATA_KEY]
-        self.assertFalse(state["visible"])
-
-        display.set_scale_bar(3.0)
+        # Reopened, the dataset shows it again.
         display.close()
         self.app.processEvents()
         self.window.display_experiment_item(item_id)
         reopened = self.window.stack_display_windows[item_id]
-        self.assertTrue(reopened.viewer.scale_bar_foreground.isVisible())
-        x_values, _ = reopened.viewer.scale_bar_foreground.getData()
-        self.assertAlmostEqual(float(x_values[1] - x_values[0]), 3.0)
+        [record] = reopened.viewer.drawing_layer.records()
+        self.assertEqual((record["kind"], record["length"]), ("scalebar", 2.0))
 
     def test_image_wheel_changes_layer_and_shift_reserves_zoom(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -3145,6 +3141,25 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(requested, [])
             workspace._load_double_clicked_file(data_index)
             self.assertEqual(requested, [[str(data)]])
+
+    def test_import_list_offers_pictures_in_any_letter_case(self) -> None:
+        workspace = self.window.workspace
+        model = workspace.file_model
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            names = {"PHOTO.JPG": "JPEG", "scan.png": "PNG", "movie.gif": "GIF"}
+            for name in names:
+                (root / name).write_bytes(b"")
+            workspace.set_root_path(root)
+            root_index = model.index(str(root))
+            self.assertTrue(self._wait_until(lambda: model.rowCount(root_index) == 3))
+            for name, kind_name in names.items():
+                index = model.index(str(root / name))
+                self.assertTrue(model.flags(index) & Qt.ItemFlag.ItemIsEnabled, name)
+                kind = model.index(index.row(), 2, index.parent())
+                self.assertTrue(
+                    self._wait_until(lambda: model.data(kind) == kind_name), name
+                )
 
     def _simulate_online_only(self, *names: str) -> threading.Event:
         """Treat the files with these names as kept online only; their
@@ -4868,7 +4883,7 @@ class WorkspaceTests(unittest.TestCase):
         _display, menu = self._image_menu(item_id)
         actions = menu.actions()
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
-        start = entries.index("Apply saved ROI")
+        start = entries.index("Drawing tools")
         self.assertEqual(
             entries[start + 1 : start + 4],
             ["----", "Remove backup", "Close and remove dataset…"],
@@ -9781,13 +9796,16 @@ class WorkspaceTests(unittest.TestCase):
             texts[:4],
             ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
         )
-        # The remove items, between lines of their own.
+        # The drawing tools, then the remove items, between lines of
+        # their own.
         self.assertTrue(actions[4].isSeparator())
+        self.assertEqual(texts[5], "Drawing tools")
+        self.assertTrue(actions[6].isSeparator())
         self.assertEqual(
-            texts[5:7], ["Remove backup", "Close and remove dataset…"]
+            texts[7:9], ["Remove backup", "Close and remove dataset…"]
         )
-        self.assertTrue(actions[7].isSeparator())
-        self.assertEqual(texts[8], "View All")
+        self.assertTrue(actions[9].isSeparator())
+        self.assertEqual(texts[10], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

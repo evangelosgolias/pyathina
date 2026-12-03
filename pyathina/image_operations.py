@@ -735,6 +735,7 @@ _IMAGE_SPACE_METADATA_KEYS = (
     "pyathina_measurements",
     "pyathina_scale_bar",
     "pyathina_color_wheel",
+    "pyathina_drawing",
     "pyathina_saved_drift_corrections",
     "pyathina_particle_analysis",
     "alignment_shifts",

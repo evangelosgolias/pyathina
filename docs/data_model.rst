@@ -91,8 +91,8 @@ When an operation resamples data, it must update the coordinate arrays so
 physical distances remain meaningful.
 
 Image scale bars use the calibrated ``x`` coordinate and its units. Their
-physical length remains fixed while the overlay is repositioned at the
-bottom-right of the visible view during zooming and panning.
+physical length stays fixed while they keep their place in the window during
+zooming and panning.
 
 The interactive FFT editor derives spatial-frequency coordinates from the
 calibrated ``x`` and ``y`` sampling intervals. Frequency masks are mirrored

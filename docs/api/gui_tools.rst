@@ -19,6 +19,13 @@ Domain polar plots
    :members:
    :show-inheritance:
 
+Angle histogram
+---------------
+
+.. automodule:: pyathina.angle_histogram
+   :members:
+   :show-inheritance:
+
 Interactive XMCD and image calculations
 ---------------------------------------
 

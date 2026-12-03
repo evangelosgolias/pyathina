@@ -7,11 +7,12 @@ behaviour, start with :doc:`profilers`. This page covers detailed controls.
 Drawing ROIs and profiles
 -------------------------
 
-The Profiler panel provides a compact ``Draw`` selector for choosing the
+The Profiler panel provides a compact ``ROI Draw`` selector for choosing the
 geometry you want to place on the active image. Lines, rectangles, circles,
 ellipses, and polygons can be used as visual annotations and, where supported,
 as profile ROIs. The selected shape button turns yellow; ``Clear`` removes the
-active drawing selection immediately.
+active drawing selection immediately. For labels, arrows and shapes that are
+only there to be seen, use the drawing tools (⌘T, :ref:`drawing`).
 
 Essential shortcuts remain available:
 

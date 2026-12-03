@@ -59,9 +59,12 @@ The mouse
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
      - Autoscale, Previous view, **Save current view** (the visible part as a
-       new image ``<name>_view``, all layers), Apply saved ROI, the two
-       remove items (:ref:`below <remove-from-window>`), then pyqtgraph's
-       view and export options.
+       new image ``<name>_view``, all layers), Apply saved ROI,
+       **Drawing tools** (:ref:`below <drawing>`), the two remove items
+       (:ref:`below <remove-from-window>`), then pyqtgraph's view and export
+       options.
+   * - ⌘T
+     - The drawing tools: text, arrows and shapes on the image.
    * - ⌘⌫
      - **Close and remove dataset…** (asks first).
 
@@ -99,10 +102,86 @@ The ROI menu
 Click inside the ROI: **Z-profile**, **Save ROI**, **ROI stats**,
 **Partition region**, **Partition square region** and **Remove ROI**.
 Region items need a rectangle; circles, ellipses and polygons (from the
-Profilers **Draw** buttons) offer **Z-profile** and **Remove ROI**.
+Profilers **ROI Draw** buttons) offer **Z-profile** and **Remove ROI**.
 
 Zooming never changes the ROI, and the ROI never changes the contrast. With
 a marquee on the image, **FFT** (⇧F) transforms the marked region only.
+
+.. rst-class:: clearfix
+
+.. _drawing:
+
+Drawing on the image
+--------------------
+
+.. figure:: ../_static/manual/drawing-tools.png
+   :alt: The drawing tools panel.
+   :align: right
+   :width: 170px
+
+**⌘T**, or right-click the image > **Drawing tools**, opens a small panel
+for text, lines, arrows, rectangles, ellipses and polygons over the image,
+and for its keys: a scale bar and a color wheel. While it is open the mouse
+draws; **Done** (or ⌘T again) gives the mouse back to the image. The panel
+works on the front image window and follows you when you click another one.
+
+1. **Tools** — select; text (click, then type); line and arrow (drag, ⇧ for
+   45° steps); rectangle and ellipse (drag, ⇧ for squares and circles);
+   polygon (click the corners; double-click, ↵ or a click on the first
+   corner finishes, Esc cancels).
+2. **Scale bar…** and **Color wheel…** — a scale bar at the bottom right or
+   a color wheel at the top right of the visible image (see below).
+3. **Style** — line color, width and dash; **Fill** color and opacity (for
+   text: a box behind it); arrow **Heads**; **Text** size and bold. They
+   change the selected objects and the next ones you draw; what does not
+   apply to the selection is greyed out.
+4. **Pin to** — **Image**: the object stays on its feature when you zoom or
+   pan (labels, arrows). **Window**: it keeps its place in the window
+   (titles, keys).
+5. **Arrange** — bring to front, send to back, duplicate, delete, undo and
+   redo.
+6. **Clear all** — removes everything drawn on the image, the scale bar and
+   color wheel too. ⌘Z brings it back.
+
+With the select tool, click an object to select it (⇧-click adds more),
+drag it to move it, drag a handle to resize it, or drag on empty space to
+select several. Double-click a text to change it; right-click an object for
+its menu. ⌫ deletes, the arrow keys move the selection by a pixel (⇧: 10),
+⌘A selects every object, ⌘Z and ⇧⌘Z undo and redo.
+
+.. figure:: ../_static/manual/drawing.png
+   :alt: An image with a label, an arrow and shapes drawn on it.
+   :width: 520px
+
+   Text, an arrow, an ellipse and a polygon pinned to the image, and a
+   scale bar pinned to the window; the selected ellipse shows its handles.
+
+**Scale bar.** Its length is in X-axis units (asked when you add it, e.g.
+``5`` for 5 µm) and its label shows them. It keeps its place in the window
+and gets longer or shorter on screen as you zoom, growing away from the
+nearest edge. Drag it to move it. Drag one of its ends for another length:
+the other end stays, and the length snaps to 1, 2 or 5 times a power of
+ten. Double-click it, or right-click > **Edit length…**, to type one. Line
+color and width style the bar; fill and text size style the label.
+
+**Color wheel.** A key for maps of angles: the colormap folded around a
+circle. It asks for the first and last value, one turn of the colormap (at
+most 360 apart). Each direction on the wheel, counted in degrees
+anticlockwise from the right, has the color of that angle in the image. For
+``-90`` to ``90`` (an axis, where θ and θ + 180° are the same) every color
+appears twice, on opposite sides; for ``0`` to ``360`` it appears once. Use
+a cyclic colormap such as ``twilight_shifted``. The wheel follows the
+colormap and the histogram levels and keeps its size when you zoom. Drag a
+corner to resize it (it stays round); double-click it to change the values.
+
+Drawings belong to the dataset: they show on every layer, are saved with the
+experiment, and are copied and exported with the image (without the
+selection handles). An FFT leaves them out. A new image made from this one
+(an average, a saved layer, an operation's result) keeps the scale bar and
+the color wheel, which are still true there, but not the text and shapes;
+**Duplicate** keeps everything. A scale bar or color wheel added with an
+earlier version of athina shows as a drawing object too. Starting an ROI
+tool or a measurement closes the drawing tools.
 
 .. rst-class:: clearfix
 
