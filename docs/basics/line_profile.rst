@@ -35,6 +35,9 @@ Good to know
   **Reverse** swaps the ends.
 * Values are interpolated from the data, not from the displayed colours:
   contrast never changes a profile.
+* **⌘I** shows cursor A on the curve and reads its point number, distance
+  and value under the graph; the arrow keys move it point by point
+  (:ref:`cursor-a`).
 * **Mark Δ** marks a measured distance on the graph; **Spacing** marks
   consecutive features and reports their average spacing. **Clear** removes
   every mark and spacing line and brings the cursors back into view.

@@ -103,6 +103,9 @@ Images and graphs
      - Close it and remove its dataset (asks first)
    * - **⌘T**
      - Drawing tools: text, arrows and shapes (:ref:`drawing`)
+   * - **⌘I**
+     - Cursor A and its readout, like Igor's Show Info (:ref:`cursor-a`);
+       **⌥ + arrows** move it on an image, the arrows on a graph
 
 While the drawing tools are open, **⌘A** selects every drawn object, **⌘Z**
 and **⇧⌘Z** undo and redo drawing, **⌫** deletes the selection, the arrow

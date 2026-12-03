@@ -24,6 +24,12 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.formatting import axis_unit, compact_number, parse_finite_range
+from pyathina.info_cursor import (
+    ImageReadout,
+    InfoCursor,
+    insert_bar_after,
+    label_parts,
+)
 from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
@@ -801,6 +807,36 @@ class LineSliceWindow(QMainWindow):
         self.plot.setTitle("Plane profile along line ROI")
         self.autorange()
         self.update_histogram_from_visible_image()
+
+    def make_info_cursor(self) -> InfoCursor:
+        """Cursor A on the plane profile (⌘I): reads a value of the slice
+        (see pyathina.info_cursor)."""
+        central = self.centralWidget()
+        cursor = InfoCursor(
+            self.plot,
+            image_source=self._info_cursor_readout,
+            keys_widget=self,
+            bar_parent=central,
+        )
+        insert_bar_after(central.layout(), self.graphics, cursor.bar)
+        self.image_item.sigImageChanged.connect(cursor.schedule_refresh)
+        return cursor
+
+    def _info_cursor_readout(self) -> ImageReadout | None:
+        image = np.asarray(self._slice_image)
+        if image.ndim != 2 or image.size == 0:
+            return None
+        x_name, x_unit = label_parts(self._x_label)
+        y_name, y_unit = label_parts(self._y_label)
+        return ImageReadout(
+            image=image,
+            x=np.asarray(self._distance, dtype=np.float64),
+            y=np.asarray(self._z_values, dtype=np.float64),
+            x_label=x_name or "distance",
+            x_units=x_unit,
+            y_label=y_name or "z",
+            y_units=y_unit,
+        )
 
     def set_current_value(self, value: float) -> None:
         if self._slice_image.size == 0:

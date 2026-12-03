@@ -12,6 +12,13 @@ Profile measurement helpers
    :members:
    :show-inheritance:
 
+Cursor A (Show info)
+--------------------
+
+.. automodule:: pyathina.info_cursor
+   :members:
+   :show-inheritance:
+
 Measurement marks
 -----------------
 

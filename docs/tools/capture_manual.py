@@ -308,9 +308,25 @@ save_plain("marquee-menu", viewer.marquee.build_menu())
 save_plain("roi-menu", viewer.build_roi_menu())
 viewer.marquee.clear_marquee()
 
-# ------------------------------------------------------ 5a drawing tools
+# ------------------------------------------------------- 5a cursor A
+from pyathina.info_cursor import info_cursor_for  # noqa: E402
+
 display.btn_hist.setChecked(False)
 viewer.roi.hide()
+cursor = info_cursor_for(display)
+cursor.show()
+cursor.move_to(12.2, 6.1)
+capture(
+    "cursor-a",
+    display,
+    "Cursor A (⌘I)",
+    [
+        (cursor.bar.badge, "Readout", "Column and row, x and y, the value and the layer."),
+    ],
+)
+cursor.hide()
+
+# ------------------------------------------------------ 5b drawing tools
 window.toggle_drawing_tools(display)
 palette = window.drawing_palette
 layer = viewer.drawing_layer

@@ -65,6 +65,8 @@ The mouse
        options.
    * - ⌘T
      - The drawing tools: text, arrows and shapes on the image.
+   * - ⌘I
+     - Cursor A: read a pixel's value (:ref:`below <cursor-a>`).
    * - ⌘⌫
      - **Close and remove dataset…** (asks first).
 
@@ -106,6 +108,31 @@ Profilers **ROI Draw** buttons) offer **Z-profile** and **Remove ROI**.
 
 Zooming never changes the ROI, and the ROI never changes the contrast. With
 a marquee on the image, **FFT** (⇧F) transforms the marked region only.
+
+.. _cursor-a:
+
+Cursor A: reading values (⌘I)
+-----------------------------
+
+.. figure:: ../_static/manual/cursor-a.png
+   :alt: Cursor A on an image and its readout under the image.
+   :width: 520px
+
+   Cursor A on a pixel; the line under the image (1) reads it.
+
+Like Igor's **Show Info**, **⌘I** puts cursor A, a green circle with dashed
+hair lines, in the middle of the view and a line under the image that reads
+it: the pixel's column and row (**p** and **q**, from 0), its **x** and
+**y**, the **value** there and, in a stack, the layer. Drag the cursor: it
+snaps to the pixel centres. **⌥** with the arrow keys moves it by a pixel
+(⇧: ten), while ←/→ keep stepping through the layers, so you can follow one
+pixel through a stack. ⌘I again, or the line's **×**, hides it. The values
+can be selected and copied.
+
+The same cursor works on graphs (line, XPS and saved profiles: on a point of
+a trace, with a menu to pick the trace when there are several; the arrow
+keys move it point by point) and on the plane profile (:doc:`line_profile`,
+:doc:`plane_profile`). In the Data Browser ⌘I keeps showing the metadata.
 
 .. rst-class:: clearfix
 

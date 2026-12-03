@@ -249,6 +249,7 @@ from pyathina.drawing import (
     LEGACY_SCALE_BAR_KEY,
 )
 from pyathina.drawing_palette import DrawingPalette
+from pyathina.info_cursor import info_cursor_for
 from pyathina.measurement_marks import mark_units, split_records
 from pyathina.workers import (
     AlignmentWorker,
@@ -580,6 +581,10 @@ class MainWindow(QMainWindow):
         self._move_undo: dict | None = None
         self._commands: dict[str, UserCommand] = {}
         self._shortcut_to_command: dict[str, str] = {}
+        # A key may serve several commands; the first one that applies
+        # where you are runs (⌘I: metadata in the Data Browser, cursor A
+        # on an image or graph).
+        self._shortcut_to_commands: dict[str, list[str]] = {}
         self._command_shortcuts: dict[str, str] = (
             self._load_command_shortcuts()
         )
@@ -1844,18 +1849,13 @@ class MainWindow(QMainWindow):
         focus = QApplication.focusWidget()
         if self._shortcut_focus_is_editing(focus):
             return False
-        command_id = None
         for sequence in self._shortcut_candidates_from_event(event):
-            command_id = self._shortcut_to_command.get(sequence)
-            if command_id:
-                break
-        if not command_id:
-            return False
-        command = self._commands.get(command_id)
-        if command is None or not command.is_enabled():
-            return False
-        self.run_command(command_id)
-        return True
+            for command_id in self._shortcut_to_commands.get(sequence, []):
+                command = self._commands.get(command_id)
+                if command is not None and command.is_enabled():
+                    self.run_command(command_id)
+                    return True
+        return False
 
     def _handle_histogram_shortcut_for_window(self, watched, event) -> bool:
         if event.isAutoRepeat():
@@ -3301,6 +3301,15 @@ class MainWindow(QMainWindow):
                 "Ctrl+T",
             ),
             UserCommand(
+                "info_cursor",
+                "Show info: cursor A on the image or graph",
+                self.toggle_info_cursor,
+                "View",
+                lambda: not browser_focus()
+                and self._info_cursor_window() is not None,
+                "Ctrl+I",
+            ),
+            UserCommand(
                 "extract_layers",
                 "Extract stack layers",
                 self.extract_active_images,
@@ -3665,9 +3674,11 @@ class MainWindow(QMainWindow):
     def _install_command_shortcuts(self) -> None:
         shortcuts = self._effective_command_shortcuts()
         self._shortcut_to_command = {}
+        self._shortcut_to_commands = {}
         for command_id, shortcut in shortcuts.items():
             if shortcut not in self._shortcut_to_command:
                 self._shortcut_to_command[shortcut] = command_id
+            self._shortcut_to_commands.setdefault(shortcut, []).append(command_id)
         # Extra keys that run a command when it keeps its default shortcut.
         defaults = self._command_default_shortcuts()
         for command_id, aliases in COMMAND_SHORTCUT_ALIASES.items():
@@ -3676,6 +3687,9 @@ class MainWindow(QMainWindow):
             for alias in aliases:
                 alias = self._shortcut_text_from_string(alias)
                 self._shortcut_to_command.setdefault(alias, command_id)
+                commands = self._shortcut_to_commands.setdefault(alias, [])
+                if command_id not in commands:
+                    commands.append(command_id)
         self.workspace.set_shortcut_hints(
             {
                 command_id: shortcut
@@ -7655,6 +7669,31 @@ class MainWindow(QMainWindow):
         if item is None or item.kind == "backup" or item.stack is None:
             return None
         return window
+
+    def _info_cursor_window(self):
+        """The window ⌘I works on: the front window when it has an image or
+        a graph to read, else the active image window."""
+        active = QApplication.activeWindow()
+        if active is not None and hasattr(active, "make_info_cursor"):
+            return active
+        window = self._active_stack_display_window
+        try:
+            if window is not None and window.isVisible():
+                return window
+        except RuntimeError:  # closed meanwhile
+            pass
+        return None
+
+    def toggle_info_cursor(self) -> None:
+        """⌘I: show or hide cursor A and its info bar (Igor's Show Info)
+        on the front image or graph window."""
+        cursor = info_cursor_for(self._info_cursor_window())
+        if cursor is None:
+            self.statusBar().showMessage(
+                "Show info (⌘I) works on an image or graph window."
+            )
+            return
+        cursor.toggle()
 
     def _drawing_tools_open_on(self, window) -> bool:
         palette = self.drawing_palette

@@ -33,5 +33,7 @@ Good to know
   :doc:`image window <image_window>`; **Copy** copies the figure.
 * **Measure** (in the Explore panel) works on the slice too, for distances
   between features.
+* **⌘I** shows cursor A on the slice: distance, layer value and the value
+  there (:ref:`cursor-a`).
 
 See also: :doc:`line_profile` · :doc:`z_profile` · :doc:`../profilers`

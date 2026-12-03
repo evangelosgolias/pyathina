@@ -128,6 +128,7 @@ from pyathina.window_placement import show_remembered
 from pyathina.ui_features import FlowLayout, defer_call
 from pyathina.preferences import Preferences
 from pyathina.drawing import saved_records
+from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import (  # the key: also imported from here
     MEASUREMENT_METADATA_KEY,
     drawing_to_mark,
@@ -9659,6 +9660,51 @@ class StackDisplayWindow(QMainWindow):
         self.btn_all_chunks.blockSignals(True)
         self.btn_all_chunks.setChecked(bool(enabled))
         self.btn_all_chunks.blockSignals(False)
+
+    def make_info_cursor(self) -> InfoCursor:
+        """Cursor A on the image (⌘I): reads a pixel's value on the layer
+        shown (see pyathina.info_cursor)."""
+        panel = self.centralWidget()
+        cursor = InfoCursor(
+            self.viewer.plot,
+            image_source=self._info_cursor_readout,
+            keys_widget=self,
+            bar_parent=panel,
+        )
+        insert_bar_after(panel.layout(), self.viewer, cursor.bar)
+        self.viewer.image_item.sigImageChanged.connect(cursor.schedule_refresh)
+        return cursor
+
+    def _info_cursor_readout(self) -> ImageReadout | None:
+        image = self.viewer.current_image
+        if image is None or np.asarray(image).ndim != 2:
+            return None
+        extra = []
+        if self.stack.n_images > 1:
+            info = self._layer_info_text(self.stack.z_value(self.current_index))
+            extra.append(
+                f"layer {self.current_index}" + (f" ({info})" if info else "")
+            )
+
+        def name(axis: str) -> str:
+            label = str(self.stack.axis_label(axis) or axis).strip()
+            units = str(self.stack.axis_units(axis) or "").strip()
+            if units and label.endswith(f"({units})"):
+                label = label[: -len(units) - 2].strip()
+            return label or axis
+
+        return ImageReadout(
+            image=np.asarray(image),
+            x=np.asarray(self.viewer.x_coords, dtype=np.float64),
+            y=np.asarray(self.viewer.y_coords, dtype=np.float64),
+            x_label=name("x"),
+            x_units=str(self.stack.axis_units("x") or "").strip(),
+            y_label=name("y"),
+            y_units=str(self.stack.axis_units("y") or "").strip(),
+            value_label="value",
+            value_units=str(self.stack.data_array.attrs.get("units", "") or ""),
+            extra=extra,
+        )
 
     def _layer_info_text(self, z_value: float) -> str:
         """Layer axis value such as '706 eV'; empty for plain layer indices."""

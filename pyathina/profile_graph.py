@@ -7,6 +7,7 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu
 
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
 from pyathina.profile_operations import profile_curve_color
 from pyathina.profile_style import (
     ProfileCurveStyle,
@@ -40,6 +41,38 @@ class ProfileGraphMixin:
         self.btn_copy_figure = make_copy_figure_button(
             lambda: self.plot_widget
         )
+
+    def make_info_cursor(self) -> InfoCursor:
+        """Cursor A on the graph (⌘I): reads a point of a trace (see
+        pyathina.info_cursor)."""
+        central = self.centralWidget()
+        cursor = InfoCursor(
+            self.plot_widget.getPlotItem(),
+            traces=self._info_cursor_traces,
+            keys_widget=self,
+            bar_parent=central,
+        )
+        insert_bar_after(central.layout(), self.plot_widget, cursor.bar)
+        return cursor
+
+    def _info_cursor_traces(self) -> list:
+        """The profile first (by its dataset's name), then appended ones."""
+        names = {
+            id(entry.get("curve")): str(entry.get("name", ""))
+            for entry in self._dropped_profiles
+        }
+        main = str(
+            getattr(self, "_source_name", "")
+            or getattr(self, "_profile_name", "")
+            or "profile"
+        )
+        traces = []
+        for name, item in default_traces(self.plot_widget.getPlotItem()):
+            if item is getattr(self, "curve", None):
+                traces.insert(0, (main, item))
+            else:
+                traces.append((names.get(id(item)) or name, item))
+        return traces
 
     def _connect_profile_graph_controls(self) -> None:
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
