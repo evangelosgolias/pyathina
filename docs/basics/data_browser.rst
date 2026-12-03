@@ -57,6 +57,10 @@ Everyday actions
    * - Combine stacks into 4D data
      - Right-click > **Combine into 4D…** (:doc:`four_d`)
      -
+   * - See three maps together, and where they overlap
+     - Select one to three maps, right-click > **RGB composite…**
+       (:doc:`../how_to_rgb_composite`)
+     -
    * - Show all metadata and a note
      - **Actions > Show metadata**
      - ⌘I

@@ -13,6 +13,7 @@ start with :doc:`getting_started` and :doc:`user_guide`.
    how_to_profiles
    how_to_xmcd_domains
    how_to_spectral_pca
+   how_to_rgb_composite
    data_model
    provenance
    xps_reference

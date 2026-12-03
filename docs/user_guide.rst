@@ -115,6 +115,10 @@ the output before the next step. Check **History** to confirm what was applied.
    * - Find structures
      - **Threshold** builds masks; **Edge detection** highlights boundaries.
        These outputs represent selections/features rather than raw intensity.
+   * - See where three elements overlap
+     - Select three maps, right-click > **RGB composite…**: red, green and
+       blue, or eight overlap classes with their areas
+       (:doc:`how_to_rgb_composite`).
 
 To see the spatial frequencies of an image or of every layer of a stack,
 press **FFT** in Stack/image operations (⇧F): ``<name>_fft`` holds the

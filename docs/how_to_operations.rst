@@ -54,6 +54,10 @@ Sorting
    Joins selected stacks of one size into a 4D dataset, one chunk each
    (:doc:`basics/four_d`).
 
+``RGB composite…`` (right-click)
+   Shows one to three selected maps in one image, or their eight overlap
+   classes (:doc:`how_to_rgb_composite`).
+
 ``Show metadata``
    Opens a searchable metadata table and the dataset note.
 
@@ -442,6 +446,11 @@ Explore
 ``Linked view``
    Links two calibrated image windows so panning or zooming either window
    updates the other.
+
+``RGB composite``
+   Three maps of one area in one image, as red, green and blue, or as eight
+   overlap classes with their areas; starts from the Data Browser selection
+   (:doc:`how_to_rgb_composite`).
 
 ``Rotate (meta)`` / ``Undo rotation``
    Applies rotation metadata to the displayed data, or restores the backup when

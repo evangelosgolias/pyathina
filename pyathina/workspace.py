@@ -129,6 +129,7 @@ from pyathina.ui_features import FlowLayout, defer_call
 from pyathina.preferences import Preferences
 from pyathina.drawing import saved_records
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
+from pyathina.rgb_composite import apply_class_colors
 from pyathina.measurement_marks import (  # the key: also imported from here
     MEASUREMENT_METADATA_KEY,
     drawing_to_mark,
@@ -3264,6 +3265,7 @@ class WorkspaceDock(QWidget):
     make_copy_requested = pyqtSignal(str)
     make_stack_requested = pyqtSignal(list)
     combine_4d_requested = pyqtSignal(list)
+    rgb_composite_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
     xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
@@ -4889,6 +4891,25 @@ class WorkspaceDock(QWidget):
         if len(item_ids) >= 2:
             self.combine_4d_requested.emit(item_ids)
 
+    def _rgb_composite_item_ids(self) -> list[str]:
+        """The selected maps for an RGB composite: one to three images (a
+        stack gives its layers), none of them 4D; else []."""
+        if self._experiment is None:
+            return []
+        item_ids = self.selected_item_ids()
+        items = [self._experiment.get(item_id) for item_id in item_ids]
+        if not 1 <= len(items) <= 3 or any(
+            item is None or not item.is_image or item.stack is None or item.is_4d
+            for item in items
+        ):
+            return []
+        return item_ids
+
+    def _emit_rgb_composite_selected(self) -> None:
+        item_ids = self._rgb_composite_item_ids()
+        if item_ids:
+            self.rgb_composite_requested.emit(item_ids)
+
     def _emit_remove_selected(self) -> None:
         selected = self.selected_node()
         if selected is None:
@@ -5157,6 +5178,11 @@ class WorkspaceDock(QWidget):
                         ),
                     ),
                     DataBrowserMenuAction(
+                        "RGB composite…",
+                        self._emit_rgb_composite_selected,
+                        enabled=bool(self._rgb_composite_item_ids()),
+                    ),
+                    DataBrowserMenuAction(
                         "Average stack",
                         lambda: self.average_item_requested.emit(node_id),
                         enabled=(
@@ -5250,6 +5276,7 @@ class ProcessingPanel(QWidget):
     domain_segmentation_requested = pyqtSignal()
     domain_polar_plot_requested = pyqtSignal()
     angle_histogram_requested = pyqtSignal()
+    rgb_composite_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
@@ -6553,10 +6580,20 @@ class ProcessingPanel(QWidget):
         window_settings_row.addWidget(self.btn_apply_image_display_defaults)
         view_layout.addLayout(window_settings_row)
 
+        self.btn_rgb_composite = QPushButton("RGB composite")
+        self._compact_action_button(self.btn_rgb_composite, expand=True)
+        self.btn_rgb_composite.setToolTip(
+            "Three maps of one area (element maps, say) in one image: as red, "
+            "green and blue, or as eight overlap classes with their areas. "
+            "Starts from the maps selected in the Data Browser."
+        )
         transform_group = QGroupBox("Compare / transform")
-        transform_layout = QHBoxLayout(transform_group)
+        transform_layout = QVBoxLayout(transform_group)
         transform_layout.setContentsMargins(8, 6, 8, 8)
-        transform_layout.addWidget(self.btn_linked_view)
+        transform_row = QHBoxLayout()
+        transform_row.addWidget(self.btn_linked_view)
+        transform_row.addWidget(self.btn_rgb_composite)
+        transform_layout.addLayout(transform_row)
         transform_layout.addWidget(self.btn_rotate_image_from_metadata)
 
         layout.setSpacing(6)
@@ -6580,6 +6617,9 @@ class ProcessingPanel(QWidget):
         self.btn_linked_view.clicked.connect(self.linked_view_requested)
         self.btn_rotate_image_from_metadata.clicked.connect(
             self.rotate_image_from_metadata_requested
+        )
+        self.btn_rgb_composite.clicked.connect(
+            lambda _checked=False: self.rgb_composite_requested.emit()
         )
         self.btn_measure_distance.toggled.connect(
             self._measure_distance_toggled
@@ -8728,6 +8768,7 @@ class StackDisplayWindow(QMainWindow):
         self.chk_lock_levels.setChecked(
             bool(defaults.get("lock_contrast", False))
         )
+        apply_class_colors(self)  # a class map keeps its class colors
         self.chk_lock_aspect.blockSignals(True)
         self.chk_lock_aspect.setChecked(aspect_locked)
         self.chk_lock_aspect.blockSignals(False)
@@ -9599,6 +9640,7 @@ class StackDisplayWindow(QMainWindow):
         self._update_chunk_controls()
         self.set_frame(self.current_index)
         self.load_drawing()
+        apply_class_colors(self)  # a class map shows in its class colors
 
     def _update_layer_controls(self) -> None:
         self.layer_controls.setVisible(self.stack.n_images > 1)

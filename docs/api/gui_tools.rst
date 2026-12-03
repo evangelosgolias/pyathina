@@ -47,6 +47,13 @@ Angle histogram
    :members:
    :show-inheritance:
 
+RGB composite
+-------------
+
+.. automodule:: pyathina.rgb_composite
+   :members:
+   :show-inheritance:
+
 Interactive XMCD and image calculations
 ---------------------------------------
 

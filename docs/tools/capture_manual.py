@@ -692,6 +692,70 @@ capture(
 )
 roses.close()
 
+# ------------------------------------------------------- 16 RGB composite
+# Three element maps of one area, overlapping in places.
+def element_blob(cx: float, cy: float) -> np.ndarray:
+    return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * 0.33 ** 2))
+
+
+rng = np.random.default_rng(5)
+element_ids = []
+for name, (cx, cy), scale in (
+    ("Fe_map", (-0.28, -0.22), 1.0),
+    ("Co_map", (0.28, -0.22), 0.8),
+    ("Ni_map", (0.0, 0.28), 0.6),
+):
+    signal = scale * element_blob(cx, cy) * (1 + 0.12 * domains)
+    signal = signal + rng.normal(0.0, 0.03, signal.shape)
+    element_ids.append(
+        window.add_stack_to_experiment(
+            calibrated(
+                signal[np.newaxis].astype(np.float32), name,
+                z_label="layer", z_units="index",
+            )
+        )
+    )
+window.show_rgb_composite(element_ids)
+composite = window.rgb_composite_window
+composite.set_mode("rgb")
+composite.set_palette("rgb")
+composite.resize(800, 600)  # the offscreen screen is 800 px wide
+composite.refresh()
+capture(
+    "rgb-composite",
+    composite,
+    "RGB composite",
+    [
+        (
+            (composite.radio_classes, QPoint(composite.radio_classes.width() + 12, 8)),
+            "Mode",
+            "RGB composite or overlap classes.",
+        ),
+        (composite.rows[0].combo, "Maps", "Up to three maps of one area, one per color."),
+        (composite.rows[0].low, "Levels", "Each map's low and high level, and γ."),
+        (composite.cmb_palette, "Colors", "Red, green, blue, or color-blind safe."),
+        (
+            (composite.lbl_legend, QPoint(composite.lbl_legend.width() - 12, composite.lbl_legend.height() // 2)),
+            "Legend",
+            "How the colors mix where maps overlap.",
+        ),
+    ],
+)
+composite.set_mode("classes")
+composite.refresh()
+capture(
+    "rgb-classes",
+    composite,
+    "Overlap classes",
+    [
+        (composite.rows[0].method, "Threshold", "Otsu, Manual or Low level."),
+        (composite.rows[0].threshold, "Level", "A map counts as present at or above it."),
+        ((composite.table, QPoint(composite.table.width() - 14, 12)), "Table", "Pixels and area of each class."),
+        (composite.btn_save_classes, "Save", "The composite, the class map or one class as a mask."),
+    ],
+)
+composite.close()
+
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()
 os._exit(0)

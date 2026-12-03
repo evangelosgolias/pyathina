@@ -88,6 +88,11 @@ from pyathina.experiment import (
 )
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.angle_histogram import AngleHistogramWindow
+from pyathina.rgb_composite import (
+    CLASS_METADATA_KEY,
+    COMPOSITE_METADATA_KEY,
+    RGBCompositeWindow,
+)
 from pyathina.domain_polar import (
     DomainPolarDialog,
     DomainPolarPlotWindow,
@@ -497,6 +502,7 @@ class MainWindow(QMainWindow):
         # One angle histogram; it follows the active window, as the
         # drawing tools do.
         self.angle_histogram_window: AngleHistogramWindow | None = None
+        self.rgb_composite_window: RGBCompositeWindow | None = None
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.additional_saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.saved_profile_registry = SavedProfileWindowRegistry(
@@ -1095,6 +1101,7 @@ class MainWindow(QMainWindow):
             self.make_experiment_copy
         )
         self.workspace.combine_4d_requested.connect(self.combine_stacks_to_4d)
+        self.workspace.rgb_composite_requested.connect(self.show_rgb_composite)
         self.workspace.make_stack_requested.connect(
             self.make_stack_from_selected
         )
@@ -1362,6 +1369,9 @@ class MainWindow(QMainWindow):
         )
         self.processing.angle_histogram_requested.connect(
             self.show_angle_histogram
+        )
+        self.processing.rgb_composite_requested.connect(
+            self.show_rgb_composite
         )
         self.processing.combination_metadata_toggled.connect(
             self.set_combination_metadata_visible
@@ -3214,6 +3224,12 @@ class MainWindow(QMainWindow):
                 "Angle histogram",
                 self.show_angle_histogram,
                 "Magnetism/FE",
+            ),
+            UserCommand(
+                "rgb_composite",
+                "RGB composite of three maps",
+                self.show_rgb_composite,
+                "Image processing",
             ),
             UserCommand(
                 "xps_reference",
@@ -9943,6 +9959,69 @@ class MainWindow(QMainWindow):
             place_beside(window, target if target is not None else self)
         window.show()
         window.raise_()
+
+    def _rgb_composite_layer(self, item) -> int:
+        """The layer the image window of ``item`` shows (0 if none)."""
+        window = self.stack_display_windows.get(str(item.item_id))
+        if window is None:
+            return 0
+        try:
+            return int(window.current_index)
+        except (RuntimeError, AttributeError):  # closed meanwhile
+            return 0
+
+    def show_rgb_composite(self, item_ids=None) -> None:
+        """Show the RGB composite window with the maps selected in the Data
+        Browser: up to three images, the layers of one stack, or a saved
+        composite or class map as it was made."""
+        if not isinstance(item_ids, (list, tuple)):  # a button or command
+            item_ids = self.workspace.selected_item_ids()
+        items = [
+            item
+            for item in (self.experiment.get(str(item_id)) for item_id in item_ids)
+            if item is not None
+            and item.is_image
+            and item.stack is not None
+            and not item.is_4d
+        ]
+        window = self.rgb_composite_window
+        if window is None:
+            window = RGBCompositeWindow(
+                self,
+                # Opening a file replaces self.experiment: look it up each time.
+                image_items=lambda: [
+                    item for item in self.experiment.items() if item.is_image
+                ],
+                item_for=lambda item_id: self.experiment.get(item_id),
+                layer_for=self._rgb_composite_layer,
+                save_stack=lambda stack, kind: self._save_analysis_stack(
+                    stack, kind=kind
+                ),
+                item_path=lambda item: self.experiment.item_path(item.item_id),
+            )
+            self.rgb_composite_window = window
+        if len(items) == 1:
+            item = items[0]
+            attrs = item.stack.data_array.attrs
+            saved = isinstance(attrs.get(COMPOSITE_METADATA_KEY), dict) or isinstance(
+                attrs.get(CLASS_METADATA_KEY), dict
+            )
+            if saved:
+                window.load_composite(item)
+            elif 1 < item.stack.n_images <= 3:
+                # A stack of two or three maps: its layers are the maps.
+                layers = list(range(item.stack.n_images))
+                window.set_channels([item.item_id] * len(layers), layers)
+            else:
+                window.set_channels([item.item_id])
+        elif items:
+            window.set_channels([item.item_id for item in items[:3]])
+        if not window.isVisible():
+            anchor = self._angle_histogram_target()  # the active image window
+            place_beside(window, anchor if anchor is not None else self)
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def _retarget_angle_histogram(self) -> None:
         """While open, the angle histogram follows the active image window."""

@@ -1,0 +1,327 @@
+"""RGB composite: three maps in one image, and their eight overlap classes."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QApplication
+
+from pyathina.app import MainWindow
+from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.rgb_composite import (
+    CLASS_COLORS,
+    CLASS_METADATA_KEY,
+    COMPOSITE_METADATA_KEY,
+    PALETTES,
+    auto_levels,
+    channel_intensity,
+    class_colormap,
+    class_counts,
+    class_names,
+    class_rgb,
+    compose_rgb,
+    otsu_threshold,
+    overlap_codes,
+)
+
+
+def _hex(color: str) -> list[int]:
+    return [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+class FunctionTests(unittest.TestCase):
+    def test_channel_intensity_levels_gamma_and_nan(self) -> None:
+        values = np.array([0.0, 5.0, 10.0, 20.0, np.nan])
+        np.testing.assert_allclose(
+            channel_intensity(values, 0.0, 10.0), [0.0, 0.5, 1.0, 1.0, 0.0]
+        )
+        np.testing.assert_allclose(
+            channel_intensity(values, 0.0, 10.0, gamma=2.0)[1], 0.5 ** 0.5
+        )
+        # Equal levels: a step at the level.
+        np.testing.assert_allclose(
+            channel_intensity(values, 5.0, 5.0), [0.0, 0.0, 1.0, 1.0, 0.0]
+        )
+
+    def test_overlaps_mix_additively(self) -> None:
+        on, off = np.ones((1, 1)), np.zeros((1, 1))
+        levels = [(0.0, 1.0)] * 3
+
+        def mix(*present):
+            images = [on if flag else off for flag in present]
+            return compose_rgb(images, levels)[0, 0].tolist()
+
+        self.assertEqual(mix(1, 0, 0), [255, 0, 0])
+        self.assertEqual(mix(1, 1, 0), [255, 255, 0])  # yellow
+        self.assertEqual(mix(1, 0, 1), [255, 0, 255])  # magenta
+        self.assertEqual(mix(0, 1, 1), [0, 255, 255])  # cyan
+        self.assertEqual(mix(1, 1, 1), [255, 255, 255])
+        self.assertEqual(mix(0, 0, 0), [0, 0, 0])
+        # An empty channel is left out.
+        self.assertEqual(
+            compose_rgb([on, None, on], levels)[0, 0].tolist(), [255, 0, 255]
+        )
+
+    def test_color_blind_palette_keeps_every_overlap_apart(self) -> None:
+        on, off = np.ones((1, 1)), np.zeros((1, 1))
+        colors = set()
+        for code in range(8):
+            images = [on if code & (1 << index) else off for index in range(3)]
+            colors.add(tuple(compose_rgb(images, [(0, 1)] * 3, palette="cvd")[0, 0]))
+        self.assertEqual(len(colors), 8)
+        self.assertEqual(PALETTES["cvd"].scale, 0.65)
+
+    def test_auto_levels_and_otsu(self) -> None:
+        values = np.arange(101, dtype=float)
+        self.assertEqual(auto_levels(values), (1.0, 99.0))
+        self.assertEqual(auto_levels(np.full(5, 3.0)), (3.0, 4.0))
+        self.assertEqual(auto_levels(np.full(5, np.nan)), (0.0, 1.0))
+        rng = np.random.default_rng(0)
+        bimodal = np.concatenate([rng.normal(10, 1, 500), rng.normal(30, 1, 500)])
+        self.assertTrue(14.0 < otsu_threshold(bimodal) < 26.0)
+        self.assertEqual(otsu_threshold(np.full(4, 2.0)), 2.0)
+
+    def test_overlap_codes_bits_and_no_data(self) -> None:
+        first = np.array([[0.0, 1.0], [1.0, np.nan]])
+        second = np.array([[0.0, 0.0], [1.0, 1.0]])
+        third = np.array([[1.0, 0.0], [1.0, 0.0]])
+        codes = overlap_codes([first, second, third], (0.5, 0.5, 0.5))
+        self.assertEqual(codes.tolist(), [[4, 1], [7, -1]])
+        self.assertEqual(class_counts(codes).tolist(), [0, 1, 0, 0, 1, 0, 0, 1])
+        # Without the second map its bit is never set.
+        codes = overlap_codes([first, None, third], (0.5, 0.5, 0.5))
+        self.assertEqual(codes.tolist(), [[4, 1], [5, -1]])
+        rgb = class_rgb(codes)
+        self.assertEqual(rgb[0, 0].tolist(), _hex(CLASS_COLORS[4]))
+        self.assertEqual(rgb[1, 1].tolist(), [0x9E, 0x9E, 0x9E])  # no data
+
+    def test_class_names(self) -> None:
+        self.assertEqual(
+            class_names(["Fe", "Co", "Ni"]),
+            ["none", "Fe", "Co", "Fe + Co", "Ni", "Fe + Ni", "Co + Ni", "Fe + Co + Ni"],
+        )
+        self.assertEqual(class_names(["Fe"])[2], "map 2")
+
+    def test_class_colormap_steps(self) -> None:
+        colormap = class_colormap()
+        for code, color in enumerate(CLASS_COLORS):
+            # Level code (of −0.5 … 7.5) sits in the middle of its step.
+            position = (code + 0.5) / len(CLASS_COLORS)
+            mapped = colormap.map(np.array([position]), mode="byte")[0][:3]
+            self.assertEqual(list(mapped), _hex(color), code)
+
+
+class CompositeWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+        yy, xx = np.mgrid[0:20, 0:30].astype(float)
+        self.maps = {
+            "Fe": np.where(xx < 15, 100.0, 10.0),
+            "Co": np.where(yy < 10, 50.0, 5.0),
+            "Ni": np.where((xx >= 10) & (xx < 20), 80.0, 0.0),
+        }
+        self.ids = []
+        for name, data in self.maps.items():
+            stack = ImageStack(data[None].astype(np.float32), name=name)
+            stack = stack.with_linear_axis_ranges(
+                x_range=(0.0, 2.9), y_range=(0.0, 1.9),
+                axis_units={"x": "µm", "y": "µm"},
+            )
+            self.ids.append(self.window.add_stack_to_experiment(stack))
+        self.window._refresh_browser()
+        self.app.processEvents()
+
+    def tearDown(self) -> None:
+        composite = self.window.rgb_composite_window
+        if composite is not None:
+            composite.close()
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def open(self, ids=None):
+        self.window.show_rgb_composite(self.ids if ids is None else ids)
+        return self.window.rgb_composite_window
+
+    def test_composite_of_three_maps(self) -> None:
+        composite = self.open()
+        self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])
+        composite.set_mode("rgb")
+        composite.set_palette("rgb")
+        for index, (low, high) in enumerate(((10, 100), (5, 50), (0, 80))):
+            composite.set_levels(index, low, high)
+        composite.refresh()
+        rgb = composite.composite_rgb()
+        self.assertEqual(rgb.shape, (20, 30, 3))
+        self.assertEqual(rgb[0, 0].tolist(), [255, 255, 0])  # Fe + Co
+        self.assertEqual(rgb[0, 12].tolist(), [255, 255, 255])  # all three
+        self.assertEqual(rgb[15, 25].tolist(), [0, 0, 0])  # none
+        self.assertEqual(rgb[15, 17].tolist(), [0, 0, 255])  # Ni only
+        self.assertIn("30 × 20 px", composite.lbl_status.text())
+
+    def test_overlap_classes_table_and_area(self) -> None:
+        composite = self.open()
+        composite.set_mode("classes")
+        for index in range(3):
+            self.assertEqual(composite.rows[index].method.currentData(), "otsu")
+        composite.refresh()
+        codes = composite.class_codes()
+        self.assertEqual(int(codes[0, 0]), 3)  # Fe + Co
+        self.assertEqual(int(codes[0, 12]), 7)
+        self.assertEqual(int(codes[15, 25]), 0)
+        counts = class_counts(codes)
+        self.assertEqual(int(counts.sum()), 600)
+        self.assertEqual(int(counts[7]), 50)  # x 10–14, y 0–9
+        self.assertEqual(composite.table.item(7, 1).text(), "50 (8.3 %)")
+        # Pixels of 0.1 µm × 0.1 µm.
+        self.assertEqual(composite.table.item(7, 2).text(), "0.5 µm²")
+        self.assertEqual(composite.table.item(7, 0).text(), "Fe + Co + Ni")
+
+    def test_manual_and_low_level_thresholds(self) -> None:
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.set_threshold(0, 200.0)  # Fe nowhere present
+        self.assertTrue(composite.rows[0].threshold.isEnabled())
+        self.assertFalse(composite.rows[0].threshold.isReadOnly())
+        composite.refresh()
+        self.assertFalse(np.any(composite.class_codes() & 1))
+        row = composite.rows[1]
+        row.method.setCurrentIndex(row.method.findData("low"))
+        self.assertTrue(row.threshold.isReadOnly())
+        row.low.setValue(40.0)
+        self.assertEqual(composite.threshold(1), 40.0)
+
+    def test_two_maps_hide_the_classes_of_the_third(self) -> None:
+        composite = self.open(self.ids[:2])
+        composite.set_mode("classes")
+        composite.refresh()
+        hidden = [composite.table.isRowHidden(code) for code in range(8)]
+        self.assertEqual(hidden, [False, False, False, False, True, True, True, True])
+
+    def test_maps_of_different_size(self) -> None:
+        other = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 5, 5), np.float32), name="small")
+        )
+        composite = self.open([self.ids[0], other])
+        self.assertIn("differ in size", composite.lbl_error.text())
+        self.assertIsNone(composite.composite_rgb())
+        self.assertFalse(composite.btn_save_composite.isEnabled())
+
+    def test_save_composite_class_map_and_mask(self) -> None:
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.refresh()
+        saved = composite.save_composite()
+        self.assertEqual(saved.name, "Fe_Co_Ni_rgb")
+        self.assertEqual(saved.stack.n_images, 3)
+        np.testing.assert_allclose(saved.stack.data[2], self.maps["Ni"])
+        record = saved.stack.data_array.attrs[COMPOSITE_METADATA_KEY]
+        self.assertEqual([c["name"] for c in record["channels"]], ["Fe", "Co", "Ni"])
+        self.assertEqual(record["mode"], "classes")
+
+        class_map = composite.save_class_map()
+        self.assertEqual(class_map.name, "Fe_Co_Ni_classes")
+        self.assertEqual(float(class_map.stack.data[0, 0, 12]), 7.0)
+        record = class_map.stack.data_array.attrs[CLASS_METADATA_KEY]
+        self.assertEqual(record["names"][7], "Fe + Co + Ni")
+        self.assertEqual(record["colors"], list(CLASS_COLORS))
+
+        mask = composite.save_class_mask(7)
+        self.assertEqual(mask.name, "Fe_Co_Ni_mask_Fe+Co+Ni")
+        self.assertEqual(int(np.nansum(mask.stack.data)), 50)
+
+        # The class map shows in the class colors, its levels locked.
+        self.window.display_experiment_item(class_map.item_id)
+        display = self.window.stack_display_windows[class_map.item_id]
+        self.app.processEvents()
+        self.assertTrue(display.chk_lock_levels.isChecked())
+        self.assertEqual(tuple(display.viewer.hist.getLevels()), (-0.5, 7.5))
+        lut = display.viewer.hist.gradient.colorMap().map(
+            np.array([(4 + 0.5) / 8]), mode="byte"
+        )
+        self.assertEqual(list(lut[0][:3]), _hex(CLASS_COLORS[4]))
+
+    def test_reopen_a_saved_composite(self) -> None:
+        composite = self.open()
+        composite.set_mode("rgb")
+        composite.set_palette("cvd")
+        composite.set_levels(1, 0.0, 70.0)
+        composite.rows[2].gamma.setValue(1.5)
+        composite.refresh()
+        saved = composite.save_composite()
+        composite.set_channels([])
+        composite.set_palette("rgb")
+        self.window.show_rgb_composite([saved.item_id])
+        self.assertEqual(composite.channel_ids(), self.ids)
+        self.assertEqual(composite.palette, "cvd")
+        self.assertEqual(composite.levels(1), (0.0, 70.0))
+        self.assertAlmostEqual(composite.rows[2].gamma.value(), 1.5)
+
+        # The maps are gone: the composite holds them as its layers.
+        for item_id in self.ids:
+            self.window.experiment.remove(item_id)
+        composite.set_channels([])
+        self.window.show_rgb_composite([saved.item_id])
+        self.assertEqual(composite.channel_ids(), [saved.item_id] * 3)
+        self.assertEqual(composite.channel_layers(), [0, 1, 2])
+        self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])
+        self.assertEqual(composite.levels(1), (0.0, 70.0))
+
+    def test_record_survives_a_project_file(self) -> None:
+        composite = self.open()
+        composite.refresh()
+        saved = composite.save_composite()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "composite.h5"
+            save_experiment_hdf5(self.window.experiment, path)
+            restored = load_experiment_hdf5(path)
+        attrs = restored.get(saved.item_id).stack.data_array.attrs
+        record = attrs[COMPOSITE_METADATA_KEY]
+        self.assertIsInstance(record, dict)
+        self.assertEqual(record["channels"][0]["name"], "Fe")
+
+    def test_one_stack_of_three_maps(self) -> None:
+        data = np.stack(list(self.maps.values())).astype(np.float32)
+        stack_id = self.window.add_stack_to_experiment(ImageStack(data, name="maps"))
+        composite = self.open([stack_id])
+        self.assertEqual(composite.channel_ids(), [stack_id] * 3)
+        self.assertEqual(composite.channel_layers(), [0, 1, 2])
+        self.assertTrue(composite.rows[0].layer.isVisibleTo(composite))
+        self.assertIn("maps (layer 2)", composite.lbl_status.text())
+
+    def test_data_browser_entry(self) -> None:
+        workspace = self.window.workspace
+        received = []
+        workspace.rgb_composite_requested.connect(received.append)
+        selection = list(self.ids)
+        workspace.selected_item_ids = lambda: list(selection)
+        self.assertEqual(workspace._rgb_composite_item_ids(), self.ids)
+        workspace._emit_rgb_composite_selected()
+        self.assertEqual(received, [self.ids])
+        fourth = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 20, 30), np.float32), name="fourth")
+        )
+        selection.append(fourth)
+        self.assertEqual(workspace._rgb_composite_item_ids(), [])
+        selection[:] = [self.ids[0]]
+        self.assertEqual(workspace._rgb_composite_item_ids(), [self.ids[0]])
+
+
+if __name__ == "__main__":
+    unittest.main()
