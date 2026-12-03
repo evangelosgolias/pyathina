@@ -19,7 +19,7 @@ A record::
     {
         "id": "3f2c…",
         "kind": "text" | "line" | "rectangle" | "ellipse" | "polygon"
-                | "scalebar" | "colorwheel",
+                | "scalebar" | "colorwheel" | "distance" | "angle",
         "pin": "image" | "window",
         "points": [[x, y], …],   # text: its top-left corner
         "text": "…",             # text only
@@ -33,6 +33,13 @@ the colormap, see pyathina.color_wheel). Both have one point and an
 ``"anchor"`` ([0, 0.5 or 1] for left/centre/right, then top/middle/bottom)
 saying which point of the object it is: the side nearest the edge of the
 view, so a scale bar grows away from that edge when zooming in.
+
+Measurement marks (Mark distance, Mark angle) are drawing objects too: kind
+``"distance"`` (two points) or ``"angle"`` (first, second, corner), always
+pinned to the image, with the fields of pyathina.measurement_marks. Their
+label follows their points. A mark belongs to one layer of a stack
+(``"layer"``) and shows only there; the other objects show on every layer.
+They are saved under their own metadata key (see measurement_marks).
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ from PyQt6.QtGui import (
     QPainterPathStroker,
     QPen,
     QPolygonF,
+    QTransform,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -76,6 +84,17 @@ from pyathina.color_wheel import (
     lut_colors,
     render_wheel,
 )
+from pyathina.measurement_marks import (
+    MARK_COLORS,
+    MARK_KINDS,
+    MARK_STYLE,
+    MEASUREMENT_METADATA_KEY,
+    current_prefix,
+    mark_fields,
+    mark_labels,
+    mark_to_drawing,
+    now_utc,
+)
 
 DRAWING_METADATA_KEY = "pyathina_drawing"
 # Where athina kept the scale bar and the color wheel before they were
@@ -85,6 +104,7 @@ LEGACY_COLOR_WHEEL_KEY = "pyathina_color_wheel"
 
 KINDS = (
     "text", "line", "rectangle", "ellipse", "polygon", "scalebar", "colorwheel",
+    *MARK_KINDS,
 )
 # Keys to the image: they stay true on images made from it.
 KEY_KINDS = ("scalebar", "colorwheel")
@@ -94,7 +114,7 @@ PINS = ("image", "window")
 DASHES = ("solid", "dash", "dot")
 _MIN_POINTS = {
     "text": 1, "line": 2, "rectangle": 2, "ellipse": 2, "polygon": 3,
-    "scalebar": 1, "colorwheel": 1,
+    "scalebar": 1, "colorwheel": 1, "distance": 2, "angle": 3,
 }
 
 DEFAULT_STYLE: dict = {
@@ -120,6 +140,12 @@ KIND_STYLES: dict[str, dict] = {
         "font_size": 13.0,
     },
     "colorwheel": {**DEFAULT_STYLE, "line_color": "#000000", "line_width": 1.5},
+    # A measurement mark: line = the mark and its label's text, fill = the
+    # box behind the label.
+    **{
+        kind: {**DEFAULT_STYLE, **MARK_STYLE, "line_color": MARK_COLORS[kind]}
+        for kind in MARK_KINDS
+    },
 }
 
 _ARROWS = {  # arrow key: (dx, dy) in screen pixels
@@ -141,6 +167,10 @@ _LABEL_GAP = 3.0  # between a scale bar and its label
 _LABEL_PADDING = (5.0, 2.0)  # around a scale bar's label (x, y)
 _MIN_WHEEL_RADIUS = 8.0
 _MAX_WHEEL_RADIUS = 400.0
+_MARK_DOT = 4.0  # radius of a mark's end points, pixels
+_MARK_ARC = 18.0  # radius of an angle mark's arc, pixels
+_MARK_GAP = 3.0  # between a mark and its label
+_MARK_PADDING = (4.0, 1.0)  # around a mark's label (x, y)
 
 
 # ------------------------------------------------------------------ records
@@ -241,10 +271,12 @@ def normalize_record(value) -> dict | None:
         points.append([x, y])
     if len(points) < _MIN_POINTS[kind]:
         return None
-    if kind in ("line", "rectangle", "ellipse"):
+    if kind in ("line", "rectangle", "ellipse", "distance"):
         points = points[:2]
     elif kind in ("text", "scalebar", "colorwheel"):
         points = points[:1]
+    elif kind == "angle":
+        points = points[:3]
     record = {
         "id": str(value.get("id") or uuid.uuid4().hex),
         "kind": kind,
@@ -252,6 +284,9 @@ def normalize_record(value) -> dict | None:
         "points": points,
         "style": normalize_style(value.get("style"), KIND_STYLES.get(kind)),
     }
+    if kind in MARK_KINDS:  # on a feature of the image
+        record["pin"] = "image"
+        record.update(mark_fields(value))
     if kind == "text":
         text = str(value.get("text", ""))
         if not text.strip():
@@ -292,6 +327,28 @@ def normalize_records(values) -> list[dict]:
         seen.add(record["id"])
         records.append(record)
     return records
+
+
+def saved_records(attrs) -> list[dict]:
+    """Everything drawn on a dataset, from its metadata: the drawing, a
+    scale bar or color wheel saved before they were drawing objects, and
+    the measurement marks."""
+    attrs = attrs if hasattr(attrs, "get") else {}
+    drawing = attrs.get(DRAWING_METADATA_KEY, [])
+    values = list(drawing) if isinstance(drawing, (list, tuple)) else []
+    ids = {str(value.get("id")) for value in values if isinstance(value, dict)}
+    values += [
+        record for record in legacy_key_records(attrs) if record["id"] not in ids
+    ]
+    marks = attrs.get(MEASUREMENT_METADATA_KEY, [])
+    for index, mark in enumerate(marks if isinstance(marks, (list, tuple)) else []):
+        if isinstance(mark, dict) and not mark.get("id"):
+            # The same id at every reading, until the mark is saved with it.
+            mark = {**mark, "id": f"mark-{index}"}
+        record = mark_to_drawing(mark)
+        if record is not None:
+            values.append(record)
+    return normalize_records(values)
 
 
 def legacy_key_records(attrs) -> list[dict]:
@@ -376,6 +433,30 @@ def _square(origin: QPointF, point: QPointF) -> QPointF:
     )
 
 
+def _away_from_arms(
+    corner: QPointF, first: QPointF, second: QPointF
+) -> tuple[float, float]:
+    """The direction from an angle's corner farthest from both its arms
+    (on screen): opposite their bisector; up for a straight angle."""
+    arms = []
+    for point in (first, second):
+        dx, dy = point.x() - corner.x(), point.y() - corner.y()
+        length = math.hypot(dx, dy)
+        if length > 0.0:
+            arms.append((dx / length, dy / length))
+    if not arms:
+        return 0.0, -1.0
+    sum_x = sum(arm[0] for arm in arms)
+    sum_y = sum(arm[1] for arm in arms)
+    length = math.hypot(sum_x, sum_y)
+    if length < 1e-6:  # straight: the side of the line that is up
+        normal_x, normal_y = -arms[0][1], arms[0][0]
+        if normal_y > 0.0 or (normal_y == 0.0 and normal_x < 0.0):
+            normal_x, normal_y = -normal_x, -normal_y
+        return normal_x, normal_y
+    return -sum_x / length, -sum_y / length
+
+
 def _arrow_size(width: float) -> tuple[float, float]:
     """Head length and half width for a line ``width`` pixels wide."""
     return 7.0 + 3.0 * width, 3.5 + 1.6 * width
@@ -438,6 +519,10 @@ class DrawingItem(pg.GraphicsObject):
         self._text_rect = QRectF()  # text; a scale bar's label
         self._ends = (QPointF(), QPointF())  # a scale bar's ends
         self._wheel_rect = QRectF()
+        self._label_text = ""  # a mark's label
+        self._label_center = QPointF()
+        self._label_angle = 0.0  # degrees, clockwise on screen
+        self._label_size = (0.0, 0.0)
         self._bounds = QRectF()
         self.setAcceptHoverEvents(True)
         self.relayout()
@@ -484,6 +569,8 @@ class DrawingItem(pg.GraphicsObject):
             self._layout_scale_bar()
         elif self.kind == "colorwheel":
             self._layout_color_wheel()
+        elif self.kind in MARK_KINDS:
+            self._layout_mark()
         self._bounds = self._outline_rect().adjusted(
             *(-self._margin(),) * 2, *(self._margin(),) * 2
         )
@@ -520,6 +607,96 @@ class DrawingItem(pg.GraphicsObject):
             point.x() - anchor_x * side, point.y() - anchor_y * side, side, side
         )
 
+    def _layout_mark(self) -> None:
+        """A mark's label: above the middle of a distance, along it and
+        upright; beside an angle's corner, away from its arms."""
+        self._label_text = self.layer.mark_label(self.record)
+        metrics = QFontMetricsF(text_font(self.style))
+        pad_x, pad_y = _MARK_PADDING
+        width = metrics.horizontalAdvance(self._label_text) + 2.0 * pad_x
+        height = metrics.height() + 2.0 * pad_y
+        self._label_size = (width, height)
+        gap = float(self.style["line_width"]) / 2.0 + _MARK_GAP
+        if self.kind == "distance":
+            first, second = self._points[0], self._points[1]
+            dx, dy = second.x() - first.x(), second.y() - first.y()
+            if dx < 0.0 or (dx == 0.0 and dy > 0.0):  # reads left to right
+                dx, dy = -dx, -dy
+            length = math.hypot(dx, dy)
+            ux, uy = (dx / length, dy / length) if length > 0.0 else (1.0, 0.0)
+            self._label_angle = math.degrees(math.atan2(uy, ux))
+            offset = gap + height / 2.0
+            self._label_center = QPointF(
+                0.5 * (first.x() + second.x()) + uy * offset,
+                0.5 * (first.y() + second.y()) - ux * offset,
+            )
+            return
+        first, second, corner = self._points[:3]
+        dx, dy = _away_from_arms(corner, first, second)
+        reach = min(
+            width / 2.0 / abs(dx) if abs(dx) > 1e-9 else math.inf,
+            height / 2.0 / abs(dy) if abs(dy) > 1e-9 else math.inf,
+        ) + gap + _MARK_DOT
+        self._label_angle = 0.0
+        self._label_center = QPointF(
+            corner.x() + dx * reach, corner.y() + dy * reach
+        )
+
+    def label_polygon(self) -> QPolygonF:
+        """A mark's label box on screen."""
+        width, height = self._label_size
+        transform = QTransform()
+        transform.translate(self._label_center.x(), self._label_center.y())
+        transform.rotate(self._label_angle)
+        return transform.map(
+            QPolygonF(QRectF(-width / 2.0, -height / 2.0, width, height))
+        )
+
+    def label_angle(self) -> float:
+        """The angle of a mark's label on screen, degrees clockwise."""
+        return float(self._label_angle)
+
+    def label_text(self) -> str:
+        return self._label_text
+
+    def _mark_path(self) -> QPainterPath:
+        path = QPainterPath()
+        points = self._points
+        if self.kind == "angle":
+            path.moveTo(points[0])
+            path.lineTo(points[2])
+            path.lineTo(points[1])
+        else:
+            path.moveTo(points[0])
+            path.lineTo(points[1])
+        return path
+
+    def _angle_arc(self) -> QPainterPath | None:
+        """A small arc at an angle's corner, between its arms."""
+        first, second, corner = self._points[:3]
+        lengths = [
+            math.hypot(point.x() - corner.x(), point.y() - corner.y())
+            for point in (first, second)
+        ]
+        radius = min(_MARK_ARC, 0.4 * min(lengths))
+        if radius < 4.0:
+            return None
+
+        def direction(point: QPointF) -> float:  # anticlockwise on screen
+            return math.degrees(
+                math.atan2(corner.y() - point.y(), point.x() - corner.x())
+            )
+
+        start = direction(first)
+        sweep = (direction(second) - start + 540.0) % 360.0 - 180.0
+        rect = QRectF(
+            corner.x() - radius, corner.y() - radius, 2.0 * radius, 2.0 * radius
+        )
+        path = QPainterPath()
+        path.arcMoveTo(rect, start)
+        path.arcTo(rect, start, sweep)
+        return path
+
     def _bar_rect(self) -> QRectF:
         """A scale bar with its black edge."""
         left, right = self._ends
@@ -543,6 +720,10 @@ class DrawingItem(pg.GraphicsObject):
             return QRectF(self._wheel_rect)
         if not self._points:
             return QRectF()
+        if self.kind in MARK_KINDS:
+            return QPolygonF(self._points).boundingRect().united(
+                self.label_polygon().boundingRect()
+            )
         polygon = QPolygonF(self._points)
         return polygon.boundingRect()
 
@@ -571,6 +752,8 @@ class DrawingItem(pg.GraphicsObject):
         elif self.kind == "polygon":
             path.addPolygon(QPolygonF(points))
             path.closeSubpath()
+        elif self.kind in MARK_KINDS:
+            path = self._mark_path()
         return path
 
     def shape(self) -> QPainterPath:  # noqa: N802 (Qt API)
@@ -578,11 +761,14 @@ class DrawingItem(pg.GraphicsObject):
         stroker = QPainterPathStroker()
         stroker.setWidth(max(_HIT_WIDTH, float(self.style["line_width"]) + 4.0))
         path = stroker.createStroke(geometry)
-        filled = (
-            self.kind in ("text", "scalebar", "colorwheel")
-            or self.style["fill_color"] is not None
-        )
-        if filled:
+        if self.kind in MARK_KINDS:
+            # The lines and the label; not the inside of an angle.
+            label = QPainterPath()
+            label.addPolygon(self.label_polygon())
+            path = path.united(label)
+        elif self.kind in ("text", "scalebar", "colorwheel") or (
+            self.style["fill_color"] is not None
+        ):
             path = path.united(geometry)
         if self.kind == "line":
             for head in self._arrow_heads():
@@ -640,6 +826,8 @@ class DrawingItem(pg.GraphicsObject):
             self._paint_scale_bar(painter)
         elif self.kind == "colorwheel":
             self._paint_color_wheel(painter)
+        elif self.kind in MARK_KINDS:
+            self._paint_mark(painter)
         elif self.kind == "line":
             painter.setPen(_pen(style))
             start, end = self._line_ends()
@@ -701,6 +889,37 @@ class DrawingItem(pg.GraphicsObject):
             self._text_rect, int(Qt.AlignmentFlag.AlignCenter), self.label()
         )
 
+    def _paint_mark(self, painter: QPainter) -> None:
+        style = self.style
+        color = QColor(style["line_color"])
+        painter.setPen(_pen(style))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(self._mark_path())
+        if self.kind == "angle":
+            arc = self._angle_arc()
+            if arc is not None:
+                pen = QPen(color)
+                pen.setWidthF(max(1.0, float(style["line_width"]) / 2.0))
+                painter.setPen(pen)
+                painter.drawPath(arc)
+        painter.setPen(QPen(QColor("#ffffff"), 1.0))
+        painter.setBrush(color)
+        for point in self._points:
+            painter.drawEllipse(point, _MARK_DOT, _MARK_DOT)
+        width, height = self._label_size
+        painter.save()
+        painter.translate(self._label_center)
+        painter.rotate(self._label_angle)
+        rect = QRectF(-width / 2.0, -height / 2.0, width, height)
+        if style["fill_color"] is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_fill(style))
+            painter.drawRoundedRect(rect, 3.0, 3.0)
+        painter.setFont(text_font(style))
+        painter.setPen(color)
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), self._label_text)
+        painter.restore()
+
     def _paint_color_wheel(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(self._wheel_rect, self.layer.wheel_image(self.record))
@@ -711,7 +930,7 @@ class DrawingItem(pg.GraphicsObject):
         painter.drawEllipse(self._wheel_rect)
 
     def handle_points(self) -> list[QPointF]:
-        if self.kind in ("line", "polygon"):
+        if self.kind in ("line", "polygon", *MARK_KINDS):
             return self.screen_points()
         if self.kind in ("rectangle", "ellipse"):
             return _rect_handles(_rect(self._points))
@@ -886,6 +1105,18 @@ def ask_text(parent, text: str = "") -> str | None:
     return str(value) if accepted else None
 
 
+def ask_mark_label(parent, prefix: str, kind: str) -> str | None:
+    """Ask for the name a mark's value goes after (D, R or your own);
+    None when cancelled."""
+    value, accepted = QInputDialog.getText(
+        parent,
+        "Edit marking",
+        "Angle label:" if kind == "angle" else "Distance label:",
+        text=prefix,
+    )
+    return str(value) if accepted else None
+
+
 def ask_scale_bar_length(parent, current: float, units: str) -> float | None:
     """Ask for a scale bar's length in X-axis units; None when cancelled."""
     unit_text = f" ({units})" if units else " (X-axis units)"
@@ -964,6 +1195,7 @@ class DrawingLayer(QObject):
         | None = None,
         range_editor: Callable[[object, float, float], tuple | None]
         | None = None,
+        mark_editor: Callable[[object, str, str], str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.view_box = view_box
@@ -971,7 +1203,11 @@ class DrawingLayer(QObject):
         self._ask_text = text_editor or ask_text
         self._ask_length = length_editor or ask_scale_bar_length
         self._ask_range = range_editor or ask_wheel_range
+        self._ask_mark_label = mark_editor or ask_mark_label
         self.x_units = ""  # for scale bar labels
+        self.mark_units = ""  # for measurement marks: the axes' common unit
+        # The stack layer shown; a mark shows only on its own layer.
+        self.current_layer: int | None = None
         # The image's extent in data coordinates (None: no image); new scale
         # bars and wheels go in the corners of its visible part.
         self.image_rect: Callable[[], QRectF | None] | None = None
@@ -1071,6 +1307,36 @@ class DrawingLayer(QObject):
 
     def scale_bar_label(self, length: float) -> str:
         return f"{float(length):.7g} {self.x_units}".strip()
+
+    def mark_label(self, record: dict) -> str:
+        """A measurement mark's label from its points, as it is now."""
+        return mark_labels(record, self.mark_units)[0]
+
+    # ------------------------------------------------------------- layers
+    def shown(self, record: dict) -> bool:
+        """Whether an object shows on the current layer: a mark only on its
+        own layer, everything else on all."""
+        layer = record.get("layer")
+        return (
+            layer is None
+            or self.current_layer is None
+            or int(layer) == int(self.current_layer)
+        )
+
+    def set_current_layer(self, layer: int | None) -> None:
+        """Show the objects of a stack layer (marks of others hide)."""
+        self.current_layer = None if layer is None else int(layer)
+        for item in self._items:
+            item.setVisible(self.shown(item.record))
+        hidden = [
+            object_id for object_id in self._selected
+            if not self.shown(self.item(object_id).record)
+        ]
+        if hidden:
+            self.select([i for i in self._selected if i not in hidden])
+
+    def shown_items(self) -> list["DrawingItem"]:
+        return [item for item in self._items if self.shown(item.record)]
 
     def _visible_image_area(self) -> QRectF:
         """The visible part of the image, in screen pixels (the whole view
@@ -1219,7 +1485,9 @@ class DrawingLayer(QObject):
         self.selection_changed.emit()
 
     def _make_item(self, record: dict) -> DrawingItem:
-        return DrawingItem(self, record)
+        item = DrawingItem(self, record)
+        item.setVisible(self.shown(record))
+        return item
 
     def _discard_item(self, item: DrawingItem) -> None:
         scene = item.scene()
@@ -1287,7 +1555,8 @@ class DrawingLayer(QObject):
         self.set_records(records)
         self._undo, self._redo = undo, redo
         self._selected = [
-            object_id for object_id in selected if self.item(object_id)
+            object_id for object_id in selected
+            if self.item(object_id) and self.shown(self.item(object_id).record)
         ]
         self._update_selection_marks()
         self.changed.emit(self.records())
@@ -1304,9 +1573,11 @@ class DrawingLayer(QObject):
         ]
 
     def select(self, object_ids) -> None:
+        """Select these objects (those that show on this layer)."""
         wanted = [str(object_id) for object_id in object_ids]
         self._selected = [
-            item.object_id for item in self._items if item.object_id in wanted
+            item.object_id for item in self._items
+            if item.object_id in wanted and self.shown(item.record)
         ]
         self._update_selection_marks()
 
@@ -1317,7 +1588,7 @@ class DrawingLayer(QObject):
             self.select([*self._selected, object_id])
 
     def select_all(self) -> None:
-        self.select([item.object_id for item in self._items])
+        self.select([item.object_id for item in self.shown_items()])
 
     def clear_selection(self) -> None:
         self.select([])
@@ -1416,19 +1687,33 @@ class DrawingLayer(QObject):
         return True
 
     def clear_all(self) -> bool:
-        """Remove every object, the scale bars and wheels too (one undo
-        step)."""
+        """Remove every object shown, the scale bars, wheels and this
+        layer's marks too (one undo step); marks of other layers stay."""
         self._cancel_creation()
-        if not self._items:
+        return self.remove_objects([item.object_id for item in self.shown_items()])
+
+    def remove_objects(self, object_ids) -> bool:
+        """Remove these objects, shown or not (one undo step)."""
+        doomed = {str(object_id) for object_id in object_ids}
+        removed = [item for item in self._items if item.object_id in doomed]
+        if not removed:
             return False
         before = self._snapshot()
-        for item in self._items:
+        for item in removed:
+            self._items.remove(item)
             self._discard_item(item)
-        self._items = []
-        self._selected = []
+        self._selected = [i for i in self._selected if i not in doomed]
+        self._restack()
         self._update_selection_marks()
         self._commit(before)
         return True
+
+    def mark_records(self) -> list[dict]:
+        """The measurement marks, on every layer, oldest first."""
+        return [
+            copy.deepcopy(item.record) for item in self._items
+            if item.kind in MARK_KINDS
+        ]
 
     def duplicate_selected(self, offset: float = 12.0) -> list[str]:
         if not self._selected:
@@ -1438,6 +1723,8 @@ class DrawingLayer(QObject):
         for item in [i for i in self._items if i.object_id in self._selected]:
             record = copy.deepcopy(item.record)
             record["id"] = uuid.uuid4().hex
+            if item.kind in MARK_KINDS:
+                record["created_utc"] = now_utc()
             record["points"] = [
                 self.from_screen(
                     self.to_screen(point, record["pin"])
@@ -1474,7 +1761,7 @@ class DrawingLayer(QObject):
         objects drawn from now on (not when styling a scale bar or wheel)."""
         changes = {k: v for k, v in dict(changes).items() if k in DEFAULT_STYLE}
         chosen = [i for i in self._items if i.object_id in self._selected]
-        if not any(item.kind in KEY_KINDS for item in chosen):
+        if not any(item.kind in (*KEY_KINDS, *MARK_KINDS) for item in chosen):
             self.default_style = normalize_style({**self.default_style, **changes})
         if not chosen:
             return
@@ -1496,6 +1783,8 @@ class DrawingLayer(QObject):
             return
         before = self._snapshot()
         for item in self._items:
+            if item.kind in MARK_KINDS:
+                continue  # a mark measures the image: pinned to it
             if item.object_id in self._selected and item.record["pin"] != pin:
                 screen = item.screen_points()
                 item.record["pin"] = pin
@@ -1516,8 +1805,8 @@ class DrawingLayer(QObject):
         return True
 
     def edit_object(self, object_id: str) -> None:
-        """Double-click: change a text's text, a scale bar's length or a
-        color wheel's first and last value."""
+        """Double-click: change a text's text, a scale bar's length, a
+        color wheel's first and last value or a mark's label."""
         item = self.item(object_id)
         if item is None:
             return
@@ -1546,6 +1835,13 @@ class DrawingLayer(QObject):
             except (TypeError, ValueError):
                 return
             record["first"], record["last"] = (float(v) for v in answer)
+        elif item.kind in MARK_KINDS:
+            prefix = self._ask_mark_label(
+                self._dialog_parent, current_prefix(record), item.kind
+            )
+            if prefix is None or not prefix.strip():
+                return
+            record["name"] = prefix.strip()
         else:
             return
         item.relayout()
@@ -1594,9 +1890,9 @@ class DrawingLayer(QObject):
             return
         start = drag["start"][item.object_id]
         points = [QPointF(point) for point in start]
-        if item.kind in ("line", "polygon"):
+        if item.kind in ("line", "polygon", *MARK_KINDS):
             moved = points[handle] + delta
-            if constrain and item.kind == "line":
+            if constrain and item.kind in ("line", "distance"):
                 moved = _snap_45(points[1 - handle], moved)
             points[handle] = moved
         elif item.kind in ("rectangle", "ellipse"):
@@ -1728,7 +2024,7 @@ class DrawingLayer(QObject):
         self.canvas.update()
         hit = [
             item.object_id
-            for item in self._items
+            for item in self.shown_items()
             if band.intersects(item.outline_rect())
         ]
         self.select([*self._band_base, *hit])
@@ -1891,6 +2187,8 @@ class DrawingLayer(QObject):
             "text": "Edit text…",
             "scalebar": "Edit length…",
             "colorwheel": "Edit first and last value…",
+            "distance": "Edit label…",
+            "angle": "Edit label…",
         }
         if len(selected) == 1 and selected[0].kind in edits:
             object_id = selected[0].object_id
@@ -1908,10 +2206,14 @@ class DrawingLayer(QObject):
         )
         menu.addSeparator()
         pins = {item.record["pin"] for item in selected}
+        only_marks = bool(selected) and all(
+            item.kind in MARK_KINDS for item in selected
+        )
         for pin, text in (("image", "Pin to image"), ("window", "Pin to window")):
             action = QAction(text, menu)
             action.setCheckable(True)
             action.setChecked(pins == {pin})
+            action.setEnabled(not only_marks)  # marks stay on the image
             action.triggered.connect(
                 lambda _checked=False, pin=pin: self.set_pin(pin)
             )

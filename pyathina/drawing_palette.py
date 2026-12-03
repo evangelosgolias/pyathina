@@ -261,8 +261,9 @@ class DrawingPalette(QWidget):
         set_button_role(self.btn_clear_all, "danger", padding="4px 14px")
         set_icon(self.btn_clear_all, "trash", size=15, color="danger")
         self.btn_clear_all.setToolTip(
-            "Remove everything drawn on this image, the scale bar and color "
-            "wheel too (⌘Z brings it back)"
+            "Remove everything drawn on this image: shapes, text, the scale "
+            "bar, color wheel and this layer's measurement marks (⌘Z brings "
+            "it back)"
         )
         self.btn_clear_all.clicked.connect(lambda: self._call("clear_all"))
 
@@ -573,7 +574,7 @@ class DrawingPalette(QWidget):
             button.setEnabled(has_selection)
         self.btn_undo.setEnabled(enabled and self.layer.can_undo())
         self.btn_redo.setEnabled(enabled and self.layer.can_redo())
-        self.btn_clear_all.setEnabled(enabled and bool(self.layer.items()))
+        self.btn_clear_all.setEnabled(enabled and bool(self.layer.shown_items()))
         self._update_relevance()
 
     def _update_relevance(self) -> None:
@@ -590,10 +591,11 @@ class DrawingPalette(QWidget):
                 else {tool} if tool != "select" else {"line", "text"}
             )
         lines = "line" in kinds
-        texts = bool(kinds & {"text", "scalebar"})
-        dashes = bool(kinds & {"line", "rectangle", "ellipse", "polygon"})
+        marks = {"distance", "angle"}
+        texts = bool(kinds & {"text", "scalebar", *marks})
+        dashes = bool(kinds & {"line", "rectangle", "ellipse", "polygon", *marks})
         fills = bool(
-            kinds & {"text", "rectangle", "ellipse", "polygon", "scalebar"}
+            kinds & {"text", "rectangle", "ellipse", "polygon", "scalebar", *marks}
         )
         for widget in (self.lbl_heads, self.btn_head_start, self.btn_head_end):
             widget.setEnabled(lines)

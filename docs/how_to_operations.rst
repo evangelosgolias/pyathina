@@ -454,13 +454,17 @@ Explore
    Toggles angle measurement.
 
 ``Mark dist.`` and ``Mark angle``
-   Save the current distance or angle annotation on the image.
+   Keep the current distance or angle on the image as a mark, on the layer
+   shown. A mark is a drawing object whose value follows its points.
 
 ``Edit``
-   Enables editing of existing measurement annotations.
+   Opens the drawing tools on the image, where marks move, take your own
+   label (double-click) and delete like the other drawing objects
+   (:ref:`drawing`). Off closes them.
 
 ``Clear``
-   Removes measurement markings without disabling the measurement mode.
+   Removes every measurement mark of the image (all layers) without disabling
+   the measurement mode.
 
 ``Set scale``
    Sets a measurement scale for the active image.

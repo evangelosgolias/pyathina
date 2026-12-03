@@ -127,10 +127,14 @@ from pyathina.icons import icon, set_icon
 from pyathina.window_placement import show_remembered
 from pyathina.ui_features import FlowLayout, defer_call
 from pyathina.preferences import Preferences
-from pyathina.drawing import (
-    DRAWING_METADATA_KEY,
-    legacy_key_records,
-    normalize_records,
+from pyathina.drawing import saved_records
+from pyathina.measurement_marks import (  # the key: also imported from here
+    MEASUREMENT_METADATA_KEY,
+    drawing_to_mark,
+    mark_to_drawing,
+    mark_units,
+    mark_values,
+    now_utc,
 )
 from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
@@ -191,7 +195,6 @@ BROWSABLE_SUFFIXES = frozenset(
 )
 # Files that can only be browsed, not loaded as an image stack.
 BROWSE_ONLY_SUFFIXES = frozenset({".h5xp", ".pxp"})
-MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 # New image windows open with square pixels unless more elongated than this.
 LAUNCH_MAX_ELONGATION = 5.0
 
@@ -6492,7 +6495,11 @@ class ProcessingPanel(QWidget):
         self._compact_action_button(
             self.btn_edit_measurement_markings,
             text="Edit",
-            tooltip="Edit markings",
+            tooltip=(
+                "Edit markings: opens the drawing tools, where marks move, "
+                "relabel (double-click), restyle and delete like drawn "
+                "objects (⌘Z undoes)"
+            ),
             expand=True,
         )
         self.btn_edit_measurement_markings.setCheckable(True)
@@ -8218,7 +8225,6 @@ class StackDisplayWindow(QMainWindow):
     source_geometry_requested = pyqtSignal(str)
     profile_overview_requested = pyqtSignal(str)
     measurement_saved = pyqtSignal(str, object)
-    measurement_annotations_changed = pyqtSignal(str, object)
     measurement_mode_changed = pyqtSignal(str, str)
     # The drawing's records after each change made with the drawing tools.
     drawing_changed = pyqtSignal(str, object)
@@ -8424,9 +8430,6 @@ class StackDisplayWindow(QMainWindow):
         self.viewer.set_measurement_changed_callback(
             self._update_measurement_report
         )
-        self.viewer.set_measurement_annotations_changed_callback(
-            self._on_measurement_annotations_changed
-        )
         self.viewer.marquee.add_action(
             "Auto contrast here", self.auto_contrast_in_rect
         )
@@ -8613,12 +8616,8 @@ class StackDisplayWindow(QMainWindow):
         )
         self.set_frame(0)
         self._set_aspect_locked(self.chk_lock_aspect.isChecked())
-        self._load_measurement_annotations()
         self.load_drawing()
-        self.viewer.drawing_layer.changed.connect(
-            lambda records: self.drawing_changed.emit(self.item_id, records)
-        )
-        self.viewer.set_measurement_annotation_layer(self.current_index)
+        self.viewer.drawing_layer.changed.connect(self._drawing_records_changed)
         self._update_layer_controls()
         self._update_chunk_controls()
 
@@ -9019,23 +9018,37 @@ class StackDisplayWindow(QMainWindow):
             self.viewer.hist.setLevels(float(low), float(high))
 
     def load_drawing(self) -> None:
-        """Show the dataset's saved drawing: text, shapes, scale bars and
-        color wheels (one saved before they were drawing objects shows as
-        one). Unchanged records are left alone, so the selection and undo
-        steps stay."""
-        attrs = self.stack.data_array.attrs
-        saved = normalize_records(attrs.get(DRAWING_METADATA_KEY, []))
-        ids = {record["id"] for record in saved}
-        saved += [
-            record for record in legacy_key_records(attrs)
-            if record["id"] not in ids
-        ]
+        """Show the dataset's saved drawing: text, shapes, scale bars, color
+        wheels (one saved before they were drawing objects shows as one) and
+        measurement marks. Unchanged records are left alone, so the order,
+        selection and undo steps stay."""
+        saved = saved_records(self.stack.data_array.attrs)
         layer = self.viewer.drawing_layer
         layer.x_units = self.stack.axis_units("x").strip()
-        if saved != layer.records():
+        layer.mark_units = self._measurement_units()
+        layer.current_layer = int(self.current_index)
+
+        def by_id(records) -> dict:
+            return {record["id"]: record for record in records}
+
+        if by_id(saved) != by_id(layer.records()):
             layer.set_records(saved)
         else:
-            layer.relayout()  # scale bar labels follow the X units
+            layer.relayout()  # labels follow the units
+
+    def _drawing_records_changed(self, records) -> None:
+        """The drawing or a mark changed: keep it with the dataset."""
+        self._update_marking_buttons()
+        self.drawing_changed.emit(self.item_id, records)
+
+    def measurement_marks(self) -> list[dict]:
+        """The measurement marks on the image (every layer), in the saved
+        format of pyathina.measurement_marks, oldest first."""
+        units = self._measurement_units()
+        return [
+            drawing_to_mark(record, units)
+            for record in self.viewer.drawing_layer.mark_records()
+        ]
 
     def start_measurement(self, mode: str) -> None:
         self._measurement_mode = (
@@ -9077,54 +9090,16 @@ class StackDisplayWindow(QMainWindow):
 
     def measurement_values(self) -> dict:
         first, second, corner = self.viewer.measurement_points()
-        dx = float(second[0] - first[0])
-        dy = float(second[1] - first[1])
-        raw_distance = float(np.hypot(dx, dy))
-        scaled_dx = dx * self._measurement_scale
-        scaled_dy = dy * self._measurement_scale
-        scaled_distance = raw_distance * self._measurement_scale
-        angle = None
-        first_vector = np.asarray(first) - np.asarray(corner)
-        second_vector = np.asarray(second) - np.asarray(corner)
-        denominator = float(
-            np.linalg.norm(first_vector) * np.linalg.norm(second_vector)
+        values = mark_values(
+            [first, second, corner],
+            self._measurement_scale,
+            self._measurement_two_pi,
         )
-        if denominator > 0.0:
-            cosine = float(
-                np.clip(
-                    np.dot(first_vector, second_vector) / denominator,
-                    -1.0,
-                    1.0,
-                )
-            )
-            angle = float(np.degrees(np.arccos(cosine)))
-        reciprocal_factor = 2.0 * np.pi if self._measurement_two_pi else 1.0
-
-        def inverse(value: float) -> float:
-            return (
-                float("inf")
-                if np.isclose(value, 0.0)
-                else reciprocal_factor / abs(value)
-            )
-
-        return {
-            "points": [first, second, corner],
-            "raw_dx": dx,
-            "raw_dy": dy,
-            "raw_distance": raw_distance,
-            "scaled_dx": scaled_dx,
-            "scaled_dy": scaled_dy,
-            "scaled_distance": scaled_distance,
-            "reciprocal_dx": inverse(scaled_dx),
-            "reciprocal_dy": inverse(scaled_dy),
-            "reciprocal_distance": inverse(scaled_distance),
-            "angle_degrees": angle,
-        }
+        values["points"] = [first, second, corner]
+        return values
 
     def _measurement_units(self) -> str:
-        x_units = self.stack.axis_units("x").strip()
-        y_units = self.stack.axis_units("y").strip()
-        return x_units if x_units == y_units else ""
+        return mark_units(self.stack.axis_units("x"), self.stack.axis_units("y"))
 
     @staticmethod
     def _measurement_number(value: float) -> str:
@@ -9228,14 +9203,13 @@ class StackDisplayWindow(QMainWindow):
         )
 
     def save_measurement_mark(self, mode: str, note: str = "") -> dict:
+        """Keep the measurement on the image as a mark: a drawing object
+        on this layer whose value follows its points (Edit, or the drawing
+        tools, move, relabel and delete it)."""
         measurement_type = (
             "angle" if str(mode).casefold() == "angle" else "distance"
         )
         values = self.measurement_values()
-        value_label = self.measurement_label(measurement_type)
-        label = value_label
-        if str(note).strip():
-            label += f"  {str(note).strip()}"
         record = {
             "id": uuid4().hex,
             "type": measurement_type,
@@ -9245,61 +9219,54 @@ class StackDisplayWindow(QMainWindow):
                     : 3 if measurement_type == "angle" else 2
                 ]
             ],
-            "label": label,
-            "value_label": value_label,
             "name": "",
             "note": str(note).strip(),
-            "color": (
-                "#d81b60" if measurement_type == "angle" else "#00838f"
-            ),
             "space": (
                 "reciprocal" if self._measurement_reciprocal else "direct"
             ),
             "inverse_two_pi": bool(self._measurement_two_pi),
             "scale_factor": float(self._measurement_scale),
-            "values": values,
             "layer": int(self.current_index),
-            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "created_utc": now_utc(),
         }
-        self.viewer.add_measurement_annotation(record)
-        self._update_marking_buttons()
+        layer = self.viewer.drawing_layer
+        object_id = layer.add_record(mark_to_drawing(record), select=False)
+        saved = layer.item(object_id).record if object_id else None
+        if saved is None:
+            return record
+        record = drawing_to_mark(saved, self._measurement_units())
         self.measurement_saved.emit(self.item_id, record)
         return record
 
-    def set_measurement_annotation_editing(self, enabled: bool) -> None:
-        self.viewer.set_measurement_annotation_editing(enabled)
-
     def clear_measurement_annotations(self) -> None:
-        self.viewer.clear_measurement_annotations()
+        """Remove every mark, on every layer (⌘Z in the drawing tools
+        brings them back)."""
+        layer = self.viewer.drawing_layer
+        layer.remove_objects([record["id"] for record in layer.mark_records()])
+        self._update_marking_buttons()
 
     def undo_measurement_annotation(self) -> dict | None:
-        """Remove the last saved marking (from the image and metadata)."""
-        return self.viewer.undo_last_measurement_annotation()
+        """Remove the last saved mark (from the image and metadata)."""
+        marks = self.measurement_marks()
+        if not marks:
+            return None
+        latest = max(
+            range(len(marks)),
+            key=lambda index: (str(marks[index].get("created_utc", "")), index),
+        )
+        self.viewer.drawing_layer.remove_objects([marks[latest]["id"]])
+        self._update_marking_buttons()
+        return marks[latest]
 
     def _measurement_angle_toggled(self, enabled: bool) -> None:
         mode = "angle" if enabled else "distance"
         self.start_measurement(mode)
         self.measurement_mode_changed.emit(self.item_id, mode)
 
-    def _on_measurement_annotations_changed(self, records) -> None:
-        self._update_marking_buttons()
-        self.measurement_annotations_changed.emit(self.item_id, records)
-
     def _update_marking_buttons(self) -> None:
         self.measurement_report.set_markings_available(
-            True, len(self.viewer.measurement_annotation_records())
+            True, len(self.viewer.drawing_layer.mark_records())
         )
-
-    def _load_measurement_annotations(self) -> None:
-        records = self.stack.data_array.attrs.get(
-            MEASUREMENT_METADATA_KEY,
-            [],
-        )
-        if not isinstance(records, list):
-            return
-        for record in records:
-            if isinstance(record, dict):
-                self.viewer.add_measurement_annotation(record)
 
     def set_active_indicator(self, active: bool) -> None:
         self.lbl_active.setVisible(bool(active))
@@ -9728,7 +9695,7 @@ class StackDisplayWindow(QMainWindow):
             },
             auto_levels=False,
         )
-        self.viewer.set_measurement_annotation_layer(self.current_index)
+        self.viewer.drawing_layer.set_current_layer(self.current_index)
         self._update_visible_contrast(force=not self._has_contrast_levels)
         self.lbl_frame.setText(f"L: {self.current_index} ({z_value:.6g})")
         self._update_combination_pair_label()

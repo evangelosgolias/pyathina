@@ -5,12 +5,11 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QPainter, QPen, QPicture, QPolygonF
+from PyQt6.QtGui import QAction, QBrush, QColor, QPainter, QPen, QPicture, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsPolygonItem,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -358,27 +357,6 @@ class LinkedCrosshairLine(pg.InfiniteLine):
             self.sigPositionChangeFinished.emit(self)
 
 
-class EditableMeasurementText(pg.TextItem):
-    def __init__(self, annotation_id: str, owner, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.annotation_id = str(annotation_id)
-        self.owner = owner
-
-    def mouseClickEvent(self, event) -> None:
-        if self.owner.measurement_annotation_editing():
-            self.owner.select_measurement_annotation(self.annotation_id)
-            event.accept()
-            return
-        event.ignore()
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        if self.owner.measurement_annotation_editing():
-            self.owner.edit_measurement_annotation(self.annotation_id)
-            event.accept()
-            return
-        event.ignore()
-
-
 # Where a profile tag may hang from its point, in order of preference: the
 # fraction of its width and height that lies left of and above the point.
 _TAG_ANCHORS = (
@@ -704,11 +682,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.measurement_angle_lines.hide()
         self.plot.addItem(self.measurement_line)
         self.plot.addItem(self.measurement_angle_lines)
-        self._measurement_annotations: dict[str, list] = {}
-        self._measurement_annotation_records: dict[str, dict] = {}
-        self._measurement_annotation_editing = False
-        self._selected_measurement_annotation: str | None = None
-        self._measurement_annotations_changed_callback = None
         self._layer_wheel_callback = None
         self._layer_wheel_enabled = False
         self.plot.vb.sigRangeChanged.connect(self._place_analysis_tags)
@@ -919,209 +892,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             points = self.measurement_points()
         self._measurement_last_positions = points
         self._update_measurement_visuals()
-
-    def add_measurement_annotation(self, record: dict) -> None:
-        annotation_id = str(record.get("id", ""))
-        if not annotation_id:
-            return
-        self.remove_measurement_annotation(annotation_id)
-        points = record.get("points", [])
-        if not isinstance(points, list) or len(points) < 2:
-            return
-        points = [
-            (float(point[0]), float(point[1]))
-            for point in points
-        ]
-        color = str(record.get("color", "#00838f"))
-        mode = str(record.get("type", "distance"))
-        label = str(record.get("label", ""))
-        pen = pg.mkPen(color, width=3)
-        if mode == "angle" and len(points) >= 3:
-            first, second, corner = points[:3]
-            x_values = [first[0], corner[0], second[0]]
-            y_values = [first[1], corner[1], second[1]]
-            label_position = corner
-        else:
-            first, second = points[:2]
-            x_values = [first[0], second[0]]
-            y_values = [first[1], second[1]]
-            label_position = (
-                0.5 * (first[0] + second[0]),
-                0.5 * (first[1] + second[1]),
-            )
-        line = pg.PlotCurveItem(x_values, y_values, pen=pen)
-        markers = pg.ScatterPlotItem(
-            x_values,
-            y_values,
-            size=8,
-            brush=pg.mkBrush(color),
-            pen=pg.mkPen("#ffffff", width=1),
-        )
-        text = EditableMeasurementText(
-            annotation_id,
-            self,
-            text=label,
-            color=color,
-            # Bottom-centre above the line, with a small gap.
-            anchor=(0.5, 1.1 if mode == "angle" else 1.45),
-            fill=pg.mkBrush(255, 255, 255, 150),
-        )
-        font = QFont(QApplication.font())
-        font.setPointSizeF(max(7.0, font.pointSizeF() - 2.0))
-        text.setFont(font)
-        if mode != "angle":
-            # Follow the line as drawn on screen (inverted Y, unequal
-            # scales), keeping the text upright, so the line sits just
-            # below the value.
-            text.setAngle(0)
-            text.rotateAxis = QPointF(*self._readable_direction(first, second))
-            text.updateTransform(force=True)
-        text.setPos(*label_position)
-        line.setClickable(True, width=10)
-        line.sigClicked.connect(
-            lambda *_args, target_id=annotation_id: (
-                self.select_measurement_annotation(target_id)
-            )
-        )
-        items = [line, markers, text]
-        for item in items:
-            item.setZValue(50)
-            self.plot.addItem(item)
-        self._measurement_annotations[annotation_id] = items
-        self._measurement_annotation_records[annotation_id] = dict(record)
-
-    def _readable_direction(self, first, second) -> tuple[float, float]:
-        """Line direction in data units that reads left to right on screen."""
-        dx = float(second[0]) - float(first[0])
-        dy = float(second[1]) - float(first[1])
-        view = self.plot.vb
-        screen_dx = -dx if view.xInverted() else dx
-        # Scene y grows downwards; data y grows upwards unless inverted.
-        screen_dy = dy if view.yInverted() else -dy
-        if screen_dx < 0 or (screen_dx == 0 and screen_dy > 0):
-            dx, dy = -dx, -dy
-        if dx == 0 and dy == 0:
-            dx = 1.0
-        return dx, dy
-
-    def measurement_annotation_records(self) -> list[dict]:
-        return [
-            dict(record)
-            for record in self._measurement_annotation_records.values()
-        ]
-
-    def undo_last_measurement_annotation(self) -> dict | None:
-        """Remove the most recently saved marking; return its record."""
-        if not self._measurement_annotation_records:
-            return None
-        records = list(self._measurement_annotation_records.values())
-        latest = max(
-            range(len(records)),
-            key=lambda index: (str(records[index].get("created_utc", "")), index),
-        )
-        record = records[latest]
-        self.remove_measurement_annotation(str(record.get("id", "")))
-        if self._selected_measurement_annotation == record.get("id"):
-            self._selected_measurement_annotation = None
-        self._notify_measurement_annotations_changed()
-        return dict(record)
-
-    def set_measurement_annotations_changed_callback(self, callback) -> None:
-        self._measurement_annotations_changed_callback = callback
-
-    def measurement_annotation_editing(self) -> bool:
-        return bool(self._measurement_annotation_editing)
-
-    def set_measurement_annotation_editing(self, enabled: bool) -> None:
-        self._measurement_annotation_editing = bool(enabled)
-        if not enabled:
-            self._selected_measurement_annotation = None
-
-    def select_measurement_annotation(self, annotation_id: str) -> None:
-        if self._measurement_annotation_editing:
-            self._selected_measurement_annotation = str(annotation_id)
-
-    def edit_measurement_annotation(self, annotation_id: str) -> None:
-        if not self._measurement_annotation_editing:
-            return
-        record = self._measurement_annotation_records.get(str(annotation_id))
-        if record is None:
-            return
-        value_label = str(
-            record.get("value_label", record.get("label", ""))
-        )
-        current_prefix, separator, value_text = value_label.partition("=")
-        if not separator:
-            current_prefix = (
-                "R" if str(record.get("space")) == "reciprocal" else "D"
-            )
-            value_text = value_label
-        prefix, accepted = QInputDialog.getText(
-            self,
-            "Edit marking",
-            "Distance label:",
-            text=current_prefix.strip(),
-        )
-        if not accepted:
-            return
-        prefix = str(prefix).strip()
-        if not prefix:
-            return
-        updated_value_label = f"{prefix} = {value_text.strip()}"
-        record["value_label"] = updated_value_label
-        record["label"] = updated_value_label
-        record["name"] = prefix
-        record["note"] = ""
-        updated = dict(record)
-        self.add_measurement_annotation(updated)
-        self._selected_measurement_annotation = str(annotation_id)
-        self._notify_measurement_annotations_changed()
-
-    def delete_selected_measurement_annotation(self) -> bool:
-        annotation_id = self._selected_measurement_annotation
-        if not self._measurement_annotation_editing or annotation_id is None:
-            return False
-        self.remove_measurement_annotation(annotation_id)
-        self._selected_measurement_annotation = None
-        self._notify_measurement_annotations_changed()
-        return True
-
-    def clear_measurement_annotations(self) -> None:
-        for annotation_id in list(self._measurement_annotations):
-            self.remove_measurement_annotation(annotation_id)
-        self._selected_measurement_annotation = None
-        self._notify_measurement_annotations_changed()
-
-    def _notify_measurement_annotations_changed(self) -> None:
-        if self._measurement_annotations_changed_callback is not None:
-            self._measurement_annotations_changed_callback(
-                [
-                    dict(record)
-                    for record in self._measurement_annotation_records.values()
-                ]
-            )
-
-    def remove_measurement_annotation(self, annotation_id: str) -> None:
-        self._measurement_annotation_records.pop(str(annotation_id), None)
-        for item in self._measurement_annotations.pop(
-            str(annotation_id),
-            [],
-        ):
-            self.plot.removeItem(item)
-
-    def set_measurement_annotation_layer(self, layer: int) -> None:
-        current = int(layer)
-        for annotation_id, items in self._measurement_annotations.items():
-            record = self._measurement_annotation_records.get(
-                annotation_id,
-                {},
-            )
-            record_layer = record.get("layer")
-            visible = (
-                record_layer is None or int(record_layer) == current
-            )
-            for item in items:
-                item.setVisible(visible)
 
     def set_analysis_annotation(
         self,
@@ -1503,7 +1273,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._layer_wheel_callback = None
         self._xps_trace_changed_callback = None
         self._measurement_changed_callback = None
-        self._measurement_annotations_changed_callback = None
         try:
             self.proxy.disconnect()
         except (AttributeError, RuntimeError, TypeError):
@@ -1534,7 +1303,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._xps_guide_items.clear()
         self._analysis_annotations.clear()
         self._analysis_tags.clear()
-        self._measurement_annotations.clear()
         self.current_image = None
 
     def set_linked_view_marker(self, x: float, y: float) -> None:
@@ -2576,13 +2344,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 return super().eventFilter(watched, event)
         if watched in {self, self.viewport()}:
             etype = event.type()
-            if (
-                etype == QEvent.Type.KeyPress
-                and event.key() in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}
-                and self.delete_selected_measurement_annotation()
-            ):
-                event.accept()
-                return True
             if (
                 etype == QEvent.Type.KeyRelease
                 and event.key() == Qt.Key.Key_Shift

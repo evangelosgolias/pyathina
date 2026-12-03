@@ -1574,12 +1574,12 @@ class WorkspaceTests(unittest.TestCase):
             QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
         ):
             report.btn_clear.click()
-        self.assertEqual(len(display.viewer.measurement_annotation_records()), 1)
+        self.assertEqual(len(display.measurement_marks()), 1)
         with patch.object(
             QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
         ):
             report.btn_clear.click()
-        self.assertEqual(display.viewer.measurement_annotation_records(), [])
+        self.assertEqual(display.measurement_marks(), [])
         self.assertEqual(
             self.window.experiment.get(item_id).metadata[MEASUREMENT_METADATA_KEY], []
         )
@@ -1593,11 +1593,13 @@ class WorkspaceTests(unittest.TestCase):
         item_id = self.window.add_stack_to_experiment(stack)
         self.window.display_experiment_item(item_id)
         display = self.window.stack_display_windows[item_id]
-        display.viewer.add_measurement_annotation(
-            {"id": "a", "type": "distance", "points": [[2.0, 2.0], [12.0, 8.0]], "label": "D = 1"}
-        )
+        from pyathina.measurement_marks import mark_to_drawing
+
+        display.viewer.drawing_layer.add_record(mark_to_drawing(
+            {"id": "a", "type": "distance", "points": [[2.0, 2.0], [12.0, 8.0]]}
+        ))
         QApplication.processEvents()
-        line, _markers, text = display.viewer._measurement_annotations["a"]
+        mark = display.viewer.drawing_layer.item("a")
         view = display.viewer.plot.vb
         start = view.mapViewToScene(QPointF(2.0, 2.0))
         end = view.mapViewToScene(QPointF(12.0, 8.0))
@@ -1606,10 +1608,9 @@ class WorkspaceTests(unittest.TestCase):
         expected = math.degrees(math.atan2(end.y() - start.y(), end.x() - start.x()))
         if abs(expected) > 90:
             expected -= math.copysign(180, expected)
-        transform = text.sceneTransform()
-        actual = math.degrees(math.atan2(transform.m12(), transform.m11()))
-        self.assertAlmostEqual(actual, expected, delta=0.5)
-        self.assertLess(abs(actual), 90)  # upright text
+        self.assertAlmostEqual(mark.label_angle(), expected, delta=0.5)
+        self.assertLess(abs(mark.label_angle()), 90)  # upright text
+        self.assertEqual(mark.label_text(), "D = 11.6619 px")
 
     def test_image_measurements_scale_reciprocal_angle_and_persist(
         self,
@@ -1723,43 +1724,43 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(records[0]["type"], "angle")
         self.assertEqual(records[0]["note"], "")
         self.assertIn("90", records[0]["label"])
-        self.assertIn(
-            records[0]["id"],
-            display.viewer._measurement_annotations,
-        )
-        label_item = display.viewer._measurement_annotations[
-            records[0]["id"]
-        ][2]
+        layer = display.viewer.drawing_layer
+        mark = layer.item(records[0]["id"])
+        self.assertIsNotNone(mark)
+        # Without the drawing tools a click on the mark is the image's.
         click_event = MagicMock()
-        label_item.mouseClickEvent(click_event)
+        mark.mouseClickEvent(click_event)
         click_event.ignore.assert_called_once()
-        display.set_measurement_annotation_editing(True)
+        # Edit opens the drawing tools: marks select and relabel there.
+        self.window.processing.btn_edit_measurement_markings.click()
+        self.assertTrue(layer.is_active())
+        self.assertEqual(layer.tool(), "select")
         with patch.object(
             QInputDialog,
             "getText",
             return_value=("A", True),
         ):
-            display.viewer.edit_measurement_annotation(records[0]["id"])
+            layer.edit_object(records[0]["id"])
         records = self.window.experiment.get(
             item_id
         ).stack.data_array.attrs[MEASUREMENT_METADATA_KEY]
         self.assertEqual(records[0]["name"], "A")
         self.assertEqual(records[0]["note"], "")
         self.assertTrue(records[0]["label"].startswith("A ="))
+        self.window.processing.btn_edit_measurement_markings.click()
+        self.assertFalse(layer.is_active())
 
         display.close()
         self.app.processEvents()
         self.window.display_experiment_item(item_id)
         reopened = self.window.stack_display_windows[item_id]
-        self.assertIn(
-            records[0]["id"],
-            reopened.viewer._measurement_annotations,
+        layer = reopened.viewer.drawing_layer
+        self.assertIsNotNone(layer.item(records[0]["id"]))
+        self.assertEqual(
+            layer.item(records[0]["id"]).label_text(), records[0]["label"]
         )
-        reopened.set_measurement_annotation_editing(True)
-        reopened.viewer.select_measurement_annotation(records[0]["id"])
-        self.assertTrue(
-            reopened.viewer.delete_selected_measurement_annotation()
-        )
+        layer.select([records[0]["id"]])
+        self.assertTrue(layer.delete_selected())
         self.assertEqual(
             self.window.experiment.get(item_id).stack.data_array.attrs[
                 MEASUREMENT_METADATA_KEY

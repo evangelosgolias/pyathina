@@ -330,6 +330,14 @@ for record in (
      "style": {"line_color": "#00e5ff", "line_width": 2.5, "dash": "dash"}},
 ):
     layer.add_record({"pin": "image", **record})
+from pyathina.measurement_marks import mark_to_drawing  # noqa: E402
+
+for mark in (  # measurement marks on the layer shown
+    {"type": "distance", "points": [[8.6, 12.6], [14.6, 10.4]]},
+    {"type": "angle", "points": [[6.4, 13.0], [4.2, 9.6], [2.2, 13.0]]},
+):
+    layer.add_record(mark_to_drawing({"layer": 8, **mark}), select=False)
+layer.select([layer.items()[4].object_id])  # the ellipse
 settle()
 capture("drawing", display, "Drawing on the image", [])
 capture(

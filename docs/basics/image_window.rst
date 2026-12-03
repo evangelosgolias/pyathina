@@ -140,8 +140,9 @@ works on the front image window and follows you when you click another one.
    (titles, keys).
 5. **Arrange** — bring to front, send to back, duplicate, delete, undo and
    redo.
-6. **Clear all** — removes everything drawn on the image, the scale bar and
-   color wheel too. ⌘Z brings it back.
+6. **Clear all** — removes everything drawn on the image, the scale bar,
+   color wheel and the measurement marks of the layer shown too. ⌘Z brings
+   it back.
 
 With the select tool, click an object to select it (⇧-click adds more),
 drag it to move it, drag a handle to resize it, or drag on empty space to
@@ -153,8 +154,9 @@ its menu. ⌫ deletes, the arrow keys move the selection by a pixel (⇧: 10),
    :alt: An image with a label, an arrow and shapes drawn on it.
    :width: 520px
 
-   Text, an arrow, an ellipse and a polygon pinned to the image, and a
-   scale bar pinned to the window; the selected ellipse shows its handles.
+   Text, an arrow, an ellipse and a polygon pinned to the image, a distance
+   and an angle mark, and a scale bar pinned to the window; the selected
+   ellipse shows its handles.
 
 **Scale bar.** Its length is in X-axis units (asked when you add it, e.g.
 ``5`` for 5 µm) and its label shows them. It keeps its place in the window
@@ -163,6 +165,19 @@ nearest edge. Drag it to move it. Drag one of its ends for another length:
 the other end stays, and the length snaps to 1, 2 or 5 times a power of
 ten. Double-click it, or right-click > **Edit length…**, to type one. Line
 color and width style the bar; fill and text size style the label.
+
+**Measurement marks.** **Mark dist.** and **Mark angle** (or **Save** in
+the measurement window) keep a measurement on the image as a mark: a line
+with its value above it (``D = 5 µm``, ``R = …`` in reciprocal space), or two
+arms with a small arc and the angle beside the corner. Marks are drawing
+objects: with the drawing tools open (**Edit** under Measurements opens
+them) drag a mark to move it, drag one of its ends (or the corner) and the
+value follows; ⇧ keeps a distance at 45° steps. Double-click a mark, or
+right-click > **Edit label…**, to put your own name before the value in
+place of D or R. Style changes the line and text color, width, dash, text
+size and the box behind the label. A mark belongs to the layer of the stack
+it was made on and shows only there; it always stays pinned to the image.
+⌘Z brings back a deleted mark.
 
 **Color wheel.** A key for maps of angles: the colormap folded around a
 circle. It asks for the first and last value, one turn of the colormap (at
@@ -174,9 +189,9 @@ a cyclic colormap such as ``twilight_shifted``. The wheel follows the
 colormap and the histogram levels and keeps its size when you zoom. Drag a
 corner to resize it (it stays round); double-click it to change the values.
 
-Drawings belong to the dataset: they show on every layer, are saved with the
-experiment, and are copied and exported with the image (without the
-selection handles). An FFT leaves them out. A new image made from this one
+Drawings belong to the dataset: they show on every layer (marks on their
+own), are saved with the experiment, and are copied and exported with the
+image (without the selection handles). An FFT leaves them out. A new image made from this one
 (an average, a saved layer, an operation's result) keeps the scale bar and
 the color wheel, which are still true there, but not the text and shapes;
 **Duplicate** keeps everything. A scale bar or color wheel added with an

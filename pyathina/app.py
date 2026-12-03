@@ -249,6 +249,7 @@ from pyathina.drawing import (
     LEGACY_SCALE_BAR_KEY,
 )
 from pyathina.drawing_palette import DrawingPalette
+from pyathina.measurement_marks import mark_units, split_records
 from pyathina.workers import (
     AlignmentWorker,
     BackgroundCall,
@@ -7587,15 +7588,37 @@ class MainWindow(QMainWindow):
         display.save_measurement_mark(mode)
 
     def set_active_measurement_marking_editing(self, enabled: bool) -> None:
-        display = self._active_measurement_window()
-        if display is not None:
-            display.set_measurement_annotation_editing(enabled)
+        """Edit (Measurements): marks are drawing objects, so Edit opens
+        the drawing tools on the image with the selection tool, where marks
+        move, relabel (double-click), restyle and delete. Edit off closes
+        them."""
+        palette = self.drawing_palette
+        is_open = palette is not None and palette.isVisible()
+        if enabled and not is_open:
+            self.toggle_drawing_tools()
+            palette = self.drawing_palette
+            if palette is not None and palette.layer is not None:
+                palette.layer.set_tool("select")
+        elif not enabled and is_open:
+            palette.close()
+        self._sync_marking_edit_button()
+
+    def _sync_marking_edit_button(self, checked: bool | None = None) -> None:
+        """Edit (Measurements) is checked while the drawing tools are open."""
+        palette = self.drawing_palette
+        button = self.processing.btn_edit_measurement_markings
+        if checked is None:
+            checked = bool(palette is not None and palette.isVisible())
+        if button.isChecked() != checked:
+            button.blockSignals(True)
+            button.setChecked(checked)
+            button.blockSignals(False)
 
     def clear_active_measurement_markings(self) -> None:
         display = self._active_measurement_window()
         if display is None:
             return
-        if not display.viewer.measurement_annotation_records():
+        if not display.measurement_marks():
             return
         answer = QMessageBox.question(
             self,
@@ -7608,31 +7631,14 @@ class MainWindow(QMainWindow):
             display.clear_measurement_annotations()
 
     def _save_image_measurement(self, item_id: str, record) -> None:
+        """A mark was made (the drawing already saved it)."""
         item = self.experiment.get(str(item_id))
-        if item is None or item.stack is None or not isinstance(record, dict):
+        if item is None or not isinstance(record, dict):
             return
-        attrs = dict(item.stack.data_array.attrs)
-        measurements = attrs.get(MEASUREMENT_METADATA_KEY, [])
-        if not isinstance(measurements, list):
-            measurements = []
-        attrs[MEASUREMENT_METADATA_KEY] = [*measurements, dict(record)]
-        item.stack.data_array.attrs = attrs
-        self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(
             f"Saved {record.get('type', 'measurement')} marking in "
             f"{item.name} metadata."
         )
-
-    def _replace_image_measurements(self, item_id: str, records) -> None:
-        item = self.experiment.get(str(item_id))
-        if item is None or item.stack is None:
-            return
-        attrs = dict(item.stack.data_array.attrs)
-        attrs[MEASUREMENT_METADATA_KEY] = [
-            dict(record) for record in records if isinstance(record, dict)
-        ]
-        item.stack.data_array.attrs = attrs
-        self._refresh_browser(select_id=item.item_id)
 
     # ------------------------------------------------------ drawing tools
     def _drawing_target(self) -> StackDisplayWindow | None:
@@ -7687,6 +7693,10 @@ class MainWindow(QMainWindow):
             target = window
         if palette is None:
             palette = DrawingPalette(self)
+            # Still visible while it closes: Edit goes off.
+            palette.closed.connect(
+                lambda: self._sync_marking_edit_button(False)
+            )
             self.drawing_palette = palette
         palette.set_layer(
             target.viewer.drawing_layer if target is not None else None,
@@ -7697,6 +7707,7 @@ class MainWindow(QMainWindow):
             place_beside(palette, target if target is not None else self)
         palette.show()
         palette.raise_()
+        self._sync_marking_edit_button()
         if target is not None:
             self.statusBar().showMessage(
                 "Drawing tools: pick a tool and draw on the image. "
@@ -7724,16 +7735,24 @@ class MainWindow(QMainWindow):
         )
 
     def _save_drawing_state(self, item_id: str, records) -> None:
-        """Keep the drawing in the dataset's metadata; the dataset's other
-        windows show the change."""
+        """Keep the drawing in the dataset's metadata: the objects under the
+        drawing key, the measurement marks under theirs. The dataset's
+        other windows show the change."""
         item = self.experiment.get(str(item_id))
         if item is None or item.stack is None or not isinstance(records, list):
             return
-        attrs = dict(item.stack.data_array.attrs)
-        if records:
-            attrs[DRAWING_METADATA_KEY] = [dict(record) for record in records]
+        stack = item.stack
+        drawings, marks = split_records(
+            records, mark_units(stack.axis_units("x"), stack.axis_units("y"))
+        )
+        attrs = dict(stack.data_array.attrs)
+        if drawings:
+            attrs[DRAWING_METADATA_KEY] = drawings
         else:
             attrs.pop(DRAWING_METADATA_KEY, None)
+        marks_changed = attrs.get(MEASUREMENT_METADATA_KEY, []) != marks
+        if marks or MEASUREMENT_METADATA_KEY in attrs:
+            attrs[MEASUREMENT_METADATA_KEY] = marks
         # A scale bar or color wheel saved before they were drawing objects
         # is one of the records now (or was removed with the tools).
         attrs.pop(LEGACY_SCALE_BAR_KEY, None)
@@ -7741,6 +7760,8 @@ class MainWindow(QMainWindow):
         item.stack.data_array.attrs = attrs
         for window in self._stack_displays_for_item(item.item_id):
             window.load_drawing()
+        if marks_changed:
+            self._refresh_browser(select_id=item.item_id)
         self._schedule_modified_marker()
 
     def bin_active_image(self) -> None:
@@ -11241,9 +11262,6 @@ class MainWindow(QMainWindow):
         window.measurement_mode_changed.connect(
             lambda _item_id, mode: self.processing.set_measurement_mode_active(mode)
         )
-        window.measurement_annotations_changed.connect(
-            self._replace_image_measurements
-        )
         window.measurement_report.closed.connect(
             lambda item_id=item.item_id: self._measurement_report_closed(
                 item_id
@@ -12064,10 +12082,6 @@ class MainWindow(QMainWindow):
         )
         self._retarget_drawing_palette()
         self._retarget_angle_histogram()
-        if isinstance(window, StackDisplayWindow):
-            window.set_measurement_annotation_editing(
-                self.processing.btn_edit_measurement_markings.isChecked()
-            )
         self.processing.set_linked_view_active(
             self._display_key_for_window(
                 window if isinstance(window, StackDisplayWindow) else None

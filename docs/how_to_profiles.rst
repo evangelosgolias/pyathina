@@ -117,11 +117,12 @@ graph.
 Measurement markings
 --------------------
 
-Marked distances use a compact label with a lightly transparent background and
-four significant digits. In edit mode, double-click the ``D = ...`` or
-``R = ...`` label text to rename only the leading distance symbol/label. Press
-Delete to remove the selected marking. Use ``Clear markings`` to remove all
-measurement markings from the active display.
+A marked distance or angle on an image is a drawing object with its value in
+a lightly transparent label (:ref:`drawing`). ``Edit`` opens the drawing
+tools: drag a mark or its ends and the value follows, double-click the label
+to put your own name in place of ``D`` or ``R``, and press Delete to remove
+the selected mark (⌘Z brings it back). Use ``Clear markings`` to remove every
+mark of the active image, on all layers.
 
 Explore Images distance measurements
 ------------------------------------

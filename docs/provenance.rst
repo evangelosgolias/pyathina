@@ -60,7 +60,12 @@ with the experiment.
 Display annotations
 -------------------
 
-Saved image measurements use ``pyathina_measurements``. Drawings over the
+Saved image measurements (distance and angle marks) use
+``pyathina_measurements``: one record per mark with its type, points (an
+angle's corner last), label, name, note, color, space (direct or
+reciprocal), scale factor, the values worked out from the points, the stack
+layer it belongs to, when it was made and its drawing style. The values and
+label follow the points whenever a mark is moved. Drawings over the
 image (text, shapes, scale bars and color wheels) use ``pyathina_drawing``:
 one record per object with its kind, points, pin, style and, for a scale bar,
 its length in X-axis units. Earlier versions kept the scale bar in
