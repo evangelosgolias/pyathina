@@ -1,0 +1,323 @@
+"""XMCD sum rules in every pixel: maps of m_orb and m_spin^eff.
+
+Two energy stacks (w1 and w2, the two helicities) give a spectrum pair in
+each pixel; each pair goes through the sum rules of :mod:`pyathina.sum_rules`
+with the same settings: the four points of the edge steps, the L₃ | L₂ split
+(one energy for all pixels, the one of the spectra the settings were made
+on), the holes and the corrections. Per pixel, as in :func:`sum_rules.analyse`:
+
+* μ− matched to μ+ at the pre- and post-edge points (when asked);
+* the edge steps through the levels of the XAS (μ+ + μ−)/2 at those points;
+* r, q and p: the integrals from the pre- to the post-edge point, divided by
+  the edge step;
+* m_orb, m_spin^eff and their ratio.
+
+Every step is linear in the data, so the pixels are worked out together, a
+block of them at a time (the memory stays small). Binning (the mean of b×b
+pixels) lowers the noise; pixels whose edge step is small next to the median
+one (no sample, a shadow) are left out (NaN).
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+from dataclasses import dataclass
+
+import numpy as np
+
+from pyathina import sum_rules as sr
+from pyathina import xas_edges as xe
+
+MAP_NAMES = {
+    "orbital": "m_orb",
+    "spin": "m_spin_eff",
+    "ratio": "m_orb_over_m_spin",
+    "jump": "edge_step",
+    "p": "p",
+    "q": "q",
+    "r": "r",
+}
+MAP_LABELS = {
+    "orbital": "m_orb (μB/atom)",
+    "spin": "m_spin^eff (μB/atom)",
+    "ratio": "m_orb / m_spin^eff",
+    "jump": "Edge step",
+    "p": "p",
+    "q": "q",
+    "r": "r",
+}
+DEFAULT_MAPS = ("orbital", "spin", "ratio")
+# Pixels worked out together: about 2 million values per array (16 MB),
+# whatever the number of energies; a dozen such arrays are alive at once.
+VALUES_PER_BLOCK = 2_000_000
+
+
+@dataclass
+class MomentMaps:
+    """The maps (rows × columns after binning; NaN where left out)."""
+
+    orbital: np.ndarray
+    spin: np.ndarray
+    ratio: np.ndarray
+    jump: np.ndarray
+    p: np.ndarray
+    q: np.ndarray
+    r: np.ndarray
+    kept: np.ndarray  # the pixels with a large enough edge step
+    binning: int
+    split: float
+    leave_out: float
+
+    def get(self, key: str) -> np.ndarray:
+        return getattr(self, key)
+
+
+def bin_stack(stack, binning: int) -> np.ndarray:
+    """The mean of ``binning`` × ``binning`` pixels of every layer (the
+    edge rows and columns that do not fill a block are dropped)."""
+    data = np.asarray(stack)
+    if not np.issubdtype(data.dtype, np.floating):
+        data = data.astype(np.float64)  # counts: whole numbers
+    if data.ndim != 3:
+        raise ValueError("A stack of images (energies × rows × columns) is needed.")
+    b = max(int(binning), 1)
+    if b == 1:
+        return data  # no copy: the pixels are read a block at a time
+    layers, rows, columns = data.shape
+    rows_b, columns_b = rows // b, columns // b
+    if rows_b == 0 or columns_b == 0:
+        raise ValueError(f"The images are smaller than {b} × {b} pixels.")
+    # float32 data stays float32: the binned stacks are half the size.
+    binned = np.empty((layers, rows_b, columns_b), dtype=np.result_type(data.dtype, np.float32))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN blocks
+        for layer in range(layers):  # a layer at a time: no copy of the stack
+            blocks = data[layer, : rows_b * b, : columns_b * b].reshape(rows_b, b, columns_b, b)
+            binned[layer] = np.nanmean(blocks, axis=(1, 3), dtype=np.float64)
+    return binned
+
+
+def _interpolation(x, at: float) -> np.ndarray:
+    """Weights w with w @ y = the data interpolated at ``at`` (x ascending)."""
+    weights = np.zeros(x.size)
+    if at <= x[0]:
+        weights[0] = 1.0
+        return weights
+    if at >= x[-1]:
+        weights[-1] = 1.0
+        return weights
+    right = int(np.searchsorted(x, at))
+    left = right - 1
+    t = (at - x[left]) / (x[right] - x[left])
+    weights[left] = 1.0 - t
+    weights[right] = t
+    return weights
+
+
+def _level_weights(x, at: float, half: float) -> np.ndarray:
+    """Weights of :func:`xas_edges.point_level`: the mean within ± ``half``
+    of ``at``, or the data interpolated there."""
+    near = np.abs(x - float(at)) <= abs(float(half)) + 1e-12
+    if np.any(near):
+        return near / np.count_nonzero(near)
+    return _interpolation(x, float(at))
+
+
+def _resampling(x_from, x_to) -> np.ndarray:
+    """Matrix M with M @ y(x_from) = y interpolated at x_to (NaN outside)."""
+    matrix = np.vstack([_interpolation(x_from, value) for value in x_to])
+    outside = (x_to < x_from[0] - 1e-9) | (x_to > x_from[-1] + 1e-9)
+    matrix[outside] = np.nan
+    return matrix
+
+
+def _grid(x, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
+    """The integration grid of :func:`sum_rules._integration_grid` and the
+    matrix taking the data to it."""
+    inside = (x > low) & (x < high)
+    grid = np.concatenate([[low], x[inside], [high]])
+    matrix = np.zeros((grid.size, x.size))
+    matrix[0] = _interpolation(x, low)
+    matrix[-1] = _interpolation(x, high)
+    matrix[1:-1, np.flatnonzero(inside)] = np.eye(np.count_nonzero(inside))
+    return grid, matrix
+
+
+def pixel_moments(
+    x,
+    stack1,
+    stack2,
+    settings: sr.SumRuleSettings,
+    *,
+    split: float,
+    x2=None,
+    binning: int = 1,
+    leave_out: float = 0.2,
+    progress=None,
+) -> MomentMaps:
+    """The sum rules in every pixel of two stacks (energies × rows ×
+    columns) at the energies ``x`` (``x2``: those of the second stack, when
+    they differ). ``split``: where the first integral (p) ends, for all
+    pixels. ``leave_out``: pixels whose edge step is below this fraction of
+    the median edge step come out NaN. ``progress(done, total)`` is called
+    after each block of pixels."""
+    x = np.asarray(x, dtype=np.float64)
+    first = bin_stack(stack1, binning)
+    second = bin_stack(stack2, binning)
+    if first.shape[1:] != second.shape[1:]:
+        raise ValueError("w1 and w2 must have images of the same size.")
+    if first.shape[0] != x.size:
+        raise ValueError("w1 needs one energy per layer.")
+    if len(settings.steps.edges) != 2:
+        raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
+    # The layers are not copied: ``layers1`` and ``layers2`` say which layer
+    # of each stack every energy (ascending) comes from.
+    layers1 = np.argsort(x, kind="stable")
+    x = x[layers1]
+    if x.size < 8 or not np.all(np.diff(x) > 0):
+        raise ValueError("The stacks need at least eight different energies.")
+    layers2 = layers1
+    resample = None  # w2 at the energies of w1, when they differ
+    if x2 is not None:
+        x2 = np.asarray(x2, dtype=np.float64)
+        if second.shape[0] != x2.size:
+            raise ValueError("w2 needs one energy per layer.")
+        layers2 = np.argsort(x2, kind="stable")
+        x2 = x2[layers2]
+        if x2.size != x.size or not np.allclose(x2, x, rtol=0.0, atol=1e-9):
+            # The energies of w1 that w2 covers (as sum_rules.common_grid).
+            overlap = (x >= x2[0] - 1e-9) & (x <= x2[-1] + 1e-9)
+            x, layers1 = x[overlap], layers1[overlap]
+            if x.size < 8:
+                raise ValueError("w1 and w2 have too few energies in common.")
+            resample = _resampling(x2, x)
+    elif second.shape[0] != x.size:
+        raise ValueError("w1 and w2 must have the same energies.")
+    steps = xe.ordered(settings.steps, 0.0)
+    if steps.points() != settings.steps.points():
+        raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
+    if steps.pre < x[0] or steps.post > x[-1]:
+        raise ValueError("The pre- and post-edge points must lie inside the spectra.")
+    edge = sr.EDGES.get(settings.edge)
+    if edge is None:
+        raise ValueError(f"Unknown edge: {settings.edge!r}")
+    projection = float(settings.polarization) * math.cos(math.radians(float(settings.angle)))
+    if not np.isfinite(projection) or projection <= 1e-6:
+        raise ValueError("P_c·cos θ must be above zero.")
+    split = float(np.clip(float(split), steps.pre, steps.post))
+
+    pre = _level_weights(x, steps.pre, steps.average)
+    post = _level_weights(x, steps.post, steps.average)
+    shape = xe.step_sum(x, steps)
+    at = xe.step_sum([float(steps.pre), float(steps.post)], steps)
+    spread = float(at[1] - at[0])
+    if not np.isfinite(spread) or spread < 1e-6:
+        raise ValueError("The pre-edge and post-edge points must lie on either side of the edges.")
+    grid, to_grid = _grid(x, steps.pre, steps.post)
+    # Only the energies the sums use: a NaN elsewhere (a layer missing in a
+    # pixel) leaves the pixel as it is.
+    used = (pre != 0) | (post != 0) | np.any(to_grid != 0, axis=0)
+    pre, post, shape, to_grid = pre[used], post[used], shape[used], to_grid[:, used]
+    layers1 = layers1[used]
+    if resample is None:
+        layers2 = layers2[used]
+    else:
+        resample = resample[used]
+    widths = np.diff(grid)
+    trapezoid = np.zeros(grid.size)  # weights of the whole integral
+    trapezoid[:-1] += 0.5 * widths
+    trapezoid[1:] += 0.5 * widths
+    right = int(np.clip(np.searchsorted(grid, split), 1, grid.size - 1))
+    t = (split - grid[right - 1]) / (grid[right] - grid[right - 1])
+    up_to = np.zeros(grid.size)  # weights of the integral up to the split
+    for index in range(right - 1):
+        up_to[index] += 0.5 * widths[index]
+        up_to[index + 1] += 0.5 * widths[index]
+    # The running integral interpolated at the split (as sum_rules.analyse).
+    up_to[right - 1] += t * 0.5 * widths[right - 1]
+    up_to[right] += t * 0.5 * widths[right - 1]
+
+    _layers, rows, columns = first.shape
+    pixels = rows * columns
+    flat1 = first.reshape(first.shape[0], pixels)
+    flat2 = second.reshape(second.shape[0], pixels)
+    results = {key: np.full(pixels, np.nan) for key in ("jump", "p", "q", "r")}
+    block = max(256, VALUES_PER_BLOCK // max(int(layers1.size), 1))
+    for start in range(0, pixels, block):
+        stop = min(start + block, pixels)
+        w1 = flat1[layers1, start:stop].astype(np.float64)
+        w2 = flat2[layers2, start:stop].astype(np.float64)
+        if resample is not None:
+            w2 = resample @ w2
+        plus, minus = (w2, w1) if settings.swap else (w1, w2)
+        if settings.match:
+            ref_low, ref_high = pre @ plus, post @ plus
+            own_low, own_high = pre @ minus, post @ minus
+            with np.errstate(divide="ignore", invalid="ignore"):
+                scale = (ref_high - ref_low) / (own_high - own_low)
+            minus = ref_low + scale * (minus - own_low)
+        mean = 0.5 * (plus + minus)
+        low, high = pre @ mean, post @ mean
+        jump = high - low
+        slope = jump / spread
+        offset = low - slope * float(at[0])
+        background = offset + np.outer(shape, slope)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xas = (to_grid @ (plus + minus - 2.0 * background)) / jump
+            xmcd = (to_grid @ (plus - minus)) / jump
+        results["jump"][start:stop] = jump
+        results["r"][start:stop] = trapezoid @ xas
+        results["q"][start:stop] = trapezoid @ xmcd
+        results["p"][start:stop] = up_to @ xmcd
+        if progress is not None:
+            progress(stop, pixels)
+
+    jump = results["jump"]
+    finite = np.isfinite(jump)
+    reference = float(np.median(jump[finite])) if np.any(finite) else float("nan")
+    kept = finite & np.isfinite(reference) & (abs(reference) > 1e-15)
+    if np.isfinite(reference) and abs(reference) > 1e-15:
+        kept &= jump * math.copysign(1.0, reference) > float(leave_out) * abs(reference)
+    r = results["r"]
+    kept &= np.isfinite(r) & (np.abs(r) > 1e-12)
+    p = np.where(kept, results["p"], np.nan) / projection
+    q = np.where(kept, results["q"], np.nan) / projection
+    r = np.where(kept, r, np.nan)
+    holes = float(settings.holes)
+    a, b = edge["spin_factors"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        orbital = -edge["orbital_factor"] * q * holes / r
+        spin = -(a * p - b * q) * holes / r * float(settings.spin_correction)
+        ratio = np.where(np.abs(spin) > 1e-15, orbital / spin, np.nan)
+
+    def image(values) -> np.ndarray:
+        return np.asarray(values, dtype=np.float64).reshape(rows, columns)
+
+    return MomentMaps(
+        orbital=image(orbital),
+        spin=image(spin),
+        ratio=image(ratio),
+        jump=image(np.where(finite, jump, np.nan)),
+        p=image(p * projection),  # as measured (the moments use P_c·cos θ)
+        q=image(q * projection),
+        r=image(r),
+        kept=kept.reshape(rows, columns),
+        binning=max(int(binning), 1),
+        split=split,
+        leave_out=float(leave_out),
+    )
+
+
+def maps_record(maps: MomentMaps, settings: sr.SumRuleSettings, sources: dict) -> dict:
+    """How the maps were made, for their metadata."""
+    return {
+        "kind": "xmcd moment maps",
+        "settings": sr.settings_record(settings),
+        "split": float(maps.split),
+        "binning": int(maps.binning),
+        "leave_out": float(maps.leave_out),
+        "kept_pixels": int(np.count_nonzero(maps.kept)),
+        "pixels": int(maps.kept.size),
+        **{key: str(value) for key, value in sources.items()},
+    }
