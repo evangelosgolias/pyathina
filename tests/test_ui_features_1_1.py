@@ -21,18 +21,14 @@ from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
-from pyathina.app import MainWindow
 from pyathina.metadata_view import MetadataView
 from pyathina.models import ImageStack
 from pyathina.ui_features import CommandPaletteDialog, UserCommand
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
-class _WindowTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class _WindowTest(MainWindowTestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -43,9 +39,8 @@ class _WindowTest(unittest.TestCase):
         )
         unexpected.start()
         self.addCleanup(unexpected.stop)
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(dispose, self.window)
         self.window.show()
         QTest.qWait(100)  # let startup windows open (they change the layout)
 

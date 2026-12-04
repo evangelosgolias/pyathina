@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
-from pyathina.app import MainWindow
 from pyathina.app_peak_fit import fit_map_kind, fit_map_name
 from pyathina.fit_maps_dialog import (
     FitMapsChoice,
@@ -33,6 +32,7 @@ from pyathina.fit_maps_dialog import (
 )
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 X = np.linspace(4.0, 21.0, 140)
@@ -164,14 +164,11 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(fit_map_name("Fe 2p3/2 area %"), "Fe_2p3_2_area_pct")
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("fit_maps",)
 
     def setUp(self) -> None:
-        app_settings().remove("fit_maps")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.data = stack_data()
         array = xr.DataArray(
@@ -190,10 +187,6 @@ class AppTests(unittest.TestCase):
         self.window._maybe_set_1d_operations_target(self.window.z_profile_window)
         self.window.open_peak_fit()
         self.fit = self.window.peak_fit_windows[-1]
-
-    def tearDown(self) -> None:
-        dispose(self.window)
-        app_settings().remove("fit_maps")
 
     def run_fit(self) -> None:
         fit = self.fit

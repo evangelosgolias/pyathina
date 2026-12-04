@@ -20,14 +20,14 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QDialog
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
-from pyathina.app import MainWindow
 from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 RECTANGLE = {"type": "rectangular_roi", "physical": [2.0, 3.0, 5.0, 4.0]}
@@ -84,13 +84,9 @@ def shown_marks(display) -> dict:
     return marks
 
 
-class ProfileMarkTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class ProfileMarkTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         data = np.random.default_rng(5).random((3, 12, 14))
         self.source_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="src")
@@ -99,10 +95,6 @@ class ProfileMarkTests(unittest.TestCase):
         self.display = self.window.stack_display_windows[self.source_id]
         self.window._set_active_window(self.source_id, self.display)
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def save_profile(self, geometry: dict, name: str = "src_zprof", *,
                      show: bool = True):

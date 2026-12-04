@@ -14,25 +14,20 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QDialog, QMessageBox
 
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.workspace import CleanupExperimentDialog
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 MB = 1_000_000
 
 
-class CleanupTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class CleanupTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(dispose, self.window)
         # float64: 2 x 500 x 500 x 8 B = 4 MB (+ an equal separate original).
         self.shown = self.add("shown big", (2, 500, 500))
         self.hidden = self.add("hidden big", (2, 500, 500))

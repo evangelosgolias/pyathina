@@ -22,10 +22,10 @@ from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina import moment_maps as mm
 from pyathina import xas_edges as xe
-from pyathina.app import MainWindow
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 ENERGIES = np.round(np.arange(698.0, 738.0001, 0.25), 4)
@@ -107,15 +107,11 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(offered, [1, 2, 3, 4])  # 8 × 8 would leave 1 × 2
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("sum_rules", "moment_maps")
 
     def setUp(self) -> None:
-        app_settings().remove("sum_rules")
-        app_settings().remove("moment_maps")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.plus = self.window.add_stack_to_experiment(fe_stack(1.0, "Fe_plus"))
         self.minus = self.window.add_stack_to_experiment(fe_stack(-1.0, "Fe_minus"))
@@ -124,9 +120,7 @@ class AppTests(unittest.TestCase):
     def tearDown(self) -> None:
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        dispose(self.window)
-        app_settings().remove("sum_rules")
-        app_settings().remove("moment_maps")
+        super().tearDown()
 
     def open_rules(self):
         self.window.workspace.data_tree.clearSelection()

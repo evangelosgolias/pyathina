@@ -8,13 +8,12 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtWidgets import QWidget
 
 from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
-from pyathina.app import MainWindow  # noqa: E402
 from pyathina.tool_windows import (  # noqa: E402
     CLOSED_WITH,
     CLOSES,
@@ -23,7 +22,7 @@ from pyathina.tool_windows import (  # noqa: E402
     TOOL_WINDOWS,
     kinds_closing_with_experiment,
 )
-from tests.qt_cleanup import dispose  # noqa: E402
+from tests.main_window_case import MainWindowTestCase
 
 
 class FakeWindow(QWidget):
@@ -44,17 +43,10 @@ def _window_attributes(window) -> list[str]:
     )
 
 
-class ToolWindowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class ToolWindowTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def test_every_window_attribute_is_listed(self) -> None:
         listed = set(TOOL_WINDOWS) | set(CLOSED_WITH)

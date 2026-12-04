@@ -22,9 +22,9 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina import peak_fit as pf
 from pyathina.analysis import get_analysis_metadata
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
@@ -652,17 +652,10 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertNotIn("Au 4f metal", other._saved_templates())
 
 
-class PeakFitAppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class PeakFitAppTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def test_fit_a_z_profile_and_save_the_curves(self) -> None:
         x, y, _truth = au4f()

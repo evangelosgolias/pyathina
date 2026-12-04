@@ -17,25 +17,18 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QApplication, QInputDialog
+from PyQt6.QtWidgets import QInputDialog
 
-from pyathina.app import PLOT_MENU, MainWindow
+from pyathina.app import PLOT_MENU
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
-class PlotMenuTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class PlotMenuTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def show_image(self, name: str = "Fe_L", shape=(5, 8, 10)):
         """Display a stack and make its window the active one."""

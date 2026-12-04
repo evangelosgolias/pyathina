@@ -20,16 +20,14 @@ import h5py
 import numpy as np
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
 
 import pyathina.app as app_module
 import pyathina.project_io as project_io
 from pyathina import hdf5_parallel
-from pyathina.app import MainWindow
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.processing import align_stack_multi_roi_translation, align_stack_to_reference
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 def _layers(dtype, shape=(3, 1100, 1000), seed=0) -> np.ndarray:
@@ -106,17 +104,12 @@ class ParallelHdf5Tests(unittest.TestCase):
         self.assertFalse(np.shares_memory(restored.stack.data, restored.original_stack.data))
 
 
-class SaveFeedbackTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class SaveFeedbackTests(MainWindowTestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(dispose, self.window)
         self.window.show()
         self.item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 16, 16)), name="a")

@@ -18,13 +18,14 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.app import MainWindow
 from pyathina.autosave import autosave_directory, find_recoverable
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
@@ -40,20 +41,15 @@ def choose(button_text: str):
     )
 
 
-class AutosaveTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class AutosaveTests(MainWindowTestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         env = patch.dict(os.environ, {"PYATHINA_AUTOSAVE_DIR": self.dir.name})
         env.start()
         self.addCleanup(env.stop)
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(dispose, self.window)
         self.autosave = self.window.autosave
         QTest.qWait(100)  # let startup windows open (they change the layout)
 

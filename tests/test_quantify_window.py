@@ -24,7 +24,6 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina import peak_fit as pf
 from pyathina import quantify as qn
-from pyathina.app import MainWindow
 from pyathina.app_peak_fit import saved_fit_record
 from pyathina.models import ImageStack
 from pyathina.quantify_window import (
@@ -38,6 +37,7 @@ from pyathina.quantify_window import (
     FitEntry,
     QuantifyWindow,
 )
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
@@ -226,21 +226,17 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(window.lbl_totals.text(), NO_FITS)
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("quantify",)
 
     def setUp(self) -> None:
-        app_settings().remove("quantify")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
         if self.window.quantify_window is not None:
             self.window.quantify_window.close()
-        dispose(self.window)
-        app_settings().remove("quantify")
+        super().tearDown()
 
     def au4f_profile(self):
         x = np.linspace(80.0, 92.0, 241)

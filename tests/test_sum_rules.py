@@ -28,6 +28,7 @@ from pyathina.app import MainWindow
 from pyathina.edge_steps_editor import EdgeStepsEditor, handle_names
 from pyathina.models import ImageStack
 from pyathina.sum_rules_window import SumRulesWindow
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 X = np.round(np.arange(695.0, 740.0001, 0.1), 4)
@@ -636,14 +637,11 @@ def stack(sign: float, name: str, shape: tuple[int, int] = (12, 16)) -> ImageSta
     return ImageStack.from_xarray(data_array, name=name)
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("sum_rules",)
 
     def setUp(self) -> None:
-        app_settings().remove("sum_rules")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.plus = self.window.add_stack_to_experiment(stack(1.0, "Fe_plus"))
         self.minus = self.window.add_stack_to_experiment(stack(-1.0, "Fe_minus"))
@@ -655,8 +653,7 @@ class AppTests(unittest.TestCase):
     def tearDown(self) -> None:
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        dispose(self.window)
-        app_settings().remove("sum_rules")
+        super().tearDown()
 
     def wait(self, seconds: float = 0.3) -> None:
         end = time.monotonic() + seconds

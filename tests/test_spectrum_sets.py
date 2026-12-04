@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyathina.settings import app_settings, use_isolated_settings
+from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
@@ -36,13 +36,12 @@ from pyathina.analysis import (
     get_analysis_metadata,
     z_profile_data_array,
 )
-from pyathina.app import MainWindow
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set
 from pyathina.spectrum_sets import SpectrumSet, find_sets, natural_key
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 X = np.linspace(80.0, 92.0, 160)
 
@@ -360,14 +359,11 @@ class SetBarTests(unittest.TestCase):
         self.assertEqual(next(csv.reader(lines[2:])), ["first", "1.234567891"])
 
 
-class AppTestCase(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTestCase(MainWindowTestCase):
+    CLEAR_SETTINGS = ("sum_rules",)
 
     def setUp(self) -> None:
-        app_settings().remove("sum_rules")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
@@ -375,8 +371,7 @@ class AppTestCase(unittest.TestCase):
             window.close()
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        dispose(self.window)
-        app_settings().remove("sum_rules")
+        super().tearDown()
 
     def save_areas(self, item_id: str, rectangles) -> list[str]:
         """Z profiles saved from rectangles of an image; their ids."""

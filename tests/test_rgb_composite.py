@@ -14,9 +14,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication
 
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.rgb_composite import (
@@ -34,7 +32,7 @@ from pyathina.rgb_composite import (
     otsu_threshold,
     overlap_codes,
 )
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 def _hex(color: str) -> list[int]:
@@ -166,13 +164,9 @@ class FunctionTests(unittest.TestCase):
             self.assertEqual(list(mapped), _hex(color), code)
 
 
-class CompositeWindowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class CompositeWindowTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         yy, xx = np.mgrid[0:20, 0:30].astype(float)
         self.maps = {
@@ -195,7 +189,7 @@ class CompositeWindowTests(unittest.TestCase):
         composite = self.window.rgb_composite_window
         if composite is not None:
             composite.close()
-        dispose(self.window)
+        super().tearDown()
 
     def open(self, ids=None):
         self.window.show_rgb_composite(self.ids if ids is None else ids)

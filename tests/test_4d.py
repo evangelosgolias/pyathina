@@ -21,7 +21,7 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import tifffile
-from PyQt6.QtWidgets import QApplication, QInputDialog
+from PyQt6.QtWidgets import QInputDialog
 
 from pyathina import chunks, ondemand
 from pyathina.experiment import Experiment
@@ -37,7 +37,7 @@ from pyathina.project_io import (
 from pyathina.scripting import PyAthinaSession
 from pyathina.tiff_export import export_image_item_tiff
 from pyathina.wave_console import WaveConsole
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 def hyper(nt=3, nz=4, ny=5, nx=6, dtype=np.float32) -> np.ndarray:
@@ -581,25 +581,18 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(values[0, 0, 0, 0], 0)
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class AppTests(MainWindowTestCase):
     def setUp(self) -> None:
-        from pyathina.app import MainWindow
-
-        self.window = MainWindow()
+        super().setUp()
         self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
         self.window.display_experiment_item(self.item_id)
         self.window._set_active_window(self.item_id)
         self.item = self.window.experiment.get(self.item_id)
 
     def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
         for _key, display in list(self.window._all_stack_display_entries()):
             display.close()
-        dispose(self.window)
+        super().tearDown()
 
     def test_tools_use_the_current_chunk_or_all_chunks(self) -> None:
         reverse = lambda stack: ImageStack(np.asarray(stack.data)[::-1])  # noqa: E731
@@ -760,17 +753,11 @@ class AppTests(unittest.TestCase):
         self.assertFalse(self.window._alignment_running)
 
 
-class AppUITests(unittest.TestCase):
+class AppUITests(MainWindowTestCase):
     """The image window's chunk row and the 4D data processing panel."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
-        from pyathina.app import MainWindow
-
-        self.window = MainWindow()
+        super().setUp()
         self.item_id = self.window.add_stack_to_experiment(hyper_stack(name="hs"))
         self.window.display_experiment_item(self.item_id)
         self.window._set_active_window(self.item_id)
@@ -781,13 +768,12 @@ class AppUITests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.warnings.stop()
-        self.window._suppress_close_save_prompt = True
         for popup in (self.window.t_profile_window, self.window.z_profile_window):
             if popup is not None:
                 popup.close()
         for _key, display in list(self.window._all_stack_display_entries()):
             display.close()
-        dispose(self.window)
+        super().tearDown()
 
     def items_named(self, name):
         return [item for item in self.window.experiment.items() if item.name == name]

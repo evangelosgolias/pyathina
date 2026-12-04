@@ -28,7 +28,6 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
-from pyathina.app import MainWindow
 from pyathina.app_window_menus import (
     MANUAL_URL,
     REPORT_PROBLEM_URL,
@@ -37,7 +36,7 @@ from pyathina.app_window_menus import (
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
 from pyathina.ui_features import add_menu_entry
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 def texts(menu: QMenu) -> list[str]:
@@ -121,22 +120,15 @@ class MenuEntryTests(unittest.TestCase):
         self.assertEqual(menu.actions(), [action])
 
 
-class WindowAndHelpMenuTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class WindowAndHelpMenuTests(MainWindowTestCase):
     def setUp(self) -> None:
         # The menu lists every window of the application: hide those left
         # on screen by earlier tests (their main windows are closed).
         for widget in QApplication.topLevelWidgets():
             if widget.isVisible():
                 widget.hide()
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def show_image(self, name: str):
         data = np.random.default_rng(len(name)).random((5, 8, 10)).astype(np.float32)

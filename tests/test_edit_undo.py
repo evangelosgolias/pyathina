@@ -19,29 +19,26 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
 
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.sum_rules_window import SumRulesWindow
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 from tests.test_peak_fit import au4f
 from tests.test_sum_rules import fe_spectra
 
 
-class EditUndoTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class EditUndoTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.others: list[QWidget] = []
 
     def tearDown(self) -> None:
-        dispose(*self.others, self.window)
+        dispose(*self.others)
+        super().tearDown()
 
     def front(self, window, focus=None):
         return patch.multiple(

@@ -13,15 +13,8 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import (
-    QApplication,
-    QDialog,
-    QDialogButtonBox,
-    QLineEdit,
-    QMessageBox,
-)
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QMessageBox
 
-from pyathina.app import MainWindow
 from pyathina.color_wheel import (
     WHEEL_RADIUS,
     check_wheel_range,
@@ -31,7 +24,7 @@ from pyathina.color_wheel import (
 )
 from pyathina.drawing import DRAWING_METADATA_KEY
 from pyathina.models import ImageStack
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 class WheelValueTests(unittest.TestCase):
@@ -101,15 +94,11 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((rgb[0, 0], rgb[-1, 0]), (0, 255))
 
 
-class ColorWheelWindowTests(unittest.TestCase):
+class ColorWheelWindowTests(MainWindowTestCase):
     """The color wheel as a drawing object in an image window."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         data = np.linspace(-90.0, 90.0, 40 * 60).reshape(1, 40, 60)
         self.item_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="angles")
@@ -119,10 +108,6 @@ class ColorWheelWindowTests(unittest.TestCase):
         self.window._set_active_window(self.item_id)
         self.layer = self.display.viewer.drawing_layer
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def _add(self, first: str, last: str) -> None:
         """Add a wheel with the drawing tools' Color wheel… button."""

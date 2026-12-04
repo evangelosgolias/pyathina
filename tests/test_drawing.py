@@ -29,7 +29,6 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import experiment as experiment_module
-from pyathina.app import MainWindow
 from pyathina.color_wheel import WHEEL_MARGIN, WHEEL_RADIUS
 from pyathina.drawing import (
     DEFAULT_STYLE,
@@ -52,6 +51,7 @@ from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.plot_marquee import _dispatcher
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 NO_KEYS = Qt.KeyboardModifier.NoModifier
@@ -799,15 +799,11 @@ class LayerTests(unittest.TestCase):
         palette.set_layer(None)
 
 
-class DrawingWindowTests(unittest.TestCase):
+class DrawingWindowTests(MainWindowTestCase):
     """The drawing tools in the application."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         data = np.linspace(0.0, 1.0, 40 * 60).reshape(1, 40, 60)
         self.item_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="image")
@@ -818,10 +814,6 @@ class DrawingWindowTests(unittest.TestCase):
         self.viewer = self.display.viewer
         self.layer = self.viewer.drawing_layer
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def open_tools(self) -> DrawingPalette:
         self.window.run_command("drawing_tools")

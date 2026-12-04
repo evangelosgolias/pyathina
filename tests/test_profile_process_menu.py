@@ -14,11 +14,9 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QApplication
 
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 BACKGROUND = "Background (Shirley, Tougaard)…"
 
@@ -27,13 +25,9 @@ def spectrum(x: np.ndarray) -> np.ndarray:
     return 1.0 + np.exp(-0.5 * ((x - x.mean()) / (0.05 * np.ptp(x))) ** 2)
 
 
-class ProcessMenuTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class ProcessMenuTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
@@ -44,7 +38,7 @@ class ProcessMenuTests(unittest.TestCase):
         ):
             tool.close()
         self.window.one_d_operations_window.hide()
-        dispose(self.window)
+        super().tearDown()
 
     def z_profile(self, label: str = "Photon energy"):
         """The z-profile of an energy stack whose every pixel holds one

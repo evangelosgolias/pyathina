@@ -19,7 +19,6 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtCore import QEvent, QPoint
 from PyQt6.QtWidgets import QApplication, QMenu
 
-from pyathina.app import MainWindow
 from pyathina.info_cursor import (
     InfoBar,
     Quantity,
@@ -30,6 +29,7 @@ from pyathina.info_cursor import (
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import ImageStack
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
@@ -121,13 +121,9 @@ class InfoBarTests(unittest.TestCase):
         dispose(bar)
 
 
-class ImageCursorTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class ImageCursorTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         data = np.arange(3 * 40 * 50, dtype=float).reshape(3, 40, 50)
         stack = ImageStack(data, name="img").with_linear_axis_ranges(
             x_range=(0.0, 49.0), y_range=(0.0, 39.0),
@@ -139,10 +135,6 @@ class ImageCursorTests(unittest.TestCase):
         self.window._set_active_window(self.item_id)
         self.display.resize(700, 600)
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def test_command_i_shows_the_cursor_in_the_middle_of_the_view(self) -> None:
         self.assertTrue(

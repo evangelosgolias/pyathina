@@ -1,0 +1,1183 @@
+"""Tests of drift correction, through the main window."""
+
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QGroupBox, QLabel, QMessageBox, QRadioButton
+
+from pyathina.app import (
+    ALIGNMENT_EXPERIMENT_METADATA_KEY,
+    ALIGNMENT_SETTINGS_KEY,
+    MainWindow,
+    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+)
+from pyathina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    LIST_OF_OPERATIONS_METADATA_KEY,
+)
+from pyathina.models import ImageStack
+from pyathina.processing import apply_warp
+from pyathina.settings import app_settings
+from pyathina.theme import widget_role
+from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
+
+
+class DriftCorrectionTests(MainWindowTestCase):
+    """Drift correction: automatic alignment and its worker, manual drift,
+    the global reference, saved drift corrections, and their settings."""
+
+    def test_d_shortcut_opens_drift_options_panel(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="shortcut-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        self.window.run_command("auto_drift")
+
+        panel = self.window.individual_processing_windows.get("drift")
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel.isVisible())
+        self.assertFalse(self.window._alignment_running)
+
+    def test_drift_method_is_called_registration(self) -> None:
+        self.assertEqual(
+            self.window.processing.radio_registration.text(),
+            "Registration",
+        )
+
+    def _start_fake_alignment(self, item_id: str) -> None:
+        item = self.window.experiment.get(item_id)
+        self.window._alignment_running = True
+        self.window._alignment_target_id = item_id
+        self.window._alignment_source_stack = item.stack
+        self.window._alignment_operation_details = {}
+        self.window.processing.set_alignment_running(True)
+
+    def _stop_fake_alignment(self) -> None:
+        self.window._alignment_running = False
+        self.window._alignment_source_stack = None
+
+    def test_data_edit_commands_are_unavailable_for_the_drift_target(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(4, 8, 10), name="aligning")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.assertTrue(self.window._commands["rotate"].is_enabled())
+        self._start_fake_alignment(item_id)
+
+        self.assertFalse(self.window._commands["rotate"].is_enabled())
+        self.assertFalse(self.window._commands["background"].is_enabled())
+        self.assertTrue(self.window._commands["z_profile"].is_enabled())
+        before = self.window.experiment.get(item_id).stack
+        try:
+            self.window.run_command("rotate")
+            self.assertIs(self.window.experiment.get(item_id).stack, before)
+        finally:
+            self._stop_fake_alignment()
+
+    def test_drift_result_never_overwrites_a_dataset_changed_meanwhile(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(4, 8, 10), name="edited")
+        )
+        self.window.display_experiment_item(item_id)
+        start = self.window.experiment.get(item_id).stack.data.copy()
+        self._start_fake_alignment(item_id)
+        # An edit that changes the shape arrives while drift is running.
+        rotated = ImageStack(np.random.rand(8, 4, 10), name="edited")
+        self.window.experiment.update_stack(item_id, rotated, update_name=False)
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window._on_alignment_finished(
+                start,
+                np.zeros((4, 2)),
+                np.tile(np.eye(3), (4, 1, 1)),
+                ["translation"] * 4,
+            )
+
+        information.assert_called_once()
+        self.assertFalse(self.window._alignment_running)
+        self.assertEqual(
+            self.window.experiment.get(item_id).stack.data.shape,
+            (8, 4, 10),
+        )
+        drift = next(
+            item
+            for item in self.window.experiment.items()
+            if item.name == "edited_drift"
+        )
+        np.testing.assert_allclose(drift.stack.data, start)
+
+    def test_drift_reports_layers_that_could_not_be_aligned(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(3, 6, 6), name="partly")
+        )
+        data = self.window.experiment.get(item_id).stack.data.copy()
+        self._start_fake_alignment(item_id)
+        with patch.object(self.window, "notify") as notify:
+            self.window._on_alignment_finished(
+                data,
+                np.zeros((3, 2)),
+                np.tile(np.eye(3), (3, 1, 1)),
+                ["translation", "translation [fallback]", "translation"],
+            )
+        message = notify.call_args.args[0]
+        self.assertIn("1 layer(s) could not be aligned", message)
+        self.assertIn(": 1.", message)
+        history = self.window.experiment.get(item_id).stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ]
+        self.assertEqual(history[-1]["unaligned_layers"], [1])
+
+    def test_drift_finish_always_clears_running_state(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(2, 4, 4), name="boom")
+        )
+        self._start_fake_alignment(item_id)
+        with patch.object(
+            self.window,
+            "_apply_alignment_result",
+            side_effect=RuntimeError("boom"),
+        ), patch.object(QMessageBox, "critical") as critical:
+            self.window._on_alignment_finished(None, None, None, [])
+        critical.assert_called_once()
+        self.assertFalse(self.window._alignment_running)
+
+    def test_manual_drift_tools_appear_only_while_manual_drift_is_on(self) -> None:
+        processing = self.window.processing
+        processing.btn_manual_drift.setEnabled(True)
+        processing.set_manual_drift_state(enabled=False, anchor_set=False, linear_pending=False)
+        self.assertTrue(processing.manual_tools.isHidden())
+        self.assertFalse(processing.lbl_manual_hint.isHidden())
+        processing.set_manual_drift_state(enabled=True, anchor_set=False, linear_pending=False)
+        self.assertFalse(processing.manual_tools.isHidden())
+        self.assertTrue(processing.lbl_manual_hint.isHidden())
+
+    def test_transform_options_show_only_for_registration_methods(self) -> None:
+        processing = self.window.processing
+        processing.radio_feature_registration.setChecked(True)
+        self.assertFalse(processing.chk_allow_rotation.isHidden())
+        for radio in processing.findChildren(QRadioButton):
+            if radio.text() == "Correlation":
+                radio.setChecked(True)
+        self.assertTrue(processing.chk_allow_rotation.isHidden())
+        self.assertTrue(processing.chk_allow_skew.isHidden())
+
+    def test_shift_d_opens_manual_drift_panel_and_enables_crosshair(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="shortcut-manual-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.run_command("manual_drift")
+
+        panel = self.window.individual_processing_windows.get("drift")
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel.isVisible())
+        self.assertTrue(self.window.processing.btn_manual_drift.isChecked())
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+
+    def test_closing_manual_drift_panel_clears_overlays_and_keeps_corrections(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="manual-close"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.run_command("manual_drift")
+        display.viewer.set_crosshair_position(3., 4.)
+        self.window.set_manual_drift_anchor()
+        self.window.save_global_drift_reference()
+        reference = dict(self.window._global_drift_reference)
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(7., 8.)
+        self.window.drift_current_image_manually()
+        corrected = self.window.experiment.get(item_id).stack.data.copy()
+        self.assertEqual(np.unravel_index(np.argmax(corrected[1]), corrected[1].shape), (4, 3))
+        self.window.set_click_to_drift(True)
+        self.window.linear_manual_drift()
+        self.assertTrue(display.viewer.anchor_marker.isVisible())
+        self.assertTrue(display.viewer.global_reference_marker.isVisible())
+        self.assertTrue(display.viewer.linear_reference_vline.isVisible())
+
+        self.window.individual_processing_windows["drift"].close()
+
+        self.assertFalse(self.window.processing.btn_manual_drift.isChecked())
+        self.assertFalse(self.window.processing.chk_click_drift.isChecked())
+        for overlay in (
+            display.viewer.vline, display.viewer.hline, display.viewer.crosshair_target,
+            display.viewer.anchor_marker, display.viewer.global_reference_marker,
+            display.viewer.linear_reference_vline, display.viewer.linear_reference_hline,
+        ):
+            self.assertFalse(overlay.isVisible())
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, corrected)
+        self.assertEqual(self.window._global_drift_reference, reference)
+        display.set_frame(0)
+        self.window._set_active_window(item_id)
+        self.window._on_display_left_clicked(item_id, 6., 6.)
+        self.assertEqual(display.current_index, 0)
+        self.assertFalse(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, corrected)
+        self.window.run_command("manual_drift")
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+
+    def test_closing_operations_panel_stops_embedded_manual_drift(self) -> None:
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 6, 8))))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window._show_processing_window("drift")
+        self.window.set_manual_drift_enabled(True)
+        self.window.set_manual_drift_anchor()
+        display = self.window.stack_display_windows[item_id]
+        self.window.processing_window.close()
+        self.assertFalse(self.window.processing.btn_manual_drift.isChecked())
+        self.assertFalse(display.viewer.crosshair_target.isVisible())
+        self.assertFalse(display.viewer.anchor_marker.isVisible())
+
+    def test_closing_drift_panel_clears_inactive_images_too(self) -> None:
+        displays = []
+        for name in ("first", "second"):
+            item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 6, 8)), name=name))
+            self.window.display_experiment_item(item_id)
+            self.window._set_active_window(item_id)
+            self.window.run_command("manual_drift")
+            self.window.set_manual_drift_anchor()
+            displays.append((item_id, self.window.stack_display_windows[item_id]))
+        self.window.processing_window.close()
+        self.assertTrue(self.window.processing.btn_manual_drift.isChecked())
+        self.window.individual_processing_windows["drift"].close()
+        for item_id, display in displays:
+            self.window._set_active_window(item_id)
+            self.assertFalse(display.viewer.crosshair_target.isVisible())
+            self.assertFalse(display.viewer.anchor_marker.isVisible())
+            self.assertFalse(self.window._manual_drift_state(item_id)["enabled"])
+
+    def test_fft_button_is_off_during_drift_correction(self) -> None:
+        processing = self.window.processing
+        processing.set_alignment_running(True)
+        try:
+            self.assertFalse(processing.btn_fft.isEnabled())
+            self.assertFalse(processing.btn_rotate_image.isEnabled())
+        finally:
+            processing.set_alignment_running(False)
+
+    def test_drift_use_roi_creates_and_removes_active_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.assertFalse(display.viewer.has_roi())
+        self.window.processing.chk_alignment_roi.setChecked(True)
+        self.assertTrue(display.viewer.has_roi())
+        self.assertTrue(self.window.processing.chk_profile_roi.isChecked())
+
+        self.window.processing.chk_alignment_roi.setChecked(False)
+        self.assertFalse(display.viewer.has_roi())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+
+    def test_drift_use_roi_defaults_to_active_existing_roi(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 12, 14)), name="drift-roi-second")
+        )
+        self.window.display_experiment_item(first_id)
+        first_display = self.window.stack_display_windows[first_id]
+        first_display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+        first_display.viewer.show_roi(True)
+
+        self.window._set_active_window(first_id)
+        self.assertTrue(self.window.processing.chk_alignment_roi.isChecked())
+
+        self.window.display_experiment_item(second_id)
+        second_display = self.window.stack_display_windows[second_id]
+        self.assertFalse(second_display.viewer.has_roi())
+        self.window._set_active_window(second_id)
+        self.assertFalse(self.window.processing.chk_alignment_roi.isChecked())
+        self.assertFalse(second_display.viewer.has_roi())
+
+    def test_drift_tab_splits_automatic_and_manual_sections(self) -> None:
+        titles = {
+            group.title()
+            for group in self.window.processing.findChildren(QGroupBox)
+        }
+        self.assertIn("Automatic drift correction", titles)
+        self.assertIn("Manual drift correction", titles)
+        self.assertIn("Backup recovery", titles)
+        self.assertIn("Stacks", titles)
+        self.assertIn("Stack/image operations", titles)
+        self.assertIn("Unpack", titles)
+        self.assertIn("Dichroism Calculation", titles)
+        self.assertIn("Stack sampling XMC(L)D", titles)
+        self.assertIn("Domains", titles)
+        self.assertEqual(
+            self.window.processing.btn_interactive_xmcd.text(),
+            "iXMC(L)D",
+        )
+        self.assertEqual(
+            self.window.processing.btn_xmcd_combinations.text(),
+            "Combinations",
+        )
+        self.assertEqual(
+            self.window.processing.btn_image_calculation.text(),
+            "Calculate",
+        )
+        self.assertEqual(
+            self.window.processing.btn_interactive_image_calculation.text(),
+            "Interactive",
+        )
+        self.assertEqual(
+            self.window.processing.btn_domain_segmentation.text(),
+            "Segment",
+        )
+        self.assertEqual(
+            self.window.processing.btn_domain_polar_plot.text(),
+            "Polar plot",
+        )
+        for button in (
+            self.window.processing.btn_calculate_xmcd,
+            self.window.processing.btn_interactive_xmcd,
+            self.window.processing.btn_xmcd_combinations,
+            self.window.processing.btn_toggle_comb_metadata,
+            self.window.processing.btn_split_stack_xmcd,
+            self.window.processing.btn_random_sample_xmcd,
+            self.window.processing.btn_domain_segmentation,
+            self.window.processing.btn_domain_polar_plot,
+            self.window.processing.btn_fit_xmld,
+            self.window.processing.btn_inspect_xmld,
+        ):
+            self.assertEqual(button.maximumHeight(), 32)
+            self.assertGreater(button.maximumWidth(), 10000)
+        self.assertEqual(
+            self.window.processing.btn_restore.text(),
+            "Restore from backup",
+        )
+        self.assertEqual(
+            self.window.processing.btn_operations_restore.text(),
+            "Restore from backup",
+        )
+        self.assertEqual(
+            widget_role(self.window.processing.btn_average_delete_stack),
+            "danger",
+        )
+        self.assertEqual(
+            self.window.processing.btn_bin_image.text(),
+            "Binning",
+        )
+        self.assertEqual(
+            self.window.processing.btn_resample_image.text(),
+            "Resampling",
+        )
+        self.assertEqual(widget_role(self.window.processing.chk_cumulative_alignment), "heading")
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Linear drift",
+        )
+        self.assertTrue(
+            self.window.processing.chk_manual_subpixel.isChecked()
+        )
+        drift_page, _title = self.window.processing.tab_pages["drift"]
+        drift_tab_index = self.window.processing.tabs.indexOf(drift_page)
+        self.assertIn(
+            "With Use ROI enabled",
+            self.window.processing.tabs.tabToolTip(drift_tab_index),
+        )
+        self.assertIn(
+            "Manual mode",
+            self.window.processing.tabs.tabToolTip(drift_tab_index),
+        )
+        visible_help_texts = [
+            label.text()
+            for label in self.window.processing.findChildren(QLabel)
+            if label.isVisible()
+        ]
+        self.assertFalse(
+            any("With Use ROI enabled" in text for text in visible_help_texts)
+        )
+        self.assertFalse(
+            any("Enable manual mode" in text for text in visible_help_texts)
+        )
+        self.assertLessEqual(
+            self.window.processing.btn_align.maximumHeight(),
+            32,
+        )
+
+    def test_alignment_defaults_to_correlation_for_new_experiment(self) -> None:
+        settings = app_settings()
+        settings.setValue(
+            ALIGNMENT_SETTINGS_KEY,
+            json.dumps(
+                {
+                    "method": "phase_correlation",
+                    "reference_mode": "frame_to_frame_cumulative",
+                    "upsample_factor": 17,
+                    "workers": 2,
+                    "auto_roi_count": 7,
+                    "allow_rotation": True,
+                    "allow_scale": True,
+                    "allow_skew": True,
+                    "save_metadata": False,
+                    "manual_subpixel": False,
+                    "global_drift_scope": "image",
+                },
+                sort_keys=True,
+            ),
+        )
+
+        restored = MainWindow()
+        restored._suppress_close_save_prompt = True
+        try:
+            self.assertTrue(restored.processing.radio_correlation.isChecked())
+            self.assertFalse(
+                restored.processing.chk_cumulative_alignment.isChecked()
+            )
+            self.assertNotEqual(restored.processing.spin_upsample.value(), 17)
+        finally:
+            dispose(restored)
+
+    def test_alignment_options_are_restored_from_experiment(self) -> None:
+        self.window.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = {
+            "method": "phase_correlation",
+            "reference_mode": "frame_to_frame_cumulative",
+            "upsample_factor": 17,
+            "workers": 2,
+            "auto_roi_count": 7,
+            "allow_rotation": True,
+            "allow_scale": True,
+            "allow_skew": True,
+            "save_metadata": False,
+            "manual_subpixel": False,
+            "global_drift_scope": "image",
+        }
+
+        self.window._restore_alignment_settings(from_experiment=True)
+
+        self.assertTrue(self.window.processing.radio_phase.isChecked())
+        self.assertTrue(
+            self.window.processing.chk_cumulative_alignment.isChecked()
+        )
+        self.assertEqual(self.window.processing.spin_upsample.value(), 17)
+        self.assertEqual(self.window.processing.spin_workers.value(), 2)
+        self.assertEqual(
+            self.window.processing.spin_auto_roi_count.value(),
+            7,
+        )
+        self.assertTrue(self.window.processing.chk_allow_rotation.isChecked())
+        self.assertTrue(self.window.processing.chk_allow_scale.isChecked())
+        self.assertTrue(self.window.processing.chk_allow_skew.isChecked())
+        self.assertFalse(
+            self.window.processing.chk_save_drift_metadata.isChecked()
+        )
+        self.assertFalse(
+            self.window.processing.chk_manual_subpixel.isChecked()
+        )
+        self.assertEqual(self.window.processing.global_drift_scope(), "image")
+
+    def test_alignment_options_are_saved_to_experiment_metadata(self) -> None:
+        self.window.processing.radio_phase.setChecked(True)
+        self.window.processing.spin_upsample.setValue(17)
+
+        payload = self.window.experiment.metadata[
+            ALIGNMENT_EXPERIMENT_METADATA_KEY
+        ]
+
+        self.assertEqual(payload["method"], "phase_correlation")
+        self.assertEqual(payload["upsample_factor"], 17)
+
+    def test_manual_subpixel_mode_controls_shift_rounding(self) -> None:
+        self.assertTrue(
+            self.window.processing.manual_subpixel_enabled()
+        )
+        np.testing.assert_allclose(
+            self.window._manual_shift_yx(
+                reference_pixel=(2.0, 3.0),
+                selected_pixel=(3.25, 4.5),
+            ),
+            (-1.5, -1.25),
+        )
+
+        self.window.processing.chk_manual_subpixel.setChecked(False)
+        self.assertFalse(
+            self.window.processing.manual_subpixel_enabled()
+        )
+        np.testing.assert_allclose(
+            self.window._manual_shift_yx(
+                reference_pixel=(2.0, 3.0),
+                selected_pixel=(3.25, 4.5),
+            ),
+            (-2.0, -1.0),
+        )
+
+    def test_manual_anchor_and_current_image_drift(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="manual")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_manual_drift.click()
+        self.assertTrue(display.viewer.vline.isVisible())
+        self.assertTrue(display.viewer.crosshair_target.isVisible())
+        self.assertEqual(widget_role(self.window.processing.btn_manual_drift), "on")
+        display.viewer.set_crosshair_position(3.0, 4.0)
+        display.viewer.vline.setPos(4.0)
+        self.assertEqual(display.viewer.crosshair_target.pos().x(), 4.0)
+        self.assertEqual(display.viewer.crosshair_target.pos().y(), 4.0)
+        display.viewer.crosshair_target.setPos(3.0, 4.0)
+        self.assertEqual(display.viewer.vline.value(), 3.0)
+        self.assertEqual(display.viewer.hline.value(), 4.0)
+        self.assertEqual(
+            display.viewer.vline.pen.color().name(),
+            "#d32f2f",
+        )
+        self.assertGreater(display.viewer.vline.pen.widthF(), 1.0)
+        self.window.processing.btn_set_manual_anchor.click()
+        self.assertTrue(display.viewer.anchor_marker.isVisible())
+        self.assertEqual(widget_role(self.window.processing.btn_set_manual_anchor), "on")
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(7.0, 8.0)
+        self.window.processing.btn_drift_image.click()
+
+        item = self.window.experiment.get(item_id)
+        moved_y, moved_x = np.unravel_index(
+            np.argmax(item.stack.data[1]),
+            item.stack.data[1].shape,
+        )
+        self.assertEqual((moved_x, moved_y), (3, 4))
+        np.testing.assert_array_equal(item.stack.data[0], data[0])
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        np.testing.assert_array_equal(backup.stack.data, data)
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "manual_drift_image")
+        self.assertTrue(operation["subpixel_correction"])
+        self.assertEqual(operation["shifts"][0]["layer"], 1)
+        np.testing.assert_allclose(
+            operation["shifts"][0]["shift_yx"],
+            [-4.0, -4.0],
+        )
+
+    def test_manual_cascade_and_click_to_advance(self) -> None:
+        data = np.zeros((4, 7, 9), dtype=np.float64)
+        data[:, 3, 4] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="cascade")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_set_manual_anchor.click()
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(4.0, 3.0)
+        self.window.processing.btn_cascade_drift.click()
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(int(np.argmax(item.stack.data[0])), 3 * 9 + 4)
+        for layer in range(1, 4):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+
+        self.window.processing.chk_click_drift.setChecked(True)
+        display.set_frame(0)
+        self.window._on_display_left_clicked(item_id, 4.0, 3.0)
+        self.assertEqual(display.current_index, 1)
+        self.assertEqual(
+            int(np.argmax(item.stack.data[0])),
+            3 * 9 + 2,
+        )
+        self.window.processing.chk_click_drift.setChecked(False)
+        current = display.current_index
+        self.window._on_display_left_clicked(item_id, 2.0, 3.0)
+        self.assertEqual(display.current_index, current)
+
+    def test_manual_quick_click_moves_selected_spot_to_anchor(self) -> None:
+        data = np.zeros((2, 13, 15), dtype=np.float64)
+        data[0, 4, 3] = 1.0
+        data[1, 8, 7] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="quick-click-anchor")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(3.0, 4.0)
+        self.window.processing.btn_set_manual_anchor.click()
+        self.window.processing.chk_click_drift.setChecked(True)
+
+        display.set_frame(1)
+        self.window._on_display_left_clicked(item_id, 7.0, 8.0)
+
+        item = self.window.experiment.get(item_id)
+        moved_y, moved_x = np.unravel_index(
+            np.argmax(item.stack.data[1]),
+            item.stack.data[1].shape,
+        )
+        self.assertEqual((moved_x, moved_y), (3, 4))
+        self.assertEqual(
+            display.viewer.get_crosshair_position(),
+            (3.0, 4.0),
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "manual_click_drift")
+        np.testing.assert_allclose(
+            operation["shifts"][0]["shift_yx"],
+            [-4.0, -4.0],
+        )
+
+    def test_linear_manual_drift_resets_button_after_correction(self) -> None:
+        data = np.zeros((3, 7, 9), dtype=np.float64)
+        data[0, 3, 2] = 1.0
+        data[1, 3, 3] = 1.0
+        data[2, 3, 4] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="linear-manual")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+
+        self.window.processing.btn_linear_drift.click()
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Set final",
+        )
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.toolTip(),
+            "Set the final position/layer",
+        )
+        self.assertTrue(
+            display.viewer.linear_reference_vline.isVisible()
+        )
+
+        display.set_frame(2)
+        display.viewer.set_crosshair_position(4.0, 3.0)
+        self.window.processing.btn_linear_drift.click()
+
+        item = self.window.experiment.get(item_id)
+        for layer in range(3):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+        self.assertEqual(
+            self.window.processing.btn_linear_drift.text(),
+            "Linear drift",
+        )
+        self.assertFalse(
+            display.viewer.linear_reference_vline.isVisible()
+        )
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "linear_drift_correction",
+        )
+
+    def test_global_reference_drifts_another_whole_stack(self) -> None:
+        reference_data = np.zeros((1, 7, 9), dtype=np.float64)
+        reference_data[0, 3, 2] = 1.0
+        reference_id = self.window.add_stack_to_experiment(
+            ImageStack(reference_data, name="global-reference")
+        )
+        self.window.display_experiment_item(reference_id)
+        reference_display = self.window.stack_display_windows[reference_id]
+        self.window._set_active_window(reference_id)
+        self.window.processing.btn_manual_drift.click()
+        reference_display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_save_global_reference.click()
+
+        self.assertTrue(
+            reference_display.viewer.global_reference_marker.isVisible()
+        )
+        self.assertTrue(
+            self.window.processing.btn_show_global_reference.isChecked()
+        )
+
+        target_data = np.zeros((2, 7, 9), dtype=np.float64)
+        target_data[:, 3, 5] = 1.0
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(target_data, name="global-target")
+        )
+        self.window.display_experiment_item(target_id)
+        target_display = self.window.stack_display_windows[target_id]
+        self.window._set_active_window(target_id)
+        self.window.processing.btn_manual_drift.click()
+        target_display.viewer.set_crosshair_position(5.0, 3.0)
+        self.assertEqual(
+            self.window.processing.global_drift_scope(),
+            "stack",
+        )
+        self.window.processing.btn_global_reference_drift.click()
+
+        item = self.window.experiment.get(target_id)
+        for layer in range(2):
+            self.assertEqual(
+                int(np.argmax(item.stack.data[layer])),
+                3 * 9 + 2,
+            )
+        self.assertIsNotNone(self.window.experiment.backup_for(target_id))
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["operation"], "global_reference_drift")
+        self.assertEqual(operation["scope"], "whole stack")
+        self.assertEqual(
+            operation["global_reference"]["source_name"],
+            "global-reference",
+        )
+
+    def test_global_reference_can_drift_only_current_image(self) -> None:
+        data = np.zeros((2, 7, 9), dtype=np.float64)
+        data[:, 3, 5] = 1.0
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="global-current-image")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.processing.btn_manual_drift.click()
+        display.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_save_global_reference.click()
+
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(5.0, 3.0)
+        scope_index = self.window.processing.cmb_global_drift_scope.findData(
+            "image"
+        )
+        self.window.processing.cmb_global_drift_scope.setCurrentIndex(
+            scope_index
+        )
+        self.window.processing.btn_global_reference_drift.click()
+
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(int(np.argmax(item.stack.data[0])), 3 * 9 + 5)
+        self.assertEqual(int(np.argmax(item.stack.data[1])), 3 * 9 + 2)
+        operation = item.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(operation["scope"], "current image")
+        self.assertEqual(operation["shifts"][0]["layer"], 1)
+
+    def test_drift_correction_creates_backup_and_enables_restore(self) -> None:
+        original = np.arange(
+            2 * 12 * 14,
+            dtype=np.float64,
+        ).reshape(2, 12, 14)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(original, name="drift")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyathina.app_alignment.AlignmentWorker",
+                return_value=fake_worker,
+            ),
+            patch(
+                "pyathina.app_alignment.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        backup = self.window.experiment.backup_for(item_id)
+        self.assertIsNotNone(backup)
+        self.assertEqual(backup.name, "drift_undo")
+        np.testing.assert_array_equal(backup.stack.data, original)
+        self.assertTrue(self.window._alignment_running)
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        fake_thread.start.assert_called_once()
+
+        aligned = original + 100.0
+        self.window._on_alignment_finished(
+            aligned,
+            np.zeros((2, 2), dtype=np.float64),
+            np.repeat(np.eye(3)[np.newaxis, ...], 2, axis=0),
+            ["translation", "translation"],
+        )
+
+        source = self.window.experiment.get(item_id)
+        np.testing.assert_array_equal(source.stack.data, aligned)
+        self.assertEqual(source.name, "drift")
+        self.assertEqual(
+            source.stack.data_array.attrs[LIST_OF_OPERATIONS_METADATA_KEY],
+            ["align_stack_to_reference"],
+        )
+        self.assertEqual(source.kind, "processed")
+        saved_corrections = source.stack.data_array.attrs[
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY
+        ]
+        self.assertEqual(saved_corrections["reference_index"], 0)
+        self.assertEqual(
+            saved_corrections["reference_mode"],
+            "global_reference",
+        )
+        self.assertEqual(saved_corrections["source_shape"], [2, 12, 14])
+        self.assertEqual(
+            saved_corrections["models"],
+            ["translation", "translation"],
+        )
+        self.assertEqual(len(saved_corrections["transforms"]), 2)
+        self.assertEqual(len(saved_corrections["shifts_yx"]), 2)
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
+
+        with patch(
+            "pyathina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.restore_original_stack()
+        question.assert_not_called()
+
+        np.testing.assert_array_equal(source.stack.data, original)
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertFalse(self.window.processing.btn_restore.isEnabled())
+        self.assertEqual(widget_role(self.window.processing.btn_restore), "neutral")
+        self.window._cleanup_alignment_thread()
+
+    def test_feature_cumulative_alignment_options_reach_worker(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14)), name="feature-cumulative")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.processing.radio_feature_registration.setChecked(True)
+        self.window.processing.chk_cumulative_alignment.setChecked(True)
+        self.window.processing.chk_allow_rotation.setChecked(True)
+        self.window.processing.chk_allow_scale.setChecked(True)
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyathina.app_alignment.AlignmentWorker",
+                return_value=fake_worker,
+            ) as worker_factory,
+            patch(
+                "pyathina.app_alignment.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        _args, kwargs = worker_factory.call_args
+        self.assertEqual(kwargs["method"], "feature_registration")
+        self.assertEqual(
+            kwargs["reference_mode"],
+            "frame_to_frame_cumulative",
+        )
+        self.assertTrue(kwargs["allow_rotation"])
+        self.assertTrue(kwargs["allow_scale"])
+        self.assertEqual(
+            self.window._alignment_operation_details["method"],
+            "feature_registration",
+        )
+        self.assertEqual(
+            self.window._alignment_operation_details["reference_mode"],
+            "frame_to_frame_cumulative",
+        )
+        self.window._alignment_running = False
+        self.window._alignment_thread = None
+        self.window._alignment_worker = None
+
+    def test_auto_drift_selects_roi_and_reaches_worker(self) -> None:
+        reference = np.zeros((96, 112), dtype=np.float32)
+        reference[28:36, 44:52] = 1.0
+        reference[40:48, 66:82] = 0.8
+        reference[58:72, 54:64] = 0.65
+        stack = np.stack([reference, reference.copy()])
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(stack, name="auto-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+        with (
+            patch(
+                "pyathina.app_alignment.AlignmentWorker",
+                return_value=fake_worker,
+            ) as worker_factory,
+            patch(
+                "pyathina.app_alignment.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment(auto_roi=True)
+
+        _args, kwargs = worker_factory.call_args
+        self.assertIsNotNone(kwargs["roi"])
+        self.assertEqual(len(kwargs["roi"]), 4)
+        self.assertIsNotNone(kwargs["rois"])
+        self.assertGreaterEqual(len(kwargs["rois"]), 2)
+        self.assertEqual(kwargs["method"], "correlation")
+        self.assertTrue(self.window.processing.chk_alignment_roi.isChecked())
+        self.assertTrue(
+            self.window._alignment_operation_details["auto_roi"]
+        )
+        self.assertGreaterEqual(
+            len(self.window._alignment_operation_details["rois_pixel"]),
+            2,
+        )
+        self.assertEqual(
+            self.window._alignment_operation_details["auto_roi_details"][
+                "method"
+            ],
+            "auto_feature_roi_v1",
+        )
+        fake_thread.start.assert_called_once()
+        self.window._alignment_running = False
+        self.window._alignment_thread = None
+        self.window._alignment_worker = None
+
+    def test_drift_metadata_can_be_disabled(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 4, 5)), name="no-saved-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._alignment_target_id = item_id
+        self.window._alignment_running = True
+        self.window._alignment_operation_details = {
+            "method": "phase_correlation",
+            "reference_index": 0,
+        }
+        self.window.processing.chk_save_drift_metadata.setChecked(False)
+
+        self.window._on_alignment_finished(
+            np.ones((2, 4, 5)),
+            np.zeros((2, 2)),
+            np.repeat(np.eye(3)[None, :, :], 2, axis=0),
+            ["translation", "translation"],
+        )
+
+        attrs = self.window.experiment.get(item_id).stack.data_array.attrs
+        self.assertNotIn(SAVED_DRIFT_CORRECTIONS_METADATA_KEY, attrs)
+        self.assertNotIn("alignment_transforms", attrs)
+
+    def test_selected_saved_drift_turns_button_green_and_applies(self) -> None:
+        source = ImageStack(np.zeros((2, 5, 6)), name="corrections")
+        transforms = np.repeat(np.eye(3)[None, :, :], 2, axis=0)
+        transforms[1, 0, 2] = 1.0
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 1,
+            "method": "image_registration",
+            "reference_index": 0,
+            "source_shape": [2, 5, 6],
+            "shifts_yx": [[0.0, 0.0], [0.0, 1.0]],
+            "transforms": transforms.tolist(),
+            "models": ["translation", "euclidean"],
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_data = np.zeros((2, 5, 6), dtype=np.float64)
+        target_data[:, 2, 3] = 1.0
+        target_id = self.window.add_stack_to_experiment(
+            ImageStack(target_data, name="target")
+        )
+        self.window.display_experiment_item(target_id)
+        self.app.processEvents()
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+
+        self.assertTrue(
+            self.window.processing.btn_apply_saved_drift.isEnabled()
+        )
+        self.assertEqual(widget_role(self.window.processing.btn_apply_saved_drift), "on")
+        expected = np.stack(
+            [
+                apply_warp(target_data[index], transforms[index])
+                for index in range(2)
+            ]
+        )
+
+        self.window.processing.btn_apply_saved_drift.click()
+
+        target = self.window.experiment.get(target_id)
+        np.testing.assert_allclose(target.stack.data, expected)
+        self.assertIsNotNone(
+            self.window.experiment.backup_for(target_id)
+        )
+        operation = target.stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertEqual(
+            operation["operation"],
+            "apply_saved_drift_corrections",
+        )
+        self.assertEqual(
+            operation["correction_source"]["item_id"],
+            source_id,
+        )
+
+    def test_alignment_worker_count_is_bounded_by_memory(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((3, 8, 9), dtype=np.float64),
+                name="memory-bounded-drift",
+            )
+        )
+        item = self.window.experiment.get(item_id)
+        current_bytes = self.window._experiment_image_storage_bytes()
+        output_bytes = item.stack.data.nbytes
+        frame_cost = 3 * item.stack.data[0].nbytes
+        total_memory = int(
+            (current_bytes + output_bytes + frame_cost + 1) / 0.75
+        )
+
+        with patch.object(
+            self.window,
+            "_total_physical_memory_bytes",
+            return_value=total_memory,
+        ):
+            workers = self.window._bounded_alignment_workers(item, 8)
+
+        self.assertEqual(workers, 1)
+
+    def test_alignment_refuses_when_output_exceeds_memory_budget(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(
+                np.zeros((2, 8, 9), dtype=np.float64),
+                name="too-large-for-budget",
+            )
+        )
+        item = self.window.experiment.get(item_id)
+
+        with (
+            patch.object(
+                self.window,
+                "_total_physical_memory_bytes",
+                return_value=1,
+            ),
+            self.assertRaisesRegex(
+                MemoryError,
+                "too large for an in-memory correction",
+            ),
+        ):
+            self.window._bounded_alignment_workers(item, 8)
+
+    def test_drift_correction_reuses_existing_backup(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 8, 9)), name="repeat-drift")
+        )
+        self.window.display_experiment_item(item_id)
+        existing = self.window.experiment.create_backup(item_id)
+        self.window._set_active_window(item_id)
+        fake_worker = MagicMock()
+        fake_thread = MagicMock()
+
+        with (
+            patch(
+                "pyathina.app_alignment.AlignmentWorker",
+                return_value=fake_worker,
+            ),
+            patch(
+                "pyathina.app_alignment.create_alignment_thread",
+                return_value=fake_thread,
+            ),
+        ):
+            self.window.run_alignment()
+
+        backups = [
+            item
+            for item in self.window.experiment.items()
+            if item.kind == "backup"
+        ]
+        self.assertEqual([item.item_id for item in backups], [existing.item_id])
+        with patch("pyathina.app.QMessageBox.critical"):
+            self.window._on_alignment_failed("test failure")
+        self.assertTrue(self.window.processing.btn_restore.isEnabled())
+        self.window._cleanup_alignment_thread()
+
+    def test_alignment_reference_follows_displayed_layer_until_manual_override(
+        self,
+    ) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 8, 9)), name="drift-reference-follow")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+
+        self.assertEqual(self.window.processing.spin_reference.value(), 0)
+        display.slider.setValue(2)
+        self.assertEqual(display.current_index, 2)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
+
+        self.window.processing.spin_reference.setValue(1)
+        display.slider.setValue(3)
+
+        self.assertEqual(display.current_index, 3)
+        self.assertEqual(self.window.processing.spin_reference.value(), 1)
+
+    def test_alignment_reference_auto_follow_resets_for_new_target(
+        self,
+    ) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((4, 8, 9)), name="manual-reference")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 9)), name="auto-reference")
+        )
+        self.window.display_experiment_item(first_id)
+        self.window.display_experiment_item(second_id)
+        first = self.window.stack_display_windows[first_id]
+        second = self.window.stack_display_windows[second_id]
+
+        self.window._set_active_window(first_id)
+        first.slider.setValue(2)
+        self.window.processing.spin_reference.setValue(1)
+        first.slider.setValue(3)
+        self.assertEqual(self.window.processing.spin_reference.value(), 1)
+
+        self.window._set_active_window(second_id)
+        self.assertEqual(self.window.processing.spin_reference.value(), 0)
+        second.slider.setValue(2)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

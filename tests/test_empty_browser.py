@@ -22,25 +22,19 @@ from pyathina.app import IMPORT_SHORTCUT, MainWindow
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import general_entries
 from pyathina.ui_features import ShortcutEditorDialog, UserCommand
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
-class EmptyBrowserTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class EmptyBrowserTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.window.resize(580, 560)
         self.window.show()
         self.app.processEvents()
         self.tree = self.window.workspace.data_tree
         self.hint = self.tree.empty_hint
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def test_an_empty_experiment_shows_the_hint_under_the_top_folder(self) -> None:
         self.assertFalse(self.hint.isHidden())

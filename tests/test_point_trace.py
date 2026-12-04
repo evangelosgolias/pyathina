@@ -14,9 +14,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF
-from PyQt6.QtWidgets import QApplication
 
-from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.point_trace import (
     axis_fraction,
@@ -24,7 +22,7 @@ from pyathina.point_trace import (
     point_on_line,
     sample_fraction,
 )
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 
 class HelperTests(unittest.TestCase):
@@ -51,13 +49,9 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(sample_fraction(0, 1), 0.0)
 
 
-class PointTraceWindowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class PointTraceWindowTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
         self.item_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="trace")
@@ -66,10 +60,6 @@ class PointTraceWindowTests(unittest.TestCase):
         self.display = self.window.stack_display_windows[self.item_id]
         self.window._set_active_window(self.item_id)
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def draw_line(self, start, end) -> None:
         viewer = self.display.viewer

@@ -20,7 +20,6 @@ from unittest.mock import MagicMock, patch
 
 from PyQt6.QtWidgets import QApplication, QDialog
 
-from pyathina.app import MainWindow
 from pyathina.info_cursor import info_cursor_for
 from pyathina.drawing import (
     DEFAULT_STYLE,
@@ -40,6 +39,7 @@ from pyathina.measurement_marks import (
     split_records,
 )
 from pyathina.models import ImageStack
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 
@@ -317,15 +317,11 @@ class MarkLayerTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.layer.mark_records()], ["a"])
 
 
-class MarkWindowTests(unittest.TestCase):
+class MarkWindowTests(MainWindowTestCase):
     """Marks in the application: saved under their key, shown per layer."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         stack = ImageStack(
             np.zeros((2, 11, 11)), name="marked"
         ).with_linear_axis_ranges(
@@ -337,10 +333,6 @@ class MarkWindowTests(unittest.TestCase):
         self.display = self.window.stack_display_windows[self.item_id]
         self.window._set_active_window(self.item_id)
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def attrs(self):
         return self.window.experiment.get(self.item_id).stack.data_array.attrs

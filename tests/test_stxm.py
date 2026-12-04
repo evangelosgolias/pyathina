@@ -17,9 +17,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QApplication
 
-from pyathina.app import MainWindow
 from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
@@ -33,7 +31,7 @@ from pyathina.stxm import (
     match_i0_spectrum,
     optical_density,
 )
-from tests.qt_cleanup import dispose
+from tests.main_window_case import MainWindowTestCase
 
 ENERGY = np.linspace(700.0, 720.0, 11)
 I0 = 1000.0 * (1 + 0.01 * (ENERGY - 700.0))
@@ -146,22 +144,15 @@ class FunctionTests(unittest.TestCase):
         self.assertEqual(element_map(od, 2, 5, width=1).shape, od.shape[1:])
 
 
-class STXMPanelTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
+class STXMPanelTests(MainWindowTestCase):
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
         self.item_id = self.window.add_stack_to_experiment(stxm_stack())
         self.window.display_experiment_item(self.item_id)
         self.display = self.window.stack_display_windows[self.item_id]
         self.activate()
         self.panel = self.window.processing
-
-    def tearDown(self) -> None:
-        dispose(self.window)
 
     def activate(self, item_id: str | None = None) -> None:
         self.app.processEvents()

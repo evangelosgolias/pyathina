@@ -39,6 +39,7 @@ from pyathina.calibrate_dialog import (
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 AU = ec.reference_energy("Au", "4f7/2")
@@ -254,19 +255,12 @@ class WindowTests(unittest.TestCase):
             xas.fermi_edge()
 
 
-class AppTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+class AppTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("calibrate",)
 
     def setUp(self) -> None:
-        app_settings().remove("calibrate")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
-
-    def tearDown(self) -> None:
-        dispose(self.window)
-        app_settings().remove("calibrate")
 
     def stack_fit(self) -> tuple[str, PeakFitWindow]:
         """A Peak fitting window on the Z profile of an Au 4f energy stack."""
@@ -425,23 +419,19 @@ class FindLineTests(unittest.TestCase):
         self.assertAlmostEqual(lines[0][1], 700.0 + AU + OFFSET, delta=0.01)
 
 
-class ProfileAppTests(unittest.TestCase):
+class ProfileAppTests(MainWindowTestCase):
     """Process ▾ > Calibrate energy… of the profile windows."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
+    CLEAR_SETTINGS = ("calibrate",)
 
     def setUp(self) -> None:
-        app_settings().remove("calibrate")
-        self.window = MainWindow()
+        super().setUp()
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
         for fit in list(self.window.peak_fit_windows):
             fit.close()
-        dispose(self.window)
-        app_settings().remove("calibrate")
+        super().tearDown()
 
     def z_profile(self):
         """The Z profile of an Au 4f energy stack, measured OFFSET too high."""

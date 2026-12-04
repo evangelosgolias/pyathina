@@ -18,7 +18,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from pyathina.angle_histogram import (
     AngleHistogramWindow,
@@ -28,11 +28,11 @@ from pyathina.angle_histogram import (
     guess_angle_unit,
     parse_direction,
 )
-from pyathina.app import MainWindow
 from pyathina.colormaps import twilight_shifted
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 BAR = '<span style="text-decoration: overline">{}</span>'
@@ -155,15 +155,11 @@ class ColorTests(unittest.TestCase):
         self.assertAlmostEqual(int(radians[0, 0]), 191, delta=2)
 
 
-class WindowTests(unittest.TestCase):
+class WindowTests(MainWindowTestCase):
     """The angle histogram in the application."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
-        self.window = MainWindow()
+        super().setUp()
         rng = np.random.default_rng(5)
         layers = []
         for share in (0.25, 0.75):
@@ -195,10 +191,6 @@ class WindowTests(unittest.TestCase):
         self.viewer.hist.gradient.setColorMap(twilight_shifted())
         self.viewer.hist.setLevels(-90.0, 90.0)
         self.app.processEvents()
-
-    def tearDown(self) -> None:
-        self.window._suppress_close_save_prompt = True
-        dispose(self.window)
 
     def settle(self) -> None:
         QTest.qWait(60)

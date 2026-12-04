@@ -1,0 +1,147 @@
+"""A fresh MainWindow for each test (MainWindowTestCase), with the settings
+it changes put back afterwards, and helpers the tests of several modules
+share.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+
+from pyathina.app import (
+    ALIGNMENT_SETTINGS_KEY,
+    COMMAND_SHORTCUTS_SETTINGS_KEY,
+    IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+    MainWindow,
+    RECENT_EXPERIMENTS_SETTINGS_KEY,
+)
+from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+from pyathina.models import ImageStack
+from pyathina.settings import app_settings
+from tests.qt_cleanup import dispose
+
+
+# What a test may change in the settings; each test starts without them, and
+# what was stored before is put back after it.
+SETTINGS_KEYS = (
+    IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+    HDF5ImportProfileDialog.SETTINGS_KEY,
+    HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
+    HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY,
+    RECENT_EXPERIMENTS_SETTINGS_KEY,
+    COMMAND_SHORTCUTS_SETTINGS_KEY,
+    ALIGNMENT_SETTINGS_KEY,
+)
+
+
+class MainWindowTestCase(unittest.TestCase):
+    """Each test gets a new MainWindow (self.window) on default settings:
+    setUp removes the stored image display defaults, HDF5 import profiles,
+    recent experiments, command shortcuts and alignment settings. After the
+    test, its tearDown and its own clean-ups, the profile, image and saved
+    profile windows are closed, the window is deleted without asking to
+    save, and those settings are put back."""
+
+    # Settings groups of the tools a test class uses, such as "sum_rules":
+    # removed before each test and again after its window is deleted.
+    CLEAR_SETTINGS: tuple[str, ...] = ()
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        settings = app_settings()
+        self._saved_settings = {key: settings.value(key, None) for key in SETTINGS_KEYS}
+        for key in SETTINGS_KEYS + self.CLEAR_SETTINGS:
+            settings.remove(key)
+        self.window = MainWindow()
+        # After the test's own clean-ups (they run last in, first out), so
+        # what they undo, such as a drift correction marked as running,
+        # cannot keep the window from closing.
+        self.addCleanup(self._close_window)
+
+    def _close_window(self) -> None:
+        self.window._suppress_close_save_prompt = True
+        for popup in (
+            self.window.z_profile_window,
+            self.window.line_profile_window,
+            self.window.xps_profile_window,
+            self.window.line_slice_window,
+        ):
+            if popup is not None:
+                popup.close()
+        for popup in list(self.window.xps_profile_windows.values()):
+            popup.close()
+        for _item_id, display in list(
+            self.window._all_stack_display_entries()
+        ):
+            display.close()
+        for _profile_id, viewer in list(
+            self.window._all_saved_profile_entries()
+        ):
+            viewer.close()
+        dispose(self.window)
+        settings = app_settings()
+        for key, value in self._saved_settings.items():
+            if value is None:
+                settings.remove(key)
+            else:
+                settings.setValue(key, value)
+        for group in self.CLEAR_SETTINGS:
+            settings.remove(group)
+
+    def _wait_until(self, condition, timeout: float = 5.0) -> bool:
+        end = time.monotonic() + timeout
+        while not condition() and time.monotonic() < end:
+            QTest.qWait(10)
+        return bool(condition())
+
+    def _image_menu(self, item_id: str):
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        menu = display.viewer.marquee.view_box.menu
+        menu.aboutToShow.emit()
+        return display, menu
+
+    def _open_image(
+        self, name, shape, x_range, y_range, units=("µm", "µm")
+    ):
+        stack = ImageStack(np.zeros((1, *shape)), name=name).with_linear_axis_ranges(
+            x_range=x_range, y_range=y_range
+        )
+        for axis, unit in zip(("x", "y"), units):
+            stack.data_array.coords[axis].attrs["units"] = unit
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        QTest.qWait(250)
+        return self.window.stack_display_windows[item_id]
+
+    def _marquee_test_display(self, name: str):
+        data = np.arange(3 * 10 * 10, dtype=float).reshape(3, 10, 10)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.app.processEvents()
+        return item_id, display
+
+    @staticmethod
+    def _menu_texts(menu) -> list[str]:
+        return [action.text() for action in menu.actions() if action.text()]
+
+    @staticmethod
+    def _trigger(menu, text: str) -> None:
+        next(action for action in menu.actions() if action.text() == text).trigger()
