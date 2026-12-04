@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -45,6 +45,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
 
 CURSOR_COLOR = "#00a651"
@@ -67,6 +68,62 @@ class ImageReadout:
     value_label: str = "value"
     value_units: str = ""
     extra: list[str] = field(default_factory=list)  # e.g. the layer
+    # Where the image is drawn: its columns and rows evenly across it (so a
+    # pixel's place on screen when its x or y are not evenly spaced).
+    rect: QRectF | None = None
+
+
+def _pixel_centre(readout: ImageReadout, column: int, row: int) -> tuple[float, float]:
+    """Where pixel (column, row) is drawn."""
+    rows, columns = np.asarray(readout.image).shape
+    rect = readout.rect
+    if rect is None or not rect.width() or not rect.height():
+        return float(readout.x[column]), float(readout.y[row])
+    return (
+        rect.x() + (column + 0.5) * rect.width() / columns,
+        rect.y() + (row + 0.5) * rect.height() / rows,
+    )
+
+
+def _pixel_under(readout: ImageReadout, x: float, y: float) -> tuple[int, int]:
+    """The pixel (column, row) drawn at (x, y), or the nearest."""
+    rows, columns = np.asarray(readout.image).shape
+    rect = readout.rect
+    if rect is None or not rect.width() or not rect.height():
+        return _nearest(readout.x, x), _nearest(readout.y, y)
+
+    def index(value: float, start: float, size: float, count: int) -> int:
+        fraction = (float(value) - start) / size
+        if not math.isfinite(fraction):
+            return 0
+        # On the edge between two pixels, the first (as _nearest).
+        return int(min(max(math.ceil(fraction * count) - 1, 0), count - 1))
+
+    return (
+        index(x, rect.x(), rect.width(), columns),
+        index(y, rect.y(), rect.height(), rows),
+    )
+
+
+def log_axes(plot: pg.PlotItem) -> tuple[bool, bool]:
+    """Whether a graph shows x and y on log axes (its view then holds the
+    log10 of the values)."""
+    return (
+        bool(getattr(plot.getAxis("bottom"), "logMode", False)),
+        bool(getattr(plot.getAxis("left"), "logMode", False)),
+    )
+
+
+def to_view(value: float, log: bool) -> float:
+    """A value where a graph's view has it (its log10 on a log axis)."""
+    value = float(value)
+    if not log:
+        return value
+    return math.log10(value) if value > 0 else math.nan
+
+
+def from_view(value: float, log: bool) -> float:
+    return 10.0 ** float(value) if log else float(value)
 
 
 def label_parts(label: str) -> tuple[str, str]:
@@ -299,6 +356,7 @@ class InfoBar(QFrame):
             menu.addAction("Copy", lambda: QApplication.clipboard().setText(selected))
         menu.addAction("Copy line", self.copy_line)
         menu.exec(self.lbl_values.mapToGlobal(position))
+        menu.deleteLater()
 
 
 def default_traces(plot: pg.PlotItem) -> list[tuple[str, pg.PlotDataItem]]:
@@ -364,6 +422,7 @@ class InfoCursor(QObject):
             item.setZValue(z)
             item.hide()
             plot.addItem(item, ignoreBounds=True)
+            above_drawing(self.view_box, item)  # visible over drawn objects
         self.target.sigPositionChanged.connect(self._dragged)
         self._syncing = False
         self._shown = False
@@ -452,8 +511,7 @@ class InfoCursor(QObject):
                 and min(y0, y1) <= current[1] <= max(y0, y1)
             ):
                 return
-            self.column = _nearest(readout.x, x)
-            self.row = _nearest(readout.y, y)
+            self.column, self.row = _pixel_under(readout, x, y)
             self._placed = True
             return
         traces = self._current_traces()
@@ -462,20 +520,22 @@ class InfoCursor(QObject):
             return
         xs, _ys = item.getOriginalDataset()
         position = self._point_position(item)
+        log_x, _log_y = log_axes(self.plot)
         if self._placed and position is not None:
             (x0, x1), _ = self.view_box.viewRange()
-            if min(x0, x1) <= position[0] <= max(x0, x1):
+            if min(x0, x1) <= to_view(position[0], log_x) <= max(x0, x1):
                 return
-        self.point = _nearest(np.asarray(xs, dtype=np.float64), x)
+        self.point = _nearest(np.asarray(xs, dtype=np.float64), from_view(x, log_x))
         self._placed = True
 
     def _image_position(self, readout: ImageReadout) -> tuple[float, float] | None:
+        """Where the cursor's pixel is drawn (None: off the image)."""
         rows, columns = np.asarray(readout.image).shape
         if not (0 <= self.column < columns and 0 <= self.row < rows):
             return None
         if self.column >= len(readout.x) or self.row >= len(readout.y):
             return None
-        return float(readout.x[self.column]), float(readout.y[self.row])
+        return _pixel_centre(readout, self.column, self.row)
 
     # -------------------------------------------------------------- graph
     def _current_traces(self) -> list[tuple[str, pg.PlotDataItem]]:
@@ -549,7 +609,7 @@ class InfoCursor(QObject):
         self.column = max(0, min(self.column, columns - 1, len(readout.x) - 1))
         self.row = max(0, min(self.row, rows - 1, len(readout.y) - 1))
         x, y = float(readout.x[self.column]), float(readout.y[self.row])
-        self._set_target(x, y)
+        self._set_target(*_pixel_centre(readout, self.column, self.row))
         self.target.show()
         value = image[self.row, self.column]
         return info_lines(
@@ -578,9 +638,14 @@ class InfoCursor(QObject):
         xs, _ys = item.getOriginalDataset()
         self.point = max(0, min(self.point, len(xs) - 1))
         x, y = self._point_position(item)
-        self._set_target(x, y if math.isfinite(y) else 0.0)
-        self.target.setVisible(math.isfinite(x) and math.isfinite(y))
-        self.vline.show()
+        log_x, log_y = log_axes(self.plot)
+        view_x, view_y = to_view(x, log_x), to_view(y, log_y)
+        self._set_target(
+            view_x if math.isfinite(view_x) else 0.0,
+            view_y if math.isfinite(view_y) else 0.0,
+        )
+        self.target.setVisible(math.isfinite(view_x) and math.isfinite(view_y))
+        self.vline.setVisible(math.isfinite(view_x))
         x_name, x_unit = label_parts(self.plot.getAxis("bottom").labelText)
         y_name, y_unit = label_parts(self.plot.getAxis("left").labelText)
         x_unit = x_unit or str(self.plot.getAxis("bottom").labelUnits or "")
@@ -616,8 +681,7 @@ class InfoCursor(QObject):
             readout = self._readout()
             if readout is None:
                 return
-            self.column = _nearest(readout.x, position.x())
-            self.row = _nearest(readout.y, position.y())
+            self.column, self.row = _pixel_under(readout, position.x(), position.y())
         else:
             item = self._trace(self._current_traces())
             if item is None:
@@ -626,12 +690,19 @@ class InfoCursor(QObject):
         self.refresh()
 
     def _nearest_point(self, item, position: QPointF) -> int:
-        """The trace's point under ``position``: the nearest in x when x
-        only grows or only falls (the cursor follows the mouse along the
-        trace), else the nearest on screen."""
+        """The trace's point under ``position`` (in the view: on a log axis
+        the log10 of the value): the nearest in x when x only grows or only
+        falls (the cursor follows the mouse along the trace), else the
+        nearest on screen."""
         xs, ys = item.getOriginalDataset()
-        xs = np.asarray(xs, dtype=np.float64)
-        ys = np.asarray(ys, dtype=np.float64)
+        log_x, log_y = log_axes(self.plot)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xs = np.asarray(xs, dtype=np.float64)
+            ys = np.asarray(ys, dtype=np.float64)
+            if log_x:
+                xs = np.where(xs > 0, np.log10(np.abs(xs)), np.nan)
+            if log_y:
+                ys = np.where(ys > 0, np.log10(np.abs(ys)), np.nan)
         steps = np.diff(xs[np.isfinite(xs)])
         if steps.size and (np.all(steps >= 0) or np.all(steps <= 0)):
             return _nearest(xs, position.x())
@@ -663,7 +734,10 @@ class InfoCursor(QObject):
                 xs, _ys = item.getOriginalDataset()
                 self.point = _nearest(np.asarray(xs, dtype=np.float64), x)
             else:
-                self.point = self._nearest_point(item, QPointF(x, y))
+                log_x, log_y = log_axes(self.plot)
+                self.point = self._nearest_point(
+                    item, QPointF(to_view(x, log_x), to_view(y, log_y))
+                )
         self.refresh()
 
     def step(self, right: int = 0, down: int = 0) -> None:

@@ -6964,11 +6964,7 @@ class ProcessingPanel(QWidget):
         self.spin_stxm_width.setRange(0, 20)
         self.spin_stxm_width.setPrefix("± ")
         self.spin_stxm_width.setSuffix(" layers")
-        self.spin_stxm_width.valueChanged.connect(
-            lambda value: self.spin_stxm_width.setSuffix(
-                " layer" if value == 1 else " layers"
-            )
-        )
+        self.spin_stxm_width.valueChanged.connect(self._stxm_width_suffix)
         self.spin_stxm_width.setToolTip(
             "Average each side over its layer and this many on either side"
         )
@@ -7138,6 +7134,9 @@ class ProcessingPanel(QWidget):
             }[source]
         )
 
+    def _stxm_width_suffix(self, value: int) -> None:
+        self.spin_stxm_width.setSuffix(" layer" if int(value) == 1 else " layers")
+
     def _update_stxm_target(self, item, current_frame) -> None:
         stack = getattr(item, "stack", None) if item is not None else None
         enabled = stack is not None
@@ -7172,6 +7171,7 @@ class ProcessingPanel(QWidget):
                     spin.setRange(0, max(0, count - 1))
                 spin.setValue(int(value))
                 spin.blockSignals(False)
+            self._stxm_width_suffix(self.spin_stxm_width.value())
             if enabled:
                 self.cmb_stxm_map_from.setCurrentIndex(
                     self.cmb_stxm_map_from.findData(
@@ -8667,6 +8667,8 @@ class StackDisplayWindow(QMainWindow):
     roi_changed = pyqtSignal(str)
     line_roi_changed = pyqtSignal(str)
     line_roi_finished = pyqtSignal(str)
+    # An ROI or line drawing stopped unfinished (the drawing tools took over).
+    drawing_stopped = pyqtSignal(str)
     source_geometry_requested = pyqtSignal(str)
     profile_overview_requested = pyqtSignal(str)
     measurement_saved = pyqtSignal(str, object)
@@ -9062,6 +9064,9 @@ class StackDisplayWindow(QMainWindow):
         )
         self.signals.line_profile_finished.connect(
             lambda *_: self.line_roi_finished.emit(self.item_id)
+        )
+        self.signals.drawing_stopped.connect(
+            lambda: self.drawing_stopped.emit(self.item_id)
         )
         self.set_frame(0)
         self._set_aspect_locked(self.chk_lock_aspect.isChecked())
@@ -9492,7 +9497,9 @@ class StackDisplayWindow(QMainWindow):
             return {record["id"]: record for record in records}
 
         shown = {item.object_id: item.record for item in layer.items()}
-        if by_id(saved) != shown:
+        if by_id(saved) != shown or [record["id"] for record in saved] != [
+            item.object_id for item in layer.items()
+        ]:
             layer.set_records(saved)
         else:
             layer.relayout()  # labels follow the units
@@ -10165,6 +10172,7 @@ class StackDisplayWindow(QMainWindow):
             value_label="value",
             value_units=str(self.stack.data_array.attrs.get("units", "") or ""),
             extra=extra,
+            rect=self.viewer._image_rect(),
         )
 
     def _layer_info_text(self, z_value: float) -> str:

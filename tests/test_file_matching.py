@@ -61,6 +61,24 @@ class FilenamePatternTests(unittest.TestCase):
             ],
         )
 
+    def test_pictures_beside_data_files_are_left_out(self) -> None:
+        # A PNG beside a DAT file is mostly a snapshot of it; pictures
+        # alone are loaded.
+        for name in ("img-0042-001.png", "shot-0050-001.png", "shot-0050-002.JPG"):
+            (self.root / name).write_bytes(b"x")
+        self.assertEqual(
+            self.names(find_files_matching(self.root, "*-0042-*")),
+            ["Img-0042-001.dat", "img-0042-002.DAT", "img-0042-010.dat"],
+        )
+        self.assertEqual(
+            self.names(find_files_matching(self.root, "*-0042-*.png")),
+            ["img-0042-001.png"],
+        )
+        self.assertEqual(
+            self.names(find_files_matching(self.root, "shot-0050")),
+            ["shot-0050-001.png", "shot-0050-002.JPG"],
+        )
+
     def test_errors(self) -> None:
         with self.assertRaisesRegex(ValueError, "Enter a filename pattern"):
             filename_pattern_regex("  ")

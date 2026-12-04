@@ -62,7 +62,11 @@ from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role
-from pyathina.ui_features import CompactDoubleSpinBox, RefreshingComboBox
+from pyathina.ui_features import (
+    CompactDoubleSpinBox,
+    RefreshingComboBox,
+    wrap_without_widening,
+)
 
 COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
 CLASS_METADATA_KEY = "pyathina_overlap_classes"
@@ -160,7 +164,11 @@ def auto_levels(image, low_percent: float = 1.0, high_percent: float = 99.0) -> 
 
 
 def otsu_threshold(image, bins: int = 256) -> float:
-    """The level that best splits the pixels into two groups (Otsu)."""
+    """The level that best splits the pixels into two groups (Otsu). When
+    a few hot or dead pixels lie far out (the full range more than twice the
+    0.5–99.5 % range), the histogram spans the percentiles instead, the
+    pixels beyond counting at its ends, so that they do not squeeze the
+    rest into one bin."""
     values = np.asarray(image, dtype=np.float64)
     values = values[np.isfinite(values)]
     if values.size == 0:
@@ -168,6 +176,10 @@ def otsu_threshold(image, bins: int = 256) -> float:
     low, high = float(values.min()), float(values.max())
     if high <= low:
         return low
+    inner_low, inner_high = (float(value) for value in np.percentile(values, [0.5, 99.5]))
+    if inner_high > inner_low and high - low > 2.0 * (inner_high - inner_low):
+        low, high = inner_low, inner_high
+        values = np.clip(values, low, high)
     counts, edges = np.histogram(values, bins=bins, range=(low, high))
     centers = 0.5 * (edges[:-1] + edges[1:])
     weights = counts.astype(np.float64)
@@ -317,12 +329,9 @@ def legend_pixmap(mode: str, palette: str, names, present=(True, True, True), si
     painter.setFont(font)
     # The names sit outside the disks: the first two above, the third below.
     spots = ((0.27, 0.065), (0.73, 0.065), (0.5, 0.935))
-    for (fx, fy), name, shown in zip(spots, names, present):
+    for (fx, fy), text, shown in zip(spots, _legend_names(names), present):
         if not shown:
             continue
-        text = str(name)
-        if len(text) > 12:
-            text = text[:11] + "…"
         rect = QRectF(fx * size - 0.25 * size, fy * size - 7, 0.5 * size, 14)
         painter.setPen(QPen(QColor("#202020")))
         painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), text)
@@ -330,18 +339,49 @@ def legend_pixmap(mode: str, palette: str, names, present=(True, True, True), si
     return pixmap
 
 
-def _layer_name(item, layer: int) -> str:
-    """A map's name: the dataset's, or for a layer of a saved composite the
-    name of the map it holds."""
+def _composite_layer_name(item, layer: int) -> str:
+    """For a layer of a saved composite, the name of the map it holds
+    (else empty)."""
     stack = getattr(item, "stack", None)
     record = stack.data_array.attrs.get(COMPOSITE_METADATA_KEY) if stack is not None else None
     if isinstance(record, dict) and isinstance(record.get("channels"), list):
         channels = record["channels"]
         if 0 <= int(layer) < len(channels) and isinstance(channels[int(layer)], dict):
-            name = str(channels[int(layer)].get("name") or "")
-            if name:
-                return name
+            return str(channels[int(layer)].get("name") or "")
+    return ""
+
+
+def _layer_name(item, layer: int) -> str:
+    """A map's name: the dataset's, or for a layer of a saved composite the
+    name of the map it holds (as the record stores it: a map is found
+    again by this name)."""
+    return _composite_layer_name(item, layer) or str(getattr(item, "name", ""))
+
+
+def _shown_name(item, layer: int) -> str:
+    """A map's name as the legend, the classes and the masks show it: a
+    layer of a stack of more than one also by its energy or number."""
+    name = _composite_layer_name(item, layer)
+    if name:
+        return name
+    stack = getattr(item, "stack", None)
+    if stack is not None and stack.n_images > 1:
+        units = str(stack.axis_units("z") or "").strip()
+        if units in {"", "index"}:
+            return f"{item.name} layer {int(layer)}"
+        return f"{item.name} {stack.z_value(int(layer)):.6g} {units}"
     return str(getattr(item, "name", ""))
+
+
+def _legend_names(names) -> list[str]:
+    """The names cut to fit the legend (12 characters): from the end,
+    unless that leaves two alike, then in the middle."""
+    names = [str(name or "") for name in names]
+    cut = [name if len(name) <= 12 else name[:11] + "…" for name in names]
+    return [
+        short if cut.count(short) < 2 or len(name) <= 12 else name[:5] + "…" + name[-6:]
+        for name, short in zip(names, cut)
+    ]
 
 
 def _system_path(item) -> str:
@@ -467,7 +507,10 @@ class RGBCompositeWindow(QMainWindow):
             chip.setFixedSize(16, 16)
             combo = RefreshingComboBox(lambda i=index: self._fill_combo(i))
             combo.setMinimumWidth(170)
-            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(12)  # under the 170 px minimum
             low = CompactDoubleSpinBox(significant_digits=5)
             high = CompactDoubleSpinBox(significant_digits=5)
             threshold = CompactDoubleSpinBox(significant_digits=5)
@@ -558,6 +601,8 @@ class RGBCompositeWindow(QMainWindow):
         set_label_role(self.lbl_error, "warning")
         self.lbl_error.hide()
         layout.addWidget(self.lbl_error)
+        for label in (self.lbl_status, self.lbl_error):
+            wrap_without_widening(label)  # the tooltip has the whole line
 
         buttons = QHBoxLayout()
         self.btn_auto = QPushButton("Auto levels")
@@ -670,7 +715,7 @@ class RGBCompositeWindow(QMainWindow):
         return [
             item
             for item in self._image_items()
-            if item.stack is not None and not item.stack.is_4d
+            if item.stack is not None and not item.is_4d
         ]
 
     def _fill_combo(self, index: int) -> None:
@@ -839,13 +884,16 @@ class RGBCompositeWindow(QMainWindow):
         return [self._channel_image(index) for index in range(CHANNELS)]
 
     def channel_names(self) -> list[str]:
+        """The maps' names as the legend, the classes and the masks show
+        them (see _shown_name)."""
         names = []
         for channel in self._channels():
-            names.append(_layer_name(*channel[:2]) if channel is not None else "")
+            names.append(_shown_name(*channel[:2]) if channel is not None else "")
         return names
 
     def _show_error(self, text: str) -> None:
         self.lbl_error.setText(text)
+        self.lbl_error.setToolTip(text)
         self.lbl_error.setVisible(bool(text))
 
     def refresh(self) -> None:
@@ -914,14 +962,17 @@ class RGBCompositeWindow(QMainWindow):
             if channel is None:
                 continue
             item, layer, image = channel
-            text = _layer_name(item, layer)
-            if text != str(item.name):  # a layer of a saved composite
+            text = _composite_layer_name(item, layer)
+            if text:  # a layer of a saved composite
                 text += f" ({item.name}, layer {layer})"
             elif item.stack.n_images > 1:
-                text += f" (layer {layer})"
+                text = f"{item.name} (layer {layer})"
+            else:
+                text = str(item.name)
             parts.append(text)
         rows, columns = first[2].shape
         self.lbl_status.setText(f"{columns} × {rows} px · " + " · ".join(parts))
+        self.lbl_status.setToolTip(self.lbl_status.text())
         self._update_buttons()
 
     @staticmethod
@@ -968,8 +1019,19 @@ class RGBCompositeWindow(QMainWindow):
                 for index, shown in enumerate(self._present)
             )
             self.table.setRowHidden(code, missing)
+        # Tall enough for every class (no scrolling for eight rows), with at
+        # most a line per map of the class: longer names are cut (the
+        # tooltip has them), so they never make the window taller.
+        self.table.setWordWrap(False)
         self.table.resizeRowsToContents()
-        # Tall enough for every class: no scrolling for eight rows.
+        one_line = self.table.rowHeight(0)
+        self.table.setWordWrap(True)  # long names break at " + "
+        self.table.resizeRowsToContents()
+        line = self.table.fontMetrics().lineSpacing()
+        for code in range(len(CLASS_COLORS)):
+            most = one_line + (max(1, code.bit_count()) - 1) * line
+            if self.table.rowHeight(code) > most:
+                self.table.setRowHeight(code, most)
         height = self.table.horizontalHeader().height() + 2 * self.table.frameWidth()
         height += sum(
             self.table.rowHeight(code)
@@ -1109,9 +1171,13 @@ class RGBCompositeWindow(QMainWindow):
         return self._save_stack(stack, "class mask")
 
     def _fill_mask_menu(self) -> None:
+        """The classes that can occur: none that needs an absent map."""
         self._mask_menu.clear()
+        present = [channel is not None for channel in self._channels()]
         names = class_names(self.channel_names())
         for code, name in enumerate(names):
+            if any(code & (1 << index) and not shown for index, shown in enumerate(present)):
+                continue
             swatch = QPixmap(12, 12)
             swatch.fill(QColor(CLASS_COLORS[code]))
             action = self._mask_menu.addAction(name)

@@ -64,7 +64,12 @@ from pyathina.plot_defaults import show_grid
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, FlowLayout
+from pyathina.ui_features import (
+    CompactDoubleSpinBox,
+    ElidedLabel,
+    FlowLayout,
+    wrap_without_widening,
+)
 
 AXIS_MODES = ("binding", "kinetic", "xas")
 AXIS_LABELS = {
@@ -94,7 +99,8 @@ def guess_axis_mode(x_label: str) -> str:
     text = str(x_label).casefold()
     if "binding" in text:
         return "binding"
-    if "kinetic" in text:
+    # PEEM spectra over the start voltage (STV) are on a kinetic scale.
+    if any(word in text for word in ("kinetic", "start voltage", "stv", "start energy")):
         return "kinetic"
     if "photon" in text or "hv" in text or "hν" in text:
         return "xas"
@@ -271,6 +277,11 @@ class ComponentCard(QFrame):
             c for c in self._window.model.components
             if c.uid != component.uid and not c.is_step
         ]
+        # Not those that take their widths from this one: a loop.
+        others = [
+            c for c in others
+            if not pf.takes_widths_from(self._window.model, c, component)
+        ]
         visible = bool(others) and not component.is_step
         self.lbl_widths.setVisible(visible)
         self.cmb_widths.setVisible(visible)
@@ -327,6 +338,9 @@ class ComponentCard(QFrame):
         self.component.shape = shape
         if self.component.is_step != was_step:
             self.component.widths_from = ""
+        if self.component.is_step and not was_step:
+            # A step lends no widths: those that took them keep them.
+            self._window.release_widths(self.component)
         self.edited.emit(self.component.uid, "structure")
 
     def _doublet_changed(self, checked: bool) -> None:
@@ -344,10 +358,15 @@ class ComponentCard(QFrame):
         uid = str(self.cmb_widths.currentData() or "")
         if uid == self.component.widths_from:
             return
+        source = self._window.model.find(uid) if uid else None
+        if source is not None and (
+            source is self.component
+            or pf.takes_widths_from(self._window.model, source, self.component)
+        ):
+            self._fill_widths()  # a loop: as it was
+            return
         self.about_to_edit.emit()
         self.component.widths_from = uid
-        if uid and pf.width_source(self._window.model, self.component) is self.component:
-            self.component.widths_from = ""  # a loop
         self.edited.emit(self.component.uid, "structure")
 
 
@@ -443,8 +462,8 @@ class PeakFitWindow(QMainWindow):
         order = np.argsort(x[keep], kind="stable")
         self._x_raw = x[keep][order]
         self._y_raw = y[keep][order]
-        if self._x_raw.size < 3:
-            raise ValueError("The spectrum needs at least three points to fit.")
+        if self._x_raw.size < 4:
+            raise ValueError("The spectrum needs at least four points to fit.")
         self._x = self._x_raw
         self._y = self._y_raw
         self.source_name = str(source_name)
@@ -481,7 +500,8 @@ class PeakFitWindow(QMainWindow):
         body.addWidget(self._build_controls())
         body.addWidget(self._build_plots(), stretch=1)
         outer.addLayout(body, stretch=1)
-        self.lbl_readout = QLabel(" ")
+        # Shortened to fit: the readout never widens the window.
+        self.lbl_readout = ElidedLabel(" ")
         set_label_role(self.lbl_readout, "hint")
         outer.addWidget(self.lbl_readout)
         self.setCentralWidget(central)
@@ -548,8 +568,8 @@ class PeakFitWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
-        source = QLabel(self.source_name)
-        source.setWordWrap(True)
+        source = wrap_without_widening(QLabel(self.source_name))
+        source.setToolTip(self.source_name)
         set_label_role(source, "heading")
         layout.addWidget(source)
 
@@ -933,9 +953,18 @@ class PeakFitWindow(QMainWindow):
     def _initialize_background(self, model: pf.FitModel | None = None) -> None:
         model = self.model if model is None else model
         if self.axis_mode() == "xas":
+            before = self._normalizing_points(model)
             pf.initialize_edge_background(model, self._x, self._y)
+            if model is self.model and self._normalizing_points(model) != before:
+                # Points found again: normalized by them.
+                self._renormalize_by_points()
         else:
             pf.initialize_background(model, self._x, self._y)
+
+    @staticmethod
+    def _normalizing_points(model: pf.FitModel) -> tuple | None:
+        steps = model.edge_steps
+        return None if steps is None else (steps.pre, steps.post, steps.average)
 
     def _invert_axes(self, invert: bool) -> None:
         for view in (self.plot, self.residual_plot):
@@ -984,13 +1013,20 @@ class PeakFitWindow(QMainWindow):
     def _apply_normalization(self, on: bool) -> None:
         """Normalize (or not) and scale the components' heights along, so
         the model stays on the data."""
-        old_spread = float(np.ptp(self._y)) or 1.0
+        # Heights in the units shown: × the old edge step (the data as
+        # measured) ÷ the new one, with its sign (a falling edge flips).
+        old = self._normalization
         error = self._normalize_data(on)
         if error:
             self.chk_normalize.blockSignals(True)
             self.chk_normalize.setChecked(False)
             self.chk_normalize.blockSignals(False)
-        scale = (float(np.ptp(self._y)) or 1.0) / old_spread
+        old_step = float(old["edge_step"]) if old is not None else 1.0
+        new_step = (
+            float(self._normalization["edge_step"])
+            if self._normalization is not None else 1.0
+        )
+        scale = old_step / new_step if new_step and np.isfinite(new_step) else 1.0
         for component in self.model.components:
             component.height.value *= scale
         self._initialize_background()
@@ -1238,7 +1274,9 @@ class PeakFitWindow(QMainWindow):
         if component is None:
             return None
         if line["doublet"]:
-            direction = 1.0 if self.model.binding_energy else -1.0
+            # The partner lies at a higher binding (and photon) energy, so at
+            # a lower kinetic energy.
+            direction = -1.0 if self.axis_mode() == "kinetic" else 1.0
             component.doublet = True
             component.partner = line["partner"]
             component.splitting = pf.Parameter(direction * float(line["splitting"]), True)
@@ -1260,7 +1298,7 @@ class PeakFitWindow(QMainWindow):
             self.axis_mode() == "binding"
             and low <= position <= high
         ):
-            current = pf.evaluate(self.model, [position]).total[0] if self.model.components else None
+            current = self._model_at(position) if self.model.components else None
             data = float(np.interp(position, self._x, self._y))
             base = current if current is not None else float(
                 np.interp(position, self._x, self._baseline_guess())
@@ -1275,6 +1313,22 @@ class PeakFitWindow(QMainWindow):
             self._initialize_background()
             self._sync_model_widgets()
         return component
+
+    def _model_at(self, position: float) -> float | None:
+        """The model (with its background) at ``position``, worked out over
+        the fit range as drawn: the Shirley and data backgrounds need it
+        all."""
+        x_fit, y_fit = pf.in_range(self.model, self._x, self._y)
+        if x_fit.size < 2:
+            return None
+        fixed = None
+        if self.model.background in pf.DATA_BACKGROUNDS:
+            try:
+                fixed = pf.data_background(self.model, x_fit, y_fit)
+            except ValueError:
+                fixed = None
+        evaluation = pf.evaluate(self.model, x_fit, fixed)
+        return float(np.interp(position, x_fit, evaluation.total))
 
     def _baseline_guess(self) -> np.ndarray:
         count = max(1, self._x.size // 20)
@@ -1299,8 +1353,19 @@ class PeakFitWindow(QMainWindow):
         # from (those that took them from it take them from there now).
         source = pf.width_source(self.model, component)
         self.model.components.remove(component)
+        self.release_widths(component, source)
+        self._rebuild_cards()
+        self._model_edited()
+
+    def release_widths(
+        self, component: pf.Component, source: pf.Component | None = None
+    ) -> None:
+        """The components that took their widths from ``component`` take
+        them from ``source`` (the component it took them from) now, or keep
+        them as their own."""
+        source = component if source is None else source
         for other in self.model.components:
-            if other.widths_from != uid:
+            if other is component or other.widths_from != component.uid:
                 continue
             if source is not component and source is not other:
                 other.widths_from = source.uid
@@ -1310,8 +1375,6 @@ class PeakFitWindow(QMainWindow):
                 parameter = getattr(source, name)
                 setattr(other, name, pf.Parameter(float(parameter.value), parameter.fixed))
             other.widths_from = ""
-        self._rebuild_cards()
-        self._model_edited()
 
     def _rebuild_cards(self) -> None:
         for card in self.cards.values():
@@ -1807,6 +1870,9 @@ class PeakFitWindow(QMainWindow):
             label = "normalized" if name == "data" else name
             curve_details = dict(details, curve=label)
             payload.append((x, y, "fit" if name == "fit" else f"fit_{label}", curve_details))
+        # The fit first: it is the curve that opens (the normalized data,
+        # when there is one, goes to the Data Browser with the rest).
+        payload.sort(key=lambda entry: entry[2] != "fit")
         self.result_ready.emit(payload)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)

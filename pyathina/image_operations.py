@@ -22,6 +22,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 
 
@@ -1948,12 +1949,42 @@ def subset_layer_metadata(
             updated["value"] = [deepcopy(values[index]) for index in indices]
         result[key] = updated
 
+    marks = attrs.get(MEASUREMENT_METADATA_KEY)
+    if isinstance(marks, (list, tuple)):
+        result[MEASUREMENT_METADATA_KEY] = _marks_on_layers(marks, indices)
+
     if not found_layer_metadata:
         labels = _default_layer_labels(source_name, n_images)
         result[STACKED_DATA_METADATA_KEY] = [
             labels[index] for index in indices
         ]
     return result
+
+
+def _marks_on_layers(marks, indices: list[int]) -> list:
+    """Measurement marks after the stack keeps the layers ``indices``: a
+    mark on one layer goes with it (to its new place), and goes when its
+    layer goes; a mark on every layer stays."""
+    new_place: dict[int, int] = {}
+    for new_index, old_index in enumerate(indices):
+        new_place.setdefault(int(old_index), new_index)
+    kept = []
+    for mark in marks:
+        if not isinstance(mark, dict):
+            kept.append(deepcopy(mark))
+            continue
+        layer = mark.get("layer")
+        if layer is None or isinstance(layer, bool):
+            kept.append(deepcopy(mark))
+            continue
+        try:
+            old_index = int(layer)
+        except (TypeError, ValueError, OverflowError):
+            kept.append(deepcopy(mark))
+            continue
+        if old_index in new_place:
+            kept.append({**deepcopy(mark), "layer": new_place[old_index]})
+    return kept
 
 
 def _validated_axis_values(

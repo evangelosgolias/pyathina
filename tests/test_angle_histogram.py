@@ -239,6 +239,49 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(histogram.histogram.total, expected)
         self.assertFalse(histogram.lbl_error.isVisible())
 
+    def test_a_saved_histogram_keeps_its_area_and_path(self) -> None:
+        folder = self.window.experiment.create_folder("maps")
+        self.window.experiment.move_item(self.item_id, folder.folder_id)
+        histogram = self.open_histogram()
+        histogram.cmb_pixels.setCurrentIndex(histogram.cmb_pixels.findData("roi"))
+        self.viewer.show_roi(True)
+        self.viewer.set_roi(5.0, 5.0, 10.0, 10.0)
+        self.settle()
+        metadata = histogram.profile_array().attrs["pyathina_analysis"]
+        geometry = metadata["geometry"]
+        self.assertEqual(geometry["type"], "rectangular_roi")
+        self.assertEqual(
+            tuple(geometry["physical"]), tuple(self.viewer.get_roi_bounds())
+        )
+        self.assertEqual(len(geometry["pixel"]), 4)
+        self.assertEqual(
+            metadata["source"]["data_browser_path"],
+            self.window.experiment.item_path(self.item_id),
+        )
+        self.assertNotEqual(metadata["source"]["data_browser_path"], "phase")
+
+    def test_long_names_never_widen_the_window(self) -> None:
+        long = "a_rather_long_dataset_name_from_the_beamline_scan_0042_" * 3
+        self.window.experiment.rename_item(self.amp_id, long + "amplitude")
+        histogram = self.open_histogram()
+        width = histogram.width()
+        self.assertLess(width, 700)
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(self.amp_id))
+        self.window.experiment.rename_item(self.item_id, long + "phase")
+        histogram.refresh()
+        self.settle()
+        self.assertEqual(histogram.width(), width)
+        self.assertIn(long, histogram.lbl_target.toolTip())
+
+    def test_4d_datasets_are_not_offered_as_only_where(self) -> None:
+        hyper = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 2, 30, 40), np.float32), name="hyper")
+        )
+        histogram = self.open_histogram()
+        histogram._fill_only_where()
+        self.assertLess(histogram.cmb_only.findData(hyper), 0)
+
     def test_only_where_another_map_is_high_enough(self) -> None:
         histogram = self.open_histogram()
         histogram._fill_only_where()

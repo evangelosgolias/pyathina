@@ -24,6 +24,8 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 
+from pyathina.drawing import above_drawing
+from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_measurement import CURSOR_COLORS
 from pyathina.toolbar import ToolButton
@@ -109,6 +111,7 @@ class PointTraceMarks:
         self.item.setZValue(66)
         self.item.hide()
         plot.addItem(self.item, ignoreBounds=True)
+        above_drawing(plot.getViewBox(), self.item)  # over drawn objects
         self._dots: dict[object, list[tuple[float, float, str]]] = {}
 
     def set_dots(self, source, dots) -> None:
@@ -218,7 +221,10 @@ class PointTrace(QObject):
         if not self.is_enabled():
             return
         if self.view_box.sceneBoundingRect().contains(scene_pos):
-            self._hover_x = float(self.view_box.mapSceneToView(scene_pos).x())
+            # In the graph's units (on a log axis the view holds log10).
+            self._hover_x = from_view(
+                self.view_box.mapSceneToView(scene_pos).x(), log_axes(self.plot)[0]
+            )
         else:
             self._hover_x = None
         self.update()
@@ -274,7 +280,12 @@ class PointTrace(QObject):
         if index >= len(xs) or index >= len(ys) or not np.isfinite(ys[index]):
             self.graph_dot.hide()
             return
-        self.graph_dot.setData(spots=[dot_spot(xs[index], ys[index], "hover")])
+        log_x, log_y = log_axes(self.plot)
+        x, y = to_view(xs[index], log_x), to_view(ys[index], log_y)
+        if not (np.isfinite(x) and np.isfinite(y)):
+            self.graph_dot.hide()
+            return
+        self.graph_dot.setData(spots=[dot_spot(x, y, "hover")])
         self.graph_dot.show()
 
     def _emit(self, dots) -> None:

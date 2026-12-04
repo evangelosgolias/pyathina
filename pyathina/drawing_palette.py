@@ -33,7 +33,7 @@ from pyathina.drawing import (
     normalize_style,
 )
 from pyathina.icons import set_icon
-from pyathina.theme import set_button_role, set_label_role, tokens
+from pyathina.theme import set_button_role, set_label_role, set_themed_style, tokens
 
 TOOL_BUTTONS = (
     ("select", "pointer", "Select, move and resize (Esc)"),
@@ -93,7 +93,7 @@ def _rule() -> QFrame:
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
     line.setFrameShadow(QFrame.Shadow.Plain)
-    line.setStyleSheet(f"color: {tokens().neutral_border};")
+    set_themed_style(line, "rule")
     return line
 
 
@@ -128,6 +128,9 @@ class DrawingPalette(QWidget):
     def _build_controls(self) -> None:
         self.lbl_target = QLabel()
         set_label_role(self.lbl_target, "hint")
+        # Its style is set again when the appearance changes: the dash
+        # pictures, drawn in the text color, follow then.
+        self.lbl_target.installEventFilter(self)
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         self.tool_buttons: dict[str, QPushButton] = {}
@@ -162,6 +165,7 @@ class DrawingPalette(QWidget):
                 self.cmb_dash.count() - 1, label, Qt.ItemDataRole.ToolTipRole
             )
         self.cmb_dash.setToolTip("Line style")
+        self._dash_text_color = tokens().text
         self.cmb_dash.currentIndexChanged.connect(
             lambda _index: self._apply({"dash": self.cmb_dash.currentData()})
         )
@@ -348,10 +352,30 @@ class DrawingPalette(QWidget):
         layout.addWidget(self.btn_done)
         self.setFixedWidth(self.sizeHint().width())
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        if (
+            watched is getattr(self, "lbl_target", None)
+            and event.type() == QEvent.Type.StyleChange
+        ):
+            self._repaint_dash_icons()
+        return super().eventFilter(watched, event)
+
+    def _repaint_dash_icons(self) -> None:
+        """Draw the line style pictures again in the current text color."""
+        color = tokens().text
+        if color == self._dash_text_color:
+            return
+        self._dash_text_color = color
+        for index in range(self.cmb_dash.count()):
+            self.cmb_dash.setItemIcon(
+                index, _dash_icon(str(self.cmb_dash.itemData(index)))
+            )
+
     # ------------------------------------------------------------ layer
     def _layer_signals(self, layer: DrawingLayer) -> tuple:
         return (
             (layer.selection_changed, self._refresh),
+            (layer.shown_changed, self._refresh),
             (layer.tool_changed, self._tool_changed),
             (layer.changed, self._changed),
             (layer.active_changed, self._layer_active_changed),

@@ -877,6 +877,7 @@ class LineSliceWindow(QMainWindow):
             x_units=x_unit,
             y_label=y_name or "z",
             y_units=y_unit,
+            rect=getattr(self, "_image_rect", None),
         )
 
     def set_current_value(self, value: float) -> None:

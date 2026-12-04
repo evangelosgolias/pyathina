@@ -626,6 +626,23 @@ class AppTests(unittest.TestCase):
         np.testing.assert_array_equal(display.stack.data, hyper()[1])
         self.assertEqual(display.current_index, 3)
 
+    def test_drawings_stay_with_the_4d_dataset(self) -> None:
+        from pyathina.drawing import DRAWING_METADATA_KEY
+
+        display = self.window.stack_display_windows[self.item_id]
+        record = {"id": "t", "kind": "text", "points": [[1, 1]], "text": "a"}
+        self.window._save_drawing_state(self.item_id, [record])
+        stored = self.item.full_stack.data_array.attrs[DRAWING_METADATA_KEY]
+        self.assertEqual([value["id"] for value in stored], ["t"])
+        # Another chunk is another view of the same dataset: the drawing
+        # stays, and it is saved with the dataset.
+        self.window.set_item_chunk(self.item_id, 1)
+        layer = display.viewer.drawing_layer
+        self.assertEqual([item.object_id for item in layer.items()], ["t"])
+        self.assertIs(
+            self.item.stack.data_array.attrs, self.item.full_stack.data_array.attrs
+        )
+
     def test_remove_images_from_every_chunk(self) -> None:
         with (
             patch.object(QInputDialog, "getText", return_value=("1,2", True)),

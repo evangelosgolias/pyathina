@@ -71,6 +71,7 @@ from pyathina.analysis import (
     plane_profile_stack,
     rectangular_roi_metadata,
     source_metadata,
+    stored_analysis_metadata,
     z_profile_data_array,
 )
 from pyathina.experiment import (
@@ -180,6 +181,7 @@ from pyathina.igor_io import (
 from pyathina.io import (
     MATCHABLE_IMAGE_SUFFIXES,
     find_files_matching,
+    prefer_data_files,
     list_dat_files_in_folder,
     HDF5_FILE_EXTENSIONS,
     load_all_stacks_from_h5,
@@ -258,16 +260,15 @@ from pyathina.cloud_files import (
     total_size,
 )
 from pyathina.drawing import (
-    DRAWING_METADATA_KEY,
-    LEGACY_COLOR_WHEEL_KEY,
-    LEGACY_SCALE_BAR_KEY,
     PROFILE_KIND,
     PROFILE_STYLE,
     normalize_style,
+    rescaled_drawing,
+    with_drawing,
 )
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.info_cursor import info_cursor_for
-from pyathina.measurement_marks import mark_units, split_records
+from pyathina.measurement_marks import mark_units
 from pyathina.workers import (
     AlignmentWorker,
     BackgroundCall,
@@ -295,7 +296,6 @@ from pyathina.workspace import (
     HDF5ImportProfileDialog,
     ImageFilterDialog,
     IndividualProcessingWindow,
-    MEASUREMENT_METADATA_KEY,
     FolderNoteDialog,
     MetadataDialog,
     NotebookWindow,
@@ -570,6 +570,8 @@ class MainWindow(QMainWindow):
         # One sum-rules window, kept when closed (its settings and history).
         self.sum_rules_window: SumRulesWindow | None = None
         self._sum_rules_inputs: dict = {}
+        # w1 and w2 as their spectra were made (see _sum_rules_state).
+        self._sum_rules_made_from: list = []
         self._sum_rules_timer = QTimer(self)
         self._sum_rules_timer.setSingleShot(True)
         self._sum_rules_timer.setInterval(80)
@@ -3876,8 +3878,21 @@ class MainWindow(QMainWindow):
         self.settings.sync()
 
     def _effective_command_shortcuts(self) -> dict[str, str]:
-        shortcuts = self._command_default_shortcuts()
-        shortcuts.update(self._command_shortcuts)
+        defaults = self._command_default_shortcuts()
+        chosen = self._command_shortcuts
+        # A key the user gave a command stays theirs: a default that is the
+        # same key (of a command added by an update, say) gives way.
+        taken = {
+            shortcut
+            for command_id, shortcut in chosen.items()
+            if shortcut and shortcut != defaults.get(command_id, "")
+        }
+        shortcuts = {
+            command_id: shortcut
+            for command_id, shortcut in defaults.items()
+            if command_id in chosen or shortcut not in taken
+        }
+        shortcuts.update(chosen)
         return {
             command_id: shortcut
             for command_id, shortcut in shortcuts.items()
@@ -5924,7 +5939,7 @@ class MainWindow(QMainWindow):
             )
             return
         marker = f"-{identifier}-"
-        matches = [
+        matches = prefer_data_files(
             path
             for path in root.iterdir()
             if (
@@ -5932,7 +5947,7 @@ class MainWindow(QMainWindow):
                 and marker in path.name
                 and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
             )
-        ]
+        )
         if not matches:
             QMessageBox.information(
                 self,
@@ -7018,6 +7033,17 @@ class MainWindow(QMainWindow):
                 axis_labels=labels,
                 axis_units=units,
             )
+            # The drawing and the marks stay on their pixels.
+            moved = rescaled_drawing(
+                scaled_stack.data_array.attrs,
+                self._stack_xy_values(item.full_stack),
+                self._stack_xy_values(scaled_stack),
+                mark_units(
+                    scaled_stack.axis_units("x"), scaled_stack.axis_units("y")
+                ),
+            )
+            if moved is not None:
+                scaled_stack.data_array.attrs = moved
             item = self.experiment.update_stack(
                 item.item_id,
                 scaled_stack,
@@ -7184,6 +7210,13 @@ class MainWindow(QMainWindow):
         except (KeyError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot make copy", str(exc))
             return
+        # A copy of a saved profile does not mark the image a second time
+        # over the original's mark: its On image starts off.
+        resolved = self._analysis_annotation(copied)
+        if resolved is not None and resolved[1].get("shown", False):
+            metadata, annotation = resolved
+            annotation["shown"] = False
+            self._store_analysis_metadata(copied, metadata)
         self._mark_experiment_dirty("make_copy")
         self._refresh_browser(select_id=copied.item_id)
         self.statusBar().showMessage(f"Created independent copy {copied.name}.")
@@ -7353,6 +7386,7 @@ class MainWindow(QMainWindow):
             name=result.name,
             kind="average",
             parent_id=item.parent_id,
+            derived=True,  # marks on a layer have no place on the average
         )
         removed_ids = {item.item_id}
         if backup is not None:
@@ -7932,7 +7966,7 @@ class MainWindow(QMainWindow):
     def _info_cursor_window(self):
         """The window ⌘I works on: the front window when it has an image or
         a graph to read, else the active image window."""
-        active = QApplication.activeWindow()
+        active = self._front_window()
         if active is not None and hasattr(active, "make_info_cursor"):
             return active
         window = self._active_stack_display_window
@@ -8032,6 +8066,24 @@ class MainWindow(QMainWindow):
             self._effective_command_shortcuts().get("drawing_tools", ""),
         )
 
+    @staticmethod
+    def _stack_xy_values(stack: ImageStack) -> tuple[np.ndarray, np.ndarray]:
+        coords = stack.data_array.coords
+        return np.asarray(coords["x"].values), np.asarray(coords["y"].values)
+
+    @staticmethod
+    def _replace_item_attrs(item: ExperimentItem, attrs: dict) -> None:
+        """Make ``attrs`` the dataset's metadata, changing its dictionary in
+        place: the chunk view of a 4D dataset shares the 4D dataset's own
+        (a new dictionary would stay with the view and be lost)."""
+        targets = [item.stack.data_array.attrs]
+        full = item.full_stack
+        if full is not None and full.data_array.attrs is not targets[0]:
+            targets.append(full.data_array.attrs)
+        for target in targets:
+            target.clear()
+            target.update(attrs)
+
     def _save_drawing_state(self, item_id: str, records) -> None:
         """Keep the drawing in the dataset's metadata: the objects under the
         drawing key, the measurement marks under theirs; the saved profiles'
@@ -8046,27 +8098,30 @@ class MainWindow(QMainWindow):
             if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND)
         ]
         stack = item.stack
-        drawings, marks = split_records(
-            records, mark_units(stack.axis_units("x"), stack.axis_units("y"))
+        attrs = with_drawing(
+            stack.data_array.attrs,
+            records,
+            mark_units(stack.axis_units("x"), stack.axis_units("y")),
         )
-        attrs = dict(stack.data_array.attrs)
-        if drawings:
-            attrs[DRAWING_METADATA_KEY] = drawings
-        else:
-            attrs.pop(DRAWING_METADATA_KEY, None)
-        marks_changed = attrs.get(MEASUREMENT_METADATA_KEY, []) != marks
-        if marks or MEASUREMENT_METADATA_KEY in attrs:
-            attrs[MEASUREMENT_METADATA_KEY] = marks
-        # A scale bar or color wheel saved before they were drawing objects
-        # is one of the records now (or was removed with the tools).
-        attrs.pop(LEGACY_SCALE_BAR_KEY, None)
-        attrs.pop(LEGACY_COLOR_WHEEL_KEY, None)
-        item.stack.data_array.attrs = attrs
+        self._replace_item_attrs(item, attrs)
+        self.experiment.touch(item.item_id)
         for window in self._stack_displays_for_item(item.item_id):
             window.load_drawing()
-        if marks_changed:
-            self._refresh_browser(select_id=item.item_id)
+        self._schedule_drawing_preview()
         self._schedule_modified_marker()
+
+    def _schedule_drawing_preview(self) -> None:
+        """The Data Browser's preview and metadata show a drawing change
+        once the edits pause: a drag or a held arrow key sends many, and
+        the browser keeps its selection."""
+        timer = getattr(self, "_drawing_preview_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(150)
+            timer.timeout.connect(self._refresh_browser_preview)
+            self._drawing_preview_timer = timer
+        timer.start()
 
     def bin_active_image(self) -> None:
         context = self._active_context()
@@ -10200,6 +10255,7 @@ class MainWindow(QMainWindow):
                 save_profile=lambda profile, name: self._save_line_analysis(
                     profile, name=name, kind="angle histogram"
                 ),
+                item_path=lambda item: self.experiment.item_path(item.item_id),
             )
             self.angle_histogram_window = window
         target = self._angle_histogram_target()
@@ -10299,7 +10355,7 @@ class MainWindow(QMainWindow):
                 target.stack,
             )
         elif reference.stack is not None and not reference.is_4d:
-            values = np.asarray(reference.stack.data, dtype=np.float64)
+            values = reference.stack.data  # read a layer at a time, not copied
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")
         record = {
@@ -11275,6 +11331,7 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
+        show_on_source: bool = True,
     ) -> ExperimentItem | None:
         source_profile = self.experiment.get(str(source_profile_id))
         if source_profile is None or source_profile.profile is None:
@@ -11336,7 +11393,9 @@ class MainWindow(QMainWindow):
             name=f"{source_profile.name}_{safe_name}",
             kind=kind,
         )
-        annotated = self._annotate_saved_analysis(item)
+        annotated = self._annotate_saved_analysis(
+            item, show_on_source=show_on_source
+        )
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(item.item_id)
@@ -11798,6 +11857,7 @@ class MainWindow(QMainWindow):
             )
         )
         window.drawing_changed.connect(self._save_drawing_state)
+        window.drawing_stopped.connect(self._on_display_drawing_stopped)
         window.signals.left_clicked.connect(
             lambda x, y, item_id=item.item_id: (
                 self._on_display_left_clicked(item_id, x, y)
@@ -11929,7 +11989,8 @@ class MainWindow(QMainWindow):
     ) -> list[ExperimentItem]:
         result = []
         for item in self.experiment.items():
-            metadata = get_analysis_metadata(item)
+            # Read only, so no copy (the Plot menu asks after every command).
+            metadata = stored_analysis_metadata(item)
             if not isinstance(metadata, dict):
                 continue
             source = metadata.get("source", {})
@@ -14107,6 +14168,15 @@ class MainWindow(QMainWindow):
         display.activateWindow()
         self._focus_display_viewport(display)
         self.notify(message)
+
+    def _on_display_drawing_stopped(self, item_id: str) -> None:
+        """An ROI or line drawing was stopped unfinished (the drawing tools
+        took the mouse): the profile or OD that was to follow it is off, so
+        a later change of an ROI does not start it."""
+        if self._pending_profile_after_draw.pop(str(item_id), None) is None:
+            return
+        display = self.stack_display_windows.get(str(item_id))
+        self._clear_profile_draw_selection_if_idle(display)
 
     def _clear_profile_draw_selection_if_idle(self, display=None) -> None:
         viewer = getattr(display, "viewer", None)
@@ -16510,6 +16580,7 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
+        show_on_source: bool = True,
     ) -> ExperimentItem | None:
         if window is None or not isinstance(window._analysis_metadata, dict):
             return None
@@ -16568,7 +16639,9 @@ class MainWindow(QMainWindow):
             name=f"{window._source_name}_{safe_name}_{suffix}",
             kind=kind,
         )
-        annotated = self._annotate_saved_analysis(item)
+        annotated = self._annotate_saved_analysis(
+            item, show_on_source=show_on_source
+        )
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(item.item_id)
@@ -16584,6 +16657,7 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
+        show_on_source: bool = True,
     ) -> ExperimentItem | None:
         """Save the result of a 1D operation next to its profile; returns
         the saved item (None when nothing was saved)."""
@@ -16595,6 +16669,7 @@ class MainWindow(QMainWindow):
                 result_name,
                 details,
                 display=display,
+                show_on_source=show_on_source,
             )
         if isinstance(target, SavedProfilesOverviewWindow):
             payload = target.operation_result_payload(
@@ -16605,7 +16680,9 @@ class MainWindow(QMainWindow):
             )
             if payload is None:
                 return None
-            return self._save_overview_profile_operation(*payload, display=display)
+            return self._save_overview_profile_operation(
+                *payload, display=display, show_on_source=show_on_source
+            )
         return self._save_profile_operation(
             target,
             profile_type,
@@ -16614,6 +16691,7 @@ class MainWindow(QMainWindow):
             result_name,
             details,
             display=display,
+            show_on_source=show_on_source,
         )
 
     def _save_saved_profile_operation(
@@ -16625,6 +16703,7 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
+        show_on_source: bool = True,
     ) -> ExperimentItem | None:
         item = self.experiment.get(window.item_id)
         if item is None or item.profile is None:
@@ -16693,7 +16772,9 @@ class MainWindow(QMainWindow):
             name=f"{item.name}_{safe_name}_{suffix}",
             kind=kind,
         )
-        annotated = self._annotate_saved_analysis(saved)
+        annotated = self._annotate_saved_analysis(
+            saved, show_on_source=show_on_source
+        )
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(saved.item_id)
@@ -16928,7 +17009,7 @@ class MainWindow(QMainWindow):
         y = np.asarray(y_values, dtype=np.float64)
         if x.ndim != 1 or y.shape != x.shape or np.count_nonzero(
             np.isfinite(x) & np.isfinite(y)
-        ) < 3:
+        ) < 4:
             QMessageBox.information(
                 self,
                 "No 1D profile",
@@ -16950,6 +17031,8 @@ class MainWindow(QMainWindow):
             )
         )
         window.closed.connect(self._remove_peak_fit_window)
+        # Closed is gone: its fit, plots and undo steps are freed.
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.peak_fit_windows.append(window)
         place_beside(window, self._placement_anchor())
         window.show()
@@ -16962,6 +17045,8 @@ class MainWindow(QMainWindow):
         saved = []
         try:
             for index, (x_values, y_values, name, details) in enumerate(curves):
+                # Only the fit opens and marks the image: the background
+                # and the lines go to the Data Browser beside it.
                 item = self._save_1d_profile_operation(
                     target,
                     profile_type,
@@ -16970,6 +17055,7 @@ class MainWindow(QMainWindow):
                     name,
                     details,
                     display=index == 0,
+                    show_on_source=index == 0,
                 )
                 if item is not None:
                     saved.append(item)
@@ -17090,13 +17176,37 @@ class MainWindow(QMainWindow):
         if window is None or not window.isVisible():
             return
         entries = self._sum_rule_sources()
-        if entries == window.source_entries():
+        if entries != window.source_entries():
+            ids = {item_id for item_id, _label in entries}
+            current = window.source_ids()
+            w1, w2 = (item_id if item_id in ids else None for item_id in current)
+            window.set_sources(
+                entries, w1, w2, list(self.SUM_RULE_REGIONS), window.region()
+            )
+            if (w1, w2) != current:
+                self._sum_rules_timer.start()
+                return
+        self._sum_rules_follow_sources()
+
+    def _sum_rules_state(self, item_ids) -> list:
+        """What w1 and w2 are now: their data and metadata objects, when
+        they last changed, and the chunk a 4D dataset shows."""
+        state = []
+        for item_id in item_ids:
+            item = self.experiment.get(str(item_id)) if item_id else None
+            state.append(
+                None if item is None
+                else (item.change_signature(), item.modified_utc, item.current_chunk)
+            )
+        return state
+
+    def _sum_rules_follow_sources(self) -> None:
+        """Make the spectra again when w1 or w2 changed since they were
+        made (processed, edited, another chunk shown)."""
+        window = self.sum_rules_window
+        if window is None or not window.isVisible():
             return
-        ids = {item_id for item_id, _label in entries}
-        current = window.source_ids()
-        w1, w2 = (item_id if item_id in ids else None for item_id in current)
-        window.set_sources(entries, w1, w2, list(self.SUM_RULE_REGIONS), window.region())
-        if (w1, w2) != current:
+        if self._sum_rules_state(window.source_ids()) != self._sum_rules_made_from:
             self._sum_rules_timer.start()
 
     def _sum_rule_stack(self, item: ExperimentItem | None) -> bool:
@@ -17120,6 +17230,7 @@ class MainWindow(QMainWindow):
         if window is None:
             return
         w1_id, w2_id = window.source_ids()
+        self._sum_rules_made_from = self._sum_rules_state((w1_id, w2_id))
         message = ""
         if not w1_id or not w2_id:
             message = (
@@ -17183,7 +17294,7 @@ class MainWindow(QMainWindow):
                             "sizes: one area needs aligned stacks of one size (or "
                             "choose Whole image)."
                         )
-                display = self.stack_display_windows.get(owner.item_id)
+                display = self._sum_rules_display(owner.item_id)
                 if display is None:
                     raise ValueError(
                         f"Open {owner.name} in an image window and draw an area "
@@ -17255,16 +17366,43 @@ class MainWindow(QMainWindow):
             },
         }
 
+    def _sum_rules_display(self, item_id: str):
+        """The image window of ``item_id`` whose area the sum rules take:
+        the active one, else one with an area drawn, else the first."""
+        displays = list(self._stack_displays_for_item(str(item_id)))
+        active = self._active_stack_display_window
+        with_area = [
+            display for display in displays
+            if area_selection(display.viewer) is not None
+            or display.viewer.point_selection.isVisible()
+        ]
+        if active in with_area:
+            return active
+        if with_area:
+            return with_area[0]
+        if active in displays:
+            return active
+        return self.stack_display_windows.get(str(item_id))
+
     @staticmethod
     def _layer_means(data, mask) -> np.ndarray:
         """The mean of each layer of a stack over ``mask`` (or all of it),
-        NaN pixels left out; one layer at a time, so a large stack is not
-        copied whole."""
+        NaN pixels left out; one layer at a time, and only the rows and
+        columns the mask reaches, so a large stack is not read whole."""
         values = np.empty(int(data.shape[0]), dtype=np.float64)
+        rows = columns = slice(None)
+        if mask is not None:
+            mask = np.asarray(mask, dtype=bool)
+            filled_rows = np.flatnonzero(mask.any(axis=1))
+            filled_columns = np.flatnonzero(mask.any(axis=0))
+            if filled_rows.size and filled_columns.size:
+                rows = slice(int(filled_rows[0]), int(filled_rows[-1]) + 1)
+                columns = slice(int(filled_columns[0]), int(filled_columns[-1]) + 1)
+                mask = mask[rows, columns]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # a layer of NaN
             for index in range(values.size):
-                layer = np.asarray(data[index])
+                layer = np.asarray(data[index, rows, columns])
                 values[index] = np.nanmean(
                     layer[mask] if mask is not None else layer, dtype=np.float64
                 )
@@ -17467,6 +17605,7 @@ class MainWindow(QMainWindow):
         item.chunk_index = index
         for window in self._stack_displays_for_item(item.item_id):
             window.set_stack(item.stack, item.name)
+        self._sum_rules_follow_sources()
         if item.item_id != self.active_window_id:
             return
         self._sync_processing_target()

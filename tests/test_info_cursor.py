@@ -15,8 +15,8 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtCore import QEvent
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QEvent, QPoint
+from PyQt6.QtWidgets import QApplication, QMenu
 
 from pyathina.app import MainWindow
 from pyathina.info_cursor import (
@@ -237,6 +237,18 @@ class ImageCursorTests(unittest.TestCase):
         self.assertEqual((cursor.column, cursor.row), (0, 0))
         cursor.step(right=-5, down=-5)
         self.assertEqual((cursor.column, cursor.row), (0, 0))
+        # The readout knows where the image is drawn.
+        readout = self.display._info_cursor_readout()
+        self.assertEqual(readout.rect, self.display.viewer._image_rect())
+
+    def test_the_menu_of_the_line_goes_when_closed(self) -> None:
+        self.window.toggle_info_cursor()
+        bar = info_cursor_for(self.display).bar
+        with patch.object(QMenu, "exec", return_value=None):
+            for _ in range(3):
+                bar._show_menu(QPoint(2, 2))
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.assertEqual(bar.findChildren(QMenu), [])
 
 
 class GraphCursorTests(unittest.TestCase):
@@ -304,6 +316,74 @@ class GraphCursorTests(unittest.TestCase):
         self.assertEqual(self.cursor.point, point)  # the same x
         self.assertAlmostEqual(self.cursor.values()["y"], np.cos(self.x[point]))
 
+    def test_short_profiles_and_hidden_appended_ones(self) -> None:
+        # A profile of two points (two layers) is read too; so is an
+        # appended one of one point, until it is hidden.
+        self.window.set_profile(
+            np.array([0.0, 1.0]), np.array([3.0, 4.0]), 0.0, "img",
+            ((0, 0), (1, 1)), 1, x_label="distance (nm)", source_name="w2023",
+        )
+        self.app.processEvents()
+        self.cursor.move_to(1.0)
+        self.assertEqual(self.cursor.values()["y"], 4.0)
+        self.window.add_dropped_profile("one-id", "one", [0.5], [7.0])
+        self.assertEqual(
+            [name for name, _item in self.window._info_cursor_traces()],
+            ["w2023", "one"],
+        )
+        self.app.processEvents()  # the cursor reads the list again
+        self.assertTrue(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
+        self.cursor.bar.trace_chosen.emit(1)
+        self.assertEqual(self.cursor.values()["y"], 7.0)
+        self.window._set_dropped_profile_visible(0, False)
+        self.app.processEvents()
+        self.assertEqual(
+            [name for name, _item in self.window._info_cursor_traces()], ["w2023"]
+        )
+        self.assertFalse(self.cursor.bar.cmb_trace.isVisibleTo(self.window))
+        self.assertEqual(self.cursor.values()["y"], 3.0)
+
+    def test_log_axes(self) -> None:
+        x = np.linspace(1.0, 8.0, 301)
+        self.window.set_profile(
+            x, np.exp(x), 0.0, "img", ((0, 0), (5, 5)), 1,
+            x_label="distance (nm)", source_name="w2023",
+        )
+        self.window.plot_widget.getPlotItem().setLogMode(x=True, y=True)
+        self.app.processEvents()
+        self.cursor.move_to(3.0)
+        point = self.cursor.point
+        self.assertEqual(point, int(np.argmin(abs(x - 3.0))))
+        self.assertAlmostEqual(self.cursor.values()["x"], x[point])  # the values
+        target = self.cursor.target.pos()  # where the view has them
+        self.assertAlmostEqual(target.x(), np.log10(x[point]))
+        self.assertAlmostEqual(target.y(), np.log10(np.exp(x[point])))
+        self.assertTrue(self.cursor.target.isVisible())
+        # Dragged to log10(5) on screen: the point at x = 5.
+        self.cursor.target.setPos(np.log10(5.0), 0.0)
+        self.assertEqual(self.cursor.point, int(np.argmin(abs(x - 5.0))))
+
+    def test_follows_a_profile_that_starts_empty(self) -> None:
+        window = LineProfileWindow()
+        window.resize(900, 560)
+        window.show()
+        self.app.processEvents()
+        cursor = info_cursor_for(window)
+        cursor.show()
+        self.assertNotIn("point", cursor.bar.text())
+        window.set_profile(
+            self.x, np.cos(self.x), 0.0, "img", ((0, 0), (5, 5)), 1,
+            x_label="distance (nm)", source_name="w2024",
+        )
+        self.app.processEvents()
+        self.assertIn("point", cursor.bar.text())
+        self.assertAlmostEqual(
+            cursor.values()["y"], np.cos(self.x[cursor.values()["point"]])
+        )
+        cursor.hide()
+        window.close()
+        window.deleteLater()
+
     def test_long_trace_names_do_not_widen_the_window(self) -> None:
         self.window.resize(420, 560)
         self.app.processEvents()
@@ -345,6 +425,37 @@ class PlaneProfileCursorTests(unittest.TestCase):
         self.assertEqual(values["y"], 704.0)
         self.assertEqual(values["value"], 705.0)
         self.assertIn("Photon energy = 704 eV", cursor.bar.text())
+        cursor.hide()
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+
+    def test_uneven_energies_put_the_cursor_on_the_drawn_row(self) -> None:
+        # The rows are drawn evenly over the energy range: row 3 (705 eV)
+        # is drawn around 708.6 eV, not at 705.
+        window = LineSliceWindow()
+        window.resize(900, 600)
+        window.show()
+        distance = np.linspace(0.0, 4.0, 41)
+        energy = np.array([700.0, 701.0, 702.0, 705.0, 710.0])
+        image = np.add.outer(energy, distance)
+        window.set_slice(
+            distance, energy, image, "img", ((0, 0), (4, 0)), 1,
+            x_label="distance (µm)", y_label="Photon energy (eV)",
+        )
+        self.app.processEvents()
+        cursor = info_cursor_for(window)
+        cursor.show()
+        cursor.move_to(1.0, 705.0)
+        self.assertEqual(cursor.row, 3)
+        self.assertEqual(cursor.values()["y"], 705.0)
+        self.assertAlmostEqual(cursor.target.pos().y(), 699.5 + 3.5 * 13.0 / 5)
+        self.assertAlmostEqual(cursor.hline.value(), 699.5 + 3.5 * 13.0 / 5)
+        # Dragged to 708 eV on screen: the row drawn there (705 eV), not
+        # the nearest energy (710 eV).
+        cursor.target.setPos(1.0, 708.0)
+        self.assertEqual(cursor.row, 3)
+        self.assertEqual(cursor.values()["value"], 706.0)
         cursor.hide()
         window.close()
         window.deleteLater()

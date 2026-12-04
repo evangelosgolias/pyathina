@@ -17,6 +17,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
 from pyathina import peak_fit as pf
@@ -239,6 +240,101 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertEqual(guess_axis_mode("Binding energy (eV)"), "binding")
         self.assertEqual(guess_axis_mode("Kinetic energy"), "kinetic")
         self.assertEqual(guess_axis_mode("Photon energy (eV)"), "xas")
+        # PEEM spectra over the start voltage are on a kinetic scale.
+        self.assertEqual(guess_axis_mode("STV (V)"), "kinetic")
+        self.assertEqual(guess_axis_mode("Start voltage (V)"), "kinetic")
+
+    def test_a_spectrum_needs_four_points(self) -> None:
+        x = np.array([83.0, 84.0, 85.0])
+        with self.assertRaisesRegex(ValueError, "four points"):
+            PeakFitWindow(x, np.ones(3), source_name="short", x_label="Binding energy (eV)")
+
+    def test_width_links_never_loop_and_steps_lend_none(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        first, second, third = (window.add_component("voigt") for _ in range(3))
+        second.widths_from = first.uid
+        third.widths_from = second.uid
+        for card in window.cards.values():
+            card.refresh()
+        # first cannot take them from second or third: they take them from it.
+        listed = [
+            window.cards[first.uid].cmb_widths.itemData(i)
+            for i in range(window.cards[first.uid].cmb_widths.count())
+        ]
+        self.assertEqual(listed, [""])
+        card = window.cards[first.uid]
+        card.cmb_widths.blockSignals(True)
+        card.cmb_widths.addItem("As C", third.uid)
+        card.cmb_widths.setCurrentIndex(card.cmb_widths.count() - 1)
+        card.cmb_widths.blockSignals(False)
+        card._widths_changed()
+        self.assertEqual(first.widths_from, "")
+        # first becomes a step: second and third keep the widths they had.
+        first.fwhm_g.value = 0.7
+        card.cmb_shape.setCurrentIndex(card.cmb_shape.findData("step_arctan"))
+        self.assertTrue(first.is_step)
+        self.assertEqual((second.widths_from, third.widths_from), ("", second.uid))
+        self.assertEqual(pf.value(window.model, third, "fwhm_g"), 0.7)
+
+    def test_xas_doublets_and_heights_on_the_whole_background(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe", x_label="Photon energy (eV)")
+        line = window.add_element_line("Fe", "2p")
+        self.assertGreater(line.splitting.value, 0.0)  # L₂ above L₃
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.add_element_line("Au", "4f")
+        window.run_fit()
+        position = 90.5
+        x_fit, _y_fit = pf.in_range(window.model, window._x, window._y)
+        whole = float(np.interp(position, x_fit, pf.evaluate(window.model, x_fit).total))
+        self.assertAlmostEqual(window._model_at(position), whole)
+        # One point alone misses the Shirley rise from the lines below it.
+        self.assertGreater(abs(whole - pf.evaluate(window.model, [position]).total[0]), 1.0)
+
+    def test_a_falling_edge_flips_the_heights(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, -mu, source_name="Fe", x_label="Photon energy (eV)")
+        peak = window.add_component("gaussian")
+        height = peak.height.value
+        window.chk_normalize.setChecked(True)
+        step = window._normalization["edge_step"]
+        self.assertLess(step, 0.0)
+        self.assertAlmostEqual(peak.height.value, height / step)
+        window.chk_normalize.setChecked(False)
+        self.assertAlmostEqual(peak.height.value, height)
+
+    def test_points_found_again_normalize_again(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe", x_label="Photon energy (eV)")
+        window.chk_normalize.setChecked(True)
+        self.assertEqual(window._normalization["method"], "points")
+        window.model.fit_range = (703.0, 728.0)  # the points now outside it
+        window._initialize_background()
+        steps = window.model.edge_steps
+        self.assertGreaterEqual(steps.pre, 703.0)
+        self.assertEqual(window._normalization["pre_point"], steps.pre)
+        self.assertEqual(window._normalization["post_point"], steps.post)
+
+    def test_the_readout_never_widens_the_window(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.show()
+        self.app.processEvents()
+        before = window.minimumSizeHint().width()
+        window.lbl_readout.setText("   ".join(["x 84.1234567"] * 12))
+        self.app.processEvents()
+        self.assertEqual(window.minimumSizeHint().width(), before)
+        # Nor does a long name of the spectrum.
+        long = PeakFitWindow(
+            x, y, source_name="Au4f_" + "a_rather_long_dataset_name_" * 8,
+            x_label="Binding energy (eV)",
+        )
+        long.show()
+        self.app.processEvents()
+        self.assertEqual(long.minimumSizeHint().width(), before)
+        long.close()
 
     def test_xps_fit_undo_export_and_save(self) -> None:
         x, y, _truth = au4f()
@@ -490,6 +586,21 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertTrue(window.chk_normalize.isChecked())
         self.assertLess(window.model.components[0].height.value, height / 100.0)
 
+    def test_the_fit_is_saved_first_when_normalized(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(
+            e, 1000.0 * mu, source_name="Fe_L23", x_label="Photon energy (eV)"
+        )
+        window.add_component("gaussian")
+        window.chk_normalize.setChecked(True)
+        payloads = []
+        window.result_ready.connect(payloads.append)
+        window.save_fit()
+        names = [name for _x, _y, name, _details in payloads[0]]
+        self.assertEqual(names[0], "fit")
+        self.assertIn("fit_normalized", names)
+        self.assertEqual(sorted(names[1:]), sorted(set(names) - {"fit"}))
+
     def test_xas_template_on_a_short_range_leaves_the_model(self) -> None:
         e, mu = fe_l23()
         window = PeakFitWindow(e, mu, source_name="Fe_L23", x_label="Photon energy (eV)")
@@ -583,6 +694,14 @@ class PeakFitAppTests(unittest.TestCase):
         self.assertEqual(details["curve"], "fit")
         # Only the fit opens; the other curves wait in the Data Browser.
         self.assertEqual(len(set(self.window.saved_profile_windows) - shown_before), 1)
+        # ... and only the fit marks the area on the image.
+        self.assertEqual(
+            [get_analysis_metadata(i)["annotation"]["shown"] for i in added],
+            [True, False, False, False],
+        )
+        self.assertTrue(
+            fit_window.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        )
         fit_window.close()
         self.app.processEvents()
         self.assertEqual(self.window.peak_fit_windows, [])

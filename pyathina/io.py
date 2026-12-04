@@ -1056,8 +1056,9 @@ def _gray_picture_values(samples: np.ndarray) -> tuple[np.ndarray, bool]:
 
 
 def _png_holds_16_bit_color(path: Path) -> bool:
-    """Whether a PNG file holds 16-bit colour samples, from its header
-    (the IHDR chunk follows the signature)."""
+    """Whether a PNG file holds 16-bit colour samples (or gray with alpha,
+    which Pillow reads at 8 bits too), from its header (the IHDR chunk
+    follows the signature)."""
     with open(path, "rb") as handle:
         head = handle.read(26)
     return (
@@ -1065,7 +1066,7 @@ def _png_holds_16_bit_color(path: Path) -> bool:
         and head[:8] == _PNG_SIGNATURE
         and head[12:16] == b"IHDR"
         and head[24] == 16  # bit depth
-        and head[25] in (2, 6)  # colour type: RGB, RGB with alpha
+        and head[25] in (2, 4, 6)  # colour type: RGB, gray with alpha, RGBA
     )
 
 
@@ -1175,7 +1176,19 @@ def find_files_matching(
         )
 
     matches.sort(key=order)
-    return matches
+    return prefer_data_files(matches)
+
+
+def prefer_data_files(paths) -> list[Path]:
+    """Matched files without the pictures among them when there are data
+    files too (a PNG or JPEG beside a DAT file is mostly a snapshot of it);
+    pictures alone stay."""
+    paths = list(paths)
+    data = [
+        path for path in paths
+        if Path(path).suffix.casefold() not in PICTURE_FILE_EXTENSIONS
+    ]
+    return data if data else paths
 
 
 def stack_name_from_pattern(pattern: str, fallback: str) -> str:

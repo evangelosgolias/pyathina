@@ -55,12 +55,16 @@ def broadcast_i0(i0, shape) -> np.ndarray:
     a spectrum (one value per layer), an image ``(rows, columns)`` or a stack
     of that shape."""
     layers, rows, columns = (int(value) for value in shape)
-    reference = np.asarray(i0, dtype=np.float64)
+    # No copy of a whole stack: a number or a spectrum is broadcast, and a
+    # stack is read as it is (optical_density converts a layer at a time).
+    reference = np.asarray(i0)
     if reference.size == 1:
-        return np.full((layers, rows, columns), float(reference.reshape(-1)[0]))
+        return np.broadcast_to(
+            np.float64(reference.reshape(-1)[0]), (layers, rows, columns)
+        )
     if reference.shape == (layers, rows, columns):
         return reference
-    squeezed = np.squeeze(reference)
+    squeezed = np.asarray(np.squeeze(reference), dtype=np.float64)
     if squeezed.ndim == 1 and squeezed.size == layers:
         return np.broadcast_to(squeezed[:, None, None], (layers, rows, columns))
     if squeezed.shape == (rows, columns):
@@ -170,6 +174,14 @@ def element_map(
             )
     if int(pre) == int(on):
         raise ValueError("Pick different layers for the pre-edge and the on-edge.")
+    pre_first, pre_last = layer_range(int(pre), width, count)
+    on_first, on_last = layer_range(int(on), width, count)
+    if pre_first <= on_last and on_first <= pre_last:
+        raise ValueError(
+            f"The pre-edge layers ({pre_first}–{pre_last}) and the on-edge "
+            f"layers ({on_first}–{on_last}) overlap: pick layers further "
+            "apart or a smaller ±."
+        )
 
     def mean(index: int) -> np.ndarray:
         first, last = layer_range(index, width, count)

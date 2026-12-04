@@ -37,6 +37,27 @@ from pyathina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_marks_follow_their_layers(self):
+        # Flip a 5-layer stack, then remove layers: a mark on one layer goes
+        # with it (or goes with it), a mark on every layer stays.
+        stack = ImageStack(np.zeros((5, 4, 4)), name="m")
+        stack.data_array.attrs["pyathina_measurements"] = [
+            {"id": "a", "layer": 0},
+            {"id": "b", "layer": 3},
+            {"id": "all", "layer": None},
+        ]
+        flipped = reverse_stack(stack, source_name="m")
+        marks = flipped.data_array.attrs["pyathina_measurements"]
+        self.assertEqual(
+            [(m["id"], m["layer"]) for m in marks],
+            [("a", 4), ("b", 1), ("all", None)],
+        )
+        kept = remove_stack_layers(flipped, [0, 1], source_name="m")
+        marks = kept.data_array.attrs["pyathina_measurements"]
+        self.assertEqual(
+            [(m["id"], m["layer"]) for m in marks], [("a", 2), ("all", None)]
+        )
+
     def test_fft_magnitude_of_every_layer(self):
         values = np.random.default_rng(3).random((2, 6, 9)).astype(np.float32)
         values[1, 2, 3] = np.nan

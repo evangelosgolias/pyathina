@@ -165,11 +165,16 @@ class ColorWheelWindowTests(unittest.TestCase):
             np.minimum(((values + 90.0) / 180.0 * 512).astype(int), 511), :3
         ]
         np.testing.assert_array_equal(lut_colors(viewer.hist, values), expected)
-        # A new colormap repaints the wheel in its colors.
+        # A new colormap repaints the wheel in its colors (on screen once
+        # the colors settle: dragging the levels changes them many times).
         [wheel] = self.wheels()
         before = self.layer.wheel_image(wheel)
         viewer.hist.gradient.loadPreset("viridis")
+        self.assertIs(self.layer.wheel_image(wheel, settled=False), before)
         after = self.layer.wheel_image(wheel)
+        self.assertIsNot(after, before)
+        self.layer._wheel_timer.timeout.emit()
+        self.assertIsNot(self.layer.wheel_image(wheel, settled=False), before)
         n = after.width()
         self.assertNotEqual(
             before.pixelColor(n - 3, n // 2), after.pixelColor(n - 3, n // 2)

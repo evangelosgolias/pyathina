@@ -5,7 +5,7 @@ from typing import Callable
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QKeySequenceEdit,
@@ -166,6 +167,51 @@ class RefreshingComboBox(QComboBox):
     def showPopup(self) -> None:  # noqa: N802 (Qt API)
         self._refresh()
         super().showPopup()
+
+
+def wrap_without_widening(label: QLabel) -> QLabel:
+    """Make a label wrap at spaces without ever widening its window: a
+    word longer than the room (a long dataset name) is cut at the edge.
+    Give it the whole text as a tooltip where that matters."""
+    label.setWordWrap(True)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, label.sizePolicy().verticalPolicy())
+    return label
+
+
+class ElidedLabel(QLabel):
+    """A one-line label shortened (…) when it is narrower than its text, so
+    that a long readout never widens its window; ``text()`` is the whole
+    text."""
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(40)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt API)
+        self._full = str(text)
+        self._fit()
+
+    def text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        self._fit()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
+    def _fit(self) -> None:
+        shown = self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideRight, max(1, self.width())
+        )
+        if QLabel.text(self) != shown:
+            QLabel.setText(self, shown)
 
 
 class CompactDoubleSpinBox(QDoubleSpinBox):
@@ -454,7 +500,7 @@ class ShortcutEditorDialog(QDialog):
             )
 
     def _accept_if_valid(self) -> None:
-        seen: dict[str, str] = {}
+        seen: dict[str, UserCommand] = {}
         for command in self._commands:
             text = self._editors[command.command_id].keySequence().toString(
                 QKeySequence.SequenceFormat.PortableText
@@ -462,16 +508,25 @@ class ShortcutEditorDialog(QDialog):
             if not text:
                 continue
             previous = seen.get(text)
-            if previous is not None:
+            if previous is not None and not self._may_share(previous, command, text):
                 QMessageBox.warning(
                     self,
                     "Shortcut conflict",
-                    f"{text} is assigned to both {previous} and "
+                    f"{text} is assigned to both {previous.label} and "
                     f"{command.label}.",
                 )
                 return
-            seen[text] = command.label
+            seen.setdefault(text, command)
         self.accept()
+
+    def _may_share(self, first: UserCommand, second: UserCommand, text: str) -> bool:
+        """Whether two commands may keep one key: athina gives a few keys to
+        two commands that work in different places (⌘I: the metadata in the
+        Data Browser, cursor A in an image or graph window)."""
+        return (
+            self._defaults.get(first.command_id) == text
+            and self._defaults.get(second.command_id) == text
+        )
 
 
 class TaskCenterWindow(QMainWindow):

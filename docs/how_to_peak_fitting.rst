@@ -69,7 +69,9 @@ Each component has its own card:
 ``Widths``
    **As C1** gives this component the widths (and asymmetry) of another
    one: the usual constraint for chemical states of one element, measured
-   with one resolution.
+   with one resolution. The list leaves out the components that take their
+   widths from this one, and edge steps (which have none); with none left
+   to choose, it does not show.
 ``Handle``
    The circle at the top of each component on the graph: drag it to move
    the component or change its height (a fixed value stays).

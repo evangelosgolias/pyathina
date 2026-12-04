@@ -314,6 +314,22 @@ def width_source(model: FitModel, component: Component) -> Component:
     return current
 
 
+def takes_widths_from(model: FitModel, component: Component, source: Component) -> bool:
+    """Whether ``component`` takes its widths from ``source``, directly or
+    through others."""
+    seen = {component.uid}
+    current = component
+    while current.widths_from:
+        master = model.find(current.widths_from)
+        if master is None or master.uid in seen:
+            return False
+        if master is source:
+            return True
+        seen.add(master.uid)
+        current = master
+    return False
+
+
 def owner(model: FitModel, component: Component, name: str) -> Component:
     """The component that holds ``name`` for ``component``."""
     return width_source(model, component) if name in WIDTH_PARAMETERS else component
@@ -855,7 +871,10 @@ def suggest_component(model: FitModel, x, y, *, shape: str = "voigt") -> Compone
         count = max(1, xs.size // 10)
         height = _edge_mean(ys, count, start=False) - _edge_mean(ys, count, start=True)
         if model.components:
-            height -= float(evaluate(model, xs[-1:], None).total[0] - evaluate(model, xs[:1], None).total[0])
+            # What the model rises already, worked out over the whole range
+            # (the Shirley and data backgrounds need it all).
+            total = evaluate(model, xs, fixed).total
+            height -= float(total[-1] - total[0])
         width = max(4.0 * step, span / 40.0)
         component = Component(
             name=next_name(model, "S"),

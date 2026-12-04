@@ -48,7 +48,7 @@ from pyathina.plot_defaults import show_grid
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, wrap_without_widening
 
 PLUS_COLOR = "#d62728"
 MINUS_COLOR = "#1f77b4"
@@ -114,8 +114,7 @@ def _glyph(text: str, color: str) -> QLabel:
 
 
 def _hint(text: str = "") -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
+    label = wrap_without_widening(QLabel(text))  # names never widen it
     set_label_role(label, "hint")
     return label
 
@@ -132,7 +131,9 @@ class _Tile(QFrame):
         layout.setSpacing(1)
         heading = QLabel(title)
         set_label_role(heading, "hint")
-        self.value = QLabel("—")
+        # Shortened to fit: a long value never widens the window (Copy
+        # gives it whole).
+        self.value = ElidedLabel("—")
         self.value.setStyleSheet("font-size: 20px; font-weight: 600;")
         self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.note = _hint(note)
@@ -168,6 +169,7 @@ class SumRulesWindow(QMainWindow):
         self._undo: list[sr.SumRuleSettings] = []
         self._redo: list[sr.SumRuleSettings] = []
         self._dragging = False
+        self._drag_undo = False  # a drag's undo step, taken at its first change
         self._placing = False
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -232,8 +234,7 @@ class SumRulesWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
-        self.lbl_heading = QLabel("No spectra")
-        self.lbl_heading.setWordWrap(True)
+        self.lbl_heading = wrap_without_widening(QLabel("No spectra"))
         set_label_role(self.lbl_heading, "heading")
         layout.addWidget(self.lbl_heading)
 
@@ -676,7 +677,9 @@ class SumRulesWindow(QMainWindow):
         self._names = (str(names[0]), str(names[1]))
         self._sources = dict(sources or {})
         self.lbl_heading.setText(f"{self._names[0]} − {self._names[1]}")
+        self.lbl_heading.setToolTip(self.lbl_heading.text())
         self.lbl_region.setText(region_text)
+        self.lbl_region.setToolTip(region_text)
         self.plot_xmcd.setLabel("bottom", self._x_label)
         self._set_enabled(True)
         if self.settings is None:
@@ -685,6 +688,9 @@ class SumRulesWindow(QMainWindow):
                 return
             self._show_settings()
         elif not self._points_fit_spectra():
+            # Another energy range: the edge and element it shows (with the
+            # element's n_h), and the points found again.
+            self._guess_edge_into(self.settings)
             self._find_points_into(self.settings, keep_shape=True)
             self._show_settings()
         self.refresh()
@@ -751,6 +757,24 @@ class SumRulesWindow(QMainWindow):
         )
         self._find_points_into(settings, keep_shape=False)
         return settings
+
+    def _guess_edge_into(self, settings: sr.SumRuleSettings) -> None:
+        """The edge and element the spectra show, with the element's first
+        n_h, when they show another element than ``settings`` (else it is
+        left as it is)."""
+        guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        if guess.edge_set not in sr.EDGES or guess.symbol not in sr.ELEMENTS[guess.edge_set]:
+            return
+        if (guess.edge_set, guess.symbol) == (settings.edge, settings.element):
+            return
+        settings.edge, settings.element = guess.edge_set, guess.symbol
+        edge_set = sr.EDGES[settings.edge]["edge_set"]
+        if settings.steps.edge_set != edge_set:
+            settings.steps.edge_set = edge_set
+            settings.steps.ratio = xe.EDGE_SETS[edge_set]["ratio"]
+        presets = sr.hole_presets(guess.symbol)
+        if presets:
+            settings.holes = presets[0][1]
 
     def _find_points_into(self, settings: sr.SumRuleSettings, *, keep_shape: bool) -> bool:
         """Place the points of ``settings`` from the XAS; False (and the
@@ -984,8 +1008,9 @@ class SumRulesWindow(QMainWindow):
         if value == points[index]:
             self._place_handles()
             return
-        if not self._dragging:
+        if not self._dragging or self._drag_undo:
             self._snapshot()
+            self._drag_undo = False
         points[index] = value
         steps.pre, steps.post = points[0], points[-1]
         steps.edges = tuple(points[1:-1])
@@ -1002,8 +1027,9 @@ class SumRulesWindow(QMainWindow):
         value = None if value is None else float(value)
         if value == self.settings.split:
             return
-        if not self._dragging:
+        if not self._dragging or self._drag_undo:
             self._snapshot()
+            self._drag_undo = False
         self.settings.split = value
         for widget, state in ((self.chk_split_auto, value is None),):
             widget.blockSignals(True)
@@ -1019,9 +1045,15 @@ class SumRulesWindow(QMainWindow):
     def _split_auto_toggled(self, on: bool) -> None:
         if on:
             self.set_split(None)
-        else:
-            current = self.result.split if self.result is not None else self.spin_split.value()
-            self.set_split(current)
+            return
+        current = self.result.split if self.result is not None else None
+        if current is None and self.settings is not None and self.has_spectra():
+            # No result yet: where Auto would put it, between the edges.
+            steps = self.settings.steps
+            current = xe.white_line_split(self._x, 0.5 * (self._w1 + self._w2), steps)
+            if current is None and len(steps.edges) >= 2:
+                current = 0.5 * (float(steps.edges[0]) + float(steps.edges[1]))
+        self.set_split(self.spin_split.value() if current is None else current)
 
     def find_points(self) -> None:
         """Place all four points from the XAS again (keeping the shape,
@@ -1211,20 +1243,22 @@ class SumRulesWindow(QMainWindow):
         if self._placing:
             return
         if not self._dragging:
-            self._snapshot()
+            # One undo step for the whole drag, when it changes something.
             self._dragging = True
+            self._drag_undo = True
         self.set_point(index, float(handle.pos().x()))
 
     def _split_dragged(self) -> None:
         if self._placing:
             return
         if not self._dragging:
-            self._snapshot()
             self._dragging = True
+            self._drag_undo = True
         self.set_split(float(self.split_line.value()))
 
     def _drag_finished(self, *_args) -> None:
         self._dragging = False
+        self._drag_undo = False
         self.refresh()
 
     def _show_results(self) -> None:
@@ -1249,13 +1283,31 @@ class SumRulesWindow(QMainWindow):
                 f"m<sub>orb</sub> ± {_fmt(self.stable['orbital'], 2)}, "
                 f"m<sub>spin</sub> ± {_fmt(self.stable['spin'], 2)}"
             )
-        if moments["spin"] < 0:
-            parts.append("a negative spin moment: are w1 and w2 the other way round (Swap)?")
+        hint = self._swap_hint(moments)
+        if hint:
+            parts.append(hint)
         self.lbl_summary.setText(" · ".join(parts))
         self.steps_editor.set_notes(
             [f"level {_fmt(result.levels[0])}", "step centre", "step centre",
              f"level {_fmt(result.levels[1])}"]
         )
+
+    def _swap_hint(self, moments: dict) -> str:
+        """A word on w1 and w2 when the signs say they may be the other way
+        round: a negative spin moment, or for Ce–Sm (whose spin moment is
+        opposite their orbital moment) a negative orbital moment."""
+        element = self.settings.element if self.settings is not None else ""
+        if element in sr.OPPOSITE_SPIN_ELEMENTS:
+            if moments["orbital"] < 0:
+                return (
+                    "a negative orbital moment: are w1 and w2 the other way "
+                    f"round (Swap)? (For {element} the spin moment is opposite "
+                    "the orbital moment.)"
+                )
+            return ""
+        if moments["spin"] < 0:
+            return "a negative spin moment: are w1 and w2 the other way round (Swap)?"
+        return ""
 
     def _show_message(self, text: str) -> None:
         for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):

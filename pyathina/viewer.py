@@ -21,6 +21,7 @@ from pyathina.drawing import (
     PROFILE_KIND,
     TAG_ANCHORS as _TAG_ANCHORS,
     DrawingLayer,
+    above_drawing,
     normalize_record,
     rect_area as _area,
 )
@@ -698,6 +699,14 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._image_rect() if self.current_image is not None else None
         )
         self.drawing_layer.active_changed.connect(self._drawing_active_changed)
+        # The measuring targets stay above drawn objects.
+        for item in (
+            *self.measurement_targets,
+            self.measurement_line,
+            self.measurement_angle_lines,
+            self.xps_trace_marker,
+        ):
+            above_drawing(self.plot.vb, item)
         self.marquee.shortcut_handler = self._drawing_shortcut
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
@@ -726,6 +735,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         unfinished ROI or line-profile drawing and the marquee."""
         if not active:
             return
+        armed = self._draw_mode is not None or self._line_draw_mode
         self._draw_mode = None
         self._draw_drag_active = False
         self._line_draw_mode = False
@@ -736,6 +746,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.polygon_preview.hide()
         self.marquee.clear_marquee()
         self.clear_linked_cursor()
+        if armed:
+            self.signals.drawing_stopped.emit()
 
     def _stop_drawing_layer(self) -> None:
         """An ROI, line-profile or measurement tool takes the mouse."""
@@ -1965,6 +1977,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         )
         connector.setZValue(63)
         self.plot.addItem(connector)
+        above_drawing(self.plot.vb, connector)
         self._xps_marker_items.append(connector)
         specs = (
             ("Low KE", "#1976d2", low_ke_xy),
@@ -2002,6 +2015,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             label.setPos(x, y)
             self.plot.addItem(target)
             self.plot.addItem(label)
+            above_drawing(self.plot.vb, target)
+            above_drawing(self.plot.vb, label)
             target.sigPositionChanged.connect(
                 lambda target_item=target, text_item=label: (
                     text_item.setPos(

@@ -14,3 +14,6 @@ class PEEMSignals(QObject):
     stack_loaded = pyqtSignal(str, int, int, int)  # name, n, ny, nx
     line_profile_changed = pyqtSignal(float, float, float, float)  # x1, y1, x2, y2
     line_profile_finished = pyqtSignal(float, float, float, float)  # x1, y1, x2, y2
+    # An ROI or line drawing stopped before it was finished (the drawing
+    # tools took the mouse): what was to follow it is off.
+    drawing_stopped = pyqtSignal()

@@ -33,7 +33,7 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
 )
-from PyQt6.QtGui import QCloseEvent, QDropEvent, QPixmap
+from PyQt6.QtGui import QCloseEvent, QDropEvent, QKeySequence, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -61,7 +61,7 @@ from pyathina.app import (
     MainWindow,
 )
 from pyathina.settings import app_settings
-from pyathina.ui_features import UserCommand
+from pyathina.ui_features import ShortcutEditorDialog, UserCommand
 from pyathina.experiment import (
     COPY_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
@@ -96,7 +96,7 @@ from pyathina.region_operations import partition_stack
 from pyathina.profile_sampling import sample_line_profile_from_surface
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import save_experiment_hdf5
-from pyathina.drawing import PROFILE_KIND
+from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from pyathina.workspace import (
     RegionStatisticsDialog,
@@ -417,6 +417,44 @@ class WorkspaceTests(unittest.TestCase):
         loaded = self.window._load_command_shortcuts()
         self.assertEqual(loaded["average"], "Alt+A")
         self.assertEqual(loaded["background"], "")
+
+    def _shortcut_editor(self) -> ShortcutEditorDialog:
+        return ShortcutEditorDialog(
+            list(self.window._commands.values()),
+            self.window._effective_command_shortcuts(),
+            self.window._command_default_shortcuts(),
+            self.window,
+        )
+
+    def test_shortcut_editor_accepts_the_defaults(self) -> None:
+        # ⌘I is athina's for two commands that work in different places:
+        # the metadata in the Data Browser, cursor A in other windows.
+        dialog = self._shortcut_editor()
+        with patch("pyathina.ui_features.QMessageBox.warning") as warning:
+            dialog._accept_if_valid()
+        warning.assert_not_called()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        # A key the user gives two commands is still a conflict.
+        dialog = self._shortcut_editor()
+        dialog._editors["fft"].setKeySequence(QKeySequence("Ctrl+I"))
+        with patch("pyathina.ui_features.QMessageBox.warning") as warning:
+            dialog._accept_if_valid()
+        warning.assert_called_once()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_a_users_key_stays_theirs_over_a_new_default(self) -> None:
+        # Bound before ⌘T opened the drawing tools: the user's key wins.
+        self.window._command_shortcuts = {"fft": "Ctrl+T"}
+        self.window._install_command_shortcuts()
+        shortcuts = self.window._effective_command_shortcuts()
+        self.assertEqual(shortcuts["fft"], "Ctrl+T")
+        self.assertNotIn("drawing_tools", shortcuts)
+        self.assertEqual(self.window._shortcut_to_commands["Ctrl+T"], ["fft"])
+        # Once the editor saved every key, the user's choices stand as they are.
+        self.window._command_shortcuts = {"fft": "Shift+F", "drawing_tools": "Ctrl+T"}
+        self.assertEqual(
+            self.window._effective_command_shortcuts()["drawing_tools"], "Ctrl+T"
+        )
 
     def test_command_shortcut_triggers_registered_callback(self) -> None:
         called = []
@@ -7236,6 +7274,14 @@ class WorkspaceTests(unittest.TestCase):
             np.arange(3 * 2 * 4, dtype=np.float64).reshape(3, 2, 4),
             name="stacky",
         )
+        # A mark and a text on layer 2, a scale bar for every layer.
+        stack.data_array.attrs[MEASUREMENT_METADATA_KEY] = [
+            {"type": "distance", "points": [[0.5, 0.5], [1.5, 0.5]], "layer": 2}
+        ]
+        stack.data_array.attrs[DRAWING_METADATA_KEY] = [
+            {"id": "t1", "kind": "text", "text": "here", "layer": 2},
+            {"id": "s1", "kind": "scalebar"},
+        ]
         source_id = self.window.add_stack_to_experiment(stack)
         backup = self.window.experiment.create_backup(source_id)
         self.window._refresh_browser(select_id=source_id)
@@ -7265,6 +7311,12 @@ class WorkspaceTests(unittest.TestCase):
         ][-1]
         self.assertEqual(operation["operation"], "average_delete_stack")
         self.assertTrue(operation["deleted_backup"])
+        # Marks of a layer have no place on the average; the key stays.
+        attrs = saved.stack.data_array.attrs
+        self.assertNotIn(MEASUREMENT_METADATA_KEY, attrs)
+        self.assertEqual(
+            [record["kind"] for record in attrs[DRAWING_METADATA_KEY]], ["scalebar"]
+        )
 
     def test_partition_roi_preserves_coordinates_and_trace_metadata(
         self,

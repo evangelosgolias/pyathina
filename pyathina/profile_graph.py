@@ -87,25 +87,46 @@ class ProfileGraphMixin:
             bar_parent=central,
         )
         insert_bar_after(central.layout(), self.plot_widget, cursor.bar)
+        # Read again when the profile changes (also from empty, when the
+        # cursor watches no trace).
+        curve = getattr(self, "curve", None)
+        if curve is not None:
+            curve.sigPlotChanged.connect(self._info_cursor_traces_changed)
         return cursor
 
+    def _info_cursor_traces_changed(self) -> None:
+        """Profiles appended, removed, shown or hidden: the cursor's list
+        of traces again."""
+        cursor = getattr(self, "_info_cursor", None)
+        if cursor is not None:
+            cursor.schedule_refresh()
+
     def _info_cursor_traces(self) -> list:
-        """The profile first (by its dataset's name), then appended ones."""
-        names = {
-            id(entry.get("curve")): str(entry.get("name", ""))
-            for entry in self._dropped_profiles
-        }
+        """The profile first (by its dataset's name), then appended ones
+        (these with any number of points), then other curves."""
+
+        def readable(item) -> bool:
+            if item is None or not item.isVisible():
+                return False
+            x, _y = item.getOriginalDataset()
+            return x is not None and len(x) > 0
+
         main = str(
             getattr(self, "_source_name", "")
             or getattr(self, "_profile_name", "")
             or "profile"
         )
-        traces = []
+        own = getattr(self, "curve", None)
+        traces = [(main, own)] if readable(own) else []
+        dropped = set()
+        for entry in self._dropped_profiles:
+            curve = entry.get("curve")
+            dropped.add(id(curve))
+            if readable(curve):
+                traces.append((str(entry.get("name", "")) or "profile", curve))
         for name, item in default_traces(self.plot_widget.getPlotItem()):
-            if item is getattr(self, "curve", None):
-                traces.insert(0, (main, item))
-            else:
-                traces.append((names.get(id(item)) or name, item))
+            if item is not own and id(item) not in dropped:
+                traces.append((name, item))
         return traces
 
     def _connect_profile_graph_controls(self) -> None:
@@ -412,6 +433,7 @@ class ProfileGraphMixin:
         return str(getattr(self, "_profile_name", "") or "main line")
 
     def _refresh_profile_legend(self) -> None:
+        self._info_cursor_traces_changed()
         self.legend.clear()
         has_entries = self._has_profile_legend_entries()
         if not has_entries:

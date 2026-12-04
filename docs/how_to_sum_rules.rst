@@ -23,13 +23,15 @@ Work through it in this order:
 
 1. **Spectra.** w1 is μ+, w2 is μ−: two energy stacks of one size, or two
    saved z-profiles. For stacks, **Region** takes the mean over the area
-   drawn in w1's image window (the same pixels in w2), or over the whole
-   image; drag or redraw the area and the results follow. Select the two
+   drawn in w1's image window (the same pixels in w2; with several windows
+   of w1, the active one), or over the whole image; drag or redraw the
+   area, or change w1 or w2, and the results follow. Select the two
    datasets in the Data Browser before opening the window to start with
    them. **Match w2 to w1** scales and shifts w2 so its levels at the pre-
    and post-edge points are those of w1: it removes a different I₀ or gain
    of the two helicities.
-2. **Edge.** The edge and the element are guessed from the energy range,
+2. **Edge.** The edge and the element are guessed from the energy range
+   (again when spectra of another range come in),
    and n\ :sub:`h` from the element: ▾ lists the metal (Fe 3.39, Co 2.49
    holes, from band-structure calculations) and the usual ions
    (10 − n for a 3dⁿ ion, 14 − n for 4fⁿ). Type another value if you know
@@ -92,7 +94,8 @@ Error bars and checks
    steps or the range need care.
 
 A negative spin moment usually means w1 and w2 are the other way round:
-**Swap** them.
+**Swap** them. For Ce, Pr, Nd and Sm the spin moment is opposite the orbital
+moment (J = L − S), so there a negative orbital moment says so.
 
 Limits
 ------

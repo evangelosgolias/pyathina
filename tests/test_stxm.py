@@ -73,6 +73,10 @@ class FunctionTests(unittest.TestCase):
         self.assertEqual(broadcast_i0(np.ones((1, 2, 4)), shape).shape, shape)
         with self.assertRaisesRegex(ValueError, "3 values"):
             broadcast_i0([1.0, 2.0], shape)
+        # No copy of a whole stack: a value is broadcast, a stack read as it is.
+        self.assertEqual(broadcast_i0(5.0, shape).strides, (0, 0, 0))
+        single = np.ones(shape, dtype=np.float32)
+        self.assertIs(broadcast_i0(single, shape), single)
 
     def test_an_i0_spectrum_follows_the_stack_energies(self) -> None:
         stack = stxm_stack()
@@ -135,6 +139,10 @@ class FunctionTests(unittest.TestCase):
             element_map(od, 0, 11)
         with self.assertRaisesRegex(ValueError, "two layers"):
             element_map(od[:1], 0, 0)
+        # Windows that share layers would subtract them from themselves.
+        with self.assertRaisesRegex(ValueError, r"\(1–3\).*\(3–5\) overlap"):
+            element_map(od, 2, 4, width=1)
+        self.assertEqual(element_map(od, 2, 5, width=1).shape, od.shape[1:])
 
 
 class STXMPanelTests(unittest.TestCase):
@@ -252,11 +260,14 @@ class STXMPanelTests(unittest.TestCase):
         self.assertEqual(record["pre_edge"]["layers"], [1, 3])
         self.assertNotIn("pyathina_measurements", element.stack.data_array.attrs)
         self.assertEqual(record["source"], "od")
-        # Each target keeps its own layers.
+        # Each target keeps its own layers (and the width says layer or
+        # layers as it comes back).
         self.activate()
         self.assertEqual(self.panel.stxm_layers(), (0, 10, 0))
+        self.assertEqual(self.panel.spin_stxm_width.suffix(), " layers")
         self.activate(od.item_id)
         self.assertEqual(self.panel.stxm_layers(), (2, 8, 1))
+        self.assertEqual(self.panel.spin_stxm_width.suffix(), " layer")
 
     def test_record_survives_a_project_file(self) -> None:
         self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("roi"))

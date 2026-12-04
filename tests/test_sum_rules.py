@@ -138,6 +138,31 @@ class EdgeStepTests(unittest.TestCase):
         titanium = np.arange(450.0, 475.0, 0.1)
         guess = xe.guess_edges(titanium, gauss(titanium, 458.0, 1.0, 3.0))
         self.assertEqual((guess.edge_set, guess.symbol), ("l23", "Ti"))
+        # Co L₃ lies a few eV below Ba M₅; a Co white line above 779.3 eV
+        # is still Co: its L₃ line is the stronger, Ba's M₅ the weaker.
+        cobalt = np.arange(765.0, 812.0, 0.1)
+        for peak in (779.0, 779.8, 780.6):
+            guess = xe.guess_edges(
+                cobalt, gauss(cobalt, peak, 2.0, 6.0) + gauss(cobalt, peak + 15.1, 2.5, 3.0)
+            )
+            self.assertEqual((guess.edge_set, guess.symbol), ("l23", "Co"), peak)
+        guess = xe.guess_edges(
+            barium, gauss(barium, 781.0, 1.0, 2.0) + gauss(barium, 796.0, 1.0, 2.6)
+        )
+        self.assertEqual((guess.edge_set, guess.symbol), ("m45", "Ba"))
+
+    def test_repeated_energies_are_averaged(self) -> None:
+        doubled = np.repeat(X, 2)
+        spectrum = np.repeat(fe_mean(), 2)
+        self.assertAlmostEqual(
+            xe.inflection_point(doubled, spectrum, 700.0, 710.0),
+            xe.inflection_point(X, fe_mean(), 700.0, 710.0),
+        )
+        found = xe.find_edge_points(doubled, spectrum, splitting=13.1)
+        np.testing.assert_allclose(
+            found.steps.edges,
+            xe.find_edge_points(X, fe_mean(), splitting=13.1).steps.edges,
+        )
 
     def test_records_round_trip(self) -> None:
         steps = xe.update_levels(STEPS.copy(), X, fe_mean())
@@ -295,8 +320,12 @@ class SumRuleTests(unittest.TestCase):
         self.assertEqual(record["noise_uncertainty"]["runs"], sr.NOISE_RUNS)
         self.assertEqual(record["sources"], {"w1": {"name": "a"}})
         self.assertIn("7<T_z>", record["formulas"])
+        # The steps are saved through the levels they were drawn with.
+        self.assertEqual(record["settings"]["steps"]["levels"], list(result.levels))
         restored = sr.settings_from_record(record["settings"])
-        self.assertEqual(restored.steps, settings.steps)
+        expected = settings.steps.copy()
+        expected.levels = result.levels
+        self.assertEqual(restored.steps, expected)
         self.assertEqual((restored.holes, restored.element), (3.39, "Fe"))
         self.assertIsNone(sr.settings_from_record({"edge": "l23"}))
 
@@ -406,6 +435,91 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(window.lbl_holes.text(), "Co³⁺ (3d⁶)")
         window.set_holes(3.5)
         self.assertEqual(window.lbl_holes.text(), "3dⁿ ions: 10 − n (▾)")
+
+    def test_spectra_of_another_element_get_its_edge_and_holes(self) -> None:
+        window = self.window
+        x, w1, w2 = fe_spectra(noise=0.004, seed=2)
+        window.set_spectra(x + 71.0, w1, w2, names=("Co_plus", "Co_minus"))
+        settings = window.settings
+        self.assertEqual((settings.edge, settings.element, settings.holes), ("l23", "Co", 2.49))
+        self.assertEqual(window.cmb_element.currentData(), "Co")
+        self.assertGreaterEqual(settings.steps.pre, x[0] + 71.0)
+        # M₄,₅ edges: the steps take their ratio.
+        window.set_spectra(x + 482.6, w1, w2, names=("Gd_plus", "Gd_minus"))
+        settings = window.settings
+        self.assertEqual((settings.edge, settings.element), ("m45", "Gd"))
+        self.assertEqual(settings.steps.ratio, 1.5)
+        self.assertEqual(settings.holes, sr.hole_presets("Gd")[0][1])
+        # The same element again: what was chosen stays.
+        window.set_holes(6.5)
+        window.set_spectra(x + 482.0, w1, w2, names=("Gd_plus", "Gd_minus"))
+        self.assertEqual(window.settings.holes, 6.5)
+
+    def test_long_values_do_not_widen_the_window(self) -> None:
+        window = self.window
+        window.show()
+        self.app.processEvents()
+        before = window.minimumSizeHint().width()
+        text = "-123.4567891 ± 0.0000012 (a value far too long for its tile)"
+        for tile in (window.tile_orbital, window.tile_spin, window.tile_ratio, window.tile_total):
+            tile.value.setText(text)
+        self.app.processEvents()
+        self.assertEqual(window.minimumSizeHint().width(), before)
+        self.assertEqual(window.tile_spin.value.text(), text)  # Copy gets it whole
+
+    def test_long_names_do_not_widen_the_window(self) -> None:
+        window = self.window
+        window.show()
+        self.app.processEvents()
+        before = window.minimumSizeHint().width()
+        long = "a_rather_long_dataset_name_from_the_beamline_scan_0042_" * 3
+        x, w1, w2 = fe_spectra(noise=0.004, seed=2)
+        window.set_spectra(
+            x, w1, w2, names=(long + "plus", long + "minus"),
+            region_text=f"Draw an area in the image window of {long}plus",
+        )
+        self.app.processEvents()
+        self.assertEqual(window.minimumSizeHint().width(), before)
+        self.assertIn(long, window.lbl_heading.toolTip())
+
+    def test_a_drag_that_changes_nothing_leaves_undo_alone(self) -> None:
+        window = self.window
+        post = window.settings.steps.post
+        window.set_point(3, post - 1.0)
+        window.undo()
+        history = (len(window._undo), len(window._redo))
+        handle = window.handles[3]
+        window._handle_moved(3, handle)  # where it is: nothing changes
+        window._drag_finished()
+        self.assertEqual((len(window._undo), len(window._redo)), history)
+        # A real drag: one undo step however far it goes.
+        handle.setPos(post - 0.5, handle.pos().y())
+        window._handle_moved(3, handle)
+        handle.setPos(post - 1.5, handle.pos().y())
+        window._handle_moved(3, handle)
+        window._drag_finished()
+        self.assertEqual(len(window._undo), history[0] + 1)
+        self.assertAlmostEqual(window.settings.steps.post, post - 1.5)
+        window.undo()
+        self.assertAlmostEqual(window.settings.steps.post, post)
+
+    def test_auto_split_off_before_a_result(self) -> None:
+        window = self.window
+        window.result = None
+        window.chk_split_auto.setChecked(False)
+        edges = window.settings.steps.edges
+        self.assertIsNotNone(window.settings.split)
+        self.assertLess(edges[0], window.settings.split)
+        self.assertLess(window.settings.split, edges[1])
+
+    def test_the_swap_hint_knows_the_light_rare_earths(self) -> None:
+        window = self.window
+        self.assertIn("negative spin", window._swap_hint({"orbital": 0.1, "spin": -2.0}))
+        self.assertEqual(window._swap_hint({"orbital": 0.1, "spin": 2.0}), "")
+        window.set_edge("m45")
+        window.set_element("Nd")
+        self.assertEqual(window._swap_hint({"orbital": 2.0, "spin": -1.0}), "")
+        self.assertIn("negative orbital", window._swap_hint({"orbital": -2.0, "spin": 1.0}))
 
     def test_save_copy_and_export(self) -> None:
         window = self.window
@@ -599,6 +713,42 @@ class AppTests(unittest.TestCase):
         self.wait(0.2)
         self.assertEqual(window.source_ids(), (ids[0], None))
         self.assertIn("Choose w1", window.lbl_summary.text())
+
+    def test_the_spectra_follow_changes_of_w1(self) -> None:
+        window = self.open()
+        window.cmb_region.setCurrentIndex(window.cmb_region.findData("image"))
+        window.sources_changed.emit()
+        before = window._w1.copy()
+        item = self.window.experiment.get(self.plus)
+        item.stack.data_array.values *= 2.0  # edited in place
+        self.window.experiment.touch(self.plus)
+        self.window._refresh_browser()
+        self.wait()
+        np.testing.assert_allclose(window._w1, 2.0 * before, rtol=1e-6)
+
+    def test_the_area_of_another_window_of_w1(self) -> None:
+        window = self.open()
+        self.window.display_experiment_item(self.plus)  # a second window
+        self.app.processEvents()
+        second = next(
+            display for display in self.window._stack_displays_for_item(self.plus)
+            if display is not self.display
+        )
+        second.viewer.set_rectangle_roi(QRectF(-0.4, -0.4, 7.8, 11.8))
+        self.wait()
+        self.assertTrue(window.has_spectra())
+        self.assertEqual(window.lbl_region.text(), "Rectangle in Fe_plus: 96 px")
+
+    def test_layer_means_read_only_the_area(self) -> None:
+        data = np.arange(3 * 4 * 5, dtype=float).reshape(3, 4, 5)
+        mask = np.zeros((4, 5), dtype=bool)
+        mask[1:3, 2:4] = True
+        mask[2, 2] = False
+        expected = [np.mean(layer[mask]) for layer in data]
+        np.testing.assert_allclose(MainWindow._layer_means(data, mask), expected)
+        np.testing.assert_allclose(
+            MainWindow._layer_means(data, None), data.reshape(3, -1).mean(axis=1)
+        )
 
     def test_stacks_of_different_sizes(self) -> None:
         small = self.window.add_stack_to_experiment(stack(-1.0, "small", shape=(10, 16)))

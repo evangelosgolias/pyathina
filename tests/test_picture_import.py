@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import struct
 import unittest
 import warnings
+import zlib
 
 import cv2
 import numpy as np
@@ -17,6 +19,28 @@ from pyathina.io import (
 )
 
 LUMINANCE = np.asarray([0.2126, 0.7152, 0.0722])
+
+
+def write_png(path: Path, samples: np.ndarray, colour_type: int) -> None:
+    """A 16-bit PNG file of (rows, columns, channels) samples, written by
+    hand (Pillow and OpenCV write no 16-bit gray with alpha)."""
+    rows, columns = samples.shape[:2]
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(body)) + kind + body
+            + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+        )
+
+    raw = b"".join(
+        b"\x00" + samples[row].astype(">u2").tobytes() for row in range(rows)
+    )
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", columns, rows, 16, colour_type, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
 
 
 class PictureImportTests(unittest.TestCase):
@@ -73,6 +97,15 @@ class PictureImportTests(unittest.TestCase):
         stack = load_stack_auto(path)
         np.testing.assert_allclose(stack.data[0], rgb @ LUMINANCE, rtol=1e-6)
         self.assertEqual(stack.data_array.attrs["source_color_mode"], "RGB")
+
+    def test_16_bit_gray_with_alpha_keeps_all_16_bits(self) -> None:
+        gray = (np.arange(35, dtype=np.uint16) * 1871).reshape(5, 7)
+        alpha = np.full_like(gray, 40000)
+        path = self.folder / "gray-alpha16.png"
+        write_png(path, np.dstack([gray, alpha]), colour_type=4)
+        stack = load_stack_auto(path)
+        np.testing.assert_array_equal(stack.data[0], gray)
+        self.assertNotIn("source_color_mode", stack.data_array.attrs)
 
     def test_bilevel_and_palette_pngs(self) -> None:
         bilevel = self.folder / "mask.png"

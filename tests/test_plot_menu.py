@@ -16,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QApplication, QInputDialog
 
 from pyathina.app import PLOT_MENU, MainWindow
@@ -182,6 +183,19 @@ class PlotMenuTests(unittest.TestCase):
         self.assertEqual(commands["chunks_t_profile"].label, "t profile (4D)")
         self.assertIn("Plot", CATEGORY_ORDER)
 
+
+
+    def test_the_menu_copies_no_saved_analysis(self) -> None:
+        # The Plot menu is refreshed after every command: finding whether
+        # the image has saved profiles reads their records, no copies.
+        item_id, display = self.show_image()
+        display.viewer.set_rectangle_roi(QRectF(1.0, 1.0, 4.0, 4.0))
+        self.window.plot_z_profile()
+        self.window.save_z_profile()
+        self.app.processEvents()
+        with patch("pyathina.analysis.deepcopy", side_effect=AssertionError("copied")):
+            self.assertTrue(self.window._active_has_saved_profiles())
+            self.window._refresh_plot_menu()
 
 if __name__ == "__main__":
     unittest.main()

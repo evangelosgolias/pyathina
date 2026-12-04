@@ -68,7 +68,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -107,10 +107,14 @@ from pyathina.measurement_marks import (
     MARK_STYLE,
     MEASUREMENT_METADATA_KEY,
     current_prefix,
+    default_prefix,
+    is_mark,
     mark_fields,
     mark_labels,
     mark_to_drawing,
     now_utc,
+    prefix_name,
+    split_records,
 )
 
 DRAWING_METADATA_KEY = "pyathina_drawing"
@@ -203,6 +207,7 @@ _MIN_DRAG = 3.0  # shorter drags do not make a shape
 _UNDO_DEPTH = 100
 _OBJECT_Z = 100.0
 _CANVAS_Z = 50.0
+_OVERLAY_Z = 1.0e6  # cursor A, Point trace and the measuring targets: on top
 _TEXT_PADDING = 4.0
 _BAR_OUTLINE = 2.0  # black edge around a scale bar, pixels
 _LABEL_GAP = 3.0  # between a scale bar and its label
@@ -469,8 +474,151 @@ def saved_records(attrs) -> list[dict]:
             mark = {**mark, "id": f"mark-{index}"}
         record = mark_to_drawing(mark)
         if record is not None:
+            if isinstance(mark, dict) and "z" in mark:
+                record["z"] = mark["z"]
             values.append(record)
-    return normalize_records(values)
+    return normalize_records(_stacking(values))
+
+
+def _stacking(values: list) -> list:
+    """Records bottom first, in the order they were saved in ("z", which
+    keeps the marks' place among the other objects); records saved
+    without one follow, in their own order."""
+
+    def key(entry):
+        index, value = entry
+        z = value.get("z") if isinstance(value, dict) else None
+        if (
+            isinstance(z, (int, float))
+            and not isinstance(z, bool)
+            and math.isfinite(z)
+        ):
+            return (0, float(z), index)
+        return (1, 0.0, index)
+
+    return [value for _index, value in sorted(enumerate(values), key=key)]
+
+
+def overlay_group(view_box) -> pg.ItemGroup:
+    """A group above the drawing objects with the view's own coordinates.
+
+    The drawing objects are children of the ViewBox above everything the
+    plot holds (the image, ROIs, cursors); the markers one works with
+    (cursor A, Point trace dots, measuring and XPS targets) go in this
+    group instead, so they stay visible over a drawing (see
+    :func:`above_drawing`)."""
+    group = getattr(view_box, "_pyathina_overlay_group", None)
+    if group is None:
+        group = pg.ItemGroup()
+        group.setParentItem(view_box)
+        group.setZValue(_OVERLAY_Z)
+
+        def follow(*_args) -> None:
+            group.setTransform(view_box.childGroup.transform())
+
+        view_box.sigTransformChanged.connect(follow)
+        follow()
+        view_box._pyathina_overlay_group = group
+    return group
+
+
+def above_drawing(view_box, item) -> None:
+    """Paint an item added to the plot above the view's drawing objects;
+    nothing to do on a view without a drawing layer (a graph)."""
+    group = getattr(view_box, "_pyathina_overlay_group", None)
+    if group is not None and item.parentItem() is not group:
+        item.setParentItem(group)
+
+
+def with_drawing(attrs, records, units: str) -> dict:
+    """A copy of a dataset's metadata holding a drawing layer's records
+    (without the saved profiles' marks): the objects under the drawing key,
+    the measurement marks under theirs (``units``: their values' units). A
+    scale bar or color wheel saved before they were drawing objects is one
+    of the records by then, so the old keys go."""
+    # Each record keeps its place in the stacking order, the marks too
+    # (they are saved apart from the other objects).
+    stacked = [
+        {**record, "z": index}
+        for index, record in enumerate(
+            records if isinstance(records, (list, tuple)) else []
+        )
+        if isinstance(record, dict)
+    ]
+    drawings, marks = split_records(stacked, units)
+    for mark, z in zip(marks, [r["z"] for r in stacked if is_mark(r)]):
+        mark["z"] = z
+    result = dict(attrs) if hasattr(attrs, "items") else {}
+    if drawings:
+        result[DRAWING_METADATA_KEY] = drawings
+    else:
+        result.pop(DRAWING_METADATA_KEY, None)
+    if marks or MEASUREMENT_METADATA_KEY in result:
+        result[MEASUREMENT_METADATA_KEY] = marks
+    result.pop(LEGACY_SCALE_BAR_KEY, None)
+    result.pop(LEGACY_COLOR_WHEEL_KEY, None)
+    return result
+
+
+def _through(xp, fp) -> Callable[[float], float]:
+    """The line through the points (xp, fp), straight on past the ends."""
+    xp = np.asarray(xp, dtype=np.float64)
+    fp = np.asarray(fp, dtype=np.float64)
+    if xp[0] > xp[-1]:
+        xp, fp = xp[::-1], fp[::-1]
+
+    def value(x: float) -> float:
+        if x < xp[0]:
+            return float(fp[0] + (x - xp[0]) * (fp[1] - fp[0]) / (xp[1] - xp[0]))
+        if x > xp[-1]:
+            return float(
+                fp[-1] + (x - xp[-1]) * (fp[-1] - fp[-2]) / (xp[-1] - xp[-2])
+            )
+        return float(np.interp(x, xp, fp))
+
+    return value
+
+
+def _coordinate_map(old, new) -> Callable[[float], float] | None:
+    """Old coordinates of an axis to new ones on the same pixels, or None
+    when the axis cannot be followed (other size, repeated values)."""
+    old = np.asarray(old, dtype=np.float64).ravel()
+    new = np.asarray(new, dtype=np.float64).ravel()
+    if old.size != new.size or old.size == 0:
+        return None
+    if np.array_equal(old, new):
+        return lambda value: float(value)
+    if old.size == 1:
+        return lambda value: float(value - old[0] + new[0])
+    for values in (old, new):
+        steps = np.diff(values)
+        if not (np.all(steps > 0) or np.all(steps < 0)):
+            return None
+    index = np.arange(old.size, dtype=np.float64)
+    to_index, to_new = _through(old, index), _through(index, new)
+    return lambda value: to_new(to_index(float(value)))
+
+
+def rescaled_drawing(attrs, old_axes, new_axes, units: str) -> dict | None:
+    """A copy of a dataset's metadata whose drawing and measurement marks
+    stay on the same pixels when the x and y coordinates change from
+    ``old_axes`` to ``new_axes`` (each (x values, y values)), as Set scaling
+    does: points pinned to the image move to the new coordinates, and a
+    mark's value is worked out again in ``units``. None when nothing moves.
+    Scale bars keep their length: they show the new scale."""
+    records = saved_records(attrs)
+    if not any(record["pin"] == "image" for record in records):
+        return None
+    map_x = _coordinate_map(old_axes[0], new_axes[0])
+    map_y = _coordinate_map(old_axes[1], new_axes[1])
+    if map_x is None or map_y is None:
+        return None
+    for record in records:
+        if record["pin"] == "image":
+            record["points"] = [
+                [map_x(x), map_y(y)] for x, y in record["points"]
+            ]
+    return with_drawing(attrs, records, units)
 
 
 def legacy_key_records(attrs) -> list[dict]:
@@ -650,7 +798,7 @@ class DrawingItem(pg.GraphicsObject):
         super().__init__(layer.view_box)
         self.layer = layer
         self.record = record
-        self.selected = False
+        self._selected = False
         self._points: list[QPointF] = []
         self._text_rect = QRectF()  # text; a scale bar's label
         self._ends = (QPointF(), QPointF())  # a scale bar's ends
@@ -663,10 +811,22 @@ class DrawingItem(pg.GraphicsObject):
         self._markers: list[tuple[str, list[QPointF]]] = []  # XPS energies
         self._tags: list[dict] = []  # a saved profile's labels
         self._bounds = QRectF()
+        self._shape: QPainterPath | None = None  # the hit area, kept
+        self.stale = False  # the view changed while it was hidden
         self.setAcceptHoverEvents(True)
         self.relayout()
 
     # ------------------------------------------------------------- state
+    @property
+    def selected(self) -> bool:
+        return self._selected
+
+    @selected.setter
+    def selected(self, value: bool) -> None:
+        if bool(value) != self._selected:
+            self._selected = bool(value)
+            self._shape = None  # handles come or go
+
     @property
     def object_id(self) -> str:
         return str(self.record["id"])
@@ -684,6 +844,7 @@ class DrawingItem(pg.GraphicsObject):
 
     def relayout(self) -> None:
         """Recompute the drawing after the view or the record changed."""
+        self.stale = False
         self.prepareGeometryChange()
         pin = self.record["pin"]
         self._points = [
@@ -716,6 +877,7 @@ class DrawingItem(pg.GraphicsObject):
 
     def _update_bounds(self) -> None:
         self.prepareGeometryChange()
+        self._shape = None
         self._bounds = self._outline_rect().adjusted(
             *(-self._margin(),) * 2, *(self._margin(),) * 2
         )
@@ -1002,6 +1164,13 @@ class DrawingItem(pg.GraphicsObject):
         return path
 
     def shape(self) -> QPainterPath:  # noqa: N802 (Qt API)
+        # Asked at every mouse move over the item (hover, picking): made
+        # again only after the item changed (_update_bounds, selection).
+        if self._shape is None:
+            self._shape = self._hit_path()
+        return QPainterPath(self._shape)
+
+    def _hit_path(self) -> QPainterPath:
         geometry = self._geometry_path()
         stroker = QPainterPathStroker()
         stroker.setWidth(max(_HIT_WIDTH, float(self.style["line_width"]) + 4.0))
@@ -1216,7 +1385,9 @@ class DrawingItem(pg.GraphicsObject):
 
     def _paint_color_wheel(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawImage(self._wheel_rect, self.layer.wheel_image(self.record))
+        painter.drawImage(
+            self._wheel_rect, self.layer.wheel_image(self.record, settled=False)
+        )
         painter.setPen(
             QPen(QColor(self.style["line_color"]), float(self.style["line_width"]))
         )
@@ -1403,13 +1574,14 @@ def ask_text(parent, text: str = "") -> str | None:
     return str(value) if accepted else None
 
 
-def ask_mark_label(parent, prefix: str, kind: str) -> str | None:
-    """Ask for the name a mark's value goes after (D, R or your own);
-    None when cancelled."""
+def ask_mark_label(parent, prefix: str, kind: str, default: str = "") -> str | None:
+    """Ask for the name a mark's value goes after (D, R or your own; empty
+    gives back ``default``); None when cancelled."""
+    name = "Angle label" if kind == "angle" else "Distance label"
     value, accepted = QInputDialog.getText(
         parent,
         "Edit marking",
-        "Angle label:" if kind == "angle" else "Distance label:",
+        f"{name} (empty: {default or 'none'}):",
         text=prefix,
     )
     return str(value) if accepted else None
@@ -1430,16 +1602,23 @@ def ask_profile_label(parent, text: str, default: str) -> str | None:
 def ask_scale_bar_length(parent, current: float, units: str) -> float | None:
     """Ask for a scale bar's length in X-axis units; None when cancelled."""
     unit_text = f" ({units})" if units else " (X-axis units)"
+    current = max(float(current), 1e-12)
     value, accepted = QInputDialog.getDouble(
         parent,
         "Scale bar",
         f"Scale-bar length{unit_text}:",
-        max(float(current), 1e-12),
+        current,
         1e-12,
         1e300,
-        8,
+        _length_decimals(current),
     )
     return float(value) if accepted and value > 0.0 else None
+
+
+def _length_decimals(value: float) -> int:
+    """Decimals that show a length with five figures (a 5 nm bar in metres
+    keeps its value), at least 8."""
+    return min(15, max(8, 4 - math.floor(math.log10(value))))
 
 
 def ask_wheel_range(
@@ -1494,6 +1673,7 @@ class DrawingLayer(QObject):
     selection_changed = pyqtSignal()
     tool_changed = pyqtSignal(str)
     active_changed = pyqtSignal(bool)
+    shown_changed = pyqtSignal()  # another stack layer shows other objects
 
     def __init__(
         self,
@@ -1505,7 +1685,7 @@ class DrawingLayer(QObject):
         | None = None,
         range_editor: Callable[[object, float, float], tuple | None]
         | None = None,
-        mark_editor: Callable[[object, str, str], str | None] | None = None,
+        mark_editor: Callable[..., str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.view_box = view_box
@@ -1523,7 +1703,12 @@ class DrawingLayer(QObject):
         # bars and wheels go in the corners of its visible part.
         self.image_rect: Callable[[], QRectF | None] | None = None
         self._color_source = None  # the image's HistogramLUTItem
-        self._wheel_images: dict[tuple, object] = {}
+        self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
+        self._wheel_colors = 0  # counts the changes of the image's colors
+        self._wheel_timer = QTimer(self)
+        self._wheel_timer.setSingleShot(True)
+        self._wheel_timer.setInterval(120)
+        self._wheel_timer.timeout.connect(self._repaint_wheels)
         self._items: list[DrawingItem] = []  # bottom to top
         self._selected: list[str] = []
         self._active = False
@@ -1540,6 +1725,7 @@ class DrawingLayer(QObject):
         self._band_origin: QPointF | None = None
         self._band_base: list[str] = []
         self.canvas = _DrawingCanvas(self)
+        overlay_group(view_box)
         view_box.sigTransformChanged.connect(self.relayout)
         view_box.sigResized.connect(self.relayout)
 
@@ -1552,6 +1738,7 @@ class DrawingLayer(QObject):
                 signal.disconnect(self.relayout)
             except (RuntimeError, TypeError):
                 pass
+        self._wheel_timer.stop()
         self._disconnect_color_source()
 
     # ------------------------------------------------- keys to the image
@@ -1576,27 +1763,41 @@ class DrawingLayer(QObject):
                 pass
 
     def _colors_changed(self, *_args) -> None:
+        # Dragging the levels changes the colors many times a second: the
+        # wheels keep their picture until the colors settle, then repaint
+        # (a large wheel takes some 25 ms to render).
+        self._wheel_colors += 1
+        self._wheel_timer.start()
+
+    def _repaint_wheels(self) -> None:
         self._wheel_images.clear()
         for item in self._items:
             if item.kind == "colorwheel":
-                item.update()
+                try:
+                    item.update()
+                except RuntimeError:  # the window is closing
+                    return
 
-    def wheel_image(self, record: dict):
-        """A color wheel's picture in the image's current colors."""
+    def wheel_image(self, record: dict, *, settled: bool = True):
+        """A color wheel's picture in the image's current colors (with
+        ``settled`` False, the one it shows while the colors change)."""
         # Drawn a little larger than needed and scaled down: resizing a wheel
         # does not render it again at every pixel.
         radius = math.ceil(float(record["radius"]) / 8.0) * 8.0
         key = (radius, float(record["first"]), float(record["last"]))
-        image = self._wheel_images.get(key)
-        if image is None:
-            if len(self._wheel_images) > 24:
-                self._wheel_images.clear()
-            source = self._color_source
-            image = render_wheel(
-                radius, key[1], key[2],
-                lambda values: lut_colors(source, values),
-            )
-            self._wheel_images[key] = image
+        image, colors = self._wheel_images.get(key, (None, None))
+        if image is not None and (
+            colors == self._wheel_colors
+            or (not settled and self._wheel_timer.isActive())
+        ):
+            return image
+        if len(self._wheel_images) > 24:
+            self._wheel_images.clear()
+        source = self._color_source
+        image = render_wheel(
+            radius, key[1], key[2], lambda values: lut_colors(source, values)
+        )
+        self._wheel_images[key] = (image, self._wheel_colors)
         return image
 
     def _pixels_per_unit(self) -> float:
@@ -1640,14 +1841,22 @@ class DrawingLayer(QObject):
     def set_current_layer(self, layer: int | None) -> None:
         """Show the objects of a stack layer (marks of others hide)."""
         self.current_layer = None if layer is None else int(layer)
+        switched = False
         for item in self._items:
-            item.setVisible(self.shown(item.record))
+            shown = self.shown(item.record)
+            if shown and item.stale:
+                item.relayout()
+            if shown != item.isVisible():
+                switched = True
+            item.setVisible(shown)
         hidden = [
             object_id for object_id in self._selected
             if not self.shown(self.item(object_id).record)
         ]
         if hidden:
             self.select([i for i in self._selected if i not in hidden])
+        if switched:
+            self.shown_changed.emit()
 
     def shown_items(self) -> list["DrawingItem"]:
         return [item for item in self._items if self.shown(item.record)]
@@ -1826,7 +2035,10 @@ class DrawingLayer(QObject):
 
     def relayout(self, *_args) -> None:
         for item in self._items:
-            item.relayout()
+            if item.isVisible():
+                item.relayout()
+            else:  # a mark of another layer: laid out when it shows
+                item.stale = True
         for item in (self._creating, self._polygon):
             if item is not None:
                 item.relayout()
@@ -2087,9 +2299,13 @@ class DrawingLayer(QObject):
         if not self._selected:
             return
         before = self._snapshot()
-        chosen = [i for i in self._items if i.object_id in self._selected]
-        others = [i for i in self._items if i.object_id not in self._selected]
-        self._items = others + chosen if front else chosen + others
+        # The saved profiles' marks stay under the rest, in their order:
+        # they are kept with the saved profiles, not with the image.
+        marks = [i for i in self._items if i.kind == PROFILE_KIND]
+        rest = [i for i in self._items if i.kind != PROFILE_KIND]
+        chosen = [i for i in rest if i.object_id in self._selected]
+        others = [i for i in rest if i.object_id not in self._selected]
+        self._items = marks + (others + chosen if front else chosen + others)
         self._restack()
         self._commit(before)
 
@@ -2174,12 +2390,18 @@ class DrawingLayer(QObject):
                 return
             record["first"], record["last"] = (float(v) for v in answer)
         elif item.kind in MARK_KINDS:
+            space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
             prefix = self._ask_mark_label(
-                self._dialog_parent, current_prefix(record), item.kind
+                self._dialog_parent,
+                current_prefix(record),
+                item.kind,
+                default_prefix(item.kind, space),
             )
-            if prefix is None or not prefix.strip():
+            if prefix is None:
                 return
-            record["name"] = prefix.strip()
+            # Empty, or the automatic D / R: the mark keeps no name of its
+            # own (nothing changes when nothing was typed).
+            record["name"] = prefix_name(record, prefix)
         elif item.kind == PROFILE_KIND:
             default = str(record.get("default_text", ""))
             text = self._ask_profile_label(
@@ -2551,12 +2773,14 @@ class DrawingLayer(QObject):
         )
         # A saved profile has one mark.
         duplicate.setEnabled(any(i.kind != PROFILE_KIND for i in selected))
-        menu.addAction("Bring to front").triggered.connect(
-            lambda _checked=False: self.bring_to_front()
-        )
-        menu.addAction("Send to back").triggered.connect(
-            lambda _checked=False: self.send_to_back()
-        )
+        movable = any(i.kind != PROFILE_KIND for i in selected)
+        front = menu.addAction("Bring to front")
+        front.triggered.connect(lambda _checked=False: self.bring_to_front())
+        back = menu.addAction("Send to back")
+        back.triggered.connect(lambda _checked=False: self.send_to_back())
+        for action in (front, back):
+            # A saved profile's mark stays under the other objects.
+            action.setEnabled(movable)
         menu.addSeparator()
         pins = {item.record["pin"] for item in selected}
         only_marks = bool(selected) and all(

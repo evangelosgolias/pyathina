@@ -16,9 +16,12 @@ use_isolated_settings()
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QApplication
+from unittest.mock import MagicMock, patch
+
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina.app import MainWindow
+from pyathina.info_cursor import info_cursor_for
 from pyathina.drawing import (
     DEFAULT_STYLE,
     DRAWING_METADATA_KEY,
@@ -165,6 +168,16 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(saved_records(attrs), saved_records(attrs))
 
 
+    def test_malformed_marks_are_left_out(self) -> None:
+        # Metadata edited by hand: the image still shows, without them.
+        records = saved_records({MEASUREMENT_METADATA_KEY: [
+            {"type": "distance", "points": [10, 20, 30, 40]},
+            {"type": "distance", "points": [[1, 2], [3, 4]], "layer": float("inf")},
+        ]})
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]["layer"])
+
+
 class MarkLayerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -237,14 +250,37 @@ class MarkLayerTests(unittest.TestCase):
         [record] = self.layer.records()
         self.assertTrue(np.allclose(record["points"][1], [8.0, 6.0]))
 
+    def test_an_unnamed_angle_keeps_its_plain_label(self) -> None:
+        record = mark_to_drawing(saved_mark(
+            id="ang", type="angle", points=[[0, 0], [4, 0], [0, 0.5]]
+        ))
+        record["points"] = [[4, 0], [0, 4], [0, 0]]
+        self.layer.add_record(record, select=False)
+        label = self.layer.item("ang").label_text()
+        self.assertNotIn("=", label)
+        prompts = []
+        self.answers.append("")
+        self.layer._ask_mark_label = lambda *args: (prompts.append(args), self.answers.pop(0))[1]
+        undo_steps = len(self.layer._undo)
+        self.layer.edit_object("ang")
+        self.assertEqual(prompts[0][1:], ("", "angle", ""))  # shown, kind, default
+        self.assertEqual(self.layer.item("ang").label_text(), label)
+        self.assertEqual(len(self.layer._undo), undo_steps)
+
     def test_edit_relabels_and_pin_and_style_leave_marks_alone(self) -> None:
         self.add_mark("a")
         self.answers.append("L")
         self.layer.edit_object("a")
         self.assertEqual(self.layer.item("a").label_text(), "L = 5 nm")
-        self.answers.append("   ")  # empty: unchanged
+        self.answers.append("   ")  # empty: back to the automatic D
         self.layer.edit_object("a")
-        self.assertEqual(self.layer.records()[0]["name"], "L")
+        self.assertEqual(self.layer.records()[0]["name"], "")
+        self.assertEqual(self.layer.item("a").label_text(), "D = 5 nm")
+        undo_steps = len(self.layer._undo)
+        self.answers.append("D")  # OK on what the dialog shows: no change
+        self.layer.edit_object("a")
+        self.assertEqual(self.layer.records()[0]["name"], "")
+        self.assertEqual(len(self.layer._undo), undo_steps)
         self.layer.select(["a"])
         self.layer.set_pin("window")
         self.assertEqual(self.layer.records()[0]["pin"], "image")
@@ -341,6 +377,102 @@ class MarkWindowTests(unittest.TestCase):
         # Removing every mark leaves an empty list (the dataset had marks).
         layer.remove_objects([record["id"]])
         self.assertEqual(self.attrs()[MEASUREMENT_METADATA_KEY], [])
+
+    def test_marks_and_drawing_stay_on_their_pixels_when_scaling_changes(self) -> None:
+        self.window.start_active_measurement("distance")
+        first, second, _corner = self.display.viewer.measurement_targets
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+        record = self.display.save_measurement_mark("distance")
+        layer = self.display.viewer.drawing_layer
+        layer.add_record({
+            "id": "t", "kind": "text", "points": [[5, 5]], "text": "x"
+        })
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.scaling.return_value = (
+            {"x": (0.0, 20.0), "y": (0.0, 20.0), "z": (0.0, 1.0)},
+            {"x": "", "y": "", "z": ""},
+            {"x": "nm", "y": "nm", "z": ""},
+        )
+        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            self.window.set_item_scaling(self.item_id)
+        mark = self.attrs()[MEASUREMENT_METADATA_KEY][0]
+        self.assertEqual(mark["points"], [[2.0, 4.0], [8.0, 12.0]])
+        self.assertEqual(mark["label"], "D = 10 nm")
+        self.assertEqual(self.attrs()[DRAWING_METADATA_KEY][0]["points"], [[10.0, 10.0]])
+        layer = self.display.viewer.drawing_layer
+        self.assertEqual(layer.item(record["id"]).label_text(), "D = 10 nm")
+
+    def test_the_drawing_tools_call_off_a_pending_profile(self) -> None:
+        # Z-profile without an area arms a rectangle; the drawing tools stop
+        # that drawing, so a later ROI change must not open a profile.
+        self.window._arm_profile_drawing(self.display, "rectangle", "z", "Draw")
+        self.assertIn(self.item_id, self.window._pending_profile_after_draw)
+        self.display.viewer.drawing_layer.set_active(True)
+        self.assertNotIn(self.item_id, self.window._pending_profile_after_draw)
+        self.assertIsNone(self.display.viewer.drawing_mode())
+
+    def test_stacking_order_reaches_other_windows_and_stays(self) -> None:
+        self.window.start_active_measurement("distance")
+        first, second, _corner = self.display.viewer.measurement_targets
+        first.setPos(1.0, 2.0)
+        second.setPos(4.0, 6.0)
+        mark = self.display.save_measurement_mark("distance")["id"]
+        layer = self.display.viewer.drawing_layer
+        layer.add_record({
+            "id": "r", "kind": "rectangle", "points": [[0, 0], [8, 8]],
+            "style": {"fill_opacity": 1.0},
+        })
+        self.window.display_experiment_item(self.item_id)  # a second window
+        other = next(
+            window
+            for window in self.window.additional_stack_display_windows.values()
+            if window.item_id == self.item_id
+        )
+        other_layer = other.viewer.drawing_layer
+        self.assertEqual([i.object_id for i in other_layer.items()], [mark, "r"])
+        layer.select([mark])
+        layer.bring_to_front()
+        self.assertEqual([i.object_id for i in layer.items()], ["r", mark])
+        self.assertEqual([i.object_id for i in other_layer.items()], ["r", mark])
+        self.assertTrue(layer.can_undo())
+        # Opened again, the image shows the same order.
+        other.close()
+        self.display.close()
+        self.app.processEvents()
+        self.window.display_experiment_item(self.item_id)
+        reopened = self.window.stack_display_windows[self.item_id]
+        self.assertEqual(
+            [i.object_id for i in reopened.viewer.drawing_layer.items()],
+            ["r", mark],
+        )
+
+    def test_markers_stay_above_drawn_objects(self) -> None:
+        # Cursor A and the measuring targets paint over a filled shape, as
+        # they did over saved-profile marks before those were drawings.
+        viewer = self.display.viewer
+        layer = viewer.drawing_layer
+        layer.add_record({
+            "id": "r", "kind": "rectangle", "points": [[0, 0], [8, 8]],
+            "style": {"fill_opacity": 1.0},
+        })
+        self.window.toggle_info_cursor()
+        cursor = info_cursor_for(self.display)
+        group = viewer.plot.vb._pyathina_overlay_group
+        top = max(item.zValue() for item in layer.items())
+        self.assertGreater(group.zValue(), top)
+        for item in (cursor.target, viewer.measurement_targets[0]):
+            self.assertIs(item.parentItem(), group)
+        # The group has the view's coordinates.
+        target = viewer.measurement_targets[0]
+        target.setPos(3.0, 4.0)
+        viewer.plot.vb.setRange(xRange=(0, 5), yRange=(0, 5), padding=0)
+        self.app.processEvents()
+        expected = viewer.plot.vb.mapViewToScene(QPointF(3.0, 4.0))
+        actual = target.mapToScene(QPointF(0.0, 0.0))
+        self.assertAlmostEqual(actual.x(), expected.x(), places=6)
+        self.assertAlmostEqual(actual.y(), expected.y(), places=6)
 
     def test_a_drawing_alone_adds_no_measurement_key(self) -> None:
         self.display.viewer.drawing_layer.add_record({

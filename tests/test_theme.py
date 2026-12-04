@@ -154,6 +154,31 @@ class AppearanceTests(unittest.TestCase):
             LIGHT.plot_bg.casefold(),
         )
 
+    def test_drawing_tools_follow_the_appearance(self) -> None:
+        from PyQt6.QtWidgets import QFrame
+
+        from pyathina.drawing_palette import DrawingPalette
+
+        apply_appearance("light")
+        palette = DrawingPalette()
+        self.addCleanup(palette.deleteLater)
+
+        def dash_color() -> str:
+            icon = palette.cmb_dash.itemIcon(0)
+            image = icon.pixmap(34, 12).toImage()
+            return image.pixelColor(17, 6).name().casefold()
+
+        rules = [
+            frame for frame in palette.findChildren(QFrame)
+            if frame.frameShape() == QFrame.Shape.HLine
+        ]
+        self.assertTrue(rules)
+        self.assertEqual(dash_color(), LIGHT.text.casefold())
+        apply_appearance("dark")
+        self.assertEqual(dash_color(), DARK.text.casefold())
+        for rule in rules:
+            self.assertIn(DARK.neutral_border, rule.styleSheet())
+
     def test_white_plots_option_keeps_dark_widgets(self) -> None:
         apply_appearance("dark", plots_white=True)
         self.assertTrue(is_dark())

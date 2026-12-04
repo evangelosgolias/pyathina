@@ -65,10 +65,11 @@ def analysis_tag(name: str, source_names: Iterable[str] = ()) -> str:
     return name
 
 
-def get_analysis_metadata(
+def stored_analysis_metadata(
     value: ExperimentItem | ImageStack | xr.DataArray,
 ) -> dict[str, Any] | None:
-    """Return a defensive copy of analysis metadata, if present."""
+    """The analysis metadata itself, not a copy (cheap): read it, never
+    change it; see get_analysis_metadata."""
     if isinstance(value, ExperimentItem):
         if value.profile is not None:
             data_array = value.profile
@@ -81,7 +82,15 @@ def get_analysis_metadata(
     else:
         data_array = value
     metadata = data_array.attrs.get(ANALYSIS_METADATA_KEY)
-    return deepcopy(metadata) if isinstance(metadata, dict) else None
+    return metadata if isinstance(metadata, dict) else None
+
+
+def get_analysis_metadata(
+    value: ExperimentItem | ImageStack | xr.DataArray,
+) -> dict[str, Any] | None:
+    """Return a defensive copy of analysis metadata, if present."""
+    metadata = stored_analysis_metadata(value)
+    return deepcopy(metadata) if metadata is not None else None
 
 
 def _absolute_source_path(item: ExperimentItem) -> str | None:

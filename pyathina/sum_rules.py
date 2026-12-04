@@ -70,6 +70,9 @@ ELEMENTS = {
     "l23": ("Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu"),
     "m45": ("Ce", "Pr", "Nd", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb"),
 }
+# Less than half-filled 4f shells: their spin moment is opposite their
+# orbital moment (J = L − S), which is the one along the magnetization.
+OPPOSITE_SPIN_ELEMENTS = ("Ce", "Pr", "Nd", "Sm")
 # The usual charges of each element's ions.
 IONS = {
     "Ti": (3, 4), "V": (3, 4), "Cr": (3,), "Mn": (2, 3, 4), "Fe": (2, 3),
@@ -481,10 +484,13 @@ def result_record(
     uncertainty: dict | None = None,
 ) -> dict:
     """How the moments were found, for the saved curves."""
+    used = settings_record(settings)
+    # The steps through the levels they were drawn with.
+    used["steps"]["levels"] = [float(v) for v in result.levels]
     record = {
         "kind": SUM_RULES_KIND,
         "created_utc": datetime.now(timezone.utc).isoformat(),
-        "settings": settings_record(settings),
+        "settings": used,
         "integrals": {
             "p": result.p,
             "q": result.q,

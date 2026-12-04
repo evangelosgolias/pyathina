@@ -165,12 +165,24 @@ def mark_labels(record: dict, units: str) -> tuple[str, str]:
     return label, value_label
 
 
-def current_prefix(record: dict) -> str:
-    """The prefix a mark's label shows (to edit it)."""
+def _kind_space(record: dict) -> tuple[str, str]:
     kind = "angle" if record.get("kind", record.get("type")) == "angle" else "distance"
     space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
+    return kind, space
+
+
+def current_prefix(record: dict) -> str:
+    """The prefix a mark's label shows (to edit it): its name, else D or R
+    before a distance, none before an angle."""
     name = str(record.get("name") or "").strip()
-    return name or default_prefix(kind, space) or "A"
+    return name or default_prefix(*_kind_space(record))
+
+
+def prefix_name(record: dict, prefix: str) -> str:
+    """The name to keep for a prefix typed for a mark: none (the automatic
+    D or R, nothing for an angle) when it is empty or that default."""
+    prefix = str(prefix or "").strip()
+    return "" if prefix == default_prefix(*_kind_space(record)) else prefix
 
 
 def _scale(value) -> float:
@@ -186,7 +198,7 @@ def _layer(value) -> int | None:
         return None
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number >= 0 else None
 
@@ -211,8 +223,10 @@ def mark_to_drawing(record) -> dict | None:
         return None
     kind = "angle" if str(record.get("type")) == "angle" else "distance"
     points = record.get("points")
-    if not isinstance(points, (list, tuple)):
-        return None
+    if not isinstance(points, (list, tuple)) or not all(
+        isinstance(point, (list, tuple)) for point in points
+    ):
+        return None  # not a list of points (metadata edited by hand, say)
     style = record.get("style") if isinstance(record.get("style"), dict) else {}
     style = {**MARK_STYLE, **style}
     color = record.get("color")

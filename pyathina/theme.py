@@ -532,6 +532,11 @@ def tool_caption_style() -> str:
     return "font-size: 11px;"
 
 
+def rule_style() -> str:
+    """A plain horizontal rule between groups of controls."""
+    return f"color: {tokens().neutral_border};"
+
+
 THEMED_STYLES = {
     "tool_separator": tool_separator_style,
     "tool_caption": tool_caption_style,
@@ -539,6 +544,7 @@ THEMED_STYLES = {
     "group_box": group_box_style,
     "disabled_spinbox": disabled_spinbox_style,
     "small_hint": small_hint_style,
+    "rule": rule_style,
 }
 
 

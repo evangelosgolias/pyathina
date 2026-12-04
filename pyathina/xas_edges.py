@@ -223,11 +223,17 @@ def default_width(x) -> float:
 
 
 def _sorted(x, y) -> tuple[np.ndarray, np.ndarray]:
+    """The finite points in order of x; a repeated x once, with the mean
+    of its values (so that slopes stay finite)."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     keep = np.isfinite(x) & np.isfinite(y)
     order = np.argsort(x[keep], kind="stable")
-    return x[keep][order], y[keep][order]
+    xs, ys = x[keep][order], y[keep][order]
+    if xs.size > 1 and np.any(np.diff(xs) == 0.0):
+        xs, start, counts = np.unique(xs, return_index=True, return_counts=True)
+        ys = np.add.reduceat(ys, start) / counts
+    return xs, ys
 
 
 def _smooth(values: np.ndarray) -> np.ndarray:
@@ -399,15 +405,38 @@ class EdgeGuess:
     symbol: str = ""
 
 
+# Elements without a 4f electron: their M₄ white line is stronger than
+# their M₅ line, so a spectrum whose first white line is the stronger is not
+# theirs (Co L₃ at 778.1 eV lies only a few eV below Ba M₅ at 780.5 eV).
+WEAK_FIRST_LINE = ("Ba", "La")
+
+
+def _first_line_stronger(xs, smooth, first: float, splitting: float) -> bool:
+    """Whether the white line just above the first edge is stronger than
+    the one above the second (as at the L₂,₃ edges of the 3d metals, and
+    not at the M₄,₅ edges of Ba and La)."""
+
+    def top(at: float) -> float:
+        near = (xs >= at - 1.0) & (xs <= at + 4.0)
+        return float(np.max(smooth[near])) if np.any(near) else -np.inf
+
+    # Clearly stronger: by 5 % of the spectrum's range.
+    margin = 0.05 * float(np.ptp(smooth)) if smooth.size else 0.0
+    return top(first) > top(first + splitting) + margin
+
+
 def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
     """The edges of a spectrum on a photon-energy axis (eV): L₃ and L₂ (or
     M₅ and M₄) of an element of :data:`GUESS_ELEMENTS` whose two edges lie
     in the range (± ``tolerance``), the one nearest the strongest white
-    line when there are several; else one edge (a K edge, such as O K)."""
+    line when there are several (not one of :data:`WEAK_FIRST_LINE` when
+    the first white line is the stronger); else one edge (a K edge, such
+    as O K)."""
     xs, ys = _sorted(x, y)
     if xs.size < 3:
         return EdgeGuess("k")
-    peak = float(xs[int(np.argmax(_smooth(ys)))])
+    smooth = _smooth(ys)
+    peak = float(xs[int(np.argmax(smooth))])
     low, high = float(xs[0]) - tolerance, float(xs[-1]) + tolerance
     best = None
     for edge_set, symbols in GUESS_ELEMENTS.items():
@@ -417,6 +446,10 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
                 continue
             first, splitting = lines
             if first < low or first + splitting > high:
+                continue
+            if symbol in WEAK_FIRST_LINE and _first_line_stronger(
+                xs, smooth, first, splitting
+            ):
                 continue
             distance = abs(first - peak)
             if best is None or distance < best[0]:

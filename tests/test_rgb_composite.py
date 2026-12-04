@@ -91,6 +91,12 @@ class FunctionTests(unittest.TestCase):
         bimodal = np.concatenate([rng.normal(10, 1, 500), rng.normal(30, 1, 500)])
         self.assertTrue(14.0 < otsu_threshold(bimodal) < 26.0)
         self.assertEqual(otsu_threshold(np.full(4, 2.0)), 2.0)
+        # A few hot pixels do not squeeze the two groups into one bin.
+        hot = np.concatenate([bimodal, np.full(3, 1e6)])
+        self.assertTrue(14.0 < otsu_threshold(hot) < 26.0)
+        # Two levels, one of them rare, are still split.
+        rare = np.concatenate([np.zeros(996), np.ones(4)])
+        self.assertTrue(0.0 < otsu_threshold(rare) <= 1.0)
 
     def test_overlap_codes_bits_and_no_data(self) -> None:
         first = np.array([[0.0, 1.0], [1.0, np.nan]])
@@ -313,6 +319,54 @@ class CompositeWindowTests(unittest.TestCase):
         self.assertEqual(composite.channel_layers(), [0, 1, 2])
         self.assertTrue(composite.rows[0].layer.isVisibleTo(composite))
         self.assertIn("maps (layer 2)", composite.lbl_status.text())
+        # The layers keep apart in the legend, the classes and the masks;
+        # the record keeps the dataset's name (a map is found by it).
+        self.assertEqual(
+            composite.channel_names(), ["maps layer 0", "maps layer 1", "maps layer 2"]
+        )
+        self.assertEqual(
+            class_names(composite.channel_names())[3], "maps layer 0 + maps layer 1"
+        )
+        record = composite.settings_record()
+        self.assertEqual([entry["name"] for entry in record["channels"]], ["maps"] * 3)
+
+    def test_the_mask_menu_offers_only_classes_that_can_occur(self) -> None:
+        composite = self.open(self.ids[:2])
+        composite.set_mode("classes")
+        composite.refresh()
+        composite._fill_mask_menu()
+        self.assertEqual(
+            [action.text() for action in composite._mask_menu.actions()],
+            ["none", "Fe", "Co", "Fe + Co"],
+        )
+
+    def test_long_names_never_resize_the_window(self) -> None:
+        long = "a_rather_long_dataset_name_from_the_beamline_scan_0042_" * 3
+        ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(data[None].astype(np.float32), name=long + name)
+            )
+            for name, data in self.maps.items()
+        ]
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.show()
+        composite.refresh()
+        self.app.processEvents()
+        size = composite.size()
+        composite.set_channels(ids, [0, 0, 0])
+        composite.refresh()
+        self.app.processEvents()
+        self.assertEqual(composite.size(), size)
+        self.assertIn(long, composite.lbl_status.toolTip())
+
+    def test_4d_datasets_are_not_offered(self) -> None:
+        hyper = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 3, 20, 30), np.float32), name="hyper")
+        )
+        self.assertTrue(self.window.experiment.get(hyper).is_4d)
+        composite = self.open()
+        self.assertNotIn(hyper, [item.item_id for item in composite._candidates()])
 
     def test_data_browser_entry(self) -> None:
         workspace = self.window.workspace

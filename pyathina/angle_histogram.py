@@ -41,11 +41,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
+from pyathina.analysis import (
+    ANALYSIS_METADATA_KEY,
+    analysis_metadata,
+    rectangular_roi_metadata,
+)
 from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
+from pyathina.ui_features import wrap_without_widening
 
 PERIODS = (360, 180, 90)
 DEFAULT_BIN_WIDTH = 5.0
@@ -446,6 +451,23 @@ def area_selection(viewer) -> dict | None:
     return geometry if visible.get(kind, False) else None
 
 
+def area_record(item, geometry: dict) -> dict:
+    """An area of ``item`` as saved analyses keep it (as a saved
+    z-profile does): a rectangle with its physical and pixel bounds, other
+    shapes as drawn, in physical coordinates, with the axis units."""
+    stack = item.stack
+    if geometry.get("type") == "rectangle":
+        bounds = tuple(float(value) for value in geometry["bounds"])
+        return rectangular_roi_metadata(
+            item, bounds, stack.physical_roi_to_pixel(bounds)
+        )
+    return {
+        **geometry,
+        "coordinate_space": "physical",
+        "axis_units": {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+    }
+
+
 def _layer_label(stack, index: int) -> str:
     """A layer's z value and unit (``1.6 nm``), or its number."""
     units = str(stack.axis_units("z") or "").strip()
@@ -500,10 +522,12 @@ class AngleHistogramWindow(QMainWindow):
         image_items: Callable[[], list],
         selected_items: Callable[[], list],
         save_profile: Callable[[xr.DataArray, str], Any],
+        item_path: Callable[[Any], str] | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Angle histogram")
         self._item_for = item_for
+        self._item_path = item_path
         self._image_items = image_items
         self._selected_items = selected_items
         self._save_profile = save_profile
@@ -534,6 +558,11 @@ class AngleHistogramWindow(QMainWindow):
         form.addRow("Pixels", self.cmb_pixels)
 
         self.cmb_only = _RefreshingComboBox(self._fill_only_where)
+        # Long dataset names never widen the window.
+        self.cmb_only.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_only.setMinimumContentsLength(4)  # it stretches to the row
         self.cmb_only.addItem("All pixels", "")
         self.cmb_only.setToolTip(
             "Count only pixels where another map (an amplitude, say) is at "
@@ -622,6 +651,8 @@ class AngleHistogramWindow(QMainWindow):
         set_label_role(self.lbl_error, "warning")
         self.lbl_error.hide()
         layout.addWidget(self.lbl_error)
+        for label in (self.lbl_target, self.lbl_count, self.lbl_error):
+            wrap_without_widening(label)  # the tooltip has the whole line
 
         buttons = QHBoxLayout()
         self.btn_series = QPushButton("Series")
@@ -789,7 +820,7 @@ class AngleHistogramWindow(QMainWindow):
                 if (
                     stack is None
                     or item.item_id == window.item_id
-                    or stack.is_4d
+                    or item.is_4d
                     or tuple(stack.shape2d) != shape
                     or stack.n_images not in {1, layers}
                 ):
@@ -833,6 +864,7 @@ class AngleHistogramWindow(QMainWindow):
 
     def _show_error(self, text: str) -> None:
         self.lbl_error.setText(text)
+        self.lbl_error.setToolTip(text)
         self.lbl_error.setVisible(bool(text))
 
     def _pixel_mask(self, window, shape, layer: int):
@@ -909,6 +941,7 @@ class AngleHistogramWindow(QMainWindow):
         if stack.n_images > 1:
             text += f" · layer {layer}/{stack.n_images - 1}"
         self.lbl_target.setText(text)
+        self.lbl_target.setToolTip(text)
         try:
             histogram = self.count(window.viewer.current_image, window, layer)
         except LookupError as exc:
@@ -954,7 +987,9 @@ class AngleHistogramWindow(QMainWindow):
             return None
         geometry = {"type": "whole_image"}
         if self.cmb_pixels.currentData() == "roi":
-            geometry = dict(area_selection(window.viewer) or geometry)
+            area = area_selection(window.viewer)
+            if area is not None:
+                geometry = area_record(item, area)
         only_id = str(self.cmb_only.currentData() or "")
         only = self._item_for(only_id) if only_id else None
         parameters = {
@@ -969,12 +1004,15 @@ class AngleHistogramWindow(QMainWindow):
                 if only is not None else None
             ),
         }
-        if item.stack.is_4d:  # the window shows one chunk of it
+        if item.is_4d:  # the window shows one chunk of it
             parameters["chunk"] = int(window.current_chunk)
         metadata = analysis_metadata(
             "angle_histogram",
             item,
             geometry,
+            data_browser_path=(
+                self._item_path(item) if self._item_path is not None else None
+            ),
             parameters=parameters,
             result={
                 "pixels_counted": histogram.total,
@@ -1037,7 +1075,7 @@ class AngleHistogramWindow(QMainWindow):
         window = self.target
         items = [
             item for item in self._selected_items()
-            if item.stack is not None and not item.stack.is_4d
+            if item.stack is not None and not item.is_4d
         ]
         if window is None or len(items) < 2:
             QMessageBox.information(

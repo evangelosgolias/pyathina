@@ -222,6 +222,19 @@ class ProfileMarkTests(unittest.TestCase):
         self.window.rename_experiment_item(item.item_id, "src_edge")
         self.assertEqual(list(shown_marks(self.display)), ["edge"])
 
+    def test_a_copy_of_a_profile_does_not_mark_the_image_again(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window.make_experiment_copy(item.item_id)
+        self.app.processEvents()
+        copy = next(
+            i for i in self.window.experiment.items()
+            if i.kind == "copy" and i.profile is not None
+        )
+        self.assertFalse(get_analysis_metadata(copy)["annotation"]["shown"])
+        self.assertTrue(get_analysis_metadata(item)["annotation"]["shown"])
+        self.display.load_drawing()
+        self.assertEqual(list(shown_marks(self.display)), ["zprof"])
+
     def test_deleting_a_profile_removes_its_mark(self) -> None:
         first = self.save_profile(RECTANGLE)
         self.save_profile(POINT, "src_dot")

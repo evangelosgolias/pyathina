@@ -150,6 +150,25 @@ class PointTraceWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.dots(), [])
 
+    def test_log_axes(self) -> None:
+        self.draw_line((2.0, 3.0), (10.0, 3.0))
+        self.window.plot_line_profile()
+        profile = self.window.line_profile_window
+        profile.show()
+        self.app.processEvents()
+        distance, values = profile._x, profile._y
+        profile.plot_widget.getPlotItem().setLogMode(x=True, y=True)
+        self.app.processEvents()
+        # The view holds log10 of the values: the mouse at log10(4.1) is
+        # over distance 4.1, and the dot sits on the drawn curve.
+        self.hover(profile, float(np.log10(4.1)))
+        index = int(np.argmin(abs(distance - 4.1)))
+        expected_x = 2.0 + 8.0 * index / (distance.size - 1)
+        self.assertEqual(self.dots(), [(round(expected_x, 6), 3.0, "hover")])
+        spot = profile.point_trace.graph_dot.points()[0].pos()
+        self.assertAlmostEqual(spot.x(), np.log10(distance[index]))
+        self.assertAlmostEqual(spot.y(), np.log10(values[index]))
+
     def test_the_dots_follow_the_line(self) -> None:
         self.draw_line((2.0, 3.0), (10.0, 3.0))
         self.window.plot_line_profile()

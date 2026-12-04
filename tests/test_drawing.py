@@ -48,6 +48,7 @@ from pyathina.drawing import (
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.experiment import Experiment, keep_drawing_keys
 from pyathina.image_operations import fft_magnitude_stack
+from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.plot_marquee import _dispatcher
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
@@ -741,6 +742,62 @@ class LayerTests(unittest.TestCase):
             [r["kind"] for r in self.layer.records()],
             ["rectangle", "line", "scalebar", "colorwheel"],
         )
+
+
+    # What the layer keeps so mouse moves and pans stay cheap stays right.
+    def test_hit_area_follows_selection_and_moves(self) -> None:
+        object_id = self.add("line", (100, 100), (200, 100))
+        item = self.layer.item(object_id)
+        self.layer.clear_selection()
+        unselected = item.shape()
+        self.assertIs(item.shape().isEmpty(), unselected.isEmpty())
+        self.assertIsNotNone(item._shape)  # kept for the next mouse move
+        self.layer.select([object_id])
+        self.assertIsNone(item._shape)  # the handles came: made again
+        self.assertNotEqual(item.shape(), unselected)
+        self.layer.clear_selection()
+        self.assertEqual(item.shape(), unselected)
+        self.layer.select([object_id])
+        self.layer.nudge(0.0, 50.0)
+        self.assertFalse(item.shape().contains(QPointF(150.0, 100.0)))
+        self.assertTrue(item.shape().contains(
+            self.layer.item(object_id).screen_points()[0]
+        ))
+
+    def test_hidden_marks_are_laid_out_when_they_show(self) -> None:
+        mark = mark_to_drawing({
+            "id": "m", "type": "distance", "points": [[10, 10], [30, 10]],
+            "layer": 1,
+        })
+        self.layer.add_record(mark, select=False)
+        self.layer.set_current_layer(0)
+        item = self.layer.item("m")
+        self.assertFalse(item.isVisible())
+        self.vb.setRange(xRange=(0, 50), yRange=(0, 50), padding=0)
+        self.app.processEvents()
+        self.assertTrue(item.stale)
+        self.layer.set_current_layer(1)
+        self.assertFalse(item.stale)
+        expected = self.layer.to_screen([10.0, 10.0], "image")
+        self.assertAlmostEqual(item.screen_points()[0].x(), expected.x())
+        self.assertAlmostEqual(item.screen_points()[0].y(), expected.y())
+
+
+    def test_clear_all_follows_the_shown_layer(self) -> None:
+        palette = DrawingPalette()
+        self.addCleanup(palette.deleteLater)
+        palette.set_layer(self.layer)
+        self.layer.add_record(mark_to_drawing({
+            "id": "m", "type": "distance", "points": [[10, 10], [30, 10]],
+            "layer": 1,
+        }), select=False)
+        self.layer.set_current_layer(0)
+        self.assertFalse(palette.btn_clear_all.isEnabled())
+        self.layer.set_current_layer(1)
+        self.assertTrue(palette.btn_clear_all.isEnabled())
+        self.layer.set_current_layer(0)
+        self.assertFalse(palette.btn_clear_all.isEnabled())
+        palette.set_layer(None)
 
 
 class DrawingWindowTests(unittest.TestCase):
