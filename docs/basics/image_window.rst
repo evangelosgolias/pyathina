@@ -126,8 +126,13 @@ it: the pixel's column and row (**p** and **q**, from 0), its **x** and
 **y**, the **value** there and, in a stack, the layer. Drag the cursor: it
 snaps to the pixel centres. **⌥** with the arrow keys moves it by a pixel
 (⇧: ten), while ←/→ keep stepping through the layers, so you can follow one
-pixel through a stack. ⌘I again, or the line's **×**, hides it. The values
-can be selected and copied.
+pixel through a stack. ⌘I again, or the line's **×**, hides it. Select the
+values to copy them, or right-click the line > **Copy line** for all of it.
+
+The line never makes the window wider. When the window is too narrow for
+all of it, the line leaves out the layer, then p and q, then the names,
+down to the numbers alone (``8.27292, 8.17616 nm · 8.043109e-12``); its
+tooltip shows the whole line.
 
 The same cursor works on graphs (line, XPS and saved profiles: on a point of
 a trace, with a menu to pick the trace when there are several; the arrow

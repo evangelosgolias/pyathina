@@ -8,6 +8,11 @@ the value there, and follows the layers as you step through them. On a graph
 the cursor sits on a point of a trace: the bar reads the point number (from
 0), x and y; when the graph has several traces, the bar picks which one.
 
+The bar never makes its window wider. In a window too narrow for the whole
+line it leaves out the layer, then the pixel or point number, then the
+names (``x, y unit · value``), and cuts the last of these with "…"; its
+tooltip and right-click > Copy line give the whole line.
+
 Drag the cursor: it snaps to the pixels or to the trace's points. The arrow
 keys move it by one pixel or point (⇧: ten) while the graph has the keys; on
 an image, where ←/→ step through the layers, hold ⌥.
@@ -26,13 +31,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
+    QSizePolicy,
     QToolButton,
     QWidget,
 )
@@ -41,6 +49,8 @@ from pyathina.formatting import compact_number
 
 CURSOR_COLOR = "#00a651"
 _DIGITS = 7
+_SEPARATOR = "  ·  "
+TRACE_NAME_CHARACTERS = 12  # the trace menu's width, in characters
 
 
 @dataclass
@@ -83,6 +93,55 @@ def _quantity(name: str, value, unit: str = "") -> str:
     return f"{text} {unit}" if unit else text
 
 
+@dataclass
+class Quantity:
+    """One reading of the info line: ``name = number unit``."""
+
+    name: str
+    value: object
+    unit: str = ""
+
+    def text(self) -> str:
+        return _quantity(self.name, self.value, self.unit)
+
+    def bare(self) -> str:
+        """The number and unit without the name."""
+        number = _number(self.value)
+        return f"{number} {self.unit}" if self.unit else number
+
+
+def info_lines(
+    index: str,
+    where: list[Quantity],
+    value: Quantity | None = None,
+    extra: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    """Cursor A's line and its shorter forms, for windows too narrow for
+    all of it: everything; without the extras (the layer, which the window
+    shows anyway); without the pixel or point number (``index``); then the
+    bare numbers, ``x, y unit · value`` (one unit when x and y share it)."""
+    readings = [quantity.text() for quantity in where]
+    if value is not None:
+        readings.append(value.text())
+    units = {quantity.unit for quantity in where}
+    if len(where) > 1 and len(units) == 1 and where[0].unit:
+        place = ", ".join(_number(q.value) for q in where) + f" {where[0].unit}"
+    else:
+        place = ", ".join(quantity.bare() for quantity in where)
+    bare = [place, value.bare() if value is not None else ""]
+
+    def join(parts) -> str:
+        return _SEPARATOR.join(part for part in parts if part)
+
+    lines = [
+        join([index, *readings, *extra]),
+        join([index, *readings]),
+        join(readings),
+        join(bare),
+    ]
+    return list(dict.fromkeys(line for line in lines if line))
+
+
 def _nearest(coords: np.ndarray, value: float) -> int:
     coords = np.asarray(coords, dtype=np.float64)
     if coords.size == 0:
@@ -95,7 +154,13 @@ def _nearest(coords: np.ndarray, value: float) -> int:
 
 
 class InfoBar(QFrame):
-    """The line under the graph that reads cursor A."""
+    """The line under the graph that reads cursor A.
+
+    It never makes the window wider: ``set_lines`` takes the line and its
+    shorter forms, and the bar shows the first that fits (the last cut with
+    "…" when none does). The tooltip and right-click > Copy line give the
+    whole line.
+    """
 
     close_requested = pyqtSignal()
     trace_chosen = pyqtSignal(int)
@@ -120,15 +185,27 @@ class InfoBar(QFrame):
         )
         self.cmb_trace = QComboBox()
         self.cmb_trace.setToolTip("The trace cursor A sits on")
+        # As wide as a short name, so long trace names don't widen the
+        # window either; the list opens wide enough to read them.
         self.cmb_trace.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
+        self.cmb_trace.setMinimumContentsLength(TRACE_NAME_CHARACTERS)
         self.cmb_trace.hide()
         self.lbl_values = QLabel()
         self.lbl_values.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.lbl_values.setToolTip("Select to copy")
+        # Ignored: the label takes the room the bar has and asks for none,
+        # so its text never sets the window's minimum width.
+        self.lbl_values.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.lbl_values.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.lbl_values.customContextMenuRequested.connect(self._show_menu)
+        self.lbl_values.installEventFilter(self)
+        self._lines: list[str] = [""]
+        self._level = 0  # which of the lines shows
         self.btn_close = QToolButton()
         self.btn_close.setText("×")
         self.btn_close.setAutoRaise(True)
@@ -140,11 +217,24 @@ class InfoBar(QFrame):
         self.btn_close.clicked.connect(self.close_requested)
         self.cmb_trace.activated.connect(self.trace_chosen)
 
+    def set_lines(self, lines: list[str]) -> None:
+        """Show the first of ``lines`` (the whole line, then shorter forms
+        of it) that fits the bar."""
+        self._lines = [str(line) for line in lines if str(line)] or [""]
+        self._fit(fresh=False)
+
     def set_text(self, text: str) -> None:
-        self.lbl_values.setText(text)
+        self.set_lines([text])
 
     def text(self) -> str:
+        """The whole line, however much of it shows."""
+        return self._lines[0]
+
+    def shown_text(self) -> str:
         return self.lbl_values.text()
+
+    def copy_line(self) -> None:
+        QApplication.clipboard().setText(self.text())
 
     def set_traces(self, names: list[str], current: int) -> None:
         self.cmb_trace.blockSignals(True)
@@ -156,6 +246,59 @@ class InfoBar(QFrame):
         finally:
             self.cmb_trace.blockSignals(False)
         self.cmb_trace.setVisible(len(names) > 1)
+        name = self.cmb_trace.currentText()
+        self.cmb_trace.setToolTip(
+            f"The trace cursor A sits on: {name}" if name else "The trace cursor A sits on"
+        )
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        if watched is self.lbl_values and event.type() in (
+            QEvent.Type.Resize, QEvent.Type.FontChange
+        ):
+            self._fit(fresh=True)
+        return super().eventFilter(watched, event)
+
+    def _fit(self, *, fresh: bool) -> None:
+        """Show the most detailed line that fits. A new width (``fresh``)
+        chooses anew; while the cursor moves, a longer form comes back only
+        with room to spare, so numbers of other lengths don't make the line
+        jump between forms."""
+        label = self.lbl_values
+        lines = self._lines
+        metrics = label.fontMetrics()
+        width = max(0, label.contentsRect().width())
+
+        def fits(index: int, slack: int = 0) -> bool:
+            return metrics.horizontalAdvance(lines[index]) + slack <= width
+
+        last = len(lines) - 1
+        level = 0 if fresh else min(self._level, last)
+        if not fits(level):
+            level = next((i for i in range(level + 1, last + 1) if fits(i)), last)
+        elif not fresh:
+            slack = metrics.horizontalAdvance("000")
+            while level > 0 and fits(level - 1, slack):
+                level -= 1
+        self._level = level
+        text = lines[level]
+        if not fits(level):
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        if label.text() != text:
+            label.setText(text)
+        whole = lines[0]
+        if text == whole:
+            tip = "Select to copy; right-click > Copy line copies all of it"
+        else:
+            tip = f"{whole}\n\nRight-click > Copy line copies all of it"
+        label.setToolTip(tip)
+
+    def _show_menu(self, position: QPoint) -> None:
+        menu = QMenu(self)
+        if self.lbl_values.hasSelectedText():
+            selected = self.lbl_values.selectedText()
+            menu.addAction("Copy", lambda: QApplication.clipboard().setText(selected))
+        menu.addAction("Copy line", self.copy_line)
+        menu.exec(self.lbl_values.mapToGlobal(position))
 
 
 def default_traces(plot: pg.PlotItem) -> list[tuple[str, pg.PlotDataItem]]:
@@ -383,8 +526,8 @@ class InfoCursor(QObject):
         """Put the cursor on its pixel or point and read the values."""
         if not self._shown:
             return
-        text = self._refresh_image() if self.is_image() else self._refresh_graph()
-        self.bar.set_text(text)
+        lines = self._refresh_image() if self.is_image() else self._refresh_graph()
+        self.bar.set_lines(lines)
         self.changed.emit()
 
     def _set_target(self, x: float, y: float) -> None:
@@ -396,11 +539,11 @@ class InfoCursor(QObject):
         finally:
             self._syncing = False
 
-    def _refresh_image(self) -> str:
+    def _refresh_image(self) -> list[str]:
         readout = self._readout()
         if readout is None:
             self.target.hide()
-            return "No image"
+            return ["No image"]
         image = np.asarray(readout.image)
         rows, columns = image.shape
         self.column = max(0, min(self.column, columns - 1, len(readout.x) - 1))
@@ -409,16 +552,17 @@ class InfoCursor(QObject):
         self._set_target(x, y)
         self.target.show()
         value = image[self.row, self.column]
-        parts = [
+        return info_lines(
             f"p {self.column}, q {self.row}",
-            _quantity(readout.x_label or "x", x, readout.x_units),
-            _quantity(readout.y_label or "y", y, readout.y_units),
-            _quantity(readout.value_label or "value", value, readout.value_units),
-            *readout.extra,
-        ]
-        return "  ·  ".join(parts)
+            [
+                Quantity(readout.x_label or "x", x, readout.x_units),
+                Quantity(readout.y_label or "y", y, readout.y_units),
+            ],
+            Quantity(readout.value_label or "value", value, readout.value_units),
+            readout.extra,
+        )
 
-    def _refresh_graph(self) -> str:
+    def _refresh_graph(self) -> list[str]:
         traces = self._current_traces()
         item = self._trace(traces)
         self._watch_trace(item)
@@ -430,7 +574,7 @@ class InfoCursor(QObject):
         if item is None:
             self.target.hide()
             self.vline.hide()
-            return "No trace"
+            return ["No trace"]
         xs, _ys = item.getOriginalDataset()
         self.point = max(0, min(self.point, len(xs) - 1))
         x, y = self._point_position(item)
@@ -441,12 +585,10 @@ class InfoCursor(QObject):
         y_name, y_unit = label_parts(self.plot.getAxis("left").labelText)
         x_unit = x_unit or str(self.plot.getAxis("bottom").labelUnits or "")
         y_unit = y_unit or str(self.plot.getAxis("left").labelUnits or "")
-        parts = [
+        return info_lines(
             f"point {self.point}",
-            _quantity(x_name or "x", x, x_unit),
-            _quantity(y_name or "y", y, y_unit),
-        ]
-        return "  ·  ".join(parts)
+            [Quantity(x_name or "x", x, x_unit), Quantity(y_name or "y", y, y_unit)],
+        )
 
     def values(self) -> dict:
         """The cursor's place and value (image: column, row, x, y, value;

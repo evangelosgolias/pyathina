@@ -19,7 +19,13 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
-from pyathina.info_cursor import info_cursor_for, label_parts
+from pyathina.info_cursor import (
+    InfoBar,
+    Quantity,
+    info_cursor_for,
+    info_lines,
+    label_parts,
+)
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import ImageStack
@@ -38,6 +44,80 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(
             label_parts("<b>Photon energy</b> (eV)"), ("Photon energy", "eV")
         )
+
+
+class InfoLineTests(unittest.TestCase):
+    def test_shorter_forms_leave_out_the_layer_the_index_then_the_names(self) -> None:
+        lines = info_lines(
+            "p 342, q 338",
+            [Quantity("x", 8.27292, "nm"), Quantity("y", 8.17616, "nm")],
+            Quantity("value", 8.043109e-12),
+            ["layer 3 (706 eV)"],
+        )
+        self.assertEqual(
+            lines,
+            [
+                "p 342, q 338  ·  x = 8.27292 nm  ·  y = 8.17616 nm"
+                "  ·  value = 8.043109e-12  ·  layer 3 (706 eV)",
+                "p 342, q 338  ·  x = 8.27292 nm  ·  y = 8.17616 nm"
+                "  ·  value = 8.043109e-12",
+                "x = 8.27292 nm  ·  y = 8.17616 nm  ·  value = 8.043109e-12",
+                "8.27292, 8.17616 nm  ·  8.043109e-12",  # one unit for both
+            ],
+        )
+
+    def test_graphs_and_other_units(self) -> None:
+        self.assertEqual(
+            info_lines("point 5", [Quantity("distance", 1.5, "nm"), Quantity("Signal", 0.25)]),
+            [
+                "point 5  ·  distance = 1.5 nm  ·  Signal = 0.25",
+                "distance = 1.5 nm  ·  Signal = 0.25",
+                "1.5 nm, 0.25",
+            ],
+        )
+        lines = info_lines(
+            "p 1, q 2",
+            [Quantity("distance", 1.0, "µm"), Quantity("Photon energy", 704.0, "eV")],
+            Quantity("value", 705.0),
+        )
+        self.assertEqual(lines[-1], "1 µm, 704 eV  ·  705")
+
+
+class InfoBarTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_a_longer_form_comes_back_only_with_room_to_spare(self) -> None:
+        bar = InfoBar()
+        bar.show()
+        label = bar.lbl_values
+        metrics = label.fontMetrics()
+        long, short = "x = 1.234567 nm  ·  y = 7.654321 nm", "1.234567, 7.654321 nm"
+
+        def set_width(pixels: int) -> None:
+            label.setFixedWidth(pixels)
+            self.app.processEvents()
+
+        set_width(metrics.horizontalAdvance(long) + 2)
+        bar.set_lines([long, short])
+        self.assertEqual(bar.shown_text(), long)
+        bar.set_lines([long + "8", short])  # a digit more: no room
+        self.assertEqual(bar.shown_text(), short)
+        self.assertEqual(bar.text(), long + "8")
+        self.assertIn(long + "8", label.toolTip())
+        # It would fit again, but only just: no jumping back and forth while
+        # the cursor moves over numbers of other lengths.
+        bar.set_lines([long, short])
+        self.assertEqual(bar.shown_text(), short)
+        set_width(metrics.horizontalAdvance(long) + 4)  # a new width chooses anew
+        self.assertEqual(bar.shown_text(), long)
+        set_width(metrics.horizontalAdvance(short) // 2)  # nothing fits: cut
+        self.assertTrue(bar.shown_text().endswith("…"))
+        bar.copy_line()
+        self.assertEqual(QApplication.clipboard().text(), long)
+        bar.close()
+        bar.deleteLater()
 
 
 class ImageCursorTests(unittest.TestCase):
@@ -121,6 +201,35 @@ class ImageCursorTests(unittest.TestCase):
         self.assertFalse(cursor.is_shown())
         self.assertFalse(keys["Alt+Right"].isEnabled())
 
+    def test_the_line_never_widens_a_narrow_window(self) -> None:
+        self.display.show()
+        self.display.resize(300, 500)
+        self.app.processEvents()
+        width = self.display.width()
+        self.window.toggle_info_cursor()
+        self.app.processEvents()
+        cursor = info_cursor_for(self.display)
+        bar, label = cursor.bar, cursor.bar.lbl_values
+        self.assertEqual(self.display.width(), width)
+        self.assertIn("p 24, q 19", bar.text())  # the whole line
+        self.assertIn("layer 0", bar.text())
+        shown = bar.shown_text()
+        self.assertNotEqual(shown, bar.text())
+        self.assertIn(shown, bar._lines)  # a shorter form, not cut
+        self.assertIn("974", shown)  # the value stays
+        self.assertLessEqual(
+            label.fontMetrics().horizontalAdvance(shown), label.contentsRect().width()
+        )
+        self.assertIn(bar.text(), label.toolTip())
+        bar.copy_line()
+        self.assertEqual(QApplication.clipboard().text(), bar.text())
+        cursor.step(right=1)  # moving keeps the window's width
+        self.app.processEvents()
+        self.assertEqual(self.display.width(), width)
+        self.display.resize(1400, 500)  # room for all of it
+        self.app.processEvents()
+        self.assertEqual(bar.shown_text(), bar.text())
+
     def test_edges_and_new_images(self) -> None:
         self.window.toggle_info_cursor()
         cursor = info_cursor_for(self.display)
@@ -194,6 +303,21 @@ class GraphCursorTests(unittest.TestCase):
         self.cursor.bar.trace_chosen.emit(1)
         self.assertEqual(self.cursor.point, point)  # the same x
         self.assertAlmostEqual(self.cursor.values()["y"], np.cos(self.x[point]))
+
+    def test_long_trace_names_do_not_widen_the_window(self) -> None:
+        self.window.resize(420, 560)
+        self.app.processEvents()
+        width = self.window.width()
+        name = "a very long trace name " * 12
+        self.window.add_dropped_profile("long-id", name, self.x, np.cos(self.x))
+        self.cursor.refresh()
+        self.cursor.bar.trace_chosen.emit(1)
+        self.app.processEvents()
+        combo = self.cursor.bar.cmb_trace
+        self.assertTrue(combo.isVisibleTo(self.window))
+        self.assertEqual(combo.currentText(), name)
+        self.assertIn(name, combo.toolTip())
+        self.assertEqual(self.window.width(), width)
 
 
 class PlaneProfileCursorTests(unittest.TestCase):
