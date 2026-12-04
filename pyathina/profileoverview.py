@@ -20,6 +20,7 @@ from pyathina.analysis import (
     analysis_tag,
     get_analysis_metadata,
 )
+from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
@@ -148,6 +149,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
             selector = QComboBox()
             for item in items:
                 selector.addItem(item.name, item.item_id)
+            accept_dataset_drops(selector)
             source_row.addWidget(selector)
             source_row.addStretch()
             panel_layout.addLayout(source_row)
@@ -318,6 +320,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         self.cmb_plane = QComboBox()
         for item in self.plane_items:
             self.cmb_plane.addItem(item.name, item.item_id)
+        accept_dataset_drops(self.cmb_plane)
         selector_row.addWidget(self.cmb_plane)
         self.btn_plane_hist = ToolButton("Hist", "histogram", checkable=True)
         selector_row.addWidget(self.btn_plane_hist)

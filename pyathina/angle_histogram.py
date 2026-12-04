@@ -50,7 +50,8 @@ from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
-from pyathina.ui_features import wrap_without_widening
+from pyathina.dataset_drops import accept_dataset_drops
+from pyathina.ui_features import RefreshingComboBox, wrap_without_widening
 
 PERIODS = (360, 180, 90)
 DEFAULT_BIN_WIDTH = 5.0
@@ -424,18 +425,6 @@ class RoseCanvas:
 
 # ----------------------------------------------------------------- windows
 
-class _RefreshingComboBox(QComboBox):
-    """A combo box that refills its list just before it opens."""
-
-    def __init__(self, refresh: Callable[[], None], parent=None) -> None:
-        super().__init__(parent)
-        self._refresh = refresh
-
-    def showPopup(self) -> None:  # noqa: N802 (Qt API)
-        self._refresh()
-        super().showPopup()
-
-
 def area_selection(viewer) -> dict | None:
     """The image's visible area selection (rectangle, ellipse or polygon),
     or None: a line or a point is no area to count in."""
@@ -557,7 +546,8 @@ class AngleHistogramWindow(QMainWindow):
         self.cmb_pixels.addItem("Inside the ROI", "roi")
         form.addRow("Pixels", self.cmb_pixels)
 
-        self.cmb_only = _RefreshingComboBox(self._fill_only_where)
+        self.cmb_only = RefreshingComboBox(self._fill_only_where)
+        accept_dataset_drops(self.cmb_only)
         # Long dataset names never widen the window.
         self.cmb_only.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon

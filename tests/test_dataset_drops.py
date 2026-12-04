@@ -1,0 +1,174 @@
+"""Datasets dragged from the Data Browser onto a tool's dataset list: the
+list picks the dataset as if chosen from it; several fill the lists of the
+group in order; a dataset the list does not offer is refused."""
+
+from __future__ import annotations
+
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt
+from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtWidgets import QApplication, QComboBox
+
+from pyathina.app import MainWindow
+from pyathina.dataset_drops import (
+    DATASET_MIME_TYPE,
+    accept_dataset_drops,
+    dataset_mime,
+    decode_dataset_ids,
+)
+from pyathina.models import ImageStack
+from pyathina.sum_rules_window import SumRulesWindow
+from pyathina.ui_features import RefreshingComboBox
+from pyathina.workspace import DataBrowserTree
+
+ACTIONS = Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+
+
+def enter(widget, mime: QMimeData) -> bool:
+    event = QDragEnterEvent(
+        QPoint(5, 5), ACTIONS, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    QApplication.sendEvent(widget, event)
+    return event.isAccepted()
+
+
+def drop(widget, mime: QMimeData) -> bool:
+    if not enter(widget, mime):
+        return False
+    event = QDropEvent(
+        QPointF(5, 5), ACTIONS, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    QApplication.sendEvent(widget, event)
+    return event.isAccepted() and event.dropAction() == Qt.DropAction.CopyAction
+
+
+def dataset_list(*ids: str) -> QComboBox:
+    combo = QComboBox()
+    for item_id in ids:
+        combo.addItem(f"name of {item_id}", item_id)
+    return combo
+
+
+class DropTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_a_dataset_the_list_offers_is_picked(self) -> None:
+        combo = dataset_list("a", "b")
+        accept_dataset_drops(combo)
+        changed, activated = [], []
+        combo.currentIndexChanged.connect(changed.append)
+        combo.activated.connect(activated.append)
+        self.assertTrue(drop(combo, dataset_mime(["b"])))
+        self.assertEqual(combo.currentData(), "b")
+        self.assertEqual((changed, activated), ([1], [1]))
+
+    def test_a_dataset_the_list_does_not_offer_is_refused(self) -> None:
+        combo = dataset_list("a", "b")
+        accept_dataset_drops(combo)
+        self.assertFalse(enter(combo, dataset_mime(["other kind"])))
+        self.assertFalse(drop(combo, dataset_mime(["other kind"])))
+        self.assertEqual(combo.currentData(), "a")
+        combo.setEnabled(False)  # nor while the list is off
+        self.assertFalse(enter(combo, dataset_mime(["b"])))
+
+    def test_several_datasets_fill_the_group_in_order(self) -> None:
+        red, green, blue = (dataset_list("a", "b", "c") for _ in range(3))
+        accept_dataset_drops(red, green, blue)
+        self.assertTrue(drop(red, dataset_mime(["c", "a", "b"])))
+        self.assertEqual([c.currentData() for c in (red, green, blue)], ["c", "a", "b"])
+        # From the list dropped on, on; one the lists do not offer is skipped.
+        self.assertTrue(drop(green, dataset_mime(["b", "x", "c"])))
+        self.assertEqual([c.currentData() for c in (red, green, blue)], ["c", "b", "c"])
+
+    def test_a_list_that_refills_on_opening_refills_first(self) -> None:
+        entries = ["a"]
+
+        def fill() -> None:
+            combo.clear()
+            for item_id in entries:
+                combo.addItem(item_id, item_id)
+
+        combo = RefreshingComboBox(fill)
+        fill()
+        accept_dataset_drops(combo)
+        entries.append("new")  # made after the list was filled
+        self.assertTrue(drop(combo, dataset_mime(["new"])))
+        self.assertEqual(combo.currentData(), "new")
+
+    def test_other_drags_are_not_taken(self) -> None:
+        combo = dataset_list("a")
+        accept_dataset_drops(combo)
+        text = QMimeData()
+        text.setText("a")
+        self.assertFalse(enter(combo, text))
+
+    def test_the_data_browser_drags_this_format(self) -> None:
+        self.assertEqual(DataBrowserTree.DATASET_MIME_TYPE, DATASET_MIME_TYPE)
+        self.assertEqual(decode_dataset_ids('["b", "a", "b", " "]'), ["b", "a"])
+        self.assertEqual(decode_dataset_ids("single"), ["single"])
+        self.assertEqual(decode_dataset_ids(""), [])
+
+
+class ToolDropTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_sum_rules_take_w1_and_w2(self) -> None:
+        rules = SumRulesWindow()
+        self.addCleanup(rules.close)
+        rules.set_sources(
+            [("a", "Fe_plus"), ("b", "Fe_minus"), ("c", "Fe_plus_2")], "a", "b",
+            [("image", "Whole image")], "image",
+        )
+        sent = []
+        rules.sources_changed.connect(lambda: sent.append(rules.source_ids()))
+        self.assertTrue(drop(rules.cmb_w1, dataset_mime(["c"])))
+        self.assertEqual(rules.source_ids(), ("c", "b"))
+        self.assertEqual(sent, [("c", "b")])
+        self.assertTrue(drop(rules.cmb_w1, dataset_mime(["b", "a"])))
+        self.assertEqual(rules.source_ids(), ("b", "a"))
+
+    def test_the_rgb_composite_takes_its_maps(self) -> None:
+        window = MainWindow()
+        window._suppress_close_save_prompt = True
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        ids = [
+            window.add_stack_to_experiment(
+                ImageStack(np.full((1, 20, 30), value, np.float32), name=name)
+            )
+            for name, value in (("Fe", 1.0), ("Co", 2.0), ("Ni", 3.0))
+        ]
+        window.show_rgb_composite(ids[:2])
+        composite = window.rgb_composite_window
+        self.addCleanup(composite.close)
+        self.assertEqual(composite.channel_names()[:2], ["Fe", "Co"])
+        # A map made after the composite opened, dropped on the third row.
+        later = window.add_stack_to_experiment(
+            ImageStack(np.full((1, 20, 30), 4.0, np.float32), name="Mn")
+        )
+        self.assertTrue(drop(composite.rows[2].combo, dataset_mime([later])))
+        self.assertEqual(composite.channel_ids()[2], later)
+        # Two maps on the first row: red and green.
+        self.assertTrue(drop(composite.rows[0].combo, dataset_mime([ids[2], ids[0]])))
+        self.assertEqual(composite.channel_ids(), [ids[2], ids[0], later])
+        # A dataset the lists do not offer (gone since the drag began) is
+        # refused.
+        self.assertFalse(drop(composite.rows[1].combo, dataset_mime(["gone"])))
+        self.assertEqual(composite.channel_ids()[1], ids[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

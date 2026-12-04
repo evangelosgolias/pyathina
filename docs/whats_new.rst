@@ -51,6 +51,9 @@ New
   (XPS curves), Smooth and Normalize on that window's curve.
 * PNG, JPEG and GIF files import as images; the frames of a GIF become
   layers.
+* Drag datasets from the Data Browser onto a tool's list of datasets (w1
+  and w2 of the sum rules, the maps of the RGB composite, **Only where**,
+  the profile overview, STXM's I₀) to use them there.
 
 Changed
 ~~~~~~~

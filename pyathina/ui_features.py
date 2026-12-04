@@ -187,6 +187,10 @@ class RefreshingComboBox(QComboBox):
         super().__init__(parent)
         self._refresh = refresh
 
+    def refill(self) -> None:
+        """Fill the list again now (a dataset dragged over it, say)."""
+        self._refresh()
+
     def showPopup(self) -> None:  # noqa: N802 (Qt API)
         self._refresh()
         super().showPopup()

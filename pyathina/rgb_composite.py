@@ -57,6 +57,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
@@ -632,6 +633,8 @@ class RGBCompositeWindow(QMainWindow):
             method.currentIndexChanged.connect(
                 lambda _index, i=index: self._method_changed(i)
             )
+        # Maps dragged from the Data Browser; several fill red, green, blue.
+        accept_dataset_drops(*(row.combo for row in self.rows))
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
 

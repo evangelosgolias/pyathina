@@ -48,6 +48,12 @@ Everyday actions
    * - Move items
      - Drag them onto a folder (**Edit > Undo Move**: ⌘Z)
      -
+   * - Use a dataset in a tool
+     - Drag it onto the tool's list: w1 or w2 of the sum rules, a map of
+       the RGB composite, **Only where** of the angle histogram, the
+       profile overview, STXM's I₀ dataset. Several datasets fill the
+       lists in order (w1 then w2; red, green, blue)
+     -
    * - Duplicate
      - Select a dataset
      - ⌘D

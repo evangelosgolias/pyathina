@@ -126,6 +126,11 @@ from pyathina.profile_operations import (
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.icons import icon, set_icon
 from pyathina.window_placement import show_remembered
+from pyathina.dataset_drops import (
+    DATASET_MIME_TYPE,
+    accept_dataset_drops,
+    decode_dataset_ids,
+)
 from pyathina.ui_features import (
     CompactDoubleSpinBox,
     FlowLayout,
@@ -2979,7 +2984,7 @@ class DataBrowserTree(QTreeWidget):
     experiment_nodes_dropped = pyqtSignal(object, str)
     # Files dragged from the file manager: paths, folder id, screen position.
     files_dropped = pyqtSignal(list, str, QPoint)
-    DATASET_MIME_TYPE = "application/x-pyathina-dataset-id"
+    DATASET_MIME_TYPE = DATASET_MIME_TYPE
     FOLDER_MIME_TYPE = "application/x-pyathina-folder-id"
     EXPERIMENT_MIME_TYPE = ExperimentSourceTree.MIME_TYPE
 
@@ -3198,18 +3203,7 @@ class DataBrowserTree(QTreeWidget):
 
     @staticmethod
     def _decode_dataset_ids(payload: str) -> list[str]:
-        try:
-            decoded = json.loads(payload)
-        except json.JSONDecodeError:
-            decoded = payload
-        if isinstance(decoded, list):
-            return list(
-                dict.fromkeys(
-                    str(item) for item in decoded if str(item).strip()
-                )
-            )
-        value = str(decoded).strip()
-        return [value] if value else []
+        return decode_dataset_ids(payload)
 
     def _has_browser_payload(self, mime_data: QMimeData) -> bool:
         return (
@@ -6925,6 +6919,7 @@ class ProcessingPanel(QWidget):
         self.spin_stxm_i0.setKeyboardTracking(False)
         self.spin_stxm_i0.setToolTip("The same I₀ for every pixel and energy")
         self.cmb_stxm_i0_dataset = RefreshingComboBox(self._fill_stxm_datasets)
+        accept_dataset_drops(self.cmb_stxm_i0_dataset)
         self.cmb_stxm_i0_dataset.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )

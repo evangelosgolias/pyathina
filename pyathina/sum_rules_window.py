@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
+from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
@@ -268,6 +269,8 @@ class SumRulesWindow(QMainWindow):
         self.cmb_w1.setToolTip("μ+: an energy stack or a saved z-profile")
         self.cmb_w2.setToolTip("μ−: the other helicity (or magnetization direction)")
         self.cmb_region.setToolTip(REGION_TIP)
+        # A dataset dragged from the Data Browser; two fill w1 and w2.
+        accept_dataset_drops(self.cmb_w1, self.cmb_w2)
         grid.addWidget(_glyph("—", PLUS_COLOR), 0, 0)
         grid.addWidget(QLabel("w1 (μ+)"), 0, 1)
         grid.addWidget(self.cmb_w1, 0, 2)
