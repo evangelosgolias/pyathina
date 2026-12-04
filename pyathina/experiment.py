@@ -335,6 +335,8 @@ class Experiment:
         self.current_folder_id = ROOT_FOLDER_ID
         # Last seen data/metadata identities, for update_modified_times().
         self._signatures: dict[str, ChangeSignature] = {}
+        # Datasets touch() found replaced, for update_modified_times().
+        self._replaced: set[str] = set()
 
     def __len__(self) -> int:
         return len(self._items)
@@ -432,11 +434,18 @@ class Experiment:
         item = self.get(item_id)
         if item is not None:
             item.modified_utc = _utc_now_iso()
-            self._signatures[item.item_id] = item.change_signature()
+            signature = item.change_signature()
+            previous = self._signatures.get(item.item_id)
+            if previous is not None and previous != signature:
+                self._replaced.add(item.item_id)
+            self._signatures[item.item_id] = signature
 
     def update_modified_times(self) -> list[str]:
         """Stamp datasets whose data or metadata objects were replaced since
-        the last call (e.g. by any processing step). Returns their ids."""
+        the last call (e.g. by any processing step). Returns their ids, and
+        those of datasets replaced and stamped by touch() meanwhile: every
+        dataset that changed (a drawing or a note, changed in place, is not
+        a replacement)."""
         changed = []
         for item in self._items.values():
             signature = item.change_signature()
@@ -444,7 +453,10 @@ class Experiment:
             if previous is not None and previous != signature:
                 item.modified_utc = _utc_now_iso()
                 changed.append(item.item_id)
+            elif item.item_id in self._replaced:
+                changed.append(item.item_id)
             self._signatures[item.item_id] = signature
+        self._replaced.clear()
         return changed
 
     def item_nbytes(self, item_id: str) -> int:

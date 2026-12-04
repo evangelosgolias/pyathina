@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 
+import math
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRect, Qt, pyqtSignal
@@ -36,7 +38,7 @@ from pyathina.profile_measurement import (
     style_measurement_state,
     measurement_readout_html,
 )
-from pyathina.info_cursor import from_view, log_axes
+from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.point_trace import PointTrace, point_trace_button
 
 
@@ -49,16 +51,51 @@ def _update_point_trace(window) -> None:
         trace.update()
 
 
-def _starting_cursor_points(view_box) -> list[tuple[float, float]]:
-    """Where Measure puts its two cursors: 35 % and 65 % across the view."""
+def _starting_cursor_points(view_box, log=(False, False)) -> list[tuple[float, float]]:
+    """Where Measure puts its two cursors: 35 % and 65 % across the view,
+    as values (``log``: the x and y axes are log axes, whose view holds
+    log10 of the values)."""
     x_range, y_range = view_box.viewRange()
     return [
         (
-            x_range[0] + fraction * (x_range[1] - x_range[0]),
-            y_range[0] + fraction * (y_range[1] - y_range[0]),
+            from_view(x_range[0] + fraction * (x_range[1] - x_range[0]), log[0]),
+            from_view(y_range[0] + fraction * (y_range[1] - y_range[0]), log[1]),
         )
         for fraction in (0.35, 0.65)
     ]
+
+
+# The Measure state of a graph (its cursors, marked distances, spacing lines
+# and scale label) holds values in the graph's units. Lines and labels are
+# placed where the view has them: on a log axis at log10 of the value.
+# Curves (PlotDataItem) take the values; pyqtgraph puts them on log axes.
+def _plot_log(window) -> tuple[bool, bool]:
+    plot = getattr(window, "plot_widget", None)
+    return log_axes(plot.getPlotItem()) if plot is not None else (False, False)
+
+
+def _view_point(window, x: float, y: float) -> tuple[float, float]:
+    """A value point where the window's view has it."""
+    log_x, log_y = _plot_log(window)
+    return to_view(x, log_x), to_view(y, log_y)
+
+
+def _value_point(window, x: float, y: float) -> tuple[float, float]:
+    """A point of the window's view as values."""
+    log_x, log_y = _plot_log(window)
+    return from_view(x, log_x), from_view(y, log_y)
+
+
+def _watch_log_mode(window) -> None:
+    """Draw the Measure overlays again when log axes go on or off."""
+    plot = window.plot_widget.getPlotItem()
+    watcher = getattr(window, "_measure_log_watcher", None)
+    if watcher is None:
+        window._measure_log_watcher = LogModeWatcher(
+            plot, window._measure_log_mode_changed
+        )
+    elif watcher not in plot.items:  # the graph was cleared
+        plot.addItem(watcher, ignoreBounds=True)
 
 
 class LineCalibrationDialog(QDialog):
@@ -1000,7 +1037,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             return
         if enabled:
             self._measure_points_raw = _starting_cursor_points(
-                self.plot_widget.getViewBox()
+                self.plot_widget.getViewBox(), _plot_log(self)
             )
             if not self.btn_measure_avg.isChecked():
                 self._redraw_measurement()
@@ -1052,12 +1089,19 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
 
     def _point_trace_cursors(self) -> list[float]:
-        """Where the Measure cursors are on the x axis (Point trace), in the
-        graph's units: on a log axis the cursors sit at log10 of them."""
+        """Where the Measure cursors are on the x axis (Point trace)."""
         if not self._default_measurement_mode_active():
             return []
-        log_x = log_axes(self.plot_widget.getPlotItem())[0]
-        return [from_view(x, log_x) for x, _y in self._measure_points_raw]
+        return [x for x, _y in self._measure_points_raw]
+
+    def _measure_log_mode_changed(self) -> None:
+        """Log axes went on or off: the Measure overlays go where the view
+        now has their values."""
+        if not self.btn_measure_avg.isChecked():
+            self._redraw_measurement()
+        self._redraw_marked_measurements()
+        self._redraw_scale_annotation()
+        self._redraw_average_measurements()
 
     def _update_measurement_action_states(self) -> None:
         default_mode = self._default_measurement_mode_active()
@@ -1091,10 +1135,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         event.accept()
 
     def _add_measurement_point(self, scaled_x: float, scaled_y: float) -> None:
-        raw_point = (
-            float(scaled_x),
-            float(scaled_y),
-        )
+        raw_point = _value_point(self, float(scaled_x), float(scaled_y))
         if not self._measure_points_raw:
             self._measure_points_raw.append(raw_point)
         elif len(self._measure_points_raw) == 1:
@@ -1128,7 +1169,9 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         for index, state in enumerate(self._measure_crosshairs):
             if index >= len(self._measure_points_raw):
                 continue
-            x, y = self._measure_points_raw[index]
+            x, y = _view_point(self, *self._measure_points_raw[index])
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
             display_x, display_y = self._clamped_measurement_point(x, y)
             state["syncing"] = True
             try:
@@ -1144,10 +1187,16 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         _update_point_trace(self)
         if not self._measure_points_raw:
             return
-        points = [
-            (x, y)
-            for x, y in self._measure_points_raw
-        ]
+        _watch_log_mode(self)
+        points = [_view_point(self, x, y) for x, y in self._measure_points_raw]
+        if not all(math.isfinite(value) for point in points for value in point):
+            # A value a log axis cannot show (zero or below): the cursors
+            # start again inside the view.
+            self._measure_points_raw = _starting_cursor_points(
+                self.plot_widget.getViewBox(), _plot_log(self)
+            )[: len(points)]
+            _update_point_trace(self)
+            points = [_view_point(self, x, y) for x, y in self._measure_points_raw]
         for index, (x, y) in enumerate(points):
             color = CURSOR_COLORS[min(index, 1)]
             pen = pg.mkPen(color, width=1.5)
@@ -1206,7 +1255,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 "Measure active: click to anchor this crosshair."
             )
             return
-        (x1, y1), (x2, y2) = points
+        (x1, y1), (x2, y2) = self._measure_points_raw  # values: curves
         pen = pg.mkPen("#d32f2f", width=2, style=Qt.PenStyle.DashLine)
         horizontal = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
         vertical = pg.PlotDataItem([x2, x2], [y1, y2], pen=pen)
@@ -1242,8 +1291,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self,
         point_index: int,
     ) -> tuple[float, float]:
-        x, y = self._measure_points_raw[point_index]
-        return x, y
+        return _view_point(self, *self._measure_points_raw[point_index])
 
     def _crosshair_target_moved(
         self,
@@ -1265,9 +1313,8 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
     ) -> None:
         if point_index >= len(self._measure_points_raw):
             return
-        self._measure_points_raw[point_index] = (
-            float(scaled_x),
-            float(scaled_y),
+        self._measure_points_raw[point_index] = _value_point(
+            self, float(scaled_x), float(scaled_y)
         )
         state = self._measure_crosshairs[point_index]
         state["syncing"] = True
@@ -1329,6 +1376,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         if self._scale_annotation_raw is None or self._scale_kind is None:
             return
         (x1, y), (x2, _) = self._scale_annotation_raw
+        _watch_log_mode(self)
         color = "#1565c0"
         pen = pg.mkPen(color, width=3)
         line = pg.PlotDataItem([x1, x2], [y, y], pen=pen)
@@ -1338,13 +1386,19 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             fill=pg.mkBrush(255, 255, 255, 230),
             anchor=(0.5, 1),
         )
-        label.setPos((x1 + x2) / 2.0, y)
-        for item in (line, label):
+        (view_x1, view_y), (view_x2, _) = (
+            _view_point(self, x1, y), _view_point(self, x2, y)
+        )
+        label.setPos((view_x1 + view_x2) / 2.0, view_y)  # midway on screen
+        shown = all(math.isfinite(v) for v in (view_x1, view_x2, view_y))
+        for item in (line, label) if shown else (line,):
             self.plot_widget.addItem(item, ignoreBounds=True)
             self._scale_annotation_items.append(item)
 
     def _redraw_marked_measurements(self) -> None:
         self._remove_items(self._marked_measurement_items)
+        if self._marked_measurements_raw:
+            _watch_log_mode(self)
         pen = pg.mkPen("#6a1b9a", width=2, style=Qt.PenStyle.DashLine)
         for first_raw, second_raw, axis in self._marked_measurements_raw:
             x1, y1 = first_raw
@@ -1364,14 +1418,16 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
                 fill=pg.mkBrush(255, 255, 255, 230),
                 anchor=(0, 1),
             )
+            label_position = _view_point(self, *label_position)
             label.setPos(*label_position)
-            for item in (marker, label):
+            shown = all(math.isfinite(value) for value in label_position)
+            for item in (marker, label) if shown else (marker,):
                 self.plot_widget.addItem(item, ignoreBounds=True)
                 self._marked_measurement_items.append(item)
 
     def _add_average_position(self, scaled_x: float) -> None:
         self._average_positions_raw.append(
-            float(scaled_x)
+            from_view(float(scaled_x), _plot_log(self)[0])
         )
         self._redraw_average_measurements()
         self._update_average_statistics(final=False)
@@ -1393,11 +1449,13 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def _redraw_average_measurements(self) -> None:
         self._remove_items(self._average_items)
-        scaled_positions = [
-            position
-            for position in self._average_positions_raw
-        ]
-        for index, position in enumerate(scaled_positions, start=1):
+        if self._average_positions_raw:
+            _watch_log_mode(self)
+        log_x = _plot_log(self)[0]
+        for index, value in enumerate(self._average_positions_raw, start=1):
+            position = to_view(value, log_x)
+            if not math.isfinite(position):
+                continue
             line = pg.InfiniteLine(
                 pos=position,
                 angle=90,
@@ -1461,12 +1519,12 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         # Spacing switches Measure on too, so test it first.
         if self.btn_measure_avg.isChecked():
             self._measure_points_raw = _starting_cursor_points(
-                self.plot_widget.getViewBox()
+                self.plot_widget.getViewBox(), _plot_log(self)
             )
             text = "Measure avg active: click consecutive x positions."
         elif self.btn_measure.isChecked():
             self._measure_points_raw = _starting_cursor_points(
-                self.plot_widget.getViewBox()
+                self.plot_widget.getViewBox(), _plot_log(self)
             )
             self._redraw_measurement()
             text = self.measurement_label.text()

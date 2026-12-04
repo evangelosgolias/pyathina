@@ -13,7 +13,6 @@ import re
 import threading
 import time
 import uuid
-import warnings
 import weakref
 from collections.abc import Callable
 
@@ -146,6 +145,14 @@ from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
 from pyathina import qt_gc
+from pyathina.app_drawing import DrawingMixin
+from pyathina.app_sum_rules import SumRulesMixin
+from pyathina.tool_windows import (
+    STAY_LISTED,
+    forget_windows,
+    kinds_closing_with_experiment,
+    windows_of,
+)
 from pyathina.ui_features import defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
@@ -167,7 +174,6 @@ from pyathina.shortcut_cheatsheet import (
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.peak_fit_window import PeakFitWindow
-from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 from pyathina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
@@ -260,15 +266,7 @@ from pyathina.cloud_files import (
     online_only_files,
     total_size,
 )
-from pyathina.drawing import (
-    PROFILE_KIND,
-    PROFILE_STYLE,
-    normalize_style,
-    rescaled_drawing,
-    rescaled_geometry,
-    with_drawing,
-)
-from pyathina.drawing_palette import DrawingPalette
+from pyathina.drawing import rescaled_drawing, rescaled_geometry
 from pyathina.info_cursor import info_cursor_for
 from pyathina.measurement_marks import mark_units
 from pyathina.workers import (
@@ -485,7 +483,7 @@ COMMAND_SHORTCUT_ALIASES = {
 }
 
 
-class MainWindow(QMainWindow):
+class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
     """Compact experiment controller for independent image windows."""
 
     def __init__(self) -> None:
@@ -548,8 +546,7 @@ class MainWindow(QMainWindow):
             StackDisplayWindow,
         ] = {}
         self._active_stack_display_window: StackDisplayWindow | None = None
-        # One floating drawing-tools panel; it works on the active window.
-        self.drawing_palette: DrawingPalette | None = None
+        self._init_drawing_tools()
         # One angle histogram; it follows the active window, as the
         # drawing tools do.
         self.angle_histogram_window: AngleHistogramWindow | None = None
@@ -569,19 +566,13 @@ class MainWindow(QMainWindow):
         self.profile_baseline_windows: list[BaselineSubtractionWindow] = []
         self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
         self.peak_fit_windows: list[PeakFitWindow] = []
-        # One sum-rules window, kept when closed (its settings and history).
-        self.sum_rules_window: SumRulesWindow | None = None
-        self._sum_rules_inputs: dict = {}
-        # w1 and w2 as their spectra were made (see _sum_rules_state).
-        self._sum_rules_made_from: list = []
-        self._sum_rules_timer = QTimer(self)
-        self._sum_rules_timer.setSingleShot(True)
-        self._sum_rules_timer.setInterval(80)
-        self._sum_rules_timer.timeout.connect(self._update_sum_rules_spectra)
+        self._init_sum_rules()
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
         self.xps_reference_window: XPSPeriodicTableWindow | None = None
+        # Made on first use (⇧⌘H).
+        self.shortcut_cheatsheet: ShortcutCheatsheet | None = None
         self.saved_profile_overview_windows: dict[
             str,
             SavedProfilesOverviewWindow,
@@ -1098,6 +1089,7 @@ class MainWindow(QMainWindow):
         )
 
     def _connect_workspace(self) -> None:
+        self.workspace.datasets_changed.connect(self._on_datasets_changed)
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
         self.workspace.files_dropped.connect(self.import_dropped_files)
         self.setAcceptDrops(True)
@@ -3746,7 +3738,7 @@ class MainWindow(QMainWindow):
 
     def toggle_shortcut_cheatsheet(self) -> None:
         """Show or hide the floating keyboard-shortcut cheatsheet."""
-        panel = getattr(self, "shortcut_cheatsheet", None)
+        panel = self.shortcut_cheatsheet
         if panel is not None and panel.isVisible():
             panel.close()
             return
@@ -5469,85 +5461,61 @@ class MainWindow(QMainWindow):
         return True
 
     def _close_data_windows(self) -> None:
+        """Close the windows that show this experiment's data, before
+        another experiment replaces it or athina quits: the kinds that
+        TOOL_WINDOWS marks, in its order, and forget them."""
         self._close_data_editors(ask=False)
         self._clear_all_linked_views()
-        for window in list(self.spectral_pca_windows):
-            window.close()
-        # Busy windows defer closure until their worker finishes. Keep them
-        # registered so shutdown still sees them; the closed signal removes them.
-        for window in list(self.pca_background_windows):
-            window.close()
-        self.pca_background_windows.clear()
-        for window in list(self.profile_baseline_windows):
-            window.close()
-        self.profile_baseline_windows.clear()
-        for window in list(self.xps_background_windows):
-            window.close()
-        self.xps_background_windows.clear()
-        for window in list(self.peak_fit_windows):
-            window.close()
-        self.peak_fit_windows.clear()
-        for window in list(self.particle_analysis_windows):
-            window.close()
-        self.particle_analysis_windows.clear()
-        for window in list(self.domain_polar_windows):
-            window.close()
-        self.domain_polar_windows.clear()
-        for window in list(self.fft_filter_windows):
-            window.close()
-        self.fft_filter_windows.clear()
-        for window in list(self.image_rotation_windows.values()):
-            window.close()
-        self.image_rotation_windows.clear()
+        own_code = {
+            "stack_display_windows": self._close_stack_display_windows,
+            "interactive_xmcd_windows": self._close_interactive_xmcd_windows,
+            "saved_profile_windows": self._close_saved_profile_windows,
+            "metadata_windows": self._close_metadata_windows,
+        }
+        for kind in kinds_closing_with_experiment():
+            if kind in own_code:
+                own_code[kind]()
+                continue
+            for window in windows_of(getattr(self, kind)):
+                window.close()
+            if kind not in STAY_LISTED:
+                forget_windows(self, kind)
+        self._set_1d_operations_target(None)
+
+    def _close_stack_display_windows(self) -> None:
+        # Both kinds at once: closing a primary display moves an
+        # additional one of its dataset into its place.
         for _item_id, window in list(self._all_stack_display_entries()):
             window.close()
         self.stack_display_windows.clear()
         self.additional_stack_display_windows.clear()
         self._active_stack_display_window = None
+
+    def _close_interactive_xmcd_windows(self) -> None:
         for window in list(self.interactive_xmcd_windows):
             window.close()
         self.interactive_xmcd_windows.clear()
         self._interactive_xmcd_items.clear()
         self._interactive_xmcd_windows.clear()
+
+    def _close_saved_profile_windows(self) -> None:
         for _profile_id, window in list(self._all_saved_profile_entries()):
             window.close()
         self.saved_profile_windows.clear()
         self.additional_saved_profile_windows.clear()
-        for window in list(self.saved_profile_overview_windows.values()):
-            window.close()
-        self.saved_profile_overview_windows.clear()
-        metadata_windows = list(self.metadata_windows.values())
-        metadata_windows.extend(self.folder_note_windows.values())
+
+    def _close_metadata_windows(self) -> None:
+        windows = list(self.metadata_windows.values())
+        windows.extend(self.folder_note_windows.values())
         self.metadata_windows.clear()
         self.folder_note_windows.clear()
-        for window in metadata_windows:
+        for window in windows:
             try:
                 window.close()
             except RuntimeError:
                 # The native Qt dialog may already have been deleted after
                 # QDialog.reject(), before its Python wrapper is collected.
                 pass
-        for window in list(self.notebook_windows.values()):
-            window.close()
-        self.notebook_windows.clear()
-        if self.python_console_window is not None:
-            self.python_console_window.close()
-            self.python_console_window = None
-        for window in list(self.xmld_inspection_windows):
-            window.close()
-        self.xmld_inspection_windows.clear()
-        for attribute in (
-            "z_profile_window",
-            "t_profile_window",
-            "line_profile_window",
-            "xps_profile_window",
-            "line_slice_window",
-        ):
-            window = getattr(self, attribute)
-            if window is not None:
-                window.close()
-                setattr(self, attribute, None)
-        self._set_1d_operations_target(None)
 
     def load_stack_files_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -7036,10 +7004,12 @@ class MainWindow(QMainWindow):
                 axis_units=units,
             )
             # The drawing and the marks stay on their pixels.
+            old_xy = self._stack_xy_values(item.full_stack)
+            new_xy = self._stack_xy_values(scaled_stack)
             moved = rescaled_drawing(
                 scaled_stack.data_array.attrs,
-                self._stack_xy_values(item.full_stack),
-                self._stack_xy_values(scaled_stack),
+                old_xy,
+                new_xy,
                 mark_units(
                     scaled_stack.axis_units("x"), scaled_stack.axis_units("y")
                 ),
@@ -7048,8 +7018,8 @@ class MainWindow(QMainWindow):
                 scaled_stack.data_array.attrs = moved
             self._rescale_saved_geometry(
                 item.item_id,
-                self._stack_xy_values(item.full_stack),
-                self._stack_xy_values(scaled_stack),
+                old_xy,
+                new_xy,
                 {"x": scaled_stack.axis_units("x"), "y": scaled_stack.axis_units("y")},
             )
             item = self.experiment.update_stack(
@@ -7059,6 +7029,8 @@ class MainWindow(QMainWindow):
                 whole=True,
             )
             self._refresh_views_of_item(item)  # every window of the image
+            for window in self._stack_displays_for_item(item.item_id):
+                window.rescale_measurement(old_xy, new_xy)  # Measure too
         else:
             assert item.profile is not None
             profile = item.profile.copy(deep=True)
@@ -7919,33 +7891,6 @@ class MainWindow(QMainWindow):
             return
         display.save_measurement_mark(mode)
 
-    def set_active_measurement_marking_editing(self, enabled: bool) -> None:
-        """Edit (Measurements): marks are drawing objects, so Edit opens
-        the drawing tools on the image with the selection tool, where marks
-        move, relabel (double-click), restyle and delete. Edit off closes
-        them."""
-        palette = self.drawing_palette
-        is_open = palette is not None and palette.isVisible()
-        if enabled and not is_open:
-            self.toggle_drawing_tools()
-            palette = self.drawing_palette
-            if palette is not None and palette.layer is not None:
-                palette.layer.set_tool("select")
-        elif not enabled and is_open:
-            palette.close()
-        self._sync_marking_edit_button()
-
-    def _sync_marking_edit_button(self, checked: bool | None = None) -> None:
-        """Edit (Measurements) is checked while the drawing tools are open."""
-        palette = self.drawing_palette
-        button = self.processing.btn_edit_measurement_markings
-        if checked is None:
-            checked = bool(palette is not None and palette.isVisible())
-        if button.isChecked() != checked:
-            button.blockSignals(True)
-            button.setChecked(checked)
-            button.blockSignals(False)
-
     def clear_active_measurement_markings(self) -> None:
         display = self._active_measurement_window()
         if display is None:
@@ -7972,22 +7917,6 @@ class MainWindow(QMainWindow):
             f"{item.name} metadata."
         )
 
-    # ------------------------------------------------------ drawing tools
-    def _drawing_target(self) -> StackDisplayWindow | None:
-        """The image window the drawing tools work on: the active one,
-        unless it shows a protected backup."""
-        window = self._active_stack_display_window
-        if window is None:
-            return None
-        try:
-            window.isVisible()
-        except RuntimeError:  # closed meanwhile
-            return None
-        item = self.experiment.get(str(window.item_id))
-        if item is None or item.kind == "backup" or item.stack is None:
-            return None
-        return window
-
     def _info_cursor_window(self):
         """The window ⌘I works on: the front window when it has an image or
         a graph to read, else the active image window."""
@@ -8013,140 +7942,10 @@ class MainWindow(QMainWindow):
             return
         cursor.toggle()
 
-    def _drawing_tools_open_on(self, window) -> bool:
-        palette = self.drawing_palette
-        return bool(
-            palette is not None
-            and palette.isVisible()
-            and window is not None
-            and palette.layer is window.viewer.drawing_layer
-        )
-
-    def toggle_drawing_tools(
-        self, window: StackDisplayWindow | None = None
-    ) -> None:
-        """Show or hide the drawing tools (⌘T): text, arrows, shapes,
-        scale bars and color wheels on the active image window, or on
-        ``window`` (its right-click menu). While open they follow the
-        active image window."""
-        palette = self.drawing_palette
-        if window is None:
-            if palette is not None and palette.isVisible():
-                palette.close()
-                return
-            target = self._drawing_target()
-        else:
-            if self._drawing_tools_open_on(window):
-                palette.close()
-                return
-            item = self.experiment.get(str(window.item_id))
-            if item is None or item.kind == "backup":
-                QMessageBox.information(
-                    self,
-                    "Backup is protected",
-                    "Make a copy of regular data to draw on it.",
-                )
-                return
-            target = window
-        if palette is None:
-            palette = DrawingPalette(self)
-            # Still visible while it closes: Edit goes off.
-            palette.closed.connect(
-                lambda: self._sync_marking_edit_button(False)
-            )
-            self.drawing_palette = palette
-        palette.set_layer(
-            target.viewer.drawing_layer if target is not None else None,
-            target.windowTitle() if target is not None else "",
-        )
-        if not palette.isVisible():
-            palette.adjustSize()
-            place_beside(palette, target if target is not None else self)
-        palette.show()
-        palette.raise_()
-        self._sync_marking_edit_button()
-        if target is not None:
-            self.statusBar().showMessage(
-                "Drawing tools: pick a tool and draw on the image. "
-                "Done gives the mouse back to the image."
-            )
-
-    def _retarget_drawing_palette(self) -> None:
-        """While open, the drawing tools follow the active image window."""
-        palette = self.drawing_palette
-        if palette is None or not palette.isVisible():
-            return
-        target = self._drawing_target()
-        palette.set_layer(
-            target.viewer.drawing_layer if target is not None else None,
-            target.windowTitle() if target is not None else "",
-        )
-
-    def _update_drawing_tools_action(self, action, window) -> None:
-        """The image menu's Drawing tools item: checked while open there."""
-        action.setCheckable(True)
-        action.setChecked(self._drawing_tools_open_on(window))
-        show_shortcut_hint(
-            action,
-            self._effective_command_shortcuts().get("drawing_tools", ""),
-        )
-
     @staticmethod
     def _stack_xy_values(stack: ImageStack) -> tuple[np.ndarray, np.ndarray]:
         coords = stack.data_array.coords
         return np.asarray(coords["x"].values), np.asarray(coords["y"].values)
-
-    @staticmethod
-    def _replace_item_attrs(item: ExperimentItem, attrs: dict) -> None:
-        """Make ``attrs`` the dataset's metadata, changing its dictionary in
-        place: the chunk view of a 4D dataset shares the 4D dataset's own
-        (a new dictionary would stay with the view and be lost)."""
-        targets = [item.stack.data_array.attrs]
-        full = item.full_stack
-        if full is not None and full.data_array.attrs is not targets[0]:
-            targets.append(full.data_array.attrs)
-        for target in targets:
-            target.clear()
-            target.update(attrs)
-
-    def _save_drawing_state(self, item_id: str, records) -> None:
-        """Keep the drawing in the dataset's metadata: the objects under the
-        drawing key, the measurement marks under theirs; the saved profiles'
-        marks with the saved profiles. The dataset's other windows show the
-        change."""
-        item = self.experiment.get(str(item_id))
-        if item is None or item.stack is None or not isinstance(records, list):
-            return
-        self._store_profile_marks(item.item_id, records)
-        records = [
-            record for record in records
-            if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND)
-        ]
-        stack = item.stack
-        attrs = with_drawing(
-            stack.data_array.attrs,
-            records,
-            mark_units(stack.axis_units("x"), stack.axis_units("y")),
-        )
-        self._replace_item_attrs(item, attrs)
-        self.experiment.touch(item.item_id)
-        for window in self._stack_displays_for_item(item.item_id):
-            window.load_drawing()
-        self._schedule_drawing_preview()
-        self._schedule_modified_marker()
-
-    def _schedule_drawing_preview(self) -> None:
-        """The Data Browser's preview and metadata show a drawing change
-        once the edits pause: a drag or a held arrow key sends many, and
-        the browser keeps its selection."""
-        timer = getattr(self, "_drawing_preview_timer", None)
-        if timer is None:
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.setInterval(150)
-            timer.timeout.connect(self._refresh_browser_preview)
-            self._drawing_preview_timer = timer
-        timer.start()
 
     def bin_active_image(self) -> None:
         context = self._active_context()
@@ -10290,6 +10089,19 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
 
+    def _on_datasets_changed(self, item_ids: list) -> None:
+        """Datasets whose data or metadata were replaced (processing, edits,
+        Set scaling): windows that show them, and do not follow an image
+        window's signals, look again."""
+        changed = {str(item_id) for item_id in item_ids}
+        window = self.rgb_composite_window
+        if (
+            window is not None
+            and window.isVisible()
+            and changed.intersection(window.channel_ids())
+        ):
+            window.schedule_refresh()
+
     def _rgb_composite_layer(self, item) -> int:
         """The layer the image window of ``item`` shows (0 if none)."""
         window = self.stack_display_windows.get(str(item.item_id))
@@ -12134,53 +11946,6 @@ class MainWindow(QMainWindow):
             return None
         return metadata if isinstance(metadata, dict) else None
 
-    def _stored_mark(
-        self, item: ExperimentItem | None, source_item_id: str
-    ) -> tuple[dict, dict] | None:
-        """A saved profile's metadata and annotation as kept (only read
-        them), when it is a saved profile of this image with a mark."""
-        metadata = None if item is None else self._stored_analysis_metadata(item)
-        if metadata is None:
-            return None
-        source = metadata.get("source")
-        annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
-        if (
-            isinstance(source, dict)
-            and str(source.get("item_id", "")) == str(source_item_id)
-            and isinstance(annotation, dict)
-            and isinstance(metadata.get("geometry"), dict)
-        ):
-            return metadata, annotation
-        return None
-
-    def _profile_mark_specs(self, source_item_id: str) -> list[dict]:
-        """The marks of an image's saved profiles, for its windows to draw
-        (StackDisplayWindow.profile_marks): where each was measured, its
-        label, style and whether it shows, as the saved profile keeps them."""
-        specs = []
-        for item in self.experiment.items():
-            resolved = self._stored_mark(item, source_item_id)
-            if resolved is None:
-                continue
-            metadata, annotation = resolved
-            default = self._analysis_tag(
-                metadata, str(annotation.get("label", item.name))
-            )
-            style = annotation.get("style")
-            specs.append({
-                "mark_id": f"{PROFILE_KIND}-{item.item_id}",
-                "geometry": metadata["geometry"],
-                "source": item.item_id,
-                "text": str(annotation.get("text") or default),
-                "default_text": default,
-                "style": {
-                    **(style if isinstance(style, dict) else {}),
-                    "line_color": str(annotation.get("color", "#000000")),
-                },
-                "hidden": not bool(annotation.get("shown", False)),
-            })
-        return specs
-
     def _profile_mark_shown(self, item: ExperimentItem) -> bool:
         """Whether a saved profile's mark shows on its image (never when
         the image is gone)."""
@@ -12209,49 +11974,6 @@ class MainWindow(QMainWindow):
                 profile_window.chk_show_source.blockSignals(True)
                 profile_window.chk_show_source.setChecked(bool(shown))
                 profile_window.chk_show_source.blockSignals(False)
-
-    def _store_profile_marks(self, source_item_id: str, records: list) -> None:
-        """Keep what was done to saved profiles' marks on an image's drawing
-        layer with the saved profiles: hidden or shown, color, style and
-        label. A saved profile whose mark the window did not have yet is
-        left as it is."""
-        changed = False
-        for record in records:
-            if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND):
-                continue
-            item = self.experiment.get(str(record.get("source", "")))
-            stored = self._stored_mark(item, source_item_id)
-            if stored is None:
-                continue
-            before = stored[1]
-            style = normalize_style(record.get("style"), PROFILE_STYLE)
-            annotation = {
-                key: value for key, value in before.items()
-                if key not in ("style", "text")
-            }
-            annotation["color"] = style["line_color"]
-            annotation["shown"] = not bool(record.get("hidden", False))
-            changes = {
-                key: value for key, value in style.items()
-                if key != "line_color" and value != PROFILE_STYLE[key]
-            }
-            if changes:
-                annotation["style"] = changes
-            text = str(record.get("text", "")).strip()
-            if text and text != str(record.get("default_text", "")):
-                annotation["text"] = text
-            if annotation == before:
-                continue
-            changed = True
-            metadata = get_analysis_metadata(item)
-            metadata[ANALYSIS_ANNOTATION_KEY] = annotation
-            self._store_analysis_metadata(item, metadata)
-            if annotation["shown"] != bool(before.get("shown", False)):
-                self._sync_source_buttons(item.item_id, annotation["shown"])
-            if annotation["color"] != before.get("color"):
-                self._recolor_saved_profile(item, annotation["color"])
-        if changed:
-            self._mark_experiment_dirty("profile_marks")
 
     def _recolor_saved_profile(self, item: ExperimentItem, color: str) -> None:
         """A saved profile's curve takes the new color of its mark: in its
@@ -17108,457 +16830,6 @@ class MainWindow(QMainWindow):
     def _remove_peak_fit_window(self, window: PeakFitWindow) -> None:
         if window in self.peak_fit_windows:
             self.peak_fit_windows.remove(window)
-
-    # ------------------------------------------------------------ sum rules
-    SUM_RULE_REGIONS = (
-        ("roi", "Area in the image window"),
-        ("image", "Whole image"),
-    )
-
-    def _sum_rule_sources(self) -> list[tuple[str, str]]:
-        """(item id, label) of the datasets that give a spectrum for the
-        sum rules: energy stacks and 1D profiles of eight points or more."""
-        entries = []
-        for item in self.experiment.items():
-            if item.profile is not None:
-                if item.profile.ndim == 1 and item.profile.size >= 8:
-                    entries.append((item.item_id, f"{item.name}  (profile)"))
-            elif (
-                item.is_image
-                and item.stack is not None
-                and not item.is_4d
-                and item.stack.n_images >= 8
-            ):
-                entries.append(
-                    (item.item_id, f"{item.name}  ({item.stack.n_images} energies)")
-                )
-        return entries
-
-    def _sum_rule_pair(
-        self,
-        entries: list[tuple[str, str]],
-        current: tuple[str | None, str | None] = (None, None),
-    ) -> tuple[str | None, str | None]:
-        """w1 and w2: two datasets selected in the Data Browser, else the
-        ones chosen before, else the active image and another of the same
-        size (the other helicity), else the first two."""
-        ids = [item_id for item_id, _label in entries]
-        selected = [i for i in self.workspace.selected_item_ids() if i in ids]
-        if len(selected) >= 2:
-            return selected[0], selected[1]
-        if current[0] in ids and current[1] in ids:
-            return current
-        if self.active_window_id in ids:
-            first = self.active_window_id
-        elif selected:
-            first = selected[0]
-        elif ids:
-            first = ids[0]
-        else:
-            return None, None
-        item = self.experiment.get(first)
-
-        def same_kind(other: ExperimentItem | None) -> bool:
-            if other is None or other.item_id == first:
-                return False
-            if item.profile is None and other.profile is None:
-                return other.stack.data.shape == item.stack.data.shape
-            return (item.profile is None) == (other.profile is None)
-
-        second = next(
-            (i for i in ids if same_kind(self.experiment.get(i))),
-            next((i for i in ids if i != first), None),
-        )
-        return first, second
-
-    def open_sum_rules(self) -> None:
-        """The XMCD sum rules of two helicity spectra: two energy stacks
-        (the area drawn in the image window, or the whole image) or two
-        saved z-profiles."""
-        window = self.sum_rules_window
-        created = window is None
-        if created:
-            window = SumRulesWindow(parent=self)
-            window.sources_changed.connect(self._update_sum_rules_spectra)
-            window.save_requested.connect(self._save_sum_rule_curves)
-            window.closed.connect(lambda _window: self._sum_rules_timer.stop())
-            self.sum_rules_window = window
-        entries = self._sum_rule_sources()
-        w1, w2 = self._sum_rule_pair(
-            entries, (None, None) if created else window.source_ids()
-        )
-        window.set_sources(
-            entries, w1, w2, list(self.SUM_RULE_REGIONS),
-            "roi" if created else window.region(),
-        )
-        self._update_sum_rules_spectra()
-        if created:
-            place_beside(window, self._placement_anchor())
-        window.show()
-        window.raise_()
-        window.activateWindow()
-
-    def _refresh_sum_rule_sources(self) -> None:
-        """Keep the sum rules' lists of datasets current while the window
-        shows (datasets added, renamed or removed); the spectra are made
-        again when w1 or w2 is gone."""
-        window = self.sum_rules_window
-        if window is None or not window.isVisible():
-            return
-        entries = self._sum_rule_sources()
-        if entries != window.source_entries():
-            ids = {item_id for item_id, _label in entries}
-            current = window.source_ids()
-            w1, w2 = (item_id if item_id in ids else None for item_id in current)
-            window.set_sources(
-                entries, w1, w2, list(self.SUM_RULE_REGIONS), window.region()
-            )
-            if (w1, w2) != current:
-                self._sum_rules_timer.start()
-                return
-        self._sum_rules_follow_sources()
-
-    def _sum_rules_state(self, item_ids) -> list:
-        """What w1 and w2 are now: their data and metadata objects (which
-        processing and edits replace; a drawing on the image does not) and
-        the chunk a 4D dataset shows."""
-        state = []
-        for item_id in item_ids:
-            item = self.experiment.get(str(item_id)) if item_id else None
-            state.append(
-                None if item is None
-                else (item.change_signature(), item.current_chunk)
-            )
-        return state
-
-    def _sum_rules_follow_sources(self) -> None:
-        """Make the spectra again when w1 or w2 changed since they were
-        made (processed, edited, another chunk shown)."""
-        window = self.sum_rules_window
-        if window is None or not window.isVisible():
-            return
-        if self._sum_rules_state(window.source_ids()) != self._sum_rules_made_from:
-            self._sum_rules_timer.start()
-
-    def _sum_rule_stack(self, item: ExperimentItem | None) -> bool:
-        return item is not None and item.profile is None and item.stack is not None
-
-    def _sum_rules_region_owner(self) -> str | None:
-        """The stack whose image window gives the area: w1, or w2 when w1
-        is a profile."""
-        window = self.sum_rules_window
-        if window is None:
-            return None
-        for item_id in window.source_ids():
-            if item_id and self._sum_rule_stack(self.experiment.get(item_id)):
-                return item_id
-        return None
-
-    def _update_sum_rules_spectra(self) -> None:
-        """Give the sum-rules window the spectra of its w1 and w2."""
-        self._sum_rules_timer.stop()
-        window = self.sum_rules_window
-        if window is None:
-            return
-        w1_id, w2_id = window.source_ids()
-        self._sum_rules_made_from = self._sum_rules_state((w1_id, w2_id))
-        message = ""
-        if not w1_id or not w2_id:
-            message = (
-                "Choose w1 (μ+) and w2 (μ−): two energy stacks or two saved "
-                "z-profiles."
-            )
-        elif w1_id == w2_id:
-            message = "w1 and w2 are the same dataset: choose the other helicity for w2."
-        spectra = None
-        if not message:
-            try:
-                spectra = self._sum_rule_spectra(w1_id, w2_id, window.region())
-            except ValueError as exc:
-                message = str(exc)
-        owner = self._sum_rules_region_owner()
-        window.set_region_enabled(owner is not None)
-        if spectra is None:
-            self._sum_rules_inputs = {}
-            window.clear_spectra(message)
-            return
-        self._sum_rules_inputs = spectra["inputs"]
-        (x1, y1), (x2, y2) = spectra["curves"]
-        window.set_spectra(
-            x1, y1, y2,
-            w2_x=x2,
-            x_label=spectra["x_label"],
-            names=spectra["names"],
-            region_text=spectra["region_text"],
-            sources=spectra["record"],
-        )
-
-    def _sum_rule_spectra(self, w1_id: str, w2_id: str, region: str) -> dict:
-        """The spectra of w1 and w2: a stack's mean over the area drawn in
-        the image window (the same pixels in both stacks) or over the whole
-        image; a profile as it is. ValueError with what to do when they
-        cannot be made."""
-        items = [self.experiment.get(w1_id), self.experiment.get(w2_id)]
-        if any(item is None for item in items):
-            raise ValueError("w1 or w2 is no longer in the Data Browser.")
-        stacks = [item for item in items if self._sum_rule_stack(item)]
-        mask = None
-        geometry = None
-        region_text = ""
-        if stacks:
-            owner = stacks[0]
-            shape = tuple(owner.stack.data.shape[1:])
-            units = {"x": owner.stack.axis_units("x"), "y": owner.stack.axis_units("y")}
-            if region == "roi":
-                for other in stacks[1:]:
-                    if tuple(other.stack.data.shape[1:]) != shape:
-                        raise ValueError(
-                            f"{owner.name} and {other.name} have images of different "
-                            "sizes: one area needs aligned stacks of one size (or "
-                            "choose Whole image)."
-                        )
-                display = self._sum_rules_display(owner.item_id)
-                if display is None:
-                    raise ValueError(
-                        f"Open {owner.name} in an image window and draw an area "
-                        "there, or choose Whole image."
-                    )
-                selection_type = display.viewer.active_selection_type()
-                if selection_type not in {"point", "rectangle", "circle", "ellipse", "polygon"}:
-                    raise ValueError(
-                        f"Draw an area (rectangle, ellipse, polygon) in the image "
-                        f"window of {owner.name}, or choose Whole image."
-                    )
-                selection = display.viewer.selection_geometry()
-                mask = display.viewer.selection_mask()
-                if selection is None or mask is None or not np.any(mask):
-                    raise ValueError("The area holds no pixels.")
-                if tuple(mask.shape) != shape:
-                    raise ValueError("The area does not fit the images of w1 and w2.")
-                geometry, _bounds = self._selection_metadata(
-                    owner, display, selection_type, selection, mask
-                )
-                count = int(np.count_nonzero(mask))
-                region_text = f"{selection_type.capitalize()} in {owner.name}: {count} px"
-            else:
-                counts = [int(np.prod(item.stack.data.shape[1:])) for item in stacks]
-                geometry = {"type": "whole_image", "pixel_count": counts[0], "axis_units": units}
-                region_text = (
-                    f"Whole image: {counts[0]} px" if len(set(counts)) == 1
-                    else f"Whole images: {' and '.join(str(n) for n in counts)} px"
-                )
-        curves = []
-        labels = []
-        record = {}
-        for variable, item in zip(("w1", "w2"), items):
-            if self._sum_rule_stack(item):
-                values = self._layer_means(item.stack.data, mask)
-                x = np.asarray(item.stack.z_coords, dtype=np.float64)
-                labels.append(item.stack.axis_label("z"))
-            else:
-                profile = item.profile
-                axis = profile.dims[0]
-                x = np.asarray(
-                    profile.coords[axis].values if axis in profile.coords
-                    else np.arange(profile.size),
-                    dtype=np.float64,
-                )
-                values = np.asarray(profile.values, dtype=np.float64)
-                labels.append(self._profile_axis_label(profile))
-            curves.append((x, values))
-            record[variable] = {
-                "item_id": item.item_id,
-                "name": item.name,
-                "data_browser_path": self.experiment.item_path(item.item_id),
-                "kind": "stack" if self._sum_rule_stack(item) else "profile",
-            }
-        if stacks:
-            record["region"] = {"mode": region, "geometry": deepcopy(geometry)}
-        return {
-            "curves": curves,
-            "names": (items[0].name, items[1].name),
-            "x_label": labels[0],
-            "region_text": region_text,
-            "record": record,
-            "inputs": {
-                "w1": items[0].item_id,
-                "w2": items[1].item_id,
-                "region": region if stacks else None,
-                "geometry": geometry,
-                "x_label": labels[0],
-            },
-        }
-
-    def _sum_rules_display(self, item_id: str):
-        """The image window of ``item_id`` whose area the sum rules take:
-        the active one, else one with an area drawn, else the first."""
-        displays = list(self._stack_displays_for_item(str(item_id)))
-        active = self._active_stack_display_window
-        with_area = [
-            display for display in displays
-            if area_selection(display.viewer) is not None
-            or display.viewer.point_selection.isVisible()
-        ]
-        if active in with_area:
-            return active
-        if with_area:
-            return with_area[0]
-        if active in displays:
-            return active
-        return self.stack_display_windows.get(str(item_id))
-
-    @staticmethod
-    def _layer_means(data, mask) -> np.ndarray:
-        """The mean of each layer of a stack over ``mask`` (or all of it),
-        NaN pixels left out; one layer at a time, and only the rows and
-        columns the mask reaches, so a large stack is not read whole."""
-        values = np.empty(int(data.shape[0]), dtype=np.float64)
-        rows = columns = slice(None)
-        if mask is not None:
-            mask = np.asarray(mask, dtype=bool)
-            filled_rows = np.flatnonzero(mask.any(axis=1))
-            filled_columns = np.flatnonzero(mask.any(axis=0))
-            if filled_rows.size and filled_columns.size:
-                rows = slice(int(filled_rows[0]), int(filled_rows[-1]) + 1)
-                columns = slice(int(filled_columns[0]), int(filled_columns[-1]) + 1)
-                mask = mask[rows, columns]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # a layer of NaN
-            for index in range(values.size):
-                layer = np.asarray(data[index, rows, columns])
-                values[index] = np.nanmean(
-                    layer[mask] if mask is not None else layer, dtype=np.float64
-                )
-        return values
-
-    def _schedule_sum_rules_update(self, item_id: str) -> None:
-        """The area changed in an image window: update the sum rules when
-        their spectra come from it."""
-        window = self.sum_rules_window
-        if (
-            window is None
-            or not window.isVisible()
-            or window.region() != "roi"
-            or self._sum_rules_region_owner() != str(item_id)
-        ):
-            return
-        self._sum_rules_timer.start()
-
-    def _save_sum_rule_curves(self, payload) -> None:
-        """Save the XMCD, the XAS and the edge steps of the sum rules (with
-        the points, integrals and moments); the XMCD is shown."""
-        inputs = dict(self._sum_rules_inputs)
-        first = self.experiment.get(str(inputs.get("w1", "")))
-        second = self.experiment.get(str(inputs.get("w2", "")))
-        if first is None or second is None:
-            QMessageBox.information(
-                self,
-                "Save sum rules",
-                "Nothing was saved: w1 or w2 is no longer in the Data Browser.",
-            )
-            return
-        sources = [
-            {"variable": "w1", "item_id": first.item_id, "name": first.name},
-            {"variable": "w2", "item_id": second.item_id, "name": second.name},
-        ]
-        y_labels = {
-            "xmcd": "XMCD (edge step = 1)",
-            "xas": "XAS (edge step = 1)",
-            "edge steps": "Edge steps (edge step = 1)",
-        }
-        saved = []
-        for index, (x_values, y_values, name, details) in enumerate(payload):
-            operation = deepcopy(dict(details))
-            operation["input_profiles"] = deepcopy(sources)
-            y_label = y_labels.get(str(details.get("curve", "")), "Signal")
-            saved.append(
-                self._save_sum_rule_curve(
-                    first, x_values, y_values, str(name), operation, inputs,
-                    y_label, show_on_source=index == 0,
-                )
-            )
-        if not saved:
-            return
-        self.display_experiment_item(saved[0].item_id)
-        self.statusBar().showMessage(
-            f"Saved {saved[0].name} and {len(saved) - 1} more curves in "
-            f"{self.experiment.folder_path(saved[0].parent_id)}"
-        )
-
-    def _save_sum_rule_curve(
-        self,
-        source: ExperimentItem,
-        x_values,
-        y_values,
-        name: str,
-        operation: dict,
-        inputs: dict,
-        y_label: str,
-        *,
-        show_on_source: bool,
-    ) -> ExperimentItem:
-        x = np.asarray(x_values, dtype=np.float64)
-        values = np.asarray(y_values, dtype=np.float64)
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "sum_rules"
-        if self._sum_rule_stack(source):
-            z_attrs = dict(source.stack.data_array.coords["z"].attrs)
-            metadata = analysis_metadata(
-                "z_profile",
-                source,
-                deepcopy(inputs.get("geometry") or {}),
-                data_browser_path=self.experiment.item_path(source.item_id),
-                parameters={
-                    "statistic": "mean",
-                    "statistic_label": "mean value",
-                    "profile_operation": operation,
-                },
-                result={
-                    "x_label": str(inputs.get("x_label", "")),
-                    "y_label": y_label,
-                    "data_name": safe_name,
-                    "z_axis_attrs": z_attrs,
-                    "derived_profile_name": name,
-                    "operation_source": "sum_rules_window",
-                },
-            )
-            profile = z_profile_data_array(x, values, metadata=metadata, z_attrs=z_attrs)
-            item = self._save_line_analysis(
-                profile, name=f"{source.name}_{safe_name}_zprof", kind="z profile"
-            )
-            annotated = self._annotate_saved_analysis(
-                item, show_on_source=show_on_source and inputs.get("region") == "roi"
-            )
-            self._refresh_profile_overview_for_metadata(annotated)
-            return item
-        metadata = get_analysis_metadata(source)
-        if isinstance(metadata, dict):
-            metadata = deepcopy(metadata)
-            parameters = dict(metadata.get("parameters", {}))
-            parameters["profile_operation"] = operation
-            metadata["parameters"] = parameters
-            result = dict(metadata.get("result", {}))
-            result.update(
-                {
-                    "y_label": y_label,
-                    "derived_profile_name": name,
-                    "operation_source": "sum_rules_window",
-                }
-            )
-            metadata["result"] = result
-            axis = source.profile.dims[0]
-            z_attrs = (
-                dict(source.profile.coords[axis].attrs) if axis in source.profile.coords else {}
-            )
-            profile = z_profile_data_array(x, values, metadata=metadata, z_attrs=z_attrs)
-            item = self._save_line_analysis(
-                profile, name=f"{source.name}_{safe_name}_zprof", kind="z profile"
-            )
-            annotated = self._annotate_saved_analysis(item, show_on_source=False)
-            self._refresh_profile_overview_for_metadata(annotated)
-            return item
-        return self._save_plain_profile_operation(
-            source, x, values, name, operation, inputs=operation["input_profiles"]
-        )
 
     def save_plane_profile(self) -> None:
         window = self.line_slice_window

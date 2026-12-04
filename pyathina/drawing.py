@@ -599,6 +599,9 @@ def _coordinate_map(old, new) -> Callable[[float], float] | None:
     return lambda value: to_new(to_index(float(value)))
 
 
+coordinate_map = _coordinate_map  # for the windows' own state (Measure)
+
+
 def rescaled_drawing(attrs, old_axes, new_axes, units: str) -> dict | None:
     """A copy of a dataset's metadata whose drawing and measurement marks
     stay on the same pixels when the x and y coordinates change from

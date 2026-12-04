@@ -476,6 +476,15 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(experiment.update_modified_times(), [])
         item.profile.attrs = {"note": "a new dict"}
         self.assertEqual(experiment.update_modified_times(), [item.item_id])
+        # Replaced and stamped at once (as update_stack does): still reported.
+        item.profile = item.profile.copy(deep=True)
+        experiment.touch(item.item_id)
+        self.assertEqual(experiment.update_modified_times(), [item.item_id])
+        self.assertEqual(experiment.update_modified_times(), [])
+        # Changed in place and stamped (a drawing, a note): not replaced.
+        item.profile.attrs["note"] = "in place"
+        experiment.touch(item.item_id)
+        self.assertEqual(experiment.update_modified_times(), [])
 
 
 if __name__ == "__main__":

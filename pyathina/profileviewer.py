@@ -241,6 +241,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     _scale_hint = LineProfileWindow._scale_hint
     _refresh_scale_hint = LineProfileWindow._refresh_scale_hint
     _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
+    _measure_log_mode_changed = LineProfileWindow._measure_log_mode_changed
     _reported_distance = LineProfileWindow._reported_distance
     _distance_name = LineProfileWindow._distance_name
     _measure_toggled = LineProfileWindow._measure_toggled

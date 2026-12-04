@@ -218,6 +218,42 @@ class CompositeWindowTests(unittest.TestCase):
         self.assertEqual(rgb[15, 17].tolist(), [0, 0, 255])  # Ni only
         self.assertIn("30 × 20 px", composite.lbl_status.text())
 
+    def test_composite_follows_a_map_that_changes(self) -> None:
+        composite = self.open()
+        composite.set_mode("rgb")
+        composite.set_palette("rgb")
+        for index, (low, high) in enumerate(((10, 100), (5, 50), (0, 80))):
+            composite.set_levels(index, low, high)
+        composite.refresh()
+        self.assertEqual(composite.composite_rgb()[15, 5].tolist(), [255, 0, 0])
+        # Fe processed in place: its left half is now low.
+        item = self.window.experiment.get(self.ids[0])
+        stack = item.stack
+        self.window.experiment.update_stack(
+            item.item_id,
+            ImageStack(np.full_like(stack.data, 10.0), name="Fe"),
+            update_name=False,
+        )
+        self.window._refresh_views_of_item(item)
+        self.window._refresh_browser(select_id=item.item_id)
+        self.assertTrue(composite._timer.isActive())
+        composite.refresh()  # as the timer would
+        self.assertEqual(composite.composite_rgb()[15, 5].tolist(), [0, 0, 0])
+        # Other datasets changing leave it alone.
+        composite._timer.stop()
+        other = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 5, 5), dtype=np.float32), name="other")
+        )
+        other_item = self.window.experiment.get(other)
+        self.window._refresh_browser()
+        self.window.experiment.update_stack(
+            other, ImageStack(np.zeros((1, 5, 5), dtype=np.float32), name="other"),
+            update_name=False,
+        )
+        self.window._refresh_views_of_item(other_item)
+        self.window._refresh_browser()
+        self.assertFalse(composite._timer.isActive())
+
     def test_overlap_classes_table_and_area(self) -> None:
         composite = self.open()
         composite.set_mode("classes")

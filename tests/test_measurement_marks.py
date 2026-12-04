@@ -414,6 +414,12 @@ class MarkWindowTests(unittest.TestCase):
         layer = self.display.viewer.drawing_layer
         self.assertEqual(layer.item(record["id"]).label_text(), "D = 10 nm")
         self.assertEqual(layer.item(calibrated["id"]).label_text(), "D = 2.5 nm")
+        # Measure keeps its cursors on their pixels, and its calibration
+        # still reads 2.5 between them.
+        values = self.display.measurement_values()
+        self.assertEqual(values["points"][:2], [(2.0, 4.0), (8.0, 12.0)])
+        self.assertAlmostEqual(values["raw_distance"], 10.0)
+        self.assertAlmostEqual(values["scaled_distance"], 2.5)
         # The other window shows the new scale too, and keeps it on an edit.
         self.assertEqual(float(other.stack.x_coords[-1]), 20.0)
         self.assertEqual(

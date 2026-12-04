@@ -815,6 +815,19 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._measurement_last_positions = self.measurement_points()
         self._update_measurement_visuals()
 
+    def remap_measurement(self, map_x, map_y) -> None:
+        """New x and y coordinates on the same pixels (Set scaling): the
+        Measure cursors stay where they were on the image."""
+        if len(self._measurement_raw_positions) == 3:
+            self._measurement_raw_positions = [
+                (map_x(x), map_y(y)) for x, y in self._measurement_raw_positions
+            ]
+        if len(self._measurement_last_positions) == 3:
+            self._measurement_last_positions = [
+                (map_x(x), map_y(y)) for x, y in self._measurement_last_positions
+            ]
+        self._update_measurement_visuals()
+
     def measurement_points(self) -> list[tuple[float, float]]:
         if len(self._measurement_raw_positions) == 3:
             return [tuple(point) for point in self._measurement_raw_positions]

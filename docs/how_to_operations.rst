@@ -62,7 +62,9 @@ Sorting
    Opens a searchable metadata table and the dataset note.
 
 ``Set dataset scaling``
-   Edits coordinate scaling and axis units for a dataset.
+   Edits coordinate scaling and axis units for a dataset. Drawings, marks,
+   the areas of saved profiles and the Measure cursors stay on their
+   pixels; a calibrated mark or Measure keeps the value it reads.
 
 ``Remove``
    Removes the selected item from the in-memory experiment.

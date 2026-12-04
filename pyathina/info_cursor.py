@@ -37,6 +37,8 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
+    QGraphicsItem,
+    QGraphicsObject,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -124,6 +126,35 @@ def to_view(value: float, log: bool) -> float:
 
 def from_view(value: float, log: bool) -> float:
     return 10.0 ** float(value) if log else float(value)
+
+
+class LogModeWatcher(QGraphicsObject):
+    """An empty item on a graph that calls ``callback`` soon after the
+    graph's log axes are turned on or off. pyqtgraph sends no signal for
+    that; it calls setLogMode on every item that has one."""
+
+    def __init__(self, plot: pg.PlotItem, callback: Callable[[], None]) -> None:
+        super().__init__()
+        self._mode: tuple[bool, bool] | None = None
+        # Called once the switch is done (the axes know the new mode then).
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(callback)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemHasNoContents)
+        plot.addItem(self, ignoreBounds=True)  # learns the mode it starts in
+
+    def setLogMode(self, x: bool, y: bool) -> None:  # noqa: N802 (pyqtgraph API)
+        mode = (bool(x), bool(y))
+        if self._mode is not None and mode != self._mode:
+            self._timer.start()
+        self._mode = mode
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
+        return QRectF()
+
+    def paint(self, *_args) -> None:
+        pass
 
 
 def label_parts(label: str) -> tuple[str, str]:
@@ -440,6 +471,8 @@ class InfoCursor(QObject):
         self._shortcuts: list[QShortcut] = []
         if keys_widget is not None:
             self._make_shortcuts(keys_widget)
+        if image_source is None:  # a graph: it can have log axes
+            self._log_watcher = LogModeWatcher(plot, self.schedule_refresh)
 
     # ------------------------------------------------------------ state
     def is_image(self) -> bool:

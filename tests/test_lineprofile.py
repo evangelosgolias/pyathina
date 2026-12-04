@@ -448,6 +448,51 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertEqual(bottom.labelText, "distance")
         self.assertNotEqual(widget_role(window.btn_set_scale), "tool_on")
 
+    def test_measure_reads_values_on_log_axes(self) -> None:
+        window = self.window
+        x = np.linspace(1.0, 100.0, 100)
+        window.set_profile(x, x**2, 0.0, "test", ((0.0, 0.0), (99.0, 0.0)), 1)
+        plot = window.plot_widget.getPlotItem()
+        plot.setLogMode(x=True, y=True)
+        self.app.processEvents()
+        window.btn_measure.setChecked(True)
+        # Dragged to where 10 and 50 are drawn (the view holds log10).
+        window._move_crosshair(0, 1.0, 2.0)
+        window._move_crosshair(1, float(np.log10(50.0)), float(np.log10(2500.0)))
+        np.testing.assert_allclose(window._measure_points_raw, [(10.0, 100.0), (50.0, 2500.0)])
+        text = window.measurement_label.text()
+        self.assertIn("x=10,", text)
+        self.assertIn("x=50,", text)
+        self.assertIn("Δx = 40", text)
+        self.assertIn("Δy = 2400", text)
+        # The lines sit at log10 of the values; the dashed guide is a curve
+        # of the values, which pyqtgraph puts on the log axes.
+        self.assertAlmostEqual(window._measure_crosshairs[1]["vertical"].value(), np.log10(50.0))
+        np.testing.assert_allclose(window._measure_guides[0].xData, [10.0, 50.0])
+        window.calibrate_distance(400.0, "nm")
+        self.assertAlmostEqual(window.x_scale(), 10.0)
+        window.mark_distance(axis="x")
+        label = window._marked_measurement_items[1]
+        self.assertAlmostEqual(label.pos().x(), np.log10(50.0))
+        # Log axes off: everything stays on its values.
+        plot.setLogMode(x=False, y=False)
+        self.app.processEvents()
+        self.assertAlmostEqual(window._measure_crosshairs[1]["vertical"].value(), 50.0)
+        self.assertAlmostEqual(window._marked_measurement_items[1].pos().x(), 50.0)
+        np.testing.assert_allclose(window._measure_points_raw, [(10.0, 100.0), (50.0, 2500.0)])
+
+    def test_spacing_reads_values_on_log_axes(self) -> None:
+        window = self.window
+        x = np.linspace(1.0, 100.0, 100)
+        window.set_profile(x, x, 0.0, "test", ((0.0, 0.0), (99.0, 0.0)), 1)
+        window.plot_widget.getPlotItem().setLogMode(x=True, y=False)
+        self.app.processEvents()
+        window.btn_measure_avg.setChecked(True)
+        for value in (10.0, 30.0, 70.0):
+            window._add_average_position(float(np.log10(value)))
+        np.testing.assert_allclose(window.average_axis_distances(), [20.0, 40.0])
+        self.assertAlmostEqual(window._average_items[2].value(), np.log10(70.0))
+
     def test_scale_uses_the_image_line_length(self) -> None:
         window = self.window
         bottom = window.plot_widget.getAxis("bottom")

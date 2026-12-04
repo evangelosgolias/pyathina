@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import json
@@ -140,7 +141,7 @@ from pyathina.stxm import (
     layer_text,
 )
 from pyathina.preferences import Preferences
-from pyathina.drawing import saved_records
+from pyathina.drawing import coordinate_map, saved_records
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.rgb_composite import apply_class_colors
 from pyathina.measurement_marks import (  # the key: also imported from here
@@ -3243,6 +3244,9 @@ class DataBrowserTree(QTreeWidget):
 
 
 class WorkspaceDock(QWidget):
+    # Datasets whose data or metadata were replaced since the last refresh
+    # (processing, edits): one signal for windows that show them.
+    datasets_changed = pyqtSignal(list)
     shortcuts_requested = pyqtSignal()
     spaces_requested = pyqtSignal()
     console_requested = pyqtSignal()
@@ -4051,7 +4055,7 @@ class WorkspaceDock(QWidget):
         active_item_id: str | None,
     ) -> None:
         # Datasets whose data or metadata were replaced get a Modified time.
-        experiment.update_modified_times()
+        changed_ids = experiment.update_modified_times()
         selected = self.selected_node()
         selected_item_ids = self.selected_item_ids()
         expanded_ids = {
@@ -4114,6 +4118,8 @@ class WorkspaceDock(QWidget):
         self._apply_tree_filter()
         self._update_current_folder_status()
         self._update_preview()
+        if changed_ids:
+            self.datasets_changed.emit(changed_ids)
 
     # ----------------------------------------------- keyboard-driven actions
 
@@ -9554,6 +9560,27 @@ class StackDisplayWindow(QMainWindow):
             raise ValueError("Scale distance must be a positive number.")
         self._measurement_scale = scaled_value / raw
         self._measurement_scale_reference = scaled_value
+        self._update_measurement_report()
+
+    def rescale_measurement(self, old_axes, new_axes) -> None:
+        """Set scaling of the image (``old_axes`` and ``new_axes``: its x and
+        y values before and after): the Measure cursors stay on their
+        pixels, and a calibration (Set scale…) keeps the distance it gives
+        them, as calibrated marks do."""
+        map_x = coordinate_map(old_axes[0], new_axes[0])
+        map_y = coordinate_map(old_axes[1], new_axes[1])
+        if map_x is None or map_y is None:
+            return
+        first, second = self.viewer.measurement_points()[:2]
+        if self._measurement_scale != 1.0:
+            old = math.dist(first, second)
+            new = math.dist(
+                (map_x(first[0]), map_y(first[1])),
+                (map_x(second[0]), map_y(second[1])),
+            )
+            if old > 0.0 and new > 0.0 and math.isfinite(old / new):
+                self._measurement_scale *= old / new
+        self.viewer.remap_measurement(map_x, map_y)
         self._update_measurement_report()
 
     def measurement_values(self) -> dict:
