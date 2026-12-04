@@ -503,6 +503,20 @@ class MarkWindowTests(unittest.TestCase):
         self.assertAlmostEqual(actual.x(), expected.x(), places=6)
         self.assertAlmostEqual(actual.y(), expected.y(), places=6)
 
+    def test_rois_go_under_drawn_objects_only_while_the_tools_are_open(self) -> None:
+        viewer = self.display.viewer
+        layer = viewer.drawing_layer
+        group = viewer.plot.vb._pyathina_overlay_group
+        rois = (viewer.roi, viewer.line_roi, viewer.ellipse_roi, viewer.point_selection)
+        for roi in rois:  # a filled shape does not hide them
+            self.assertIs(roi.parentItem(), group)
+        layer.set_active(True)  # the drawn objects have the mouse
+        for roi in rois:
+            self.assertIs(roi.parentItem(), viewer.plot.vb.childGroup)
+        layer.set_active(False)
+        for roi in rois:
+            self.assertIs(roi.parentItem(), group)
+
     def test_a_drawing_alone_adds_no_measurement_key(self) -> None:
         self.display.viewer.drawing_layer.add_record({
             "id": "t", "kind": "text", "points": [[5, 5]], "text": "x"
