@@ -366,7 +366,7 @@ class WindowAndHelpMenuTests(unittest.TestCase):
         self.assertTrue(self.window.shortcut_cheatsheet.isVisible())
         palette = MagicMock()
         palette.return_value.chosen_command = None
-        with patch("pyathina.app.CommandPaletteDialog", palette):
+        with patch("pyathina.app_commands.CommandPaletteDialog", palette):
             self.window.action_help_command_palette.trigger()
         palette.return_value.exec.assert_called_once()
         # The palette entry of Utilities > Commands has the same key.
