@@ -9,7 +9,7 @@ the experiment.
    :alt: The Spaces panel with three spaces.
    :width: 360px
 
-   **Operations > Spaces**, or the layout icon in the Data Browser.
+   **Window > Spaces**, or the layout icon in the Data Browser.
 
 1. **New** — create a space. Every window you open joins the selected
    space, with the Spaces panel open or closed.

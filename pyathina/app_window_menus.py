@@ -1,0 +1,307 @@
+"""The Window and Help menus of the menu bar.
+
+Window: Minimize (⌘M) and Zoom of the front window, Spaces, Background
+Tasks, Bring All to Front, then every open athina window by its title, the
+front one ticked; choosing one brings it to the front. The windows stay
+separate windows: the menu only switches between them.
+
+Help: the manual, the keyboard shortcuts, the command palette, what is new
+and where to report a problem (online pages open in the browser). On macOS
+the system adds its search field to the Help menu.
+
+MainWindow takes these methods from :class:`WindowMenusMixin`.
+"""
+
+from __future__ import annotations
+
+import weakref
+
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QAction, QDesktopServices
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
+
+from pyathina.lineslice import LineSliceWindow
+from pyathina.profile_graph import ProfileGraphMixin
+from pyathina.profileoverview import SavedProfilesOverviewWindow
+from pyathina.ui_features import UserCommand
+from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
+
+MANUAL_URL = "https://evangelosgolias.gitlab.io/pyathina/"
+WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
+REPORT_PROBLEM_URL = "https://gitlab.com/evangelosgolias/pyathina/-/issues/new"
+
+# (command id, menu text), or None for a line. Entries run their command,
+# so the palette, the keys and the menu do the same thing.
+WINDOW_MENU = (
+    ("minimize_window", "Minimize"),
+    ("zoom_window", "Zoom"),
+    None,
+    ("workplace_spaces", "Spaces"),
+    ("tasks", "Background Tasks"),
+    None,
+    ("bring_all_to_front", "Bring All to Front"),
+)
+HELP_MENU = (
+    ("manual", "athina Manual"),
+    ("shortcut_cheatsheet", "Keyboard Shortcuts"),
+    ("command_palette", "Command Palette…"),
+    None,
+    ("whats_new", "What's New in athina"),
+    ("report_problem", "Report a Problem…"),
+)
+# The command palette is not a command of its own: its key is fixed.
+COMMAND_PALETTE_KEY = "Ctrl+K"
+
+# Windows the Window menu leaves out: menus, tooltips and the like.
+_NOT_WINDOWS = frozenset(
+    {
+        Qt.WindowType.Popup,
+        Qt.WindowType.ToolTip,
+        Qt.WindowType.SplashScreen,
+        Qt.WindowType.Desktop,
+    }
+)
+
+
+def menu_text(title: str) -> str:
+    """A window title as a menu entry: "&" shown, not a mnemonic."""
+    return title.replace("&", "&&")
+
+
+class WindowMenusMixin:
+    """The Window and Help menus of MainWindow (``self`` is the main
+    window)."""
+
+    def _window_and_help_commands(self) -> list[UserCommand]:
+        return [
+            UserCommand(
+                "minimize_window",
+                "Minimize the front window",
+                self.minimize_front_window,
+                "Workspace",
+                None,
+                "Ctrl+M",
+            ),
+            UserCommand(
+                "zoom_window",
+                "Zoom the front window",
+                self.zoom_front_window,
+                "Workspace",
+            ),
+            UserCommand(
+                "bring_all_to_front",
+                "Bring all athina windows to the front",
+                self.bring_all_windows_to_front,
+                "Workspace",
+            ),
+            UserCommand(
+                "manual",
+                "Open the athina manual (online)",
+                self.open_manual,
+                "Help",
+            ),
+            UserCommand(
+                "whats_new",
+                "What's new in athina (online)",
+                self.open_whats_new,
+                "Help",
+            ),
+            UserCommand(
+                "report_problem",
+                "Report a problem (opens the issue page)",
+                self.report_problem,
+                "Help",
+            ),
+        ]
+
+    # ------------------------------------------------------------- menus
+    def _create_window_and_help_menus(self) -> None:
+        """Window and Help, after Utilities (Help last, as on every Mac)."""
+        self.window_menu = self.menuBar().addMenu("Window")
+        self._window_menu_entries = self._add_command_entries(
+            self.window_menu, WINDOW_MENU
+        )
+        self.action_workplace_spaces = self._window_menu_entries["workplace_spaces"][0]
+        self._window_list_separator = self.window_menu.addSeparator()
+        self._window_list_actions: list[QAction] = []
+        self.window_menu.aboutToShow.connect(self._refresh_window_menu)
+
+        self.help_menu = self.menuBar().addMenu("Help")
+        self._help_menu_entries = self._add_command_entries(
+            self.help_menu, HELP_MENU
+        )
+        self.help_menu.aboutToShow.connect(
+            lambda: self._refresh_menu_commands(self._help_menu_entries)
+        )
+        self._refresh_window_and_help_menus()
+
+    def _add_command_entries(
+        self, menu: QMenu, entries
+    ) -> dict[str, tuple[QAction, str]]:
+        added: dict[str, tuple[QAction, str]] = {}
+        for entry in entries:
+            if entry is None:
+                menu.addSeparator()
+                continue
+            command_id, text = entry
+            action = menu.addAction(text)
+            # Never moved to the application menu by its words (macOS).
+            action.setMenuRole(QAction.MenuRole.NoRole)
+            if command_id == "command_palette":
+                action.setText(f"{text}\t{COMMAND_PALETTE_KEY}")
+                action.triggered.connect(self.show_command_palette)
+                self.action_help_command_palette = action
+                continue
+            action.triggered.connect(
+                lambda _checked=False, value=command_id: self.run_command(value)
+            )
+            added[command_id] = (action, text)
+        return added
+
+    def _refresh_menu_commands(self, entries) -> None:
+        """Shortcuts as they are now; entries that do not apply greyed out."""
+        shortcuts = self._effective_command_shortcuts()
+        for command_id, (action, text) in entries.items():
+            command = self._commands.get(command_id)
+            shortcut = shortcuts.get(command_id, "")
+            action.setText(f"{text}\t{shortcut}" if shortcut else text)
+            action.setEnabled(command is not None and command.is_enabled())
+
+    def _refresh_window_and_help_menus(self) -> None:
+        """After a command or a shortcut change (the keys a menu shows are
+        the keys macOS gives its entries)."""
+        if getattr(self, "_window_menu_entries", None) is None:
+            return
+        self._refresh_menu_commands(self._window_menu_entries)
+        self._refresh_menu_commands(self._help_menu_entries)
+
+    def _refresh_window_menu(self) -> None:
+        """The open windows, by kind, below the commands."""
+        self._refresh_menu_commands(self._window_menu_entries)
+        menu = self.window_menu
+        for action in self._window_list_actions:
+            menu.removeAction(action)
+            action.deleteLater()
+        self._window_list_actions = []
+        front = self._front_window()
+        previous = None
+        for group, window in self._athina_windows():
+            if previous is not None and group != previous:
+                self._window_list_actions.append(menu.addSeparator())
+            previous = group
+            title = window.windowTitle().replace("[*]", "").strip()
+            action = menu.addAction(menu_text(title))
+            action.setMenuRole(QAction.MenuRole.NoRole)
+            if window is front:
+                action.setCheckable(True)
+                action.setChecked(True)
+            reference = weakref.ref(window)
+            action.triggered.connect(
+                lambda _checked=False, ref=reference: self._bring_window_to_front(ref())
+            )
+            self._window_list_actions.append(action)
+        self._window_list_separator.setVisible(bool(self._window_list_actions))
+
+    # ----------------------------------------------------------- windows
+    def _athina_windows(self) -> list[tuple[int, QWidget]]:
+        """The open athina windows as (kind, window): the Data Browser,
+        then image windows, graphs, and the other windows, each kind by
+        title. Minimized windows count; menus and modal dialogs do not."""
+        found = []
+        for widget in QApplication.topLevelWidgets():
+            try:
+                if (
+                    sip.isdeleted(widget)
+                    or not widget.isWindow()
+                    or not widget.isVisible()
+                    or widget.windowType() in _NOT_WINDOWS
+                    or (isinstance(widget, QDialog) and widget.isModal())
+                ):
+                    continue
+                title = widget.windowTitle().replace("[*]", "").strip()
+            except RuntimeError:  # deleted meanwhile
+                continue
+            if title:
+                found.append((self._window_kind(widget), title.casefold(), widget))
+        found.sort(key=lambda entry: entry[:2])
+        return [(kind, widget) for kind, _title, widget in found]
+
+    def _window_kind(self, widget) -> int:
+        if widget is self or isinstance(widget, ExperimentBrowserWindow):
+            return 0
+        if isinstance(widget, StackDisplayWindow):
+            return 1
+        if isinstance(
+            widget, (ProfileGraphMixin, LineSliceWindow, SavedProfilesOverviewWindow)
+        ):
+            return 2
+        return 3
+
+    def _window_menu_target(self):
+        """The window Minimize and Zoom act on: the front athina window."""
+        window = self._front_window()
+        if window is None:
+            return None
+        try:
+            if sip.isdeleted(window) or window.windowType() in _NOT_WINDOWS:
+                return None
+        except RuntimeError:
+            return None
+        return window
+
+    @staticmethod
+    def _bring_window_to_front(window) -> None:
+        if window is None:
+            return
+        try:
+            if sip.isdeleted(window):
+                return
+            if window.isMinimized():
+                window.setWindowState(
+                    window.windowState() & ~Qt.WindowState.WindowMinimized
+                )
+            window.raise_()
+            window.activateWindow()
+        except RuntimeError:  # closed meanwhile
+            pass
+
+    def minimize_front_window(self) -> None:
+        window = self._window_menu_target()
+        if window is not None:
+            window.showMinimized()
+
+    def zoom_front_window(self) -> None:
+        """Fill the screen with the front window, or give it back its size."""
+        window = self._window_menu_target()
+        if window is None:
+            return
+        if window.isMaximized():
+            window.showNormal()
+        else:
+            window.showMaximized()
+
+    def bring_all_windows_to_front(self) -> None:
+        """Every athina window in front of other applications' windows: the
+        Data Browser lowest, then the images, graphs and other windows, and
+        the front window on top."""
+        front = self._window_menu_target()
+        for _kind, window in self._athina_windows():
+            if not window.isMinimized():
+                window.raise_()
+        if front is not None and not front.isMinimized():
+            self._bring_window_to_front(front)
+
+    # -------------------------------------------------------------- help
+    def open_manual(self) -> None:
+        self._open_url(MANUAL_URL)
+
+    def open_whats_new(self) -> None:
+        self._open_url(WHATS_NEW_URL)
+
+    def report_problem(self) -> None:
+        self._open_url(REPORT_PROBLEM_URL)
+
+    def _open_url(self, url: str) -> None:
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.notify(f"Could not open {url} in a browser.", 8000)

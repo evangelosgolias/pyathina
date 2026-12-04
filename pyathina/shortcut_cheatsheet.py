@@ -39,6 +39,7 @@ CATEGORY_ORDER = (
     "Magnetism/FE",
     "References",
     "Workspace",
+    "Help",
 )
 GENERAL_CATEGORY = "General"
 MOUSE_CATEGORY = "Mouse and other keys"

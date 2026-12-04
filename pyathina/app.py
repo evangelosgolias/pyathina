@@ -147,6 +147,7 @@ from pyathina.qt_exit import install_application_event_filter
 from pyathina import qt_gc
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_sum_rules import SumRulesMixin
+from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.tool_windows import (
     STAY_LISTED,
     forget_windows,
@@ -483,7 +484,7 @@ COMMAND_SHORTCUT_ALIASES = {
 }
 
 
-class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
+class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
     """Compact experiment controller for independent image windows."""
 
     def __init__(self) -> None:
@@ -726,7 +727,8 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
         qt_gc.install()
         self._connect_spaces_panel()
         self._connect_workspace()
-        # Menu bar order: File, Edit, Operations, Utilities.
+        # Menu bar order: File, Edit, Operations, Plot, Utilities, Window,
+        # Help.
         file_menu = self.menuBar().addMenu("File")
         self.file_menu = file_menu
         new_project = file_menu.addAction("New Experiment")
@@ -788,28 +790,30 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
         self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
         self.action_preferences.triggered.connect(self.show_preferences)
-        window_menu = self.menuBar().addMenu("Operations")
-        self.window_menu = window_menu
-        self.action_show_import = window_menu.addAction("Import...")
+        operations_menu = self.menuBar().addMenu("Operations")
+        self.operations_menu = operations_menu
+        self.action_show_import = operations_menu.addAction("Import...")
         self.action_show_import.triggered.connect(
             self.workspace.show_import_window
         )
-        window_menu.addSeparator()
-        show_processing = window_menu.addAction("Operations")
+        operations_menu.addSeparator()
+        show_processing = operations_menu.addAction(
+            "Operations window (all tabs)"
+        )
         show_processing.triggered.connect(self._show_processing_window)
-        show_1d_operations = window_menu.addAction("1D data processing")
+        show_1d_operations = operations_menu.addAction("1D data processing")
         show_1d_operations.triggered.connect(self._show_1d_operations_window)
-        self.action_show_4d_processing = window_menu.addAction(
+        self.action_show_4d_processing = operations_menu.addAction(
             "4D data processing"
         )
         self.action_show_4d_processing.triggered.connect(
             self._show_4d_processing_window
         )
-        window_menu.addSeparator()
+        operations_menu.addSeparator()
         # Each operations tab can open as its own panel, listed directly.
         self.individual_panel_actions = []
         for panel_id, (_page, title) in self.processing.tab_pages.items():
-            action = window_menu.addAction(
+            action = operations_menu.addAction(
                 OPERATIONS_MENU_TITLES.get(panel_id, title)
             )
             action.triggered.connect(
@@ -818,8 +822,8 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
                 )
             )
             self.individual_panel_actions.append(action)
-        self.individual_panels_menu = window_menu
-        window_menu.addSeparator()
+        self.individual_panels_menu = operations_menu
+        operations_menu.addSeparator()
         # Analysis tools still under development, each opened directly.
         self.analysis_tool_actions = []
         for text, slot, tooltip in (
@@ -835,19 +839,13 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
              "measurements. Uses the front image window, or the Data "
              "Browser selection."),
         ):
-            action = window_menu.addAction(text)
+            action = operations_menu.addAction(text)
             action.setToolTip(tooltip)
             action.triggered.connect(lambda _checked=False, run=slot: run())
             self.analysis_tool_actions.append(action)
-        window_menu.addSeparator()
-        show_tasks = window_menu.addAction("Background Tasks")
-        show_tasks.triggered.connect(self._show_task_center)
-        self.action_workplace_spaces = window_menu.addAction("Spaces")
-        self.action_workplace_spaces.triggered.connect(
-            self.show_workplace_spaces
-        )
-        window_menu.addSeparator()
-        self.action_cleanup_experiment = window_menu.addAction(
+        # Spaces and Background Tasks: in the Window menu.
+        operations_menu.addSeparator()
+        self.action_cleanup_experiment = operations_menu.addAction(
             "Cleanup experiment..."
         )
         self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
@@ -913,6 +911,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
         self.recent_menu = self.commands_menu.addMenu("Recent")
         self._build_command_registry()
         self._install_command_shortcuts()
+        self._create_window_and_help_menus()
         self._rebuild_command_menus()
         self._refresh_browser()
         self.statusBar().showMessage(
@@ -3722,6 +3721,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
                 self.show_shortcut_editor,
                 "Workspace",
             ),
+            *self._window_and_help_commands(),
         ]
         # Commands that change the active dataset's data are unavailable for
         # the dataset that drift correction is still working on.
@@ -4012,6 +4012,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, QMainWindow):
 
     def _rebuild_command_menus(self) -> None:
         self._refresh_plot_menu()
+        self._refresh_window_and_help_menus()
         shortcuts = self._effective_command_shortcuts()
         for menu, ids in (
             (self.favorites_menu, sorted(self._favorite_commands)),

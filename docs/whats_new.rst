@@ -1,0 +1,100 @@
+.. _whats-new:
+
+What's new
+==========
+
+What changed in each release, newest first. **Help > What's New in athina**
+opens this page. Every change is listed in the `history of the repository
+<https://gitlab.com/evangelosgolias/pyathina/-/commits/main>`_.
+
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+New
+~~~
+
+* **Window menu**: **Minimize** (⌘M) and **Zoom** for the front window,
+  **Spaces**, **Background Tasks**, **Bring All to Front**, and every open
+  window by its title, the front one ticked; choose one to bring it to the
+  front. The windows stay separate windows.
+* **Help menu**: the online manual, **Keyboard Shortcuts** (⇧⌘H), the
+  **Command Palette** (⌘K), this page, and **Report a Problem…**, which opens
+  the issue page of the repository. On macOS its search field finds any menu
+  entry.
+* **Plot menu**: every plot in one list, in sections (Profiles, Time series,
+  Spectra, Angles, Images); entries show their key and are greyed out when
+  they do not apply.
+* **Drawing tools** (⌘T): text, lines, arrows, rectangles, ellipses and
+  polygons on an image, saved with the dataset; the scale bar and the color
+  wheel move and resize like the rest. Distance and angle marks, and the
+  marks of saved profiles on their image, are drawing objects too
+  (:ref:`drawing`).
+* **Cursor A** (⌘I), like Igor's Show Info: a cursor on the image or graph in
+  front, and a line that reads it (:ref:`cursor-a`).
+* **Point trace** in the line, XPS and plane profiles: a dot on the image
+  shows where the graph point under the mouse lies (:ref:`point-trace`).
+* **Peak fitting** of a profile: Voigt, Gaussian, Lorentzian and
+  Doniach–Šunjić peaks, edge steps, Shirley, Tougaard, linear or constant
+  backgrounds, doublets and shared widths; for XAS, edge steps through four
+  points (:doc:`how_to_peak_fitting`).
+* **XMCD sum rules** (**Plot > XMCD sum rules…**): orbital and spin moments
+  from two spectra, each with its uncertainty (:doc:`how_to_sum_rules`).
+* **STXM** tab: optical density and element maps (:doc:`how_to_stxm`).
+* **RGB composite**: up to three maps of one area in one image, with their
+  overlap classes (:doc:`how_to_rgb_composite`).
+* **Angle histogram** (Magnetism > Domains): the pixels of each angle as a
+  rose plot (:ref:`angle-histogram`).
+* **Preferences > Plots**: defaults for new graphs (:ref:`plot-defaults`).
+* **Process ▾** in the profile windows: Peak fitting, Baseline, Background
+  (XPS curves), Smooth and Normalize on that window's curve.
+* PNG, JPEG and GIF files import as images; the frames of a GIF become
+  layers.
+
+Changed
+~~~~~~~
+
+* **Operations > Operations** is now **Operations window (all tabs)**;
+  **Spaces** and **Background Tasks** moved to the **Window** menu.
+* **Measure** on graphs with log axes reads and marks values, and they stay
+  when the axes switch between log and linear. **Set scaling** keeps marks,
+  drawings and the Measure cursors on their pixels.
+* The RGB composite follows its maps when they are processed or edited.
+* Cursor A's line and long names never widen a window.
+
+1.10.0 — 1 December 2026
+------------------------
+
+* **Color wheel** for angle maps (**Add…** under Scale bar): the colormap
+  folded around a circle, each direction in the color of that angle, saved
+  with the dataset and copied with the image.
+* **1:1** and **Tight** keep typed H levels while the same pixels stay in
+  view.
+
+1.9.1 — 1 December 2026
+-----------------------
+
+* The program is "athina", all lowercase, in text, titles and the manual;
+  new files say "athina experiment" (older files still open).
+* On Linux, settings, autosaves and logs carry over from the old pyAthina
+  names.
+* Skipped cloud loads show as cancelled tasks, and the rotation window's
+  **Layer** field follows the data.
+
+1.9.0 — 1 December 2026
+-----------------------
+
+* The package, the command and the PyPI project are named **pyathina**.
+* Fixes: the Rotate window closes with its dataset and follows replaced data;
+  **Load matching** searches subfolders in the background; **Open Recent**
+  keeps files it could not open yet.
+
+1.8.2 and 1.8.1 — 1 December 2026
+---------------------------------
+
+* The Import list shows the files athina cannot import greyed out, so folders
+  never look empty.
+* Cloud drives: the Import list never reads files; online-only files download
+  in the background before they load, and **Open Experiment** shows its
+  progress.

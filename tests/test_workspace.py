@@ -1407,7 +1407,7 @@ class WorkspaceTests(unittest.TestCase):
             texts,
             ["Spectral PCA / clusters", "Robust PCA background", "Particle analysis"],
         )
-        menu = self.window.window_menu.actions()
+        menu = self.window.operations_menu.actions()
         first = menu.index(self.window.analysis_tool_actions[0])
         last = menu.index(self.window.analysis_tool_actions[-1])
         self.assertTrue(menu[first - 1].isSeparator())
@@ -2458,7 +2458,6 @@ class WorkspaceTests(unittest.TestCase):
     def test_operations_menu_lists_every_window_without_panel(self) -> None:
         titles = [action.text() for action in self.window.menuBar().actions()]
         self.assertIn("Operations", titles)
-        self.assertNotIn("Window", titles)
         menu = next(
             action.menu()
             for action in self.window.menuBar().actions()
@@ -2472,12 +2471,12 @@ class WorkspaceTests(unittest.TestCase):
             entries,
             [
                 "Import...", "-",
-                "Operations", "1D data processing", "4D data processing", "-",
+                "Operations window (all tabs)", "1D data processing",
+                "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
                 "Explore datasets", "Magnetism", "STXM", "-",
                 "Spectral PCA / clusters", "Robust PCA background",
                 "Particle analysis", "-",
-                "Background Tasks", "Spaces", "-",
                 "Cleanup experiment...",
             ],
         )

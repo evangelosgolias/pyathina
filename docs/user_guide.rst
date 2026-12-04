@@ -11,11 +11,12 @@ processing, magnetism, export and troubleshooting. The Basics pages cover
 Panels
 ------
 
-**Operations > Operations** holds the image tools in tabs (Profilers, Drift,
-Processing, Explore, Magnetism, STXM); each tab also opens on its own from the
-**Operations** menu (**Profilers**, **Drift correction**, **Image processing**,
-**Explore datasets**, **Magnetism**, **STXM**). **Operations > 1D data processing** holds
-the curve tools, and **Operations > 4D data processing** the tools for 4D data.
+**Operations > Operations window (all tabs)** holds the image tools in tabs
+(Profilers, Drift, Processing, Explore, Magnetism, STXM); each tab also opens
+on its own from the **Operations** menu (**Profilers**, **Drift correction**,
+**Image processing**, **Explore datasets**, **Magnetism**, **STXM**).
+**Operations > 1D data processing** holds the curve tools, and **Operations >
+4D data processing** the tools for 4D data.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
@@ -29,6 +30,18 @@ apply is greyed out (the 4D entries need a 4D stack, Domain polar plot two
 images, Saved profiles a saved profile of the front image, XMCD sum rules two
 spectra of eight energies or more). The panels keep
 their buttons.
+
+Every window stays a window of its own; the **Window** menu moves between
+them. **Minimize** (⌘M) and **Zoom** act on the front window, **Spaces** and
+**Background Tasks** open their panels, and **Bring All to Front** puts every
+athina window in front of other programs. Below them every open window is
+listed by its title — the Data Browser, the image windows, the graphs, then
+the other windows — with a tick on the front one: choose one to bring it to
+the front (a minimized one comes back from the Dock). The **Help** menu opens
+the online manual, **Keyboard Shortcuts** (⇧⌘H), the **Command Palette**
+(⌘K), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
+the issue page of the repository; on macOS its search field finds any menu
+entry.
 
 Compare and measure images
 --------------------------
@@ -216,7 +229,7 @@ than the displayed colours. More: :doc:`how_to_display_export`.
 Notes and notebooks: :doc:`basics/metadata`. Window groups:
 :doc:`basics/spaces`. **Edit > Preferences...**
 (on macOS, the application Preferences menu) sets display, plot
-(:ref:`plot-defaults`), processing, workspace and saving defaults. Use **Operations > Background Tasks** to inspect running work.
+(:ref:`plot-defaults`), processing, workspace and saving defaults. Use **Window > Background Tasks** to inspect running work.
 
 For spectroscopy references, open **Utilities > References > XPS periodic
 table...**, select elements, and set BE/KE, photon energy, and work function.

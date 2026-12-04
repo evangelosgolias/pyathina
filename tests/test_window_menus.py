@@ -1,0 +1,360 @@
+"""The Window and Help menus, after Utilities, and the Operations menu
+they took Spaces and Background Tasks from.
+
+Window: Minimize (⌘M) and Zoom act on the front window; Spaces, Background
+Tasks and Bring All to Front; then every open athina window by title,
+grouped by kind, the front one ticked; choosing one brings it to the front.
+Help: the online manual, the keyboard shortcuts, the command palette, what
+is new and where to report a problem. Entries run their command, so they
+show its current key, and they are never moved by their words on macOS."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6 import sip
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import QApplication, QMenu, QWidget
+
+from pyathina.app import MainWindow
+from pyathina.app_window_menus import (
+    MANUAL_URL,
+    REPORT_PROBLEM_URL,
+    WHATS_NEW_URL,
+)
+from pyathina.models import ImageStack
+from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
+
+
+def texts(menu: QMenu) -> list[str]:
+    """The entries as the user sees them: '-' for a line (hidden lines
+    left out), '(off)' after greyed-out entries, '✓' after ticked ones."""
+    shown = []
+    for action in menu.actions():
+        if not action.isVisible():
+            continue
+        if action.isSeparator():
+            shown.append("-")
+            continue
+        text = action.text()
+        if not action.isEnabled():
+            text += " (off)"
+        if action.isChecked():
+            text += " ✓"
+        shown.append(text)
+    return shown
+
+
+class WindowAndHelpMenuTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        # The menu lists every window of the application: hide those left
+        # on screen by earlier tests (their main windows are closed).
+        for widget in QApplication.topLevelWidgets():
+            if widget.isVisible():
+                widget.hide()
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+
+    def tearDown(self) -> None:
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def show_image(self, name: str):
+        data = np.random.default_rng(len(name)).random((5, 8, 10)).astype(np.float32)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
+        self.window.display_experiment_item(item_id)
+        self.app.processEvents()
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        return display
+
+    def window_menu(self, front=None) -> list[str]:
+        with patch.object(self.window, "_front_window", return_value=front):
+            self.window.window_menu.aboutToShow.emit()
+        return texts(self.window.window_menu)
+
+    def help_menu(self) -> list[str]:
+        self.window.help_menu.aboutToShow.emit()
+        return texts(self.window.help_menu)
+
+    def entry(self, menu: QMenu, text: str) -> QAction:
+        for action in menu.actions():
+            if action.text().split("\t")[0] == text:
+                return action
+        raise AssertionError(f"{text!r} is not in {menu.title()}")
+
+    def test_window_and_help_come_last_in_the_menu_bar(self) -> None:
+        titles = [action.text() for action in self.window.menuBar().actions()]
+        self.assertEqual(
+            titles,
+            ["File", "Edit", "Operations", "Plot", "Utilities", "Window", "Help"],
+        )
+
+    def test_operations_names_its_window_and_hands_over_two_entries(self) -> None:
+        entries = texts(self.window.operations_menu)
+        self.assertIn("Operations window (all tabs)", entries)
+        self.assertNotIn("Operations", entries)
+        self.assertNotIn("Spaces", entries)
+        self.assertNotIn("Background Tasks", entries)
+        self.entry(
+            self.window.operations_menu, "Operations window (all tabs)"
+        ).trigger()
+        self.app.processEvents()
+        self.assertTrue(self.window.processing_window.isVisible())
+
+    def test_window_menu_commands(self) -> None:
+        # No window open: the list and the line above it are not shown.
+        self.assertEqual(
+            self.window_menu(),
+            [
+                "Minimize\tCtrl+M",
+                "Zoom",
+                "-",
+                "Spaces",
+                "Background Tasks",
+                "-",
+                "Bring All to Front",
+            ],
+        )
+        self.assertIs(
+            self.entry(self.window.window_menu, "Spaces"),
+            self.window.action_workplace_spaces,
+        )
+        self.entry(self.window.window_menu, "Background Tasks").trigger()
+        self.app.processEvents()
+        self.assertTrue(self.window.task_center.isVisible())
+        self.window.action_workplace_spaces.trigger()
+        self.app.processEvents()
+        self.assertTrue(self.window.spaces_panel.isVisible())
+
+    def test_open_windows_are_listed_by_kind_and_title(self) -> None:
+        self.window.show()
+        fe = self.show_image("Fe_L")
+        self.show_image("b & c")  # "&" is shown, not a mnemonic
+        self.window.run_command("line_profile")
+        self.window.toggle_shortcut_cheatsheet()
+        self.app.processEvents()
+        graph = self.window.line_profile_window
+        self.assertIsNotNone(graph)
+        entries = self.window_menu(front=fe)
+        listed = entries[entries.index("Bring All to Front") + 1:]
+        self.assertEqual(
+            listed,
+            [
+                "-",
+                "athina Data Browser",  # "[*]" (unsaved) is not shown
+                "-",
+                "b && c",
+                "Fe_L ✓",  # the front window
+                "-",
+                "Line profile",
+                "-",
+                "athina Operations Panel",  # opens with the Data Browser
+                "Keyboard shortcuts",
+            ],
+        )
+        checked = [
+            action for action in self.window.window_menu.actions()
+            if action.isChecked()
+        ]
+        self.assertEqual([action.text() for action in checked], ["Fe_L"])
+        # Opening the menu again lists the windows once.
+        self.assertEqual(self.window_menu(front=fe), entries)
+
+    def test_windows_that_are_not_listed(self) -> None:
+        self.window.show()
+        hidden = self.show_image("hidden")
+        hidden.hide()
+        untitled = QWidget()
+        untitled.show()
+        popup = QMenu()
+        popup.addAction("an entry")
+        popup.setWindowTitle("a popup")
+        popup.popup(self.window.pos())
+        self.app.processEvents()
+        try:
+            entries = self.window_menu()
+            self.assertEqual(
+                entries[entries.index("Bring All to Front") + 1:],
+                ["-", "athina Data Browser", "-", "athina Operations Panel"],
+            )
+        finally:
+            popup.close()
+            untitled.close()
+
+    def test_choosing_a_window_brings_it_to_the_front(self) -> None:
+        self.window.show()
+        fe = self.show_image("Fe_L")
+        fe.showMinimized()
+        self.assertTrue(fe.isMinimized())
+        self.window_menu()
+        raised, activated = [], []
+        with patch.object(QWidget, "raise_", lambda widget: raised.append(widget)), \
+                patch.object(
+                    QWidget, "activateWindow",
+                    lambda widget: activated.append(widget),
+                ):
+            self.entry(self.window.window_menu, "Fe_L").trigger()
+        self.assertFalse(fe.isMinimized())  # restored
+        self.assertEqual(raised, [fe])
+        self.assertEqual(activated, [fe])
+
+    def test_a_window_deleted_after_the_menu_opened_is_skipped(self) -> None:
+        other = QWidget()
+        other.setWindowTitle("Notes")
+        other.show()
+        self.window_menu()
+        action = self.entry(self.window.window_menu, "Notes")
+        sip.delete(other)  # as Qt deletes a window that closed
+        action.trigger()  # nothing to bring to the front; no error
+        self.assertNotIn("Notes", self.window_menu())
+
+    def test_minimize_and_zoom_act_on_the_front_window(self) -> None:
+        self.window.show()
+        fe = self.show_image("Fe_L")
+        with patch.object(self.window, "_front_window", return_value=fe):
+            self.window.run_command("minimize_window")
+            self.assertTrue(fe.isMinimized())
+            fe.showNormal()
+            self.window.run_command("zoom_window")
+            self.assertTrue(fe.isMaximized())
+            self.window.run_command("zoom_window")  # back to its size
+            self.assertFalse(fe.isMaximized())
+        self.assertFalse(self.window.isMinimized())
+        # No front window, or a menu in front: nothing happens.
+        popup = QMenu()
+        for front in (None, popup):
+            with patch.object(self.window, "_front_window", return_value=front):
+                self.window.run_command("minimize_window")
+                self.window.run_command("zoom_window")
+        self.assertFalse(popup.isMinimized())
+        self.assertFalse(popup.isMaximized())
+
+    def test_bring_all_to_front_raises_every_window_the_front_one_last(self) -> None:
+        self.window.show()
+        fe = self.show_image("Fe_L")
+        bc = self.show_image("b & c")
+        minimized = self.show_image("minimized")
+        minimized.showMinimized()
+        raised = []
+        with patch.object(QWidget, "raise_", lambda widget: raised.append(widget)), \
+                patch.object(QWidget, "activateWindow", lambda widget: None), \
+                patch.object(self.window, "_front_window", return_value=fe):
+            self.window.run_command("bring_all_to_front")
+        self.assertEqual(
+            raised, [self.window, bc, fe, self.window.processing_window, fe]
+        )
+        self.assertTrue(minimized.isMinimized())  # stays in the Dock
+
+    def test_help_menu(self) -> None:
+        self.assertEqual(
+            self.help_menu(),
+            [
+                "athina Manual",
+                "Keyboard Shortcuts\tCtrl+Shift+H",
+                "Command Palette…\tCtrl+K",
+                "-",
+                "What's New in athina",
+                "Report a Problem…",
+            ],
+        )
+        opened = []
+
+        def open_url(url) -> bool:
+            opened.append(url.toString())
+            return True
+
+        with patch(
+            "pyathina.app_window_menus.QDesktopServices.openUrl",
+            side_effect=open_url,
+        ):
+            for text in ("athina Manual", "What's New in athina", "Report a Problem…"):
+                self.entry(self.window.help_menu, text).trigger()
+        self.assertEqual(opened, [MANUAL_URL, WHATS_NEW_URL, REPORT_PROBLEM_URL])
+        self.assertTrue(WHATS_NEW_URL.startswith(MANUAL_URL))
+        self.assertTrue(WHATS_NEW_URL.endswith("whats_new.html"))
+
+    def test_a_page_that_does_not_open_is_reported(self) -> None:
+        with patch(
+            "pyathina.app_window_menus.QDesktopServices.openUrl", return_value=False
+        ):
+            self.window.run_command("manual")
+        self.assertIn(MANUAL_URL, self.window.statusBar().currentMessage())
+
+    def test_keyboard_shortcuts_and_the_command_palette(self) -> None:
+        self.entry(self.window.help_menu, "Keyboard Shortcuts").trigger()
+        self.app.processEvents()
+        self.assertTrue(self.window.shortcut_cheatsheet.isVisible())
+        palette = MagicMock()
+        palette.return_value.chosen_command = None
+        with patch("pyathina.app.CommandPaletteDialog", palette):
+            self.window.action_help_command_palette.trigger()
+        palette.return_value.exec.assert_called_once()
+        # The palette entry of Utilities > Commands has the same key.
+        self.assertIn(
+            "Ctrl+K",
+            [key.toString() for key in self.window.action_command_palette.shortcuts()],
+        )
+
+    def test_entries_show_the_shortcuts_as_they_are_now(self) -> None:
+        self.window._command_shortcuts = {
+            "minimize_window": "",
+            "shortcut_cheatsheet": "Ctrl+Alt+H",
+            "zoom_window": "Ctrl+Alt+Z",
+        }
+        self.window._install_command_shortcuts()
+        self.window._rebuild_command_menus()
+        self.assertEqual(
+            self.entry(self.window.window_menu, "Minimize").text(), "Minimize"
+        )
+        self.assertEqual(
+            self.entry(self.window.window_menu, "Zoom").text(), "Zoom\tCtrl+Alt+Z"
+        )
+        self.assertEqual(
+            self.entry(self.window.help_menu, "Keyboard Shortcuts").text(),
+            "Keyboard Shortcuts\tCtrl+Alt+H",
+        )
+
+    def test_entries_stay_in_their_menus_on_macos(self) -> None:
+        # Qt moves entries whose words start with About, Preferences,
+        # Settings, Setup, Options, Quit or Exit to the application menu,
+        # unless their role says otherwise: window titles can be anything.
+        self.window.show()
+        self.show_image("Settings & options")
+        self.show_image("Quit early")
+        self.window_menu()
+        for menu in (self.window.window_menu, self.window.help_menu):
+            for action in menu.actions():
+                if not action.isSeparator():
+                    self.assertEqual(
+                        action.menuRole(), QAction.MenuRole.NoRole, action.text()
+                    )
+
+    def test_commands_in_the_palette_and_the_cheatsheet(self) -> None:
+        commands = self.window._commands
+        for command_id in ("minimize_window", "zoom_window", "bring_all_to_front"):
+            self.assertEqual(commands[command_id].category, "Workspace", command_id)
+        for command_id in ("manual", "whats_new", "report_problem"):
+            self.assertEqual(commands[command_id].category, "Help", command_id)
+        self.assertIn("Help", CATEGORY_ORDER)
+        self.assertEqual(
+            self.window._effective_command_shortcuts()["minimize_window"], "Ctrl+M"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

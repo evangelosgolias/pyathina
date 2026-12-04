@@ -45,6 +45,8 @@ I want to…
      - :ref:`cleanup-experiment`
    * - Work faster with the keyboard
      - :doc:`basics/shortcuts`
+   * - See what changed in a release
+     - :doc:`whats_new`
    * - Align, filter, normalise, export…
      - :doc:`user_guide`
 
@@ -89,6 +91,7 @@ I want to…
    :hidden:
 
    program_reference
+   whats_new
 
 .. toctree::
    :maxdepth: 1

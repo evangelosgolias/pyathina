@@ -74,7 +74,7 @@ class CleanupTests(unittest.TestCase):
         return seen
 
     def test_menu_entry_exists(self) -> None:
-        texts = [action.text() for action in self.window.window_menu.actions()]
+        texts = [action.text() for action in self.window.operations_menu.actions()]
         self.assertIn("Cleanup experiment...", texts)
 
     def test_sizes_count_a_separate_original(self) -> None:

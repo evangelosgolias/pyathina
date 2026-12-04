@@ -8,8 +8,8 @@ or the Data Browser selection, and never while you type in a field.
    :alt: The keyboard shortcut list.
    :width: 560px
 
-   **⇧⌘H** (or ⌘/, or the keyboard icon in the Data Browser) shows every
-   shortcut.
+   **⇧⌘H** (or ⌘/, **Help > Keyboard Shortcuts**, or the keyboard icon in
+   the Data Browser) shows every shortcut.
 
 1. **Filter** — type a word, a key such as ``shift+d``, or press a shortcut to
    find what it does.
@@ -21,8 +21,8 @@ Find anything: ⌘K
 
 **⌘K** opens the **command palette**: type part of a name (“drift”,
 “xmcd”) and press ↵; “plot” lists every plot of the **Plot** menu.
-**Utilities > Commands** also holds **Keyboard shortcuts...**,
-**Favorites** and **Recent**.
+**Help > Command Palette…** opens it too. **Utilities > Commands** also holds
+**Keyboard shortcuts...**, **Favorites** and **Recent**.
 
 Default keys
 ------------
@@ -75,6 +75,9 @@ Default keys
 Data Browser: ↵ display · ⌘R rename · ⇧⌘N new folder · ⌘F set current
 folder · ⌘I metadata · ⌘D duplicate · ⇧⌘M make stack · ⌘⌫ remove · Space
 details · ⇧⌘F filter. In **Edit data**, ⌘↵ applies the changes.
+
+Windows: ⌘M minimizes the front window; the **Window** menu lists every open
+window — choose one to bring it to the front.
 
 Images and graphs
 -----------------
