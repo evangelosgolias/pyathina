@@ -1,0 +1,992 @@
+"""The dialogs of the dataset operations: scaling, binning, resampling,
+background removal, flatten background, image filters, edge detection,
+threshold, domain segmentation, combining 4D chunks, the XMCD source
+images and the XMLD fit.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina.experiment import ExperimentItem
+from pyathina.formatting import compact_number
+from pyathina.models import ImageStack
+from pyathina.preferences import Preferences
+from pyathina.qt_signals import signals_blocked
+from pyathina.theme import set_label_role
+from pyathina.xmld import DEFAULT_XMLD_CONSTRAINTS, DEFAULT_XMLD_FIT_FUNCTION
+
+
+class DatasetScalingDialog(QDialog):
+    def __init__(
+        self,
+        dataset: ImageStack | xr.DataArray,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        if isinstance(dataset, ImageStack):
+            data_array = dataset.data_array
+            dataset_name = dataset.name
+            axes = ("x", "y", "z", "t") if dataset.is_4d else ("x", "y", "z")
+        elif isinstance(dataset, xr.DataArray):
+            data_array = dataset
+            dataset_name = str(dataset.name or "dataset")
+            axes = data_array.dims
+        else:
+            raise TypeError(
+                "Dataset scaling requires an ImageStack or xarray DataArray."
+            )
+
+        self.setWindowTitle(f"Set Dataset Scaling - {dataset_name}")
+        self.resize(920, 360)
+        self._rows: dict[str, dict[str, object]] = {}
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Set linear coordinate scaling for each axis. Choose which "
+            "one of start, step, or end is calculated from the other two. "
+            "Image values are not changed."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        for axis in axes:
+            title = f"{axis.replace('_', ' ').title()} axis"
+            if (
+                axis in data_array.coords
+                and data_array.coords[axis].size == data_array.sizes[axis]
+            ):
+                attrs = data_array.coords[axis].attrs
+                try:
+                    coords = np.asarray(
+                        data_array.coords[axis].values,
+                        dtype=np.float64,
+                    )
+                except (TypeError, ValueError):
+                    coords = np.arange(
+                        data_array.sizes[axis],
+                        dtype=np.float64,
+                    )
+            else:
+                attrs = {}
+                coords = np.arange(
+                    data_array.sizes[axis],
+                    dtype=np.float64,
+                )
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            interval_count = max(0, int(data_array.sizes[axis]) - 1)
+            start = float(coords[0])
+            end = float(coords[-1])
+            step = 0.0 if interval_count == 0 else (
+                end - start
+            ) / float(interval_count)
+            calculated = QComboBox()
+            calculated.addItem("Step", "step")
+            calculated.addItem("End", "end")
+            calculated.addItem("Start", "start")
+            edits = {
+                "start": QLineEdit(self._format_scaling_value(start)),
+                "step": QLineEdit(self._format_scaling_value(step)),
+                "end": QLineEdit(self._format_scaling_value(end)),
+                "calculated": calculated,
+                "size": int(data_array.sizes[axis]),
+                "label": QLineEdit(str(attrs.get("long_name", axis))),
+                "units": QLineEdit(str(attrs.get("units", ""))),
+            }
+            for key, placeholder in (
+                ("start", "start"),
+                ("step", "step"),
+                ("end", "end"),
+                ("label", "label"),
+                ("units", "units"),
+            ):
+                edits[key].setPlaceholderText(placeholder)
+            for key, label in (
+                ("start", "Start"),
+                ("step", "Step"),
+                ("end", "End"),
+            ):
+                row_layout.addWidget(QLabel(label))
+                row_layout.addWidget(edits[key], stretch=1)
+            row_layout.addWidget(QLabel("Calculate"))
+            row_layout.addWidget(calculated)
+            row_layout.addWidget(QLabel("Label"))
+            row_layout.addWidget(edits["label"], stretch=1)
+            row_layout.addWidget(QLabel("Units"))
+            row_layout.addWidget(edits["units"])
+            self._rows[axis] = edits
+            for key in ("start", "step", "end"):
+                edits[key].editingFinished.connect(
+                    lambda axis=axis: self._update_axis_calculated(axis)
+                )
+            calculated.currentIndexChanged.connect(
+                lambda _index, axis=axis: self._update_axis_calculated(axis)
+            )
+            self._update_axis_calculated(axis)
+            form.addRow(title, row)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def _format_scaling_value(value: float) -> str:
+        return compact_number(value, 12)
+
+    @staticmethod
+    def _line_edit(row: dict[str, object], key: str) -> QLineEdit:
+        widget = row[key]
+        assert isinstance(widget, QLineEdit)
+        return widget
+
+    @staticmethod
+    def _combo(row: dict[str, object], key: str) -> QComboBox:
+        widget = row[key]
+        assert isinstance(widget, QComboBox)
+        return widget
+
+    def _axis_calculated_field(self, axis: str) -> str:
+        combo = self._combo(self._rows[axis], "calculated")
+        return str(combo.currentData() or "step")
+
+    def _axis_interval_count(self, axis: str) -> int:
+        return max(0, int(self._rows[axis]["size"]) - 1)
+
+    def _axis_numeric_value(self, axis: str, key: str) -> float:
+        text = self._line_edit(self._rows[axis], key).text().strip()
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"{axis.upper()} axis {key} must be numeric."
+            ) from exc
+        if not np.isfinite(value):
+            raise ValueError(
+                f"{axis.upper()} axis {key} must be finite."
+            )
+        return value
+
+    def _set_axis_text(self, axis: str, key: str, value: float) -> None:
+        edit = self._line_edit(self._rows[axis], key)
+        with signals_blocked(edit):
+            edit.setText(self._format_scaling_value(value))
+
+    def _update_axis_calculated(self, axis: str) -> None:
+        row = self._rows[axis]
+        calculated = self._axis_calculated_field(axis)
+        for key in ("start", "step", "end"):
+            self._line_edit(row, key).setEnabled(key != calculated)
+        try:
+            values = {
+                key: self._axis_numeric_value(axis, key)
+                for key in ("start", "step", "end")
+                if key != calculated
+            }
+        except ValueError:
+            return
+        interval_count = self._axis_interval_count(axis)
+        if calculated == "end":
+            value = values["start"] + values["step"] * interval_count
+        elif calculated == "step":
+            value = 0.0 if interval_count == 0 else (
+                values["end"] - values["start"]
+            ) / float(interval_count)
+        else:
+            value = values["end"] - values["step"] * interval_count
+        self._set_axis_text(axis, calculated, value)
+
+    def scaling(
+        self,
+    ) -> tuple[dict[str, tuple[float, float]], dict[str, str], dict[str, str]]:
+        ranges: dict[str, tuple[float, float]] = {}
+        labels: dict[str, str] = {}
+        units: dict[str, str] = {}
+        for axis, edits in self._rows.items():
+            self._update_axis_calculated(axis)
+            start = self._axis_numeric_value(axis, "start")
+            end = self._axis_numeric_value(axis, "end")
+            step = self._axis_numeric_value(axis, "step")
+            interval_count = self._axis_interval_count(axis)
+            expected_end = start + step * interval_count
+            if not np.isclose(
+                expected_end,
+                end,
+                rtol=1e-9,
+                atol=1e-12,
+            ):
+                raise ValueError(
+                    f"{axis.upper()} axis start/step/end are inconsistent."
+                )
+            ranges[axis] = (start, end)
+            labels[axis] = self._line_edit(edits, "label").text().strip()
+            units[axis] = self._line_edit(edits, "units").text().strip()
+        return ranges, labels, units
+
+    def accept(self) -> None:
+        try:
+            self.scaling()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid scaling", str(exc))
+            return
+        super().accept()
+
+
+class BinningDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Image Binning - {stack.name}")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Choose integer block-averaging factors. Incomplete trailing "
+            "blocks are trimmed."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self._spins: dict[str, QSpinBox] = {}
+        sizes = {
+            "x": int(stack.data.shape[2]),
+            "y": int(stack.data.shape[1]),
+            "z": int(stack.data.shape[0]),
+        }
+        for axis in ("x", "y", "z"):
+            spin = QSpinBox()
+            spin.setRange(1, sizes[axis])
+            spin.setValue(1)
+            if axis == "z" and sizes[axis] == 1:
+                spin.setEnabled(False)
+                spin.setToolTip("Z binning is unavailable for a single image.")
+            self._spins[axis] = spin
+            form.addRow(f"{axis.upper()} factor", spin)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def factors(self) -> tuple[int, int, int]:
+        return tuple(
+            self._spins[axis].value() for axis in ("z", "y", "x")
+        )
+
+
+class ResamplingDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Image Resampling - {stack.name}")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Choose the target dimensions and interpolation method. Axis "
+            "start/end coordinates are preserved."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self._spins: dict[str, QSpinBox] = {}
+        sizes = {
+            "x": int(stack.data.shape[2]),
+            "y": int(stack.data.shape[1]),
+            "z": int(stack.data.shape[0]),
+        }
+        for axis in ("x", "y", "z"):
+            spin = QSpinBox()
+            spin.setRange(1, 65536)
+            spin.setValue(sizes[axis])
+            if axis == "z" and sizes[axis] == 1:
+                spin.setEnabled(False)
+                spin.setToolTip(
+                    "Z resampling is unavailable for a single image."
+                )
+            self._spins[axis] = spin
+            form.addRow(f"Target {axis.upper()} size", spin)
+
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Nearest neighbor", "nearest")
+        self.cmb_method.addItem("Linear", "linear")
+        self.cmb_method.addItem("Cubic spline", "cubic")
+        self.cmb_method.setCurrentIndex(
+            self.cmb_method.findData(Preferences.load().interpolation)
+        )
+        form.addRow("Interpolation", self.cmb_method)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def target_shape(self) -> tuple[int, int, int]:
+        return tuple(
+            self._spins[axis].value() for axis in ("z", "y", "x")
+        )
+
+    def interpolation_method(self) -> str:
+        return str(self.cmb_method.currentData() or "linear")
+
+
+class BackgroundRemovalDialog(QDialog):
+    def __init__(
+        self,
+        stack: ImageStack,
+        parent=None,
+        *,
+        roi_available: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Remove Background - {stack.name}")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Subtract a polynomial surface or a representative line "
+            "profile. Drawn-line mode uses the line ROI in the active image."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Polynomial surface", "surface")
+        self.cmb_method.addItem("Mean profile along X", "x_profile")
+        self.cmb_method.addItem("Mean profile along Y", "y_profile")
+        self.cmb_method.addItem(
+            "Profile sampled from drawn line",
+            "drawn_profile",
+        )
+        self.spin_order = QSpinBox()
+        self.spin_order.setRange(0, 10)
+        self.spin_order.setValue(1)
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        self.chk_use_roi = QCheckBox(
+            "Use rectangular ROI for background fit"
+        )
+        self.chk_use_roi.setEnabled(bool(roi_available))
+        self.chk_use_roi.setChecked(bool(roi_available))
+        form.addRow("Background method", self.cmb_method)
+        form.addRow("Polynomial order", self.spin_order)
+        form.addRow("Apply to", self.cmb_scope)
+        form.addRow(self.chk_use_roi)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def background_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def polynomial_order(self) -> int:
+        return int(self.spin_order.value())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def use_roi(self) -> bool:
+        return bool(
+            self.chk_use_roi.isEnabled()
+            and self.chk_use_roi.isChecked()
+        )
+
+    def _update_method_controls(self) -> None:
+        self.spin_order.setEnabled(True)
+
+
+class FlattenBackgroundDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Flatten Background - {stack.name}")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Estimate the background by repeated spatial filtering, then "
+            "subtract that background from each selected layer."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self.spin_size = QSpinBox()
+        self.spin_size.setRange(1, 9999)
+        self.spin_size.setSingleStep(2)
+        self.spin_size.setValue(15)
+        self.spin_passes = QSpinBox()
+        self.spin_passes.setRange(1, 100)
+        self.spin_passes.setValue(1)
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Gaussian", "gaussian")
+        self.cmb_method.addItem("Average", "average")
+        self.cmb_method.addItem("Median", "median")
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Array size (odd)", self.spin_size)
+        form.addRow("Number of passes", self.spin_passes)
+        form.addRow("Method", self.cmb_method)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def array_size(self) -> int:
+        return int(self.spin_size.value())
+
+    def pass_count(self) -> int:
+        return int(self.spin_passes.value())
+
+    def flattening_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def accept(self) -> None:
+        if self.array_size() % 2 == 0:
+            QMessageBox.warning(
+                self,
+                "Invalid array size",
+                "Flattening array size must be an odd number.",
+            )
+            return
+        super().accept()
+
+
+class ImageFilterDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Image Filter - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Average / box smoothing", "average")
+        self.cmb_method.addItem("Gaussian smoothing", "gaussian")
+        self.cmb_method.addItem("Median smoothing", "median")
+        self.cmb_method.addItem("Bilateral smoothing", "bilateral")
+        self.cmb_method.addItem("Unsharp sharpening", "unsharp")
+        self.spin_size = QSpinBox()
+        self.spin_size.setRange(1, 9999)
+        self.spin_size.setSingleStep(2)
+        self.spin_size.setValue(3)
+        self.spin_passes = QSpinBox()
+        self.spin_passes.setRange(1, 100)
+        self.spin_passes.setValue(1)
+        self.spin_sigma = QDoubleSpinBox()
+        self.spin_sigma.setRange(0.001, 100000.0)
+        self.spin_sigma.setDecimals(3)
+        self.spin_sigma.setValue(1.0)
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Filter", self.cmb_method)
+        form.addRow("Matrix size (odd)", self.spin_size)
+        form.addRow("Passes", self.spin_passes)
+        form.addRow("Sigma / strength", self.spin_sigma)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def filter_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def matrix_size(self) -> int:
+        return int(self.spin_size.value())
+
+    def pass_count(self) -> int:
+        return int(self.spin_passes.value())
+
+    def sigma(self) -> float:
+        return float(self.spin_sigma.value())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        self.spin_sigma.setEnabled(
+            self.filter_method() in {"gaussian", "bilateral", "unsharp"}
+        )
+
+    def accept(self) -> None:
+        if self.matrix_size() % 2 == 0:
+            QMessageBox.warning(
+                self,
+                "Invalid matrix size",
+                "Filter matrix size must be an odd number.",
+            )
+            return
+        super().accept()
+
+
+class EdgeDetectionDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Edge Detection - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Sobel magnitude", "sobel")
+        self.cmb_method.addItem("Scharr magnitude", "scharr")
+        self.cmb_method.addItem("Laplacian", "laplacian")
+        self.cmb_method.addItem("Canny", "canny")
+        self.spin_size = QSpinBox()
+        self.spin_size.setRange(1, 7)
+        self.spin_size.setSingleStep(2)
+        self.spin_size.setValue(3)
+        self.spin_passes = QSpinBox()
+        self.spin_passes.setRange(1, 100)
+        self.spin_passes.setValue(1)
+        self.spin_low = QDoubleSpinBox()
+        self.spin_low.setRange(0.0, 1000000.0)
+        self.spin_low.setValue(50.0)
+        self.spin_high = QDoubleSpinBox()
+        self.spin_high.setRange(0.0, 1000000.0)
+        self.spin_high.setValue(150.0)
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Edge method", self.cmb_method)
+        form.addRow("Matrix size (odd)", self.spin_size)
+        form.addRow("Passes", self.spin_passes)
+        form.addRow("Canny low threshold", self.spin_low)
+        form.addRow("Canny high threshold", self.spin_high)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def edge_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def matrix_size(self) -> int:
+        return int(self.spin_size.value())
+
+    def pass_count(self) -> int:
+        return int(self.spin_passes.value())
+
+    def thresholds(self) -> tuple[float, float]:
+        return float(self.spin_low.value()), float(self.spin_high.value())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        method = self.edge_method()
+        self.spin_size.setEnabled(method != "scharr")
+        canny = method == "canny"
+        self.spin_low.setEnabled(canny)
+        self.spin_high.setEnabled(canny)
+
+    def accept(self) -> None:
+        if self.matrix_size() % 2 == 0:
+            QMessageBox.warning(
+                self,
+                "Invalid matrix size",
+                "Edge matrix size must be an odd number.",
+            )
+            return
+        if self.thresholds()[1] < self.thresholds()[0]:
+            QMessageBox.warning(
+                self,
+                "Invalid thresholds",
+                "Canny high threshold must be at least the low threshold.",
+            )
+            return
+        super().accept()
+
+
+class ThresholdDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Image Threshold - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Manual", "manual")
+        self.cmb_method.addItem("Otsu", "otsu")
+        self.cmb_method.addItem("Mean intensity", "mean")
+        self.cmb_method.addItem("Median intensity", "median")
+        self.spin_threshold = QDoubleSpinBox()
+        self.spin_threshold.setRange(-1.0e12, 1.0e12)
+        self.spin_threshold.setDecimals(6)
+        self.spin_threshold.setValue(0.0)
+        self.cmb_polarity = QComboBox()
+        self.cmb_polarity.addItem("Bright pixels >= threshold", "bright")
+        self.cmb_polarity.addItem("Dark pixels <= threshold", "dark")
+        self.cmb_output = QComboBox()
+        self.cmb_output.addItem("Binary mask (0/1)", "binary")
+        self.cmb_output.addItem("Keep foreground, zero background", "zero_below")
+        self.cmb_output.addItem("Zero foreground, keep background", "zero_above")
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("All stack layers", True)
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Method", self.cmb_method)
+        form.addRow("Manual threshold", self.spin_threshold)
+        form.addRow("Polarity", self.cmb_polarity)
+        form.addRow("Output", self.cmb_output)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def threshold_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def threshold_value(self) -> float:
+        return float(self.spin_threshold.value())
+
+    def polarity(self) -> str:
+        return str(self.cmb_polarity.currentData())
+
+    def output_mode(self) -> str:
+        return str(self.cmb_output.currentData())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+
+
+class DomainSegmentationDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Domain Segmentation - {stack.name}")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItem("Otsu", "otsu")
+        self.cmb_method.addItem("Li minimum cross entropy", "li")
+        self.cmb_method.addItem("Yen", "yen")
+        self.cmb_method.addItem("Mean intensity", "mean")
+        self.cmb_method.addItem("Manual", "manual")
+        self.cmb_mode = QComboBox()
+        self.cmb_mode.addItem("Signed +/- domains", "signed")
+        self.cmb_mode.addItem("Bright domain mask", "bright")
+        self.cmb_mode.addItem("Dark domain mask", "dark")
+        self.cmb_mode.addItem("Connected bright domains", "connected")
+        self.spin_threshold = QDoubleSpinBox()
+        self.spin_threshold.setRange(-1.0e12, 1.0e12)
+        self.spin_threshold.setDecimals(6)
+        self.spin_threshold.setValue(0.0)
+        self.spin_sigma = QDoubleSpinBox()
+        self.spin_sigma.setRange(0.0, 100000.0)
+        self.spin_sigma.setDecimals(3)
+        self.spin_sigma.setValue(0.0)
+        self.spin_min_size = QSpinBox()
+        self.spin_min_size.setRange(0, 100000000)
+        self.spin_min_size.setValue(16)
+        self.chk_fill_holes = QCheckBox("Fill holes")
+        self.chk_fill_holes.setChecked(True)
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItem("Current displayed layer only", False)
+        self.cmb_scope.addItem("All stack layers", True)
+        if stack.n_images == 1:
+            self.cmb_scope.setEnabled(False)
+        form.addRow("Threshold", self.cmb_method)
+        form.addRow("Domain mode", self.cmb_mode)
+        form.addRow("Manual threshold", self.spin_threshold)
+        form.addRow("Gaussian sigma", self.spin_sigma)
+        form.addRow("Minimum domain size", self.spin_min_size)
+        form.addRow("", self.chk_fill_holes)
+        form.addRow("Apply to", self.cmb_scope)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.cmb_method.currentIndexChanged.connect(
+            self._update_method_controls
+        )
+        self._update_method_controls()
+
+    def threshold_method(self) -> str:
+        return str(self.cmb_method.currentData())
+
+    def segmentation_mode(self) -> str:
+        return str(self.cmb_mode.currentData())
+
+    def threshold_value(self) -> float:
+        return float(self.spin_threshold.value())
+
+    def smoothing_sigma(self) -> float:
+        return float(self.spin_sigma.value())
+
+    def minimum_size(self) -> int:
+        return int(self.spin_min_size.value())
+
+    def fill_holes(self) -> bool:
+        return bool(self.chk_fill_holes.isChecked())
+
+    def apply_all_layers(self) -> bool:
+        return bool(self.cmb_scope.currentData())
+
+    def _update_method_controls(self) -> None:
+        self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+
+
+class CombineChunksDialog(QDialog):
+    """Name and chunk axis of 3D stacks combined into a 4D dataset."""
+
+    def __init__(self, names: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Combine into 4D")
+        layout = QVBoxLayout(self)
+        shown = ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
+        intro = QLabel(
+            f"{len(names)} stacks become the chunks of one 4D dataset, in "
+            f"this order: {shown}."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        form = QFormLayout()
+        self.edit_name = QLineEdit(f"{names[0]}_4D" if names else "4D")
+        self.edit_label = QLineEdit("t")
+        self.edit_label.setPlaceholderText("t, time, temperature…")
+        self.edit_units = QLineEdit("index")
+        self.spin_start = QDoubleSpinBox()
+        self.spin_step = QDoubleSpinBox()
+        for spin, value in ((self.spin_start, 0.0), (self.spin_step, 1.0)):
+            spin.setRange(-1e12, 1e12)
+            spin.setDecimals(6)
+            spin.setValue(value)
+        form.addRow("Name", self.edit_name)
+        form.addRow("Chunk axis label", self.edit_label)
+        form.addRow("Units", self.edit_units)
+        form.addRow("First value", self.spin_start)
+        form.addRow("Step", self.spin_step)
+        layout.addLayout(form)
+        hint = QLabel(
+            "The axis can be changed later with Set dataset scaling."
+        )
+        set_label_role(hint, "hint")
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def settings(self) -> dict:
+        return {
+            "name": self.edit_name.text().strip() or "4D",
+            "label": self.edit_label.text().strip() or "t",
+            "units": self.edit_units.text().strip(),
+            "start": float(self.spin_start.value()),
+            "step": float(self.spin_step.value()),
+        }
+
+
+class XMCDSourceDialog(QDialog):
+    def __init__(
+        self,
+        items: list[ExperimentItem],
+        *,
+        title: str,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        if len(items) != 2:
+            raise ValueError("Exactly two datasets are required.")
+        self.setWindowTitle(title)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_w1 = QComboBox()
+        self.cmb_w2 = QComboBox()
+        for item in items:
+            self.cmb_w1.addItem(item.name, userData=item.item_id)
+            self.cmb_w2.addItem(item.name, userData=item.item_id)
+        self.cmb_w1.setCurrentIndex(0)
+        self.cmb_w2.setCurrentIndex(1)
+        form.addRow("w1", self.cmb_w1)
+        form.addRow("w2", self.cmb_w2)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def source_ids(self) -> tuple[str, str]:
+        return (
+            str(self.cmb_w1.currentData()),
+            str(self.cmb_w2.currentData()),
+        )
+
+
+class XMLDFitDialog(QDialog):
+    def __init__(self, stack: ImageStack, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Fit XMLD Map - {stack.name}")
+        self.resize(620, 520)
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Fit every pixel along the stack Z axis. Angles are entered in "
+            "degrees; the fit expression receives x in radians."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self.spin_first_angle = QDoubleSpinBox()
+        self.spin_first_angle.setRange(-1_000_000.0, 1_000_000.0)
+        self.spin_first_angle.setDecimals(8)
+        self.spin_first_angle.setValue(-90.0)
+        self.spin_angle_step = QDoubleSpinBox()
+        self.spin_angle_step.setRange(-1_000_000.0, 1_000_000.0)
+        self.spin_angle_step.setDecimals(8)
+        self.spin_angle_step.setValue(10.0)
+        if (
+            stack.n_images > 1
+            and stack.axis_units("z").strip().casefold()
+            in {"deg", "degree", "degrees", "°"}
+        ):
+            z_values = np.asarray(stack.z_coords, dtype=np.float64)
+            if np.all(np.isfinite(z_values)):
+                self.spin_first_angle.setValue(float(z_values[0]))
+                self.spin_angle_step.setValue(
+                    float(np.mean(np.diff(z_values)))
+                )
+        self.spin_workers = QSpinBox()
+        self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
+        self.spin_workers.setValue(min(8, self.spin_workers.maximum()))
+        self.chk_multiple_initial_values = QCheckBox(
+            "Multiple initial values"
+        )
+        self.chk_multiple_initial_values.setChecked(False)
+        self.edit_initial_guesses = QLineEdit("-pi/4, 0, pi/4")
+        self.edit_initial_guesses.setEnabled(False)
+        self.chk_multiple_initial_values.toggled.connect(
+            self.edit_initial_guesses.setEnabled
+        )
+        form.addRow("First angle (deg)", self.spin_first_angle)
+        form.addRow("Angle step (deg)", self.spin_angle_step)
+        form.addRow("Worker threads", self.spin_workers)
+        form.addRow("", self.chk_multiple_initial_values)
+        form.addRow("Initial K2 values", self.edit_initial_guesses)
+        layout.addLayout(form)
+
+        layout.addWidget(QLabel("Fit function"))
+        self.edit_fit_function = QLineEdit(DEFAULT_XMLD_FIT_FUNCTION)
+        layout.addWidget(self.edit_fit_function)
+        layout.addWidget(QLabel("ATH_Constraints"))
+        self.edit_constraints = QPlainTextEdit(DEFAULT_XMLD_CONSTRAINTS)
+        self.edit_constraints.setMaximumHeight(120)
+        layout.addWidget(self.edit_constraints)
+        help_text = QLabel(
+            "Parameters must be K0, K1, ... without gaps. Supported functions: "
+            "sin, cos, tan, exp, log, sqrt, abs. Constraints accept Igor-style "
+            "entries such as K1>1e-3 and K2<=pi/2."
+        )
+        help_text.setWordWrap(True)
+        set_label_role(help_text, "hint")
+        layout.addWidget(help_text)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def settings(self) -> dict:
+        return {
+            "first_angle_degrees": float(self.spin_first_angle.value()),
+            "angle_step_degrees": float(self.spin_angle_step.value()),
+            "fit_function": self.edit_fit_function.text().strip(),
+            "constraints": self.edit_constraints.toPlainText().strip(),
+            "multiple_initial_values": (
+                self.chk_multiple_initial_values.isChecked()
+            ),
+            "initial_guesses_text": self.edit_initial_guesses.text().strip(),
+            "num_workers": int(self.spin_workers.value()),
+        }

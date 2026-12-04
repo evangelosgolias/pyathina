@@ -1,0 +1,558 @@
+"""The trees of folders and datasets: the Data Browser's own
+(DataBrowserTree, with drag and drop and the hint shown while the
+experiment is empty) and those of other experiments opened to browse
+(ExperimentSourceTree in an ExperimentBrowserWindow).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PyQt6.QtCore import pyqtSignal, QMimeData, QPoint, QRectF, Qt
+from PyQt6.QtGui import (
+    QColor,
+    QDrag,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QPainter,
+    QPen,
+)
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina.browser_items import (
+    _folder_tooltip,
+    _item_shape_text,
+    _item_size_text,
+    _item_type_icon,
+    _item_type_text,
+    _set_size_cell,
+    _set_type_icon,
+)
+from pyathina.dataset_drops import DATASET_MIME_TYPE, decode_dataset_ids
+from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID
+from pyathina.icons import icon
+from pyathina.theme import (
+    drop_target_style,
+    set_label_role,
+    tokens as theme_tokens,
+)
+from pyathina.ui_features import defer_call, FlowLayout
+
+
+class ExperimentSourceTree(QTreeWidget):
+    MIME_TYPE = "application/x-pyathina-experiment-nodes"
+
+    def __init__(
+        self,
+        experiment: Experiment,
+        source_path: str | Path,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.experiment = experiment
+        self.source_path = str(Path(source_path).expanduser().resolve())
+        self.setHeaderLabels(["Name", "Shape", "Size", "Type"])
+        self.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setAlternatingRowColors(True)
+        self.setColumnWidth(0, 240)
+        self._populate()
+
+    def _populate(self) -> None:
+        root = self.experiment.root_folder()
+        root_item = self._folder_item(root)
+        self.addTopLevelItem(root_item)
+        self._add_children(root_item, root.folder_id)
+        root_item.setExpanded(True)
+
+    def _add_children(
+        self,
+        parent_item: QTreeWidgetItem,
+        folder_id: str,
+    ) -> None:
+        for folder in self.experiment.folders(folder_id):
+            folder_item = self._folder_item(folder)
+            parent_item.addChild(folder_item)
+            self._add_children(folder_item, folder.folder_id)
+        for item in self.experiment.items(folder_id):
+            tree_item = QTreeWidgetItem(
+                [
+                    item.name,
+                    _item_shape_text(item),
+                    _item_size_text(item),
+                    _item_type_text(item),
+                ]
+            )
+            _set_size_cell(tree_item, item)
+            _set_type_icon(tree_item, _item_type_icon(item))
+            tree_item.setData(
+                0,
+                Qt.ItemDataRole.UserRole,
+                {
+                    "type": "dataset",
+                    "id": item.item_id,
+                    "path": self.experiment.item_path(item.item_id),
+                },
+            )
+            parent_item.addChild(tree_item)
+
+    def _folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
+        tree_item = QTreeWidgetItem([folder.name, "", "", "folder"])
+        _set_type_icon(tree_item, "folder")
+        font = tree_item.font(0)
+        font.setBold(True)
+        tree_item.setFont(0, font)
+        if folder.note:
+            tree_item.setToolTip(0, _folder_tooltip(folder, current=False))
+        tree_item.setData(
+            0,
+            Qt.ItemDataRole.UserRole,
+            {
+                "type": "folder",
+                "id": folder.folder_id,
+                "path": self.experiment.folder_path(folder.folder_id),
+            },
+        )
+        return tree_item
+
+    def startDrag(self, supported_actions) -> None:
+        selected = self.selectedItems()
+        if not selected:
+            return
+        nodes = []
+        for item in selected:
+            node = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(node, dict):
+                nodes.append(
+                    {
+                        "type": str(node.get("type", "")),
+                        "id": str(node.get("id", "")),
+                        "path": str(node.get("path", "")),
+                    }
+                )
+        if not nodes:
+            return
+        mime_data = QMimeData()
+        mime_data.setData(
+            self.MIME_TYPE,
+            json.dumps(
+                {
+                    "source_path": self.source_path,
+                    "nodes": nodes,
+                }
+            ).encode("utf-8"),
+        )
+        drag = QDrag(self)
+        drag.setMimeData(mime_data)
+        drag.setPixmap(
+            self.viewport().grab(self.visualItemRect(selected[0]))
+        )
+        drag.exec(Qt.DropAction.CopyAction)
+
+
+class ExperimentBrowserWindow(QMainWindow):
+    closed = pyqtSignal(object)
+
+    def __init__(
+        self,
+        experiment: Experiment,
+        source_path: str | Path,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.source_path = Path(source_path).expanduser().resolve()
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setWindowTitle(f"Browse experiment - {self.source_path.name}")
+        self.resize(520, 700)
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        instructions = QLabel(
+            "Drag datasets or folders into a folder in the main Data Browser."
+        )
+        instructions.setWordWrap(True)
+        self.tree = ExperimentSourceTree(
+            experiment,
+            self.source_path,
+            self,
+        )
+        layout.addWidget(instructions)
+        layout.addWidget(self.tree, stretch=1)
+        self.setCentralWidget(central)
+
+    def closeEvent(self, event) -> None:
+        self.closed.emit(self)
+        super().closeEvent(event)
+
+
+class EmptyBrowserHint(QWidget):
+    """What the Data Browser shows under the top folder while the experiment
+    is empty: where to drop files and folders, and buttons that do what
+    File > Open Experiment..., Operations > Import... and File > Open Recent
+    do. The frame is drawn only here; the hint goes with the first dataset
+    or folder."""
+
+    open_requested = pyqtSignal()
+    import_requested = pyqtSignal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        # Right-clicks fall through to the Data Browser's own menu; drags
+        # to the Data Browser (the hint takes no drops).
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.icon_label = QLabel()
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title = QLabel("Drop files or folders here")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setWordWrap(True)
+        font = self.title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        self.title.setFont(font)
+        self.btn_open = QPushButton("Open Experiment…")
+        self.btn_import = QPushButton("Import…")
+        self.btn_recent = QPushButton("Recent")
+        self.recent_menu = QMenu(self.btn_recent)
+        self.btn_recent.setMenu(self.recent_menu)
+        self.btn_open.setToolTip("Open an athina experiment (File > Open Experiment...)")
+        self.btn_import.setToolTip("Load files, stacks and folders (Operations > Import...)")
+        self.btn_recent.setToolTip("Experiments opened lately (File > Open Recent)")
+        # One row, wrapped when the Data Browser is narrow: never wider.
+        buttons = QWidget()
+        flow = FlowLayout(buttons, spacing=6)
+        for button in (self.btn_open, self.btn_import, self.btn_recent):
+            flow.addWidget(button)
+        centred = QHBoxLayout()
+        centred.addStretch(1)
+        centred.addWidget(buttons)
+        centred.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addStretch(1)
+        layout.addWidget(self.icon_label)
+        layout.addWidget(self.title)
+        layout.addLayout(centred)
+        layout.addStretch(2)
+        self.btn_open.clicked.connect(self.open_requested)
+        self.btn_import.clicked.connect(self.import_requested)
+        self.refresh_look()
+
+    def refresh_look(self) -> None:
+        """Colours of the current appearance (light or dark)."""
+        self.icon_label.setPixmap(
+            icon("folder", color=theme_tokens().muted, size=36).pixmap(36, 36)
+        )
+        set_label_role(self.title, "hint")
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(theme_tokens().accent), 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+        painter.end()
+
+
+class DataBrowserTree(QTreeWidget):
+    dataset_dropped = pyqtSignal(list, str)
+    folder_dropped = pyqtSignal(str, str)
+    experiment_nodes_dropped = pyqtSignal(object, str)
+    # Files dragged from the file manager: paths, folder id, screen position.
+    files_dropped = pyqtSignal(list, str, QPoint)
+    DATASET_MIME_TYPE = DATASET_MIME_TYPE
+    FOLDER_MIME_TYPE = "application/x-pyathina-folder-id"
+    EXPERIMENT_MIME_TYPE = ExperimentSourceTree.MIME_TYPE
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.default_folder_id = ROOT_FOLDER_ID
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        # Rename starts with a slow second click or the Rename command
+        # (⌘R); Return is reserved for displaying datasets.
+        self.setEditTriggers(QAbstractItemView.EditTrigger.SelectedClicked)
+        self.empty_hint = EmptyBrowserHint(self.viewport())
+        self.empty_hint.hide()
+
+    def show_empty_hint(self, shown: bool) -> None:
+        """Show the hint of an empty experiment under the top folder."""
+        if shown:
+            self.empty_hint.refresh_look()
+            self.empty_hint.show()
+            self._place_empty_hint()
+        else:
+            self.empty_hint.hide()
+
+    def _place_empty_hint(self) -> None:
+        root = self.topLevelItem(0)
+        top = self.visualItemRect(root).bottom() + 1 if root is not None else 0
+        margin = 8
+        viewport = self.viewport()
+        self.empty_hint.setGeometry(
+            margin,
+            max(top, 0) + margin,
+            max(viewport.width() - 2 * margin, 0),
+            max(viewport.height() - max(top, 0) - 2 * margin, 0),
+        )
+        self.empty_hint.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        if not self.empty_hint.isHidden():
+            self._place_empty_hint()
+
+    @staticmethod
+    def local_paths(mime) -> list[str]:
+        """Local files and folders in a drag from the file manager."""
+        if mime is None or not mime.hasUrls():
+            return []
+        return [
+            url.toLocalFile()
+            for url in mime.urls()
+            if url.isLocalFile() and url.toLocalFile()
+        ]
+
+    def startDrag(self, supported_actions) -> None:
+        source = self.currentItem()
+        if source is None:
+            return
+        source_type = source.data(0, Qt.ItemDataRole.UserRole + 1)
+        node_id = source.data(0, Qt.ItemDataRole.UserRole)
+        if source_type == "folder" and str(node_id) == ROOT_FOLDER_ID:
+            return
+        mime_type = {
+            "dataset": self.DATASET_MIME_TYPE,
+            "folder": self.FOLDER_MIME_TYPE,
+        }.get(source_type)
+        if mime_type is None or not node_id:
+            return
+        mime_data = QMimeData()
+        payload = str(node_id)
+        if source_type == "dataset":
+            selected_ids = self._selected_dataset_ids_in_tree_order()
+            if str(node_id) not in selected_ids:
+                selected_ids.append(str(node_id))
+            payload = json.dumps(selected_ids)
+        mime_data.setData(
+            mime_type,
+            payload.encode("utf-8"),
+        )
+        drag = QDrag(self)
+        drag.setMimeData(mime_data)
+        drag.setPixmap(self.viewport().grab(self.visualItemRect(source)))
+        drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if self.local_paths(event.mimeData()):
+            # Always copy: accepting a move would let the file manager
+            # delete the dragged files.
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.viewport().setStyleSheet(drop_target_style("accept"))
+            return
+        if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.viewport().setStyleSheet(drop_target_style("accept"))
+            return
+        if self._has_browser_payload(event.mimeData()):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            self.viewport().setStyleSheet(drop_target_style("accept"))
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        target = self.itemAt(event.position().toPoint())
+        target_type = (
+            target.data(0, Qt.ItemDataRole.UserRole + 1)
+            if target is not None
+            else None
+        )
+        external = bool(self.local_paths(event.mimeData())) or (
+            event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE)
+        )
+        if external:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.viewport().setStyleSheet(drop_target_style("copy"))
+            return
+        if self._has_browser_payload(event.mimeData()) and target_type == "folder":
+            event.setDropAction(
+                Qt.DropAction.MoveAction
+            )
+            event.accept()
+            self.setCurrentItem(target)
+            self.viewport().setStyleSheet(drop_target_style("copy"))
+            return
+        self.viewport().setStyleSheet(drop_target_style("reject"))
+        event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self.viewport().setStyleSheet("")
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self.viewport().setStyleSheet("")
+        target = self.itemAt(event.position().toPoint())
+        paths = self.local_paths(event.mimeData())
+        if paths:
+            folder_id = self._external_drop_folder_id(target)
+            position = self.viewport().mapToGlobal(event.position().toPoint())
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            # Menus and loading must not run inside the drop event.
+            defer_call(
+                self,
+                lambda: self.files_dropped.emit(paths, folder_id, position),
+                0,
+            )
+            return
+        if event.mimeData().hasFormat(self.EXPERIMENT_MIME_TYPE):
+            folder_id = self._external_drop_folder_id(target)
+            try:
+                payload = json.loads(
+                    bytes(
+                        event.mimeData().data(self.EXPERIMENT_MIME_TYPE)
+                    ).decode("utf-8")
+                )
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                event.ignore()
+                return
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            defer_call(self, lambda: self.experiment_nodes_dropped.emit(
+                    payload,
+                    folder_id,
+                ), 0)
+            return
+        if target is None:
+            event.ignore()
+            return
+        target_type = target.data(0, Qt.ItemDataRole.UserRole + 1)
+        if target_type != "folder":
+            event.ignore()
+            return
+        folder_id = target.data(0, Qt.ItemDataRole.UserRole)
+        if not folder_id:
+            event.ignore()
+            return
+        if event.mimeData().hasFormat(self.DATASET_MIME_TYPE):
+            payload = bytes(
+                event.mimeData().data(self.DATASET_MIME_TYPE)
+            ).decode("utf-8")
+            node_ids = self._decode_dataset_ids(payload)
+            if not node_ids:
+                event.ignore()
+                return
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            self._schedule_dataset_drop(node_ids, str(folder_id))
+            return
+        elif event.mimeData().hasFormat(self.FOLDER_MIME_TYPE):
+            node_id = bytes(
+                event.mimeData().data(self.FOLDER_MIME_TYPE)
+            ).decode("utf-8")
+            if str(node_id) == str(folder_id):
+                event.ignore()
+                return
+            schedule_drop = self._schedule_folder_drop
+        else:
+            event.ignore()
+            return
+        if not node_id:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        schedule_drop(str(node_id), str(folder_id))
+
+    def _external_drop_folder_id(
+        self,
+        target: QTreeWidgetItem | None,
+    ) -> str:
+        if target is None:
+            return str(self.default_folder_id)
+        node_type = target.data(0, Qt.ItemDataRole.UserRole + 1)
+        if node_type == "folder":
+            return str(target.data(0, Qt.ItemDataRole.UserRole))
+        parent = target.parent()
+        if parent is not None:
+            return str(parent.data(0, Qt.ItemDataRole.UserRole))
+        return str(self.default_folder_id)
+
+    def _selected_dataset_ids_in_tree_order(self) -> list[str]:
+        selected_ids = {
+            str(item.data(0, Qt.ItemDataRole.UserRole))
+            for item in self.selectedItems()
+            if item.data(0, Qt.ItemDataRole.UserRole + 1) == "dataset"
+        }
+        ordered: list[str] = []
+
+        def visit(item: QTreeWidgetItem) -> None:
+            node_id = item.data(0, Qt.ItemDataRole.UserRole)
+            node_type = item.data(0, Qt.ItemDataRole.UserRole + 1)
+            if node_type == "dataset" and str(node_id) in selected_ids:
+                ordered.append(str(node_id))
+            for index in range(item.childCount()):
+                visit(item.child(index))
+
+        for index in range(self.topLevelItemCount()):
+            visit(self.topLevelItem(index))
+        return ordered
+
+    @staticmethod
+    def _decode_dataset_ids(payload: str) -> list[str]:
+        return decode_dataset_ids(payload)
+
+    def _has_browser_payload(self, mime_data: QMimeData) -> bool:
+        return (
+            mime_data.hasFormat(self.DATASET_MIME_TYPE)
+            or mime_data.hasFormat(self.FOLDER_MIME_TYPE)
+        )
+
+    def _schedule_dataset_drop(
+        self,
+        item_ids: list[str] | str,
+        folder_id: str,
+    ) -> None:
+        normalized = (
+            [str(item_ids)]
+            if isinstance(item_ids, str)
+            else [str(item_id) for item_id in item_ids]
+        )
+        defer_call(self, lambda: self.dataset_dropped.emit(
+                normalized,
+                str(folder_id),
+            ), 0)
+
+    def _schedule_folder_drop(
+        self,
+        folder_id: str,
+        parent_id: str,
+    ) -> None:
+        defer_call(self, lambda: self.folder_dropped.emit(
+                str(folder_id),
+                str(parent_id),
+            ), 0)

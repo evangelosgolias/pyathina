@@ -92,6 +92,7 @@ from pyathina.particle_analysis import (
     analyze_particles,
 )
 from pyathina.lineprofile import LineProfileWindow
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.processing import apply_warp, line_slice_from_stack
 from pyathina.region_operations import partition_stack
@@ -109,7 +110,6 @@ from pyathina.workspace import (
     DisplayImageExportDialog,
     ExperimentSourceTree,
     FlattenBackgroundDialog,
-    MEASUREMENT_METADATA_KEY,
     ThumbnailLabel,
     XMLDFitDialog,
 )
@@ -1577,8 +1577,6 @@ class WorkspaceTests(unittest.TestCase):
     def test_measurement_window_saves_angle_undo_and_clear(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from pyathina.workspace import MEASUREMENT_METADATA_KEY
-
         stack = ImageStack(np.zeros((1, 11, 11)), name="marked").with_linear_axis_ranges(
             x_range=(0.0, 10.0),
             y_range=(0.0, 10.0),
@@ -2915,7 +2913,7 @@ class WorkspaceTests(unittest.TestCase):
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.export_settings.return_value = (path, "PNG", 300)
             with patch(
-                "pyathina.workspace.DisplayImageExportDialog",
+                "pyathina.stack_display.DisplayImageExportDialog",
                 return_value=dialog,
             ):
                 self.assertTrue(display.save_displayed_image())
@@ -2932,10 +2930,10 @@ class WorkspaceTests(unittest.TestCase):
                 300,
             )
             with patch(
-                "pyathina.workspace.DisplayImageExportDialog",
+                "pyathina.stack_display.DisplayImageExportDialog",
                 return_value=tiff_dialog,
             ) as tiff_dialog_class, patch(
-                "pyathina.workspace.tifffile.imwrite",
+                "pyathina.stack_display.tifffile.imwrite",
                 wraps=tifffile.imwrite,
             ) as tiff_writer:
                 self.assertTrue(display.save_displayed_image())
@@ -2962,7 +2960,7 @@ class WorkspaceTests(unittest.TestCase):
                     True,
                 )
                 with patch(
-                    "pyathina.workspace.DisplayImageExportDialog",
+                    "pyathina.stack_display.DisplayImageExportDialog",
                     return_value=vector_dialog,
                 ):
                     self.assertTrue(display.save_displayed_image())
@@ -7894,7 +7892,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, action) -> None:
                 captured["action"] = action
 
-        with patch("pyathina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.browser_tree.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         mime_data = captured["mime_data"]
@@ -7950,7 +7948,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, _action) -> None:
                 pass
 
-        with patch("pyathina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.browser_tree.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         payload = json.loads(
@@ -8005,7 +8003,7 @@ class WorkspaceTests(unittest.TestCase):
             def exec(self, action) -> None:
                 captured["action"] = action
 
-        with patch("pyathina.workspace.QDrag", FakeDrag):
+        with patch("pyathina.browser_tree.QDrag", FakeDrag):
             tree.startDrag(Qt.DropAction.MoveAction)
 
         mime_data = captured["mime_data"]
