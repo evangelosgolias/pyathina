@@ -146,6 +146,7 @@ from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
 from pyathina import qt_gc
 from pyathina.app_drawing import DrawingMixin
+from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.tool_windows import (
@@ -484,7 +485,9 @@ COMMAND_SHORTCUT_ALIASES = {
 }
 
 
-class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
+class MainWindow(
+    SumRulesMixin, DrawingMixin, WindowMenusMixin, EditUndoMixin, QMainWindow
+):
     """Compact experiment controller for independent image windows."""
 
     def __init__(self) -> None:
@@ -781,10 +784,8 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             self.revert_experiment_changes
         )
         self.edit_menu = self.menuBar().addMenu("Edit")
-        self.action_undo_move = self.edit_menu.addAction("Undo last move")
-        self.action_undo_move.setShortcut(QKeySequence.StandardKey.Undo)
-        self.action_undo_move.setEnabled(False)
-        self.action_undo_move.triggered.connect(self.undo_last_move)
+        # Undo and Redo of the window in front (the Data Browser: a move).
+        self._create_undo_entries()
         self.edit_menu.addSeparator()
         self.action_preferences = self.edit_menu.addAction("Preferences...")
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
@@ -4469,6 +4470,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             return
         self._close_data_windows()
         self.experiment = Experiment()
+        self._move_undo = None  # a move of the experiment before
         self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self.project_path = None
@@ -4650,6 +4652,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             return False
         self._close_data_windows()
         self.experiment = experiment
+        self._move_undo = None  # a move of the experiment before
         self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self._manual_drift_states.clear()
@@ -5001,6 +5004,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             return False
         self._close_data_windows()
         self.experiment = experiment
+        self._move_undo = None  # a move of the experiment before
         self._mark_space_windows_known()
         self._refresh_spaces_panel()
         self._manual_drift_states.clear()
@@ -6433,7 +6437,6 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             "type": "datasets",
             "items": [(item.item_id, previous_parent)],
         }
-        self.action_undo_move.setEnabled(True)
         display = self.stack_display_windows.get(item.item_id)
         if display is not None and item.stack is not None:
             display.set_stack(item.stack, item.name)
@@ -6494,7 +6497,6 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             "type": "datasets",
             "items": previous_locations,
         }
-        self.action_undo_move.setEnabled(True)
         self._refresh_browser(select_id=moved[-1][0].item_id)
         renamed = sum(
             item.name != previous_name for item, previous_name in moved
@@ -6534,7 +6536,6 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             "folder_id": folder.folder_id,
             "parent_id": previous_parent,
         }
-        self.action_undo_move.setEnabled(True)
         self._refresh_browser(select_id=folder.folder_id)
         self.statusBar().showMessage(
             f"Moved data folder to "
@@ -6544,7 +6545,6 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
     def undo_last_move(self) -> None:
         move = self._move_undo
         self._move_undo = None
-        self.action_undo_move.setEnabled(False)
         if not isinstance(move, dict):
             return
         try:

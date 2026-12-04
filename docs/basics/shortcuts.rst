@@ -111,6 +111,11 @@ Images and graphs
      - Cursor A and its readout, like Igor's Show Info (:ref:`cursor-a`);
        **⌥ + arrows** move it on an image, the arrows on a graph
 
+**Edit > Undo** and **Redo** (⌘Z, ⇧⌘Z) act on the window in front and say
+what they would undo: the typing in a field, the drawing, a step of Peak
+fitting or the sum rules, the previous view of an image or graph, or the
+Data Browser's last move.
+
 While the drawing tools are open, **⌘A** selects every drawn object, **⌘Z**
 and **⇧⌘Z** undo and redo drawing, **⌫** deletes the selection, the arrow
 keys move it (⇧: 10 pixels) and **Esc** stops the current tool.

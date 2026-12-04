@@ -2092,14 +2092,18 @@ class WorkspaceTests(unittest.TestCase):
             self.window.experiment.get(item_id).parent_id,
             destination.folder_id,
         )
-        self.assertTrue(self.window.action_undo_move.isEnabled())
-
-        self.window.undo_last_move()
-        self.assertEqual(
-            self.window.experiment.get(item_id).parent_id,
-            original_parent,
-        )
-        self.assertFalse(self.window.action_undo_move.isEnabled())
+        with patch.object(self.window, "_front_window", return_value=self.window):
+            self.window.edit_menu.aboutToShow.emit()
+            self.assertEqual(self.window.action_undo.text(), "Undo Move")
+            self.assertTrue(self.window.action_undo.isEnabled())
+            self.window.action_undo.trigger()
+            self.assertEqual(
+                self.window.experiment.get(item_id).parent_id,
+                original_parent,
+            )
+            self.window.edit_menu.aboutToShow.emit()
+            self.assertEqual(self.window.action_undo.text(), "Undo")
+            self.assertFalse(self.window.action_undo.isEnabled())
 
     def test_workplace_spaces_assign_and_pin_windows(self) -> None:
         self.window.show_workplace_spaces()

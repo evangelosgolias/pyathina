@@ -57,6 +57,9 @@ Changed
 
 * **Operations > Operations** is now **Operations window (all tabs)**;
   **Spaces** and **Background Tasks** moved to the **Window** menu.
+* **Edit > Undo** and **Redo** (⌘Z, ⇧⌘Z) act on the window in front — the
+  typing, the drawing, Peak fitting, the sum rules, the view of an image or
+  graph, or the Data Browser's last move — and say what they would undo.
 * **Measure** on graphs with log axes reads and marks values, and they stay
   when the axes switch between log and linear. **Set scaling** keeps marks,
   drawings and the Measure cursors on their pixels.
@@ -66,6 +69,10 @@ Changed
 Fixed
 ~~~~~
 
+* ⌘Z in Peak fitting or the sum rules undid a Data Browser move that was
+  waiting to be undone, instead of their own last step.
+* After **New** or **Open**, Undo no longer offers a move made in the
+  experiment before.
 * On macOS, a notebook, recent experiment or window whose name starts with
   Settings, Setup, Options, About, Quit or Exit stays in its menu. It went to
   the application menu in place of Settings, About or Quit, and could then

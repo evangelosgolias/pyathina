@@ -167,10 +167,11 @@ def general_entries() -> list[CheatsheetEntry]:
         ),
         (
             "Ctrl+Z",
-            "Previous view of an image or graph (in the Data Browser: "
-            "undo the last move; drawing tools open: undo drawing)",
+            "Undo in the front window (Edit > Undo): previous view of an "
+            "image or graph, the last move in the Data Browser, drawing while "
+            "the drawing tools are open, Peak fitting and sum rules steps",
         ),
-        ("Ctrl+Shift+Z", "Redo drawing (drawing tools open)"),
+        ("Ctrl+Shift+Z", "Redo in the front window (Edit > Redo)"),
         (
             "Ctrl+Backspace",
             "In an image window: close it and remove its dataset, with its "

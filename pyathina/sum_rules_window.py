@@ -925,6 +925,12 @@ class SumRulesWindow(QMainWindow):
         self.btn_undo.setEnabled(bool(self._undo))
         self.btn_redo.setEnabled(bool(self._redo))
 
+    def can_undo(self) -> bool:
+        return bool(self._undo) and self.settings is not None
+
+    def can_redo(self) -> bool:
+        return bool(self._redo) and self.settings is not None
+
     def undo(self) -> None:
         if not self._undo or self.settings is None:
             return

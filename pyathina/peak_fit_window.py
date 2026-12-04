@@ -845,6 +845,12 @@ class PeakFitWindow(QMainWindow):
         self.btn_undo.setEnabled(bool(self._undo))
         self.btn_redo.setEnabled(bool(self._redo))
 
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
     def undo(self) -> None:
         if not self._undo:
             return

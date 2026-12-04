@@ -46,7 +46,7 @@ Everyday actions
      - Select a folder, **Folder > Set current folder**
      - ⌘F
    * - Move items
-     - Drag them onto a folder (**Edit > Undo last move**: ⌘Z)
+     - Drag them onto a folder (**Edit > Undo Move**: ⌘Z)
      -
    * - Duplicate
      - Select a dataset

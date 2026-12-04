@@ -421,7 +421,11 @@ class _ShortcutDispatcher(QObject):
         return alive
 
     def controller_for_active_window(self) -> MarqueeController | None:
-        window = QApplication.activeWindow()
+        return self.controller_for_window(QApplication.activeWindow())
+
+    def controller_for_window(self, window) -> MarqueeController | None:
+        """The plot of ``window`` that ⌘A and ⌘Z act on: the one under the
+        mouse, else the one used last."""
         if window is None:
             return None
         candidates = [
@@ -505,6 +509,14 @@ def _dispatcher() -> _ShortcutDispatcher:
     if _dispatcher_instance is None:
         _dispatcher_instance = _ShortcutDispatcher()
     return _dispatcher_instance
+
+
+def controller_for_window(window) -> MarqueeController | None:
+    """The view history ⌘Z steps back through in ``window``, if it has a
+    plot with one (images and graphs)."""
+    if _dispatcher_instance is None:
+        return None
+    return _dispatcher_instance.controller_for_window(window)
 
 
 def install_marquee(widget, view_box=None, *, autoscale=None) -> MarqueeController:
