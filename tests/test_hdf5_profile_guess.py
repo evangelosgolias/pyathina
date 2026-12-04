@@ -99,7 +99,7 @@ class DialogTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_open_hdf5_file_fills_the_form_and_metadata(self) -> None:
-        from pyathina.workspace import HDF5ImportProfileDialog
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plain.h5"
@@ -107,7 +107,7 @@ class DialogTests(unittest.TestCase):
             dialog = HDF5ImportProfileDialog()
             self.addCleanup(dialog.deleteLater)
             with patch(
-                "pyathina.workspace.QFileDialog.getOpenFileName",
+                "pyathina.hdf5_profile_dialog.QFileDialog.getOpenFileName",
                 return_value=(str(path), ""),
             ):
                 dialog.btn_open_sample.click()
@@ -136,7 +136,7 @@ class DialogTests(unittest.TestCase):
 
 
     def test_reopening_with_an_active_profile_fills_the_form(self) -> None:
-        from pyathina.workspace import HDF5ImportProfileDialog
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         first = HDF5ImportProfileDialog()
         self.addCleanup(first.deleteLater)
@@ -156,7 +156,7 @@ class DialogTests(unittest.TestCase):
     def test_delete_profile_asks_first_and_clears_active(self) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
-        from pyathina.workspace import HDF5ImportProfileDialog
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         dialog = HDF5ImportProfileDialog()
         self.addCleanup(dialog.deleteLater)
@@ -184,7 +184,7 @@ class DialogTests(unittest.TestCase):
     def test_clear_active_resets_preset_and_preview_follows_edits(self) -> None:
         from PyQt6.QtTest import QTest
 
-        from pyathina.workspace import HDF5ImportProfileDialog
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plain.h5"

@@ -97,6 +97,7 @@ from pyathina.profile_sampling import sample_line_profile_from_surface
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND
+from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from pyathina.workspace import (
     RegionStatisticsDialog,
@@ -106,7 +107,6 @@ from pyathina.workspace import (
     DisplayImageExportDialog,
     ExperimentSourceTree,
     FlattenBackgroundDialog,
-    HDF5ImportProfileDialog,
     MEASUREMENT_METADATA_KEY,
     ThumbnailLabel,
     XMLDFitDialog,
@@ -3655,7 +3655,7 @@ class WorkspaceTests(unittest.TestCase):
             dialog = HDF5ImportProfileDialog(parent=self.window)
             try:
                 with patch(
-                    "pyathina.workspace.QFileDialog.getOpenFileName",
+                    "pyathina.hdf5_profile_dialog.QFileDialog.getOpenFileName",
                     return_value=(str(path), "HDF import profiles (*.json)"),
                 ):
                     dialog.btn_load_profile.click()

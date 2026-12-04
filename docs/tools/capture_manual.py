@@ -208,7 +208,7 @@ capture(
 iw.hide()
 
 # --------------------------------------------------------------- 2 hdf5
-from pyathina.workspace import HDF5ImportProfileDialog  # noqa: E402
+from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog  # noqa: E402
 
 dialog = HDF5ImportProfileDialog()
 dialog.resize(1000, 640)

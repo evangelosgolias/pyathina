@@ -150,6 +150,7 @@ from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
+from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.tool_windows import (
     STAY_LISTED,
     forget_windows,
@@ -294,7 +295,6 @@ from pyathina.workspace import (
     EdgeDetectionDialog,
     ExperimentBrowserWindow,
     FlattenBackgroundDialog,
-    HDF5ImportProfileDialog,
     ImageFilterDialog,
     IndividualProcessingWindow,
     FolderNoteDialog,
