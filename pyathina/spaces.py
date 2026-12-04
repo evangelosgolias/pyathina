@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.theme import ROLE_PROPERTY, set_button_role, set_label_role
+from pyathina.qt_signals import signals_blocked
 
 
 class SpacesListWidget(QListWidget):
@@ -108,14 +109,13 @@ class SpacesPanel(QMainWindow):
         mode: str,
     ) -> None:
         """Refresh rows while preserving the selected active space."""
-        self.list_spaces.blockSignals(True)
-        self.list_spaces.clear()
-        for space in spaces:
-            self.list_spaces.addItem(str(space.get("name", "")))
-        if spaces:
-            active_index = max(0, min(int(active_index), len(spaces) - 1))
-            self.list_spaces.setCurrentRow(active_index)
-        self.list_spaces.blockSignals(False)
+        with signals_blocked(self.list_spaces):
+            self.list_spaces.clear()
+            for space in spaces:
+                self.list_spaces.addItem(str(space.get("name", "")))
+            if spaces:
+                active_index = max(0, min(int(active_index), len(spaces) - 1))
+                self.list_spaces.setCurrentRow(active_index)
         self._mode = str(mode)
         self.btn_all.setText("All ✓" if mode == "all" else "All")
         self._update_orphans_button()

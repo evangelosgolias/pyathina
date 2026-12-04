@@ -41,6 +41,7 @@ from pyathina.profile_measurement import (
 )
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.point_trace import PointTrace, point_trace_button
+from pyathina.qt_signals import signals_blocked
 
 
 def _update_point_trace(window) -> None:
@@ -581,9 +582,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
         self.btn_save_profile.setEnabled(self._y.size > 0)
-        self.spin_profile_width.blockSignals(True)
-        self.spin_profile_width.setValue(self._profile_width)
-        self.spin_profile_width.blockSignals(False)
+        with signals_blocked(self.spin_profile_width):
+            self.spin_profile_width.setValue(self._profile_width)
         self._update_axis_labels()
         self._refresh_curve()
 

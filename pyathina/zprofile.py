@@ -32,6 +32,7 @@ from pyathina.live_profile import LiveProfileHideMixin
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_measurement import style_measurement_state
 from pyathina.lineprofile import LineProfileWindow
+from pyathina.qt_signals import signals_blocked
 
 
 class ZProfileScaleDialog(QDialog):
@@ -128,11 +129,8 @@ class ZProfileScaleDialog(QDialog):
         spin: CompactDoubleSpinBox,
         value: float,
     ) -> None:
-        spin.blockSignals(True)
-        try:
+        with signals_blocked(spin):
             spin.setValue(float(value))
-        finally:
-            spin.blockSignals(False)
 
     def _update_calculated_value(self) -> None:
         if self._updating:

@@ -52,6 +52,7 @@ from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.ui_features import RefreshingComboBox, wrap_without_widening
+from pyathina.qt_signals import signals_blocked
 
 PERIODS = (360, 180, 90)
 DEFAULT_BIN_WIDTH = 5.0
@@ -793,9 +794,8 @@ class AngleHistogramWindow(QMainWindow):
         if item is not None and item.stack is not None:
             units = str(item.stack.data_array.attrs.get("units", ""))
         unit = guess_angle_unit(window.viewer.current_image, units)
-        self.cmb_unit.blockSignals(True)
-        self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
-        self.cmb_unit.blockSignals(False)
+        with signals_blocked(self.cmb_unit):
+            self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
 
     def _fill_only_where(self) -> None:
         """The maps that can pick pixels: same size as the image, one layer
@@ -817,14 +817,13 @@ class AngleHistogramWindow(QMainWindow):
                 ):
                     continue
                 candidates.append((item.name, item.item_id))
-        self.cmb_only.blockSignals(True)
-        self.cmb_only.clear()
-        self.cmb_only.addItem("All pixels", "")
-        for name, item_id in candidates:
-            self.cmb_only.addItem(name, item_id)
-        index = self.cmb_only.findData(current)
-        self.cmb_only.setCurrentIndex(max(0, index))
-        self.cmb_only.blockSignals(False)
+        with signals_blocked(self.cmb_only):
+            self.cmb_only.clear()
+            self.cmb_only.addItem("All pixels", "")
+            for name, item_id in candidates:
+                self.cmb_only.addItem(name, item_id)
+            index = self.cmb_only.findData(current)
+            self.cmb_only.setCurrentIndex(max(0, index))
         self._update_option_visibility()
 
     # -------------------------------------------------------------- counting

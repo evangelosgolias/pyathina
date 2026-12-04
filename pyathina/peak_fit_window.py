@@ -82,6 +82,7 @@ from pyathina.ui_features import (
     FlowLayout,
     wrap_without_widening,
 )
+from pyathina.qt_signals import signals_blocked
 
 AXIS_MODES = ("binding", "kinetic", "xas")
 AXIS_LABELS = {
@@ -311,14 +312,13 @@ class ComponentCard(QFrame):
         visible = bool(others) and not component.is_step
         self.lbl_widths.setVisible(visible)
         self.cmb_widths.setVisible(visible)
-        self.cmb_widths.blockSignals(True)
-        self.cmb_widths.clear()
-        self.cmb_widths.addItem("Own widths", "")
-        for other in others:
-            self.cmb_widths.addItem(f"As {other.name}", other.uid)
-        index = self.cmb_widths.findData(component.widths_from)
-        self.cmb_widths.setCurrentIndex(index if index >= 0 else 0)
-        self.cmb_widths.blockSignals(False)
+        with signals_blocked(self.cmb_widths):
+            self.cmb_widths.clear()
+            self.cmb_widths.addItem("Own widths", "")
+            for other in others:
+                self.cmb_widths.addItem(f"As {other.name}", other.uid)
+            index = self.cmb_widths.findData(component.widths_from)
+            self.cmb_widths.setCurrentIndex(index if index >= 0 else 0)
 
     # -------------------------------------------------------- edits
     def _value_changed(self, name: str, number: float) -> None:
@@ -428,17 +428,16 @@ class ElementLineDialog(QDialog):
         self._element_changed()
 
     def _element_changed(self) -> None:
-        self.cmb_orbital.blockSignals(True)
-        self.cmb_orbital.clear()
-        for orbital in pf.element_orbitals(self.edit_element.text()):
-            self.cmb_orbital.addItem(orbital)
-        # The usual analysis level first: the strongest p, d or f doublet.
-        for preferred in ("4f", "3d", "2p", "1s"):
-            index = self.cmb_orbital.findText(preferred)
-            if index >= 0:
-                self.cmb_orbital.setCurrentIndex(index)
-                break
-        self.cmb_orbital.blockSignals(False)
+        with signals_blocked(self.cmb_orbital):
+            self.cmb_orbital.clear()
+            for orbital in pf.element_orbitals(self.edit_element.text()):
+                self.cmb_orbital.addItem(orbital)
+            # The usual analysis level first: the strongest p, d or f doublet.
+            for preferred in ("4f", "3d", "2p", "1s"):
+                index = self.cmb_orbital.findText(preferred)
+                if index >= 0:
+                    self.cmb_orbital.setCurrentIndex(index)
+                    break
         self._describe()
 
     def _describe(self) -> None:
@@ -986,13 +985,11 @@ class PeakFitWindow(QMainWindow):
         self._norm_regions = dict(state.regions) or self._norm_regions
         self._show_axis_mode(state.axis)
         for region, key in ((self.pre_region, "pre"), (self.post_region, "post")):
-            region.blockSignals(True)
-            region.setRegion(self._norm_regions[key])
-            region.blockSignals(False)
+            with signals_blocked(region):
+                region.setRegion(self._norm_regions[key])
         error = self._normalize_data(state.normalized and state.axis == "xas")
-        self.chk_normalize.blockSignals(True)
-        self.chk_normalize.setChecked(self._normalization is not None)
-        self.chk_normalize.blockSignals(False)
+        with signals_blocked(self.chk_normalize):
+            self.chk_normalize.setChecked(self._normalization is not None)
         self._update_normalization_widgets()
         if error:
             self.lbl_norm.setText(error)
@@ -1084,15 +1081,12 @@ class PeakFitWindow(QMainWindow):
 
     def _sync_model_widgets(self) -> None:
         """Show the model's background and fit range."""
-        for widget in (self.cmb_background, self.range_region):
-            widget.blockSignals(True)
-        self.cmb_background.setCurrentIndex(
-            max(0, self.cmb_background.findData(self.model.background))
-        )
-        if self.model.fit_range is not None:
-            self.range_region.setRegion(self.model.fit_range)
-        for widget in (self.cmb_background, self.range_region):
-            widget.blockSignals(False)
+        with signals_blocked(self.cmb_background, self.range_region):
+            self.cmb_background.setCurrentIndex(
+                max(0, self.cmb_background.findData(self.model.background))
+            )
+            if self.model.fit_range is not None:
+                self.range_region.setRegion(self.model.fit_range)
         self._refresh_background_rows()
 
     def _model_edited(self) -> None:
@@ -1127,9 +1121,8 @@ class PeakFitWindow(QMainWindow):
         ``mode`` (the model is left alone)."""
         self._axis_mode = mode
         if self.cmb_axis.currentData() != mode:
-            self.cmb_axis.blockSignals(True)
-            self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
-            self.cmb_axis.blockSignals(False)
+            with signals_blocked(self.cmb_axis):
+                self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
         self._invert_axes(mode == "binding")
         xas = mode == "xas"
         self.chk_normalize.setVisible(xas)
@@ -1141,9 +1134,8 @@ class PeakFitWindow(QMainWindow):
         self._show_axis_mode(mode)
         xas = mode == "xas"
         if not xas and self.chk_normalize.isChecked():
-            self.chk_normalize.blockSignals(True)
-            self.chk_normalize.setChecked(False)
-            self.chk_normalize.blockSignals(False)
+            with signals_blocked(self.chk_normalize):
+                self.chk_normalize.setChecked(False)
             self._apply_normalization(False)
         if initial or not self.model.components:
             self.model.background = "edge_steps" if xas else "shirley"
@@ -1174,9 +1166,8 @@ class PeakFitWindow(QMainWindow):
     def set_normalized(self, on: bool) -> None:
         on = bool(on) and self.axis_mode() == "xas"
         if self.chk_normalize.isChecked() != on:
-            self.chk_normalize.blockSignals(True)
-            self.chk_normalize.setChecked(on)
-            self.chk_normalize.blockSignals(False)
+            with signals_blocked(self.chk_normalize):
+                self.chk_normalize.setChecked(on)
         if on == (self._normalization is not None):
             return
         self._snapshot()
@@ -1218,9 +1209,8 @@ class PeakFitWindow(QMainWindow):
         old = self._normalization
         error = self._normalize_data(on)
         if error:
-            self.chk_normalize.blockSignals(True)
-            self.chk_normalize.setChecked(False)
-            self.chk_normalize.blockSignals(False)
+            with signals_blocked(self.chk_normalize):
+                self.chk_normalize.setChecked(False)
         old_step = float(old["edge_step"]) if old is not None else 1.0
         new_step = (
             float(self._normalization["edge_step"])
@@ -1295,13 +1285,10 @@ class PeakFitWindow(QMainWindow):
         for name, row in self.background_rows.items():
             parameter = getattr(self.model, name)
             row.set_visible(name in used)
-            row.spin.blockSignals(True)
-            row.fix.blockSignals(True)
-            row.spin.setSingleStep(steps[name])
-            row.spin.setValue(float(parameter.value))
-            row.fix.setChecked(bool(parameter.fixed))
-            row.spin.blockSignals(False)
-            row.fix.blockSignals(False)
+            with signals_blocked(row.spin, row.fix):
+                row.spin.setSingleStep(steps[name])
+                row.spin.setValue(float(parameter.value))
+                row.fix.setChecked(bool(parameter.fixed))
             row.error.setText("" if parameter.error is None else f"± {_fmt(parameter.error, 2)}")
         self._refresh_edge_editor()
 
@@ -1696,9 +1683,8 @@ class PeakFitWindow(QMainWindow):
             self.model.binding_energy = mode == "binding"
             self._show_axis_mode(mode)
             if mode != "xas" and self._normalization is not None:
-                self.chk_normalize.blockSignals(True)
-                self.chk_normalize.setChecked(False)
-                self.chk_normalize.blockSignals(False)
+                with signals_blocked(self.chk_normalize):
+                    self.chk_normalize.setChecked(False)
                 self._normalize_data(False)
                 self._update_normalization_widgets()
         self._sync_model_widgets()
@@ -1861,9 +1847,8 @@ class PeakFitWindow(QMainWindow):
             self._fitted = False
             self._clear_errors()
         error = self._normalize_data(self._normalization is not None)
-        self.chk_normalize.blockSignals(True)
-        self.chk_normalize.setChecked(self._normalization is not None)
-        self.chk_normalize.blockSignals(False)
+        with signals_blocked(self.chk_normalize):
+            self.chk_normalize.setChecked(self._normalization is not None)
         self._update_normalization_widgets()
         if error:
             self.lbl_norm.setText(error)

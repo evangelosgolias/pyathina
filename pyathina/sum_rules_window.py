@@ -53,6 +53,7 @@ from pyathina.spectrum_sets import SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, wrap_without_widening
+from pyathina.qt_signals import signals_blocked
 
 PLUS_COLOR = "#d62728"
 MINUS_COLOR = "#1f77b4"
@@ -664,21 +665,19 @@ class SumRulesWindow(QMainWindow):
         """The datasets to choose from ((id, label)), the chosen w1 and w2,
         and the regions ((key, label)) with the chosen one."""
         for combo, chosen in ((self.cmb_w1, w1), (self.cmb_w2, w2)):
-            combo.blockSignals(True)
-            combo.clear()
-            for item_id, label in entries:
-                combo.addItem(label, item_id)
-            index = combo.findData(chosen) if chosen is not None else -1
-            combo.setCurrentIndex(index)
-            combo.blockSignals(False)
-        self.cmb_region.blockSignals(True)
-        self.cmb_region.clear()
-        for key, label in regions:
-            self.cmb_region.addItem(label, key)
-        if region is not None:
-            self.cmb_region.setCurrentIndex(max(0, self.cmb_region.findData(region)))
-        self.cmb_region.setEnabled(bool(regions))
-        self.cmb_region.blockSignals(False)
+            with signals_blocked(combo):
+                combo.clear()
+                for item_id, label in entries:
+                    combo.addItem(label, item_id)
+                index = combo.findData(chosen) if chosen is not None else -1
+                combo.setCurrentIndex(index)
+        with signals_blocked(self.cmb_region):
+            self.cmb_region.clear()
+            for key, label in regions:
+                self.cmb_region.addItem(label, key)
+            if region is not None:
+                self.cmb_region.setCurrentIndex(max(0, self.cmb_region.findData(region)))
+            self.cmb_region.setEnabled(bool(regions))
 
     def source_entries(self) -> list[tuple[str, str]]:
         """The datasets listed for w1 and w2: (id, label)."""
@@ -1034,9 +1033,7 @@ class SumRulesWindow(QMainWindow):
             self.chk_swap, self.spin_split, self.chk_split_auto,
             self.spin_polarization, self.spin_angle, self.spin_spin_correction,
         )
-        for widget in widgets:
-            widget.blockSignals(True)
-        try:
+        with signals_blocked(*widgets):
             self.cmb_edge.setCurrentIndex(max(0, self.cmb_edge.findData(settings.edge)))
             self._fill_elements()
             self.cmb_element.setCurrentIndex(max(0, self.cmb_element.findData(settings.element)))
@@ -1053,9 +1050,6 @@ class SumRulesWindow(QMainWindow):
             self.spin_polarization.setValue(settings.polarization)
             self.spin_angle.setValue(settings.angle)
             self.spin_spin_correction.setValue(settings.spin_correction)
-        finally:
-            for widget in widgets:
-                widget.blockSignals(False)
         names = xe.EDGE_SETS[sr.EDGES[settings.edge]["edge_set"]]["names"]
         self.lbl_split.setText(f"{names[0]} | {names[1]} split")
         for index, name in ((1, names[0]), (2, names[1])):
@@ -1071,13 +1065,12 @@ class SumRulesWindow(QMainWindow):
     def _fill_elements(self) -> None:
         edge = str(self.cmb_edge.currentData() or "l23")
         current = self.cmb_element.currentData()
-        self.cmb_element.blockSignals(True)
-        self.cmb_element.clear()
-        self.cmb_element.addItem("—", "")
-        for symbol in sr.ELEMENTS[edge]:
-            self.cmb_element.addItem(symbol, symbol)
-        self.cmb_element.setCurrentIndex(max(0, self.cmb_element.findData(current)))
-        self.cmb_element.blockSignals(False)
+        with signals_blocked(self.cmb_element):
+            self.cmb_element.clear()
+            self.cmb_element.addItem("—", "")
+            for symbol in sr.ELEMENTS[edge]:
+                self.cmb_element.addItem(symbol, symbol)
+            self.cmb_element.setCurrentIndex(max(0, self.cmb_element.findData(current)))
 
     def _fill_holes_menu(self) -> None:
         self.holes_menu.clear()
@@ -1192,9 +1185,8 @@ class SumRulesWindow(QMainWindow):
         if float(self.settings.holes) != float(holes):
             self._snapshot()
             self.settings.holes = float(holes)
-        self.spin_holes.blockSignals(True)
-        self.spin_holes.setValue(float(holes))
-        self.spin_holes.blockSignals(False)
+        with signals_blocked(self.spin_holes):
+            self.spin_holes.setValue(float(holes))
         self._update_holes_hint()
         self._changed()
 
@@ -1244,9 +1236,8 @@ class SumRulesWindow(QMainWindow):
         steps.edges = tuple(points[1:-1])
         spin = self.steps_editor.spin_for(index)
         if spin.value() != value:
-            spin.blockSignals(True)
-            spin.setValue(value)
-            spin.blockSignals(False)
+            with signals_blocked(spin):
+                spin.setValue(value)
         self._changed()
 
     def set_split(self, value: float | None) -> None:
@@ -1260,14 +1251,12 @@ class SumRulesWindow(QMainWindow):
             self._drag_undo = False
         self.settings.split = value
         for widget, state in ((self.chk_split_auto, value is None),):
-            widget.blockSignals(True)
-            widget.setChecked(state)
-            widget.blockSignals(False)
+            with signals_blocked(widget):
+                widget.setChecked(state)
         self.spin_split.setEnabled(value is not None)
         if value is not None and self.spin_split.value() != value:
-            self.spin_split.blockSignals(True)
-            self.spin_split.setValue(value)
-            self.spin_split.blockSignals(False)
+            with signals_blocked(self.spin_split):
+                self.spin_split.setValue(value)
         self._changed()
 
     def _split_auto_toggled(self, on: bool) -> None:
@@ -1433,9 +1422,8 @@ class SumRulesWindow(QMainWindow):
         finally:
             self._placing = False
         if settings.split is None:
-            self.spin_split.blockSignals(True)
-            self.spin_split.setValue(result.split)
-            self.spin_split.blockSignals(False)
+            with signals_blocked(self.spin_split):
+                self.spin_split.setValue(result.split)
         self._place_handles()
 
     @staticmethod

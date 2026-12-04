@@ -31,6 +31,7 @@ from pyathina import peak_fit as pf
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
 from pyathina.ui_features import wrap_without_widening
+from pyathina.qt_signals import signals_blocked
 
 BINNINGS = (1, 2, 3, 4, 8)
 # The binning offered first keeps at most this many spectra.
@@ -244,31 +245,30 @@ class FitMapsDialog(QDialog):
 
     def _stack_changed(self) -> None:
         stack = self.stack()
-        self.cmb_binning.blockSignals(True)
-        self.cmb_binning.clear()
-        if stack is not None:
-            _layers, rows, columns = stack.shape
-            for binning in BINNINGS:
-                if rows // binning >= 2 and columns // binning >= 2:
-                    count = (rows // binning) * (columns // binning)
-                    self.cmb_binning.addItem(
-                        f"{binning} × {binning} ({columns // binning} × {rows // binning} "
-                        f"= {spaced(count)} spectra)",
-                        binning,
-                    )
-            last = app_settings().value(SETTINGS_PREFIX + "binning", None)
-            index = self.cmb_binning.findData(int(last)) if last is not None else -1
-            if index < 0:  # the finest binning with not too many spectra
-                index = self.cmb_binning.count() - 1
-                for i in range(self.cmb_binning.count()):
-                    binning = self.cmb_binning.itemData(i)
-                    if (rows // binning) * (columns // binning) <= TARGET_SPECTRA:
-                        index = i
-                        break
-            self.cmb_binning.setCurrentIndex(max(index, 0))
-            if not self._folder_edited:
-                self.edit_folder.setText(f"{stack.name} fit maps")
-        self.cmb_binning.blockSignals(False)
+        with signals_blocked(self.cmb_binning):
+            self.cmb_binning.clear()
+            if stack is not None:
+                _layers, rows, columns = stack.shape
+                for binning in BINNINGS:
+                    if rows // binning >= 2 and columns // binning >= 2:
+                        count = (rows // binning) * (columns // binning)
+                        self.cmb_binning.addItem(
+                            f"{binning} × {binning} ({columns // binning} × {rows // binning} "
+                            f"= {spaced(count)} spectra)",
+                            binning,
+                        )
+                last = app_settings().value(SETTINGS_PREFIX + "binning", None)
+                index = self.cmb_binning.findData(int(last)) if last is not None else -1
+                if index < 0:  # the finest binning with not too many spectra
+                    index = self.cmb_binning.count() - 1
+                    for i in range(self.cmb_binning.count()):
+                        binning = self.cmb_binning.itemData(i)
+                        if (rows // binning) * (columns // binning) <= TARGET_SPECTRA:
+                            index = i
+                            break
+                self.cmb_binning.setCurrentIndex(max(index, 0))
+                if not self._folder_edited:
+                    self.edit_folder.setText(f"{stack.name} fit maps")
         self._changed()
 
     def _folder_typed(self) -> None:

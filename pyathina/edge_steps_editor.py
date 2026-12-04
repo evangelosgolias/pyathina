@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from pyathina import xas_edges as xe
 from pyathina.theme import set_label_role
 from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.qt_signals import signals_blocked
 
 PRE_COLOR = "#2f6db5"
 EDGE_COLOR = "#e07b00"
@@ -245,9 +246,7 @@ class EdgeStepsEditor(QWidget):
         """Show ``steps`` (no signals): its points, names, shape, width,
         ratio and averaging; ``x_step`` is the step of the arrows."""
         widgets = self._widgets()
-        for widget in widgets:
-            widget.blockSignals(True)
-        try:
+        with signals_blocked(*widgets):
             self._edges = 1 if len(steps.edges) == 1 else 2
             self.cmb_edge_set.setCurrentIndex(max(0, self.cmb_edge_set.findData(steps.edge_set)))
             names = steps.names()
@@ -277,9 +276,6 @@ class EdgeStepsEditor(QWidget):
             if x_step:
                 for spin in (self.spin_width, self.spin_average):
                     spin.setSingleStep(float(x_step))
-        finally:
-            for widget in widgets:
-                widget.blockSignals(False)
 
     def set_notes(self, notes: list[str]) -> None:
         """One note per point (in :meth:`EdgeSteps.points` order)."""

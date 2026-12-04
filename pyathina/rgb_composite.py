@@ -68,6 +68,7 @@ from pyathina.ui_features import (
     RefreshingComboBox,
     wrap_without_widening,
 )
+from pyathina.qt_signals import signals_blocked
 
 COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
 CLASS_METADATA_KEY = "pyathina_overlap_classes"
@@ -800,14 +801,13 @@ class RGBCompositeWindow(QMainWindow):
     def _fill_combo(self, index: int) -> None:
         combo = self.rows[index].combo
         current = str(combo.currentData() or "")
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("(none)", "")
-        for item in self._candidates():
-            combo.addItem(str(item.name), str(item.item_id))
-        found = combo.findData(current)
-        combo.setCurrentIndex(max(0, found))
-        combo.blockSignals(False)
+        with signals_blocked(combo):
+            combo.clear()
+            combo.addItem("(none)", "")
+            for item in self._candidates():
+                combo.addItem(str(item.name), str(item.item_id))
+            found = combo.findData(current)
+            combo.setCurrentIndex(max(0, found))
         if current and found < 0:  # the dataset went away
             self._channel_changed(index)
 
@@ -823,9 +823,8 @@ class RGBCompositeWindow(QMainWindow):
         for index, item_id in enumerate(ids):
             self._fill_combo(index)
             combo = self.rows[index].combo
-            combo.blockSignals(True)
-            combo.setCurrentIndex(max(0, combo.findData(item_id)))
-            combo.blockSignals(False)
+            with signals_blocked(combo):
+                combo.setCurrentIndex(max(0, combo.findData(item_id)))
             layer = layers[index] if index < len(layers) else None
             self._channel_changed(index, refresh=False, layer=layer)
         self.refresh()
@@ -862,10 +861,9 @@ class RGBCompositeWindow(QMainWindow):
         count = item.stack.n_images if item is not None and item.stack is not None else 1
         if layer is None:
             layer = self._default_layer(item) if count > 1 else 0
-        row.layer.blockSignals(True)
-        row.layer.setRange(0, max(0, count - 1))
-        row.layer.setValue(max(0, min(int(layer), count - 1)))
-        row.layer.blockSignals(False)
+        with signals_blocked(row.layer):
+            row.layer.setRange(0, max(0, count - 1))
+            row.layer.setValue(max(0, min(int(layer), count - 1)))
         self._update_layer_widgets()
         channel = self._channel_image(index)
         if channel is not None:
@@ -894,9 +892,8 @@ class RGBCompositeWindow(QMainWindow):
 
     @staticmethod
     def _set_spin(spin, value: float) -> None:
-        spin.blockSignals(True)
-        spin.setValue(float(value))
-        spin.blockSignals(False)
+        with signals_blocked(spin):
+            spin.setValue(float(value))
 
     def _method_changed(self, index: int) -> None:
         channel = self._channel_image(index)
@@ -948,9 +945,8 @@ class RGBCompositeWindow(QMainWindow):
 
     def set_threshold(self, index: int, value: float, method: str = "manual") -> None:
         row = self.rows[index]
-        row.method.blockSignals(True)
-        row.method.setCurrentIndex(max(0, row.method.findData(method)))
-        row.method.blockSignals(False)
+        with signals_blocked(row.method):
+            row.method.setCurrentIndex(max(0, row.method.findData(method)))
         self._set_spin(row.threshold, value)
         self._update_mode_widgets()
         self.schedule_refresh()

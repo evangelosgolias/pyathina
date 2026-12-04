@@ -18,6 +18,7 @@ from pyathina.drawing_palette import DrawingPalette
 from pyathina.experiment import ExperimentItem
 from pyathina.measurement_marks import mark_units
 from pyathina.window_placement import place_beside
+from pyathina.qt_signals import signals_blocked
 
 if TYPE_CHECKING:
     from pyathina.workspace import StackDisplayWindow
@@ -148,9 +149,8 @@ class DrawingMixin:
         if checked is None:
             checked = bool(palette is not None and palette.isVisible())
         if button.isChecked() != checked:
-            button.blockSignals(True)
-            button.setChecked(checked)
-            button.blockSignals(False)
+            with signals_blocked(button):
+                button.setChecked(checked)
 
     @staticmethod
     def _replace_item_attrs(item: ExperimentItem, attrs: dict) -> None:

@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role
+from pyathina.qt_signals import signals_blocked
 
 LOGGER = logging.getLogger(__name__)
 
@@ -319,24 +320,22 @@ class HDF5ImportProfileDialog(QDialog):
         self.settings.sync()
         self._update_active_label()
         # Show that no saved profile is in use; the form keeps its values.
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.setCurrentIndex(0)
-        self.profile_combo.blockSignals(False)
+        with signals_blocked(self.profile_combo):
+            self.profile_combo.setCurrentIndex(0)
 
     def _schedule_preview(self, *_args) -> None:
         self._preview_timer.start()
 
     def _rebuild_profile_combo(self, current: str = "") -> None:
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItem("New profile")
-        for stored in self._profiles:
-            stored_name = str(stored.get("name", "")).strip()
-            if stored_name:
-                self.profile_combo.addItem(stored_name, stored)
-        index = self.profile_combo.findText(current) if current else 0
-        self.profile_combo.setCurrentIndex(max(0, index))
-        self.profile_combo.blockSignals(False)
+        with signals_blocked(self.profile_combo):
+            self.profile_combo.clear()
+            self.profile_combo.addItem("New profile")
+            for stored in self._profiles:
+                stored_name = str(stored.get("name", "")).strip()
+                if stored_name:
+                    self.profile_combo.addItem(stored_name, stored)
+            index = self.profile_combo.findText(current) if current else 0
+            self.profile_combo.setCurrentIndex(max(0, index))
 
     def _delete_selected_profile(self) -> None:
         """Delete the selected saved profile after confirmation."""
@@ -496,9 +495,8 @@ class HDF5ImportProfileDialog(QDialog):
             self.PROFILE_FILE_DIRECTORY_KEY,
             str(path.parent.resolve()),
         )
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.setCurrentIndex(0)
-        self.profile_combo.blockSignals(False)
+        with signals_blocked(self.profile_combo):
+            self.profile_combo.setCurrentIndex(0)
         self._apply_profile(profile)
 
     SAMPLE_DIRECTORY_KEY = "hdf5/sample_directory"

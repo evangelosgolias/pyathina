@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 from pyathina.spectrum_sets import SET_HINT, SpectrumSet
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tabular_digits
 from pyathina.ui_features import ElidedLabel, wrap_without_widening
+from pyathina.qt_signals import signals_blocked
 
 NO_SET = "No set"
 # (header, [(dataset id, cells)]): the results of a set, shown (False) or
@@ -198,14 +199,13 @@ class SetBar(QFrame):
         key = self._set.key if self._set is not None else None
         shown = self.current_member()
         self._sets = list(sets)
-        self.cmb_set.blockSignals(True)
-        self.cmb_set.clear()
-        self.cmb_set.addItem(NO_SET, None)
-        for spectrum_set in self._sets:
-            self.cmb_set.addItem(spectrum_set.name, spectrum_set.key)
-        chosen = next((s for s in self._sets if s.key == key), None)
-        self.cmb_set.setCurrentIndex(self.cmb_set.findData(key) if chosen is not None else 0)
-        self.cmb_set.blockSignals(False)
+        with signals_blocked(self.cmb_set):
+            self.cmb_set.clear()
+            self.cmb_set.addItem(NO_SET, None)
+            for spectrum_set in self._sets:
+                self.cmb_set.addItem(spectrum_set.name, spectrum_set.key)
+            chosen = next((s for s in self._sets if s.key == key), None)
+            self.cmb_set.setCurrentIndex(self.cmb_set.findData(key) if chosen is not None else 0)
         if chosen is None:
             had = self._set is not None
             self._set = None

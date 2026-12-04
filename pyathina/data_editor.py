@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 from pyathina.icons import set_icon
 from pyathina.theme import set_button_role, set_label_role
 from pyathina.toolbar import ToolButton
+from pyathina.qt_signals import signals_blocked
 
 _INTEGER_TEXT = re.compile(r"[+-]?\d+")
 
@@ -311,9 +312,8 @@ class DataEditorWindow(QMainWindow):
             self.layer = 0
         else:
             self.layer = max(0, min(int(layer), self.shape[0] - 1))
-        self.spin_layer.blockSignals(True)
-        self.spin_layer.setValue(self.layer)
-        self.spin_layer.blockSignals(False)
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setValue(self.layer)
         self.btn_previous.setEnabled(self.layer > 0)
         self.btn_next.setEnabled(len(self.shape) == 3 and self.layer < self.shape[0] - 1)
         self.model.refresh()

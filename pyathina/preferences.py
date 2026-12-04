@@ -27,6 +27,7 @@ from pyathina.profile_style import (
 )
 from pyathina.settings import app_settings
 from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark
+from pyathina.qt_signals import signals_blocked
 
 PREFERENCES_KEY = "application/preferences"
 COLORMAPS = ("grey", "thermal", "flame", "yellowy", "bipolar", "spectrum", "cyclic", "twilight_shifted")
@@ -391,13 +392,14 @@ class PreferencesDialog(QDialog):
     def _set_curve_controls(self, payload: dict) -> None:
         style = ProfileCurveStyle.from_dict(payload)
         self._curve_color = style.color if "color" in payload else None
-        for widget in (self.curve_width, self.curve_line, self.curve_markers):
-            widget.blockSignals(True)
-        self.curve_width.setValue(style.width)
-        self.curve_line.setCurrentIndex(max(0, self.curve_line.findData(style.line_style)))
-        self.curve_markers.setCurrentIndex(max(0, self.curve_markers.findData(style.symbol)))
-        for widget in (self.curve_width, self.curve_line, self.curve_markers):
-            widget.blockSignals(False)
+        with signals_blocked(
+            self.curve_width,
+            self.curve_line,
+            self.curve_markers,
+        ):
+            self.curve_width.setValue(style.width)
+            self.curve_line.setCurrentIndex(max(0, self.curve_line.findData(style.line_style)))
+            self.curve_markers.setCurrentIndex(max(0, self.curve_markers.findData(style.symbol)))
         self._update_curve_preview()
 
     def _load_curve(self) -> None:

@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
+from pyathina.qt_signals import signals_blocked
 
 CURSOR_COLOR = "#00a651"
 _DIGITS = 7
@@ -325,14 +326,11 @@ class InfoBar(QFrame):
         QApplication.clipboard().setText(self.text())
 
     def set_traces(self, names: list[str], current: int) -> None:
-        self.cmb_trace.blockSignals(True)
-        try:
+        with signals_blocked(self.cmb_trace):
             if [self.cmb_trace.itemText(i) for i in range(self.cmb_trace.count())] != names:
                 self.cmb_trace.clear()
                 self.cmb_trace.addItems(names)
             self.cmb_trace.setCurrentIndex(max(0, min(current, len(names) - 1)))
-        finally:
-            self.cmb_trace.blockSignals(False)
         self.cmb_trace.setVisible(len(names) > 1)
         name = self.cmb_trace.currentText()
         self.cmb_trace.setToolTip(

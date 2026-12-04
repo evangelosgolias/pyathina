@@ -33,6 +33,7 @@ from pyathina.viewer import (
     configure_aspect_toggle,
     configure_histogram_toggle,
 )
+from pyathina.qt_signals import signals_blocked
 
 
 XMCD_COMBINATION_PAIRS_METADATA_KEY = "XMCDCombinationPairs"
@@ -1622,12 +1623,9 @@ class InteractiveXMCDWindow(QMainWindow):
                 "Restored all cursors to the captured w1 reference positions."
             )
         self._resample_w2()
-        self.spin_factor.blockSignals(True)
-        self.spin_drift.blockSignals(True)
-        self.spin_factor.setValue(1.0)
-        self.spin_drift.setValue(1.0)
-        self.spin_factor.blockSignals(False)
-        self.spin_drift.blockSignals(False)
+        with signals_blocked(self.spin_factor, self.spin_drift):
+            self.spin_factor.setValue(1.0)
+            self.spin_drift.setValue(1.0)
         self.recalculate()
 
     def result_stack(self) -> ImageStack:
@@ -1863,9 +1861,8 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             self._w2_original.data,
             dtype=np.float64,
         ).copy()
-        self.spin_drift.blockSignals(True)
-        self.spin_drift.setValue(1.0)
-        self.spin_drift.blockSignals(False)
+        with signals_blocked(self.spin_drift):
+            self.spin_drift.setValue(1.0)
         if hasattr(self, "edit_expression"):
             self.edit_expression.setText("w1-w2")
         if hasattr(self, "edit_second_expression"):

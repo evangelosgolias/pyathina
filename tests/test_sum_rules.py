@@ -424,6 +424,19 @@ class WindowTests(unittest.TestCase):
         window.set_region_enabled(True)
         self.assertTrue(window.cmb_region.isEnabled())
 
+    def test_showing_the_settings_sends_no_element_change(self) -> None:
+        # Refilling the element list switched its signals back on in the
+        # middle of _show_settings, so set_element ran while the other
+        # settings were still being put into the widgets.
+        window = self.window
+        self.assertEqual(window.settings.element, "Fe")
+        window.settings.element = "Co"
+        chosen = []
+        window.set_element = chosen.append  # the list's signal calls this
+        window._show_settings()
+        self.assertEqual(chosen, [])
+        self.assertEqual(window.cmb_element.currentData(), "Co")
+
     def test_points_edges_and_elements_undo(self) -> None:
         window = self.window
         post = window.settings.steps.post

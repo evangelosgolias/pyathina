@@ -43,6 +43,7 @@ from pyathina.quantify import parse_line
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
 from pyathina.ui_features import wrap_without_widening
+from pyathina.qt_signals import signals_blocked
 
 APPLY_TO = (
     ("spectrum", "This spectrum"),
@@ -279,34 +280,33 @@ class CalibrateDialog(QDialog):
     def _reference_changed(self) -> None:
         index = self.cmb_reference.currentIndex()
         label, energy, kind = self._references[index]
-        self.cmb_line.blockSignals(True)
-        self.cmb_line.clear()
-        if kind == "fermi":
-            edge = self._fermi_edge()
-            if edge is not None:
-                error = (
-                    f" ± {edge.position_error:.2g}"
-                    if edge.position_error is not None and math.isfinite(edge.position_error)
-                    else ""
-                )
-                self.cmb_line.addItem(
-                    f"Fermi edge of the data (fitted at {edge.position:.3f}{error} eV, "
-                    f"width {edge.fwhm:.2f} eV)",
-                    edge.position,
-                )
+        with signals_blocked(self.cmb_line):
+            self.cmb_line.clear()
+            if kind == "fermi":
+                edge = self._fermi_edge()
+                if edge is not None:
+                    error = (
+                        f" ± {edge.position_error:.2g}"
+                        if edge.position_error is not None and math.isfinite(edge.position_error)
+                        else ""
+                    )
+                    self.cmb_line.addItem(
+                        f"Fermi edge of the data (fitted at {edge.position:.3f}{error} eV, "
+                        f"width {edge.fwhm:.2f} eV)",
+                        edge.position,
+                    )
+                else:
+                    self.cmb_line.addItem(f"Fermi edge: {self._fermi_error}", None)
+                self.cmb_line.setEnabled(False)
             else:
-                self.cmb_line.addItem(f"Fermi edge: {self._fermi_error}", None)
-            self.cmb_line.setEnabled(False)
-        else:
-            for name, position in self._lines:
-                self.cmb_line.addItem(f"{name} (fitted at {position:.2f} eV)", position)
-            if not self._lines:
-                self.cmb_line.addItem(self._no_line, None)
-            self.cmb_line.setEnabled(bool(self._lines))
-            matching = self._matching_line(label)
-            if matching is not None:
-                self.cmb_line.setCurrentIndex(matching)
-        self.cmb_line.blockSignals(False)
+                for name, position in self._lines:
+                    self.cmb_line.addItem(f"{name} (fitted at {position:.2f} eV)", position)
+                if not self._lines:
+                    self.cmb_line.addItem(self._no_line, None)
+                self.cmb_line.setEnabled(bool(self._lines))
+                matching = self._matching_line(label)
+                if matching is not None:
+                    self.cmb_line.setCurrentIndex(matching)
         if kind == "line":
             hint = TABLE_HINT
         elif kind == "fermi" and self._axis == "binding":
@@ -319,13 +319,12 @@ class CalibrateDialog(QDialog):
         else:
             hint = "Type the energy this line should have."
         self.lbl_reference_hint.setText(hint)
-        self.spin_reference.blockSignals(True)
-        if energy is not None:
-            self.spin_reference.setValue(energy)
-        else:
-            fitted = self.fitted_energy()
-            self.spin_reference.setValue(fitted if fitted is not None else 0.0)
-        self.spin_reference.blockSignals(False)
+        with signals_blocked(self.spin_reference):
+            if energy is not None:
+                self.spin_reference.setValue(energy)
+            else:
+                fitted = self.fitted_energy()
+                self.spin_reference.setValue(fitted if fitted is not None else 0.0)
         self._show_shift()
 
     def _matching_line(self, reference: str) -> int | None:
@@ -376,24 +375,23 @@ class CalibrateDialog(QDialog):
 
     def _apply_changed(self, *_args) -> None:
         apply_to = self.apply_to()
-        self.chk_keep.blockSignals(True)
-        if apply_to == "dataset":
-            # The dataset's axis moves: its history keeps the shift.
-            self.chk_keep.setChecked(True)
-            self.chk_keep.setEnabled(False)
-            self.chk_keep.setToolTip("The dataset's energy axis moves: its metadata keeps the shift")
-        elif apply_to == "spectrum" and not self._has_dataset:
-            self.chk_keep.setChecked(False)
-            self.chk_keep.setEnabled(False)
-            self.chk_keep.setToolTip("This spectrum has no dataset to keep it in")
-        else:
-            self.chk_keep.setChecked(self._keep_wanted)
-            self.chk_keep.setEnabled(True)
-            self.chk_keep.setToolTip(
-                "Note the shift in the metadata of the datasets of the spectra "
-                "it moves (their energies stay)"
-            )
-        self.chk_keep.blockSignals(False)
+        with signals_blocked(self.chk_keep):
+            if apply_to == "dataset":
+                # The dataset's axis moves: its history keeps the shift.
+                self.chk_keep.setChecked(True)
+                self.chk_keep.setEnabled(False)
+                self.chk_keep.setToolTip("The dataset's energy axis moves: its metadata keeps the shift")
+            elif apply_to == "spectrum" and not self._has_dataset:
+                self.chk_keep.setChecked(False)
+                self.chk_keep.setEnabled(False)
+                self.chk_keep.setToolTip("This spectrum has no dataset to keep it in")
+            else:
+                self.chk_keep.setChecked(self._keep_wanted)
+                self.chk_keep.setEnabled(True)
+                self.chk_keep.setToolTip(
+                    "Note the shift in the metadata of the datasets of the spectra "
+                    "it moves (their energies stay)"
+                )
 
     def _keep_toggled(self, on: bool) -> None:
         self._keep_wanted = bool(on)

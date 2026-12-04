@@ -183,6 +183,7 @@ from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
 )
+from pyathina.qt_signals import signals_blocked
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1060,11 +1061,8 @@ class DatasetScalingDialog(QDialog):
 
     def _set_axis_text(self, axis: str, key: str, value: float) -> None:
         edit = self._line_edit(self._rows[axis], key)
-        edit.blockSignals(True)
-        try:
+        with signals_blocked(edit):
             edit.setText(self._format_scaling_value(value))
-        finally:
-            edit.blockSignals(False)
 
     def _update_axis_calculated(self, axis: str) -> None:
         row = self._rows[axis]
@@ -1966,13 +1964,12 @@ class DatasetImageExportDialog(QDialog):
 
     def _update_formats(self, *_args) -> None:
         previous = self.cmb_format.currentText()
-        self.cmb_format.blockSignals(True)
-        self.cmb_format.clear()
-        for name, (suffix, _file_filter) in self._available_formats().items():
-            self.cmb_format.addItem(name, suffix)
-        index = self.cmb_format.findText(previous)
-        self.cmb_format.setCurrentIndex(max(0, index))
-        self.cmb_format.blockSignals(False)
+        with signals_blocked(self.cmb_format):
+            self.cmb_format.clear()
+            for name, (suffix, _file_filter) in self._available_formats().items():
+                self.cmb_format.addItem(name, suffix)
+            index = self.cmb_format.findText(previous)
+            self.cmb_format.setCurrentIndex(max(0, index))
         if self.cmb_scope.currentData() == "stack":
             self.note.setText(
                 "Stack formats are limited to multi-image TIFF, multi-page "
@@ -3644,12 +3641,9 @@ class WorkspaceDock(QWidget):
             if item_id in self._browser_items
         ]
         if retained_ids:
-            self.data_tree.blockSignals(True)
-            try:
+            with signals_blocked(self.data_tree):
                 for item_id in retained_ids:
                     self._browser_items[item_id].setSelected(True)
-            finally:
-                self.data_tree.blockSignals(False)
             self._selected_dataset_order = retained_ids
         self._show_folder_sizes()
         self.data_tree.show_empty_hint(root_item.childCount() == 0)
@@ -4142,11 +4136,8 @@ class WorkspaceDock(QWidget):
             return
         if not new_name or new_name == old_name:
             if tree_item.text(0) != old_name:
-                self.data_tree.blockSignals(True)
-                try:
+                with signals_blocked(self.data_tree):
                     tree_item.setText(0, old_name)
-                finally:
-                    self.data_tree.blockSignals(False)
             return
         if node_type == "dataset":
             self.rename_item_to_requested.emit(str(node_id), new_name)
@@ -5246,9 +5237,8 @@ class ProcessingPanel(QWidget):
                 if key == "clear":
                     continue
                 selected = key == mode_key
-                button.blockSignals(True)
-                button.setChecked(selected)
-                button.blockSignals(False)
+                with signals_blocked(button):
+                    button.setChecked(selected)
                 self._button_state(button, selected, off_role=None)
         finally:
             self.draw_button_group.setExclusive(True)
@@ -6263,9 +6253,8 @@ class ProcessingPanel(QWidget):
             (self.btn_measure_distance, distance),
             (self.btn_measure_angle, angle),
         ):
-            button.blockSignals(True)
-            button.setChecked(checked)
-            button.blockSignals(False)
+            with signals_blocked(button):
+                button.setChecked(checked)
         self._set_measurement_controls_active(distance or angle)
 
     def _measure_distance_toggled(self, enabled: bool) -> None:
@@ -6635,14 +6624,13 @@ class ProcessingPanel(QWidget):
     def _fill_stxm_datasets(self) -> None:
         combo = self.cmb_stxm_i0_dataset
         current = str(combo.currentData() or "")
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("(pick a dataset)", "")
-        provider = self.stxm_dataset_provider
-        for name, item_id in provider() if callable(provider) else []:
-            combo.addItem(str(name), str(item_id))
-        combo.setCurrentIndex(max(0, combo.findData(current)))
-        combo.blockSignals(False)
+        with signals_blocked(combo):
+            combo.clear()
+            combo.addItem("(pick a dataset)", "")
+            provider = self.stxm_dataset_provider
+            for name, item_id in provider() if callable(provider) else []:
+                combo.addItem(str(name), str(item_id))
+            combo.setCurrentIndex(max(0, combo.findData(current)))
 
     def stxm_i0_source(self) -> str:
         """Where I₀ comes from: "roi", "value" or "dataset"."""
@@ -6729,11 +6717,10 @@ class ProcessingPanel(QWidget):
                 (self.spin_stxm_on, on),
                 (self.spin_stxm_width, width),
             ):
-                spin.blockSignals(True)
-                if spin is not self.spin_stxm_width:
-                    spin.setRange(0, max(0, count - 1))
-                spin.setValue(int(value))
-                spin.blockSignals(False)
+                with signals_blocked(spin):
+                    if spin is not self.spin_stxm_width:
+                        spin.setRange(0, max(0, count - 1))
+                    spin.setValue(int(value))
             self._stxm_width_suffix(self.spin_stxm_width.value())
             if enabled:
                 self.cmb_stxm_map_from.setCurrentIndex(
@@ -6801,13 +6788,10 @@ class ProcessingPanel(QWidget):
         self.lbl_four_d_target.setText(self._four_d_target_text(item))
         self.spin_reference.setMaximum(frame_max)
         if current_frame is not None:
-            self.spin_reference.blockSignals(True)
-            try:
+            with signals_blocked(self.spin_reference):
                 self.spin_reference.setValue(
                     max(0, min(int(current_frame), frame_max))
                 )
-            finally:
-                self.spin_reference.blockSignals(False)
         for widget in (
             *self.draw_shape_buttons.values(),
             self.chk_profile_roi,
@@ -6903,9 +6887,8 @@ class ProcessingPanel(QWidget):
         )
         self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
         if roi_available is not None or not enabled:
-            self.chk_alignment_roi.blockSignals(True)
-            self.chk_alignment_roi.setChecked(bool(enabled and roi_available))
-            self.chk_alignment_roi.blockSignals(False)
+            with signals_blocked(self.chk_alignment_roi):
+                self.chk_alignment_roi.setChecked(bool(enabled and roi_available))
         self.btn_linked_view.setEnabled(enabled)
         self.btn_rotate_image_from_metadata.setEnabled(enabled)
         self.btn_image_calculation.setEnabled(True)
@@ -7139,14 +7122,12 @@ class ProcessingPanel(QWidget):
         self._global_reference_visible = bool(
             global_reference_visible and self._global_reference_set
         )
-        self.btn_manual_drift.blockSignals(True)
-        self.btn_manual_drift.setChecked(self._manual_enabled)
-        self.btn_manual_drift.blockSignals(False)
-        self.chk_click_drift.blockSignals(True)
-        self.chk_click_drift.setChecked(
-            bool(click_mode and self._manual_enabled and anchor_set)
-        )
-        self.chk_click_drift.blockSignals(False)
+        with signals_blocked(self.btn_manual_drift):
+            self.btn_manual_drift.setChecked(self._manual_enabled)
+        with signals_blocked(self.chk_click_drift):
+            self.chk_click_drift.setChecked(
+                bool(click_mode and self._manual_enabled and anchor_set)
+            )
         self.btn_set_manual_anchor.setEnabled(self._manual_enabled)
         self.manual_tools.setVisible(self._manual_enabled)
         self.lbl_manual_hint.setVisible(not self._manual_enabled)
@@ -7185,11 +7166,10 @@ class ProcessingPanel(QWidget):
         self.btn_global_reference_drift.setEnabled(
             global_controls_enabled
         )
-        self.btn_show_global_reference.blockSignals(True)
-        self.btn_show_global_reference.setChecked(
-            bool(global_controls_enabled and self._global_reference_visible)
-        )
-        self.btn_show_global_reference.blockSignals(False)
+        with signals_blocked(self.btn_show_global_reference):
+            self.btn_show_global_reference.setChecked(
+                bool(global_controls_enabled and self._global_reference_visible)
+            )
         self._update_manual_anchor_style()
         self._update_manual_enable_style()
 
@@ -8258,9 +8238,8 @@ class MeasurementReportWindow(QDialog):
             if str(mode) == "angle"
             else "Distance measurement"
         )
-        self.btn_angle.blockSignals(True)
-        self.btn_angle.setChecked(str(mode) == "angle")
-        self.btn_angle.blockSignals(False)
+        with signals_blocked(self.btn_angle):
+            self.btn_angle.setChecked(str(mode) == "angle")
         self.lbl_positions.setText(str(positions_html))
         self.lbl_values.setText(str(text))
 
@@ -8794,13 +8773,11 @@ class StackDisplayWindow(QMainWindow):
             bool(defaults.get("lock_contrast", False))
         )
         apply_class_colors(self)  # a class map keeps its class colors
-        self.chk_lock_aspect.blockSignals(True)
-        self.chk_lock_aspect.setChecked(aspect_locked)
-        self.chk_lock_aspect.blockSignals(False)
+        with signals_blocked(self.chk_lock_aspect):
+            self.chk_lock_aspect.setChecked(aspect_locked)
         self.viewer.set_aspect_locked(aspect_locked)
-        self.chk_tight_area.blockSignals(True)
-        self.chk_tight_area.setChecked(tight_area)
-        self.chk_tight_area.blockSignals(False)
+        with signals_blocked(self.chk_tight_area):
+            self.chk_tight_area.setChecked(tight_area)
         if tight_area:
             # Saved viewer dimensions describe the previous toolbar/histogram
             # layout. Restoring them asynchronously would undo the initial
@@ -9716,10 +9693,9 @@ class StackDisplayWindow(QMainWindow):
         if not chunked:
             return
         for control in (self.chunk_slider, self.spin_chunk):
-            control.blockSignals(True)
-            control.setRange(0, info.count - 1)
-            control.setValue(info.index)
-            control.blockSignals(False)
+            with signals_blocked(control):
+                control.setRange(0, info.count - 1)
+                control.setValue(info.index)
         # 0-based on both sides, as for layers.
         self.spin_chunk.setSuffix(f"/{info.count - 1}")
         text = info.value_text()
@@ -9758,9 +9734,8 @@ class StackDisplayWindow(QMainWindow):
 
     def set_all_chunks(self, enabled: bool) -> None:
         """Show the All chunks switch state (without signalling)."""
-        self.btn_all_chunks.blockSignals(True)
-        self.btn_all_chunks.setChecked(bool(enabled))
-        self.btn_all_chunks.blockSignals(False)
+        with signals_blocked(self.btn_all_chunks):
+            self.btn_all_chunks.setChecked(bool(enabled))
 
     def make_info_cursor(self) -> InfoCursor:
         """Cursor A on the image (⌘I): reads a pixel's value on the layer
@@ -9825,9 +9800,8 @@ class StackDisplayWindow(QMainWindow):
         self.current_index = max(0, min(int(index), self.stack.n_images - 1))
         z_value = self.stack.z_value(self.current_index)
         for control in (self.slider, self.spin_layer):
-            control.blockSignals(True)
-            control.setValue(self.current_index)
-            control.blockSignals(False)
+            with signals_blocked(control):
+                control.setValue(self.current_index)
         # 0-based on both sides: the last of N layers reads (N-1)/(N-1).
         self.spin_layer.setSuffix(f"/{max(0, self.stack.n_images - 1)}")
         info = self._layer_info_text(z_value)
@@ -9987,9 +9961,8 @@ class StackDisplayWindow(QMainWindow):
     ) -> None:
         self._contrast_mode = str(mode)
         if unlock:
-            self.chk_lock_levels.blockSignals(True)
-            self.chk_lock_levels.setChecked(False)
-            self.chk_lock_levels.blockSignals(False)
+            with signals_blocked(self.chk_lock_levels):
+                self.chk_lock_levels.setChecked(False)
         self._update_visible_contrast(force=force)
 
     def _set_contrast_locked(self, locked: bool) -> None:
@@ -10066,9 +10039,8 @@ class StackDisplayWindow(QMainWindow):
         # Same rule as the Auto button: the region's minimum and maximum.
         self._contrast_mode = "auto"
         low, high = self._contrast_levels(finite)
-        self.chk_lock_levels.blockSignals(True)
-        self.chk_lock_levels.setChecked(True)
-        self.chk_lock_levels.blockSignals(False)
+        with signals_blocked(self.chk_lock_levels):
+            self.chk_lock_levels.setChecked(True)
         self.viewer.hist.setLevels(low, high)
         self._has_contrast_levels = True
         self._update_histogram_level_fields()

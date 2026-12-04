@@ -51,6 +51,7 @@ from pyathina.point_trace import (
 )
 from pyathina.theme import apply_plot_theme
 from pyathina.toolbar import Toolbar, ToolButton, captioned
+from pyathina.qt_signals import signals_blocked
 
 
 LOGGER = logging.getLogger(__name__)
@@ -799,9 +800,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.btn_auto_contrast.setEnabled(has_image)
         self.btn_hist_mean_sigma.setEnabled(has_image)
         self.btn_copy_display.setEnabled(has_image)
-        self.spin_profile_width.blockSignals(True)
-        self.spin_profile_width.setValue(self._profile_width)
-        self.spin_profile_width.blockSignals(False)
+        with signals_blocked(self.spin_profile_width):
+            self.spin_profile_width.setValue(self._profile_width)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setLabel("left", self._y_label)
 

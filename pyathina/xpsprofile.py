@@ -19,6 +19,7 @@ from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.qt_signals import signals_blocked
 
 
 DEFAULT_XPS_ENERGY_PER_PIXEL = 0.00558659
@@ -410,11 +411,8 @@ class XPSProfileWindow(LineProfileWindow):
         self._refresh_trace_line()
 
     def _update_xps_scale_status(self) -> None:
-        self.btn_set_xps_scale.blockSignals(True)
-        try:
+        with signals_blocked(self.btn_set_xps_scale):
             self.btn_set_xps_scale.setChecked(bool(self._scale_markers_visible))
-        finally:
-            self.btn_set_xps_scale.blockSignals(False)
         if self._scale_markers_visible:
             state = "primary"
             tooltip = "Commit the current Low KE and High KE marker positions"
@@ -520,10 +518,7 @@ class XPSProfileWindow(LineProfileWindow):
         self._xps_scale = None
         self._scale_markers_visible = False
         self._trace_fraction = None
-        self.btn_trace_dispersion.blockSignals(True)
-        try:
+        with signals_blocked(self.btn_trace_dispersion):
             self.btn_trace_dispersion.setChecked(False)
-        finally:
-            self.btn_trace_dispersion.blockSignals(False)
         self._trace_line.hide()
         self._update_xps_scale_status()

@@ -329,6 +329,7 @@ from pyathina.xmcd import (
 from pyathina.xmld import XMLDFitInspectionWindow
 from pyathina.xps_periodic_table import XPSPeriodicTableWindow
 from pyathina.zprofile import TProfileWindow, ZProfileWindow
+from pyathina.qt_signals import signals_blocked
 
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
@@ -3086,13 +3087,8 @@ class MainWindow(
         button = self._alignment_method_buttons().get(str(method))
         if button is None:
             button = self.processing.radio_correlation
-        for candidate in self._alignment_method_buttons().values():
-            candidate.blockSignals(True)
-        try:
+        with signals_blocked(*self._alignment_method_buttons().values()):
             button.setChecked(True)
-        finally:
-            for candidate in self._alignment_method_buttons().values():
-                candidate.blockSignals(False)
         self.processing._update_registration_controls()
 
     def _alignment_settings_payload(self) -> dict:
@@ -8522,9 +8518,8 @@ class MainWindow(
         if method == "drawn_profile":
             display.viewer.clear_line_profile_roi()
             if self._active_stack_display_window is display:
-                self.processing.chk_line_roi.blockSignals(True)
-                self.processing.chk_line_roi.setChecked(False)
-                self.processing.chk_line_roi.blockSignals(False)
+                with signals_blocked(self.processing.chk_line_roi):
+                    self.processing.chk_line_roi.setChecked(False)
         self.statusBar().showMessage(
             f"Removed background from {item.name}; backup retained."
         )
@@ -11492,9 +11487,8 @@ class MainWindow(
         """The On image buttons of a saved profile's windows."""
         for profile_window in self._saved_profile_viewers_for_item(str(item_id)):
             if profile_window.chk_show_source.isChecked() != bool(shown):
-                profile_window.chk_show_source.blockSignals(True)
-                profile_window.chk_show_source.setChecked(bool(shown))
-                profile_window.chk_show_source.blockSignals(False)
+                with signals_blocked(profile_window.chk_show_source):
+                    profile_window.chk_show_source.setChecked(bool(shown))
 
     def _recolor_saved_profile(self, item: ExperimentItem, color: str) -> None:
         """A saved profile's curve takes the new color of its mark: in its
@@ -12081,19 +12075,16 @@ class MainWindow(
 
         if self.processing.chk_alignment_roi.isChecked():
             window.show_roi(True)
-        self.processing.chk_profile_roi.blockSignals(True)
-        self.processing.chk_profile_roi.setChecked(window.viewer.has_roi())
-        self.processing.chk_profile_roi.blockSignals(False)
-        self.processing.chk_operations_roi.blockSignals(True)
-        self.processing.chk_operations_roi.setChecked(
-            window.viewer.has_roi()
-        )
-        self.processing.chk_operations_roi.blockSignals(False)
-        self.processing.chk_line_roi.blockSignals(True)
-        self.processing.chk_line_roi.setChecked(
-            window.viewer.has_line_profile_roi()
-        )
-        self.processing.chk_line_roi.blockSignals(False)
+        with signals_blocked(self.processing.chk_profile_roi):
+            self.processing.chk_profile_roi.setChecked(window.viewer.has_roi())
+        with signals_blocked(self.processing.chk_operations_roi):
+            self.processing.chk_operations_roi.setChecked(
+                window.viewer.has_roi()
+            )
+        with signals_blocked(self.processing.chk_line_roi):
+            self.processing.chk_line_roi.setChecked(
+                window.viewer.has_line_profile_roi()
+            )
         if item.item_id not in self._interactive_xmcd_items:
             self._update_browser_active_item(item_id)
         self.statusBar().showMessage(f"Operations target: {item.name}")
@@ -12124,8 +12115,7 @@ class MainWindow(
         )
         if reference_frame is None:
             return
-        self.processing.spin_reference.blockSignals(True)
-        try:
+        with signals_blocked(self.processing.spin_reference):
             self.processing.spin_reference.setValue(
                 max(
                     self.processing.spin_reference.minimum(),
@@ -12135,8 +12125,6 @@ class MainWindow(
                     ),
                 )
             )
-        finally:
-            self.processing.spin_reference.blockSignals(False)
 
     def _update_browser_active_item(self, item_id: str) -> None:
         """Update active styling without touching accessible selection state."""
@@ -12492,12 +12480,10 @@ class MainWindow(
         context = self._active_context(show_message=visible)
         if context is None:
             if visible:
-                self.processing.chk_profile_roi.blockSignals(True)
-                self.processing.chk_profile_roi.setChecked(False)
-                self.processing.chk_profile_roi.blockSignals(False)
-                self.processing.chk_operations_roi.blockSignals(True)
-                self.processing.chk_operations_roi.setChecked(False)
-                self.processing.chk_operations_roi.blockSignals(False)
+                with signals_blocked(self.processing.chk_profile_roi):
+                    self.processing.chk_profile_roi.setChecked(False)
+                with signals_blocked(self.processing.chk_operations_roi):
+                    self.processing.chk_operations_roi.setChecked(False)
             return
         _, window = context
         window.show_roi(visible)
@@ -12505,17 +12491,14 @@ class MainWindow(
             self.processing.chk_profile_roi,
             self.processing.chk_operations_roi,
         ):
-            checkbox.blockSignals(True)
-            checkbox.setChecked(visible)
-            checkbox.blockSignals(False)
+            with signals_blocked(checkbox):
+                checkbox.setChecked(visible)
         if not visible and self.processing.chk_alignment_roi.isChecked():
-            self.processing.chk_alignment_roi.blockSignals(True)
-            self.processing.chk_alignment_roi.setChecked(False)
-            self.processing.chk_alignment_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_alignment_roi):
+                self.processing.chk_alignment_roi.setChecked(False)
         elif visible and not self.processing.chk_alignment_roi.isChecked():
-            self.processing.chk_alignment_roi.blockSignals(True)
-            self.processing.chk_alignment_roi.setChecked(True)
-            self.processing.chk_alignment_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_alignment_roi):
+                self.processing.chk_alignment_roi.setChecked(True)
 
     def save_active_roi_view(self) -> None:
         context = self._active_context()
@@ -12967,26 +12950,22 @@ class MainWindow(
         context = self._active_context(show_message=visible)
         if context is None:
             if visible:
-                self.processing.chk_alignment_roi.blockSignals(True)
-                self.processing.chk_alignment_roi.setChecked(False)
-                self.processing.chk_alignment_roi.blockSignals(False)
+                with signals_blocked(self.processing.chk_alignment_roi):
+                    self.processing.chk_alignment_roi.setChecked(False)
             return
         _, window = context
         window.show_roi(visible)
-        self.processing.chk_profile_roi.blockSignals(True)
-        self.processing.chk_profile_roi.setChecked(visible)
-        self.processing.chk_profile_roi.blockSignals(False)
-        self.processing.chk_operations_roi.blockSignals(True)
-        self.processing.chk_operations_roi.setChecked(visible)
-        self.processing.chk_operations_roi.blockSignals(False)
+        with signals_blocked(self.processing.chk_profile_roi):
+            self.processing.chk_profile_roi.setChecked(visible)
+        with signals_blocked(self.processing.chk_operations_roi):
+            self.processing.chk_operations_roi.setChecked(visible)
 
     def show_active_line_roi(self, visible: bool) -> None:
         context = self._active_line_profile_source(show_message=visible)
         if context is None:
             if visible:
-                self.processing.chk_line_roi.blockSignals(True)
-                self.processing.chk_line_roi.setChecked(False)
-                self.processing.chk_line_roi.blockSignals(False)
+                with signals_blocked(self.processing.chk_line_roi):
+                    self.processing.chk_line_roi.setChecked(False)
             return
         _, display = context
         if not visible:
@@ -13120,9 +13099,8 @@ class MainWindow(
             return
         display.viewer.clear_line_profile_roi()
         if display.item_id == self.active_window_id:
-            self.processing.chk_line_roi.blockSignals(True)
-            self.processing.chk_line_roi.setChecked(False)
-            self.processing.chk_line_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_line_roi):
+                self.processing.chk_line_roi.setChecked(False)
 
     def _clear_xps_profile_overlay(self, window=None) -> None:
         profile_window = window or self.xps_profile_window
@@ -13162,9 +13140,8 @@ class MainWindow(
                 self.processing.chk_operations_roi,
                 self.processing.chk_alignment_roi,
             ):
-                checkbox.blockSignals(True)
-                checkbox.setChecked(False)
-                checkbox.blockSignals(False)
+                with signals_blocked(checkbox):
+                    checkbox.setChecked(False)
 
     def _set_z_profile_source_frame(self, index: int) -> None:
         profile_window = self.z_profile_window
@@ -13261,11 +13238,8 @@ class MainWindow(
         index = window.cmb_energy_mode.findData(str(mode).upper())
         if index < 0:
             return
-        window.cmb_energy_mode.blockSignals(True)
-        try:
+        with signals_blocked(window.cmb_energy_mode):
             window.cmb_energy_mode.setCurrentIndex(index)
-        finally:
-            window.cmb_energy_mode.blockSignals(False)
 
     def _xps_display_axis(
         self,
@@ -14203,9 +14177,7 @@ class MainWindow(
                 window.spin_wf,
                 window.cmb_energy_mode,
             )
-            for widget in widgets:
-                widget.blockSignals(True)
-            try:
+            with signals_blocked(*widgets):
                 if stv is not None:
                     window.spin_stv.setValue(float(stv))
                 if epp is not None:
@@ -14219,9 +14191,6 @@ class MainWindow(
                 )
                 if index >= 0:
                     window.cmb_energy_mode.setCurrentIndex(index)
-            finally:
-                for widget in widgets:
-                    widget.blockSignals(False)
         scale = params.get("scale")
         if isinstance(scale, dict):
             low_ke_xy = scale.get("low_ke_xy", (0.0, 0.0))
@@ -14882,9 +14851,8 @@ class MainWindow(
         spin = getattr(window, "spin_profile_width", None) if window else None
         if spin is None:
             return
-        spin.blockSignals(True)
-        spin.setValue(max(1, int(width)))
-        spin.blockSignals(False)
+        with signals_blocked(spin):
+            spin.setValue(max(1, int(width)))
 
     @property
     def line_profile_width(self) -> int:
@@ -15393,9 +15361,8 @@ class MainWindow(
             display.set_line_width(self._window_profile_width(window))
             display.viewer.set_line_endpoint_labels_visible(False)
             display.start_line_roi(self._window_profile_width(window))
-            self.processing.chk_line_roi.blockSignals(True)
-            self.processing.chk_line_roi.setChecked(True)
-            self.processing.chk_line_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_line_roi):
+                self.processing.chk_line_roi.setChecked(True)
 
     def _on_xps_energy_settings_changed(
         self,
@@ -16919,23 +16886,20 @@ class MainWindow(
                     self.processing.chk_profile_roi,
                     self.processing.chk_operations_roi,
                 ):
-                    checkbox.blockSignals(True)
-                    checkbox.setChecked(visible)
-                    checkbox.blockSignals(False)
+                    with signals_blocked(checkbox):
+                        checkbox.setChecked(visible)
                 if (
                     not visible
                     and self.processing.chk_alignment_roi.isChecked()
                 ):
-                    self.processing.chk_alignment_roi.blockSignals(True)
-                    self.processing.chk_alignment_roi.setChecked(False)
-                    self.processing.chk_alignment_roi.blockSignals(False)
+                    with signals_blocked(self.processing.chk_alignment_roi):
+                        self.processing.chk_alignment_roi.setChecked(False)
                 elif (
                     visible
                     and not self.processing.chk_alignment_roi.isChecked()
                 ):
-                    self.processing.chk_alignment_roi.blockSignals(True)
-                    self.processing.chk_alignment_roi.setChecked(True)
-                    self.processing.chk_alignment_roi.blockSignals(False)
+                    with signals_blocked(self.processing.chk_alignment_roi):
+                        self.processing.chk_alignment_roi.setChecked(True)
                 pending = self._pending_profile_after_draw.get(item_key)
                 if (
                     pending in {"z", "stxm_od"}
@@ -17870,23 +17834,18 @@ class MainWindow(
         )
         self.processing.spin_reference.setValue(reference_index)
         if auto_roi:
-            self.processing.chk_alignment_roi.blockSignals(True)
-            self.processing.chk_alignment_roi.setChecked(True)
-            self.processing.chk_alignment_roi.blockSignals(False)
-            self.processing.chk_profile_roi.blockSignals(True)
-            self.processing.chk_profile_roi.setChecked(True)
-            self.processing.chk_profile_roi.blockSignals(False)
-            self.processing.chk_operations_roi.blockSignals(True)
-            self.processing.chk_operations_roi.setChecked(True)
-            self.processing.chk_operations_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_alignment_roi):
+                self.processing.chk_alignment_roi.setChecked(True)
+            with signals_blocked(self.processing.chk_profile_roi):
+                self.processing.chk_profile_roi.setChecked(True)
+            with signals_blocked(self.processing.chk_operations_roi):
+                self.processing.chk_operations_roi.setChecked(True)
         elif self.processing.chk_alignment_roi.isChecked():
             display.show_roi(True)
-            self.processing.chk_profile_roi.blockSignals(True)
-            self.processing.chk_profile_roi.setChecked(True)
-            self.processing.chk_profile_roi.blockSignals(False)
-            self.processing.chk_operations_roi.blockSignals(True)
-            self.processing.chk_operations_roi.setChecked(True)
-            self.processing.chk_operations_roi.blockSignals(False)
+            with signals_blocked(self.processing.chk_profile_roi):
+                self.processing.chk_profile_roi.setChecked(True)
+            with signals_blocked(self.processing.chk_operations_roi):
+                self.processing.chk_operations_roi.setChecked(True)
             roi = item.stack.physical_roi_to_pixel(
                 display.viewer.get_roi_bounds()
             )
