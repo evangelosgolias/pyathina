@@ -30,10 +30,11 @@ import xarray as xr
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina import energy_calibration as ec
 from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
-from pyathina.calibrate_dialog import CalibrateDialog, Calibration, signed
+from pyathina.calibrate_dialog import CalibrateDialog, Calibration, CalibrationSteps, signed
 from pyathina.experiment import ExperimentItem
 from pyathina.fit_maps_dialog import (
     TRIAL_PIXELS,
@@ -46,7 +47,7 @@ from pyathina.fit_maps_dialog import (
 from pyathina.image_operations import append_operation_name
 from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
-from pyathina.peak_fit_window import PeakFitWindow
+from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify_window import FitEntry, QuantifyWindow
 from pyathina.spectrum_sets import SetSpectrum
@@ -516,6 +517,13 @@ class PeakFitMixin:
                 item.item_id, shifted, update_name=False, whole=True
             )
             self._refresh_views_of_item(item)
+            z_window = self.z_profile_window
+            if (
+                item.item_id == self.active_window_id
+                and z_window is not None
+                and z_window.isVisible()
+            ):  # the Z profile of the image shows the new energies
+                self.plot_z_profile(show_errors=False, bring_to_front=False)
             return
         profile = item.profile
         if profile is None:
@@ -561,6 +569,127 @@ class PeakFitMixin:
                 data_array.attrs[CALIBRATION_METADATA_KEY] = notes
             else:
                 data_array.attrs.pop(CALIBRATION_METADATA_KEY, None)
+
+    # ------------------------------------- calibration from a profile window
+    def _is_energy_curve(self, target) -> bool:
+        """A curve on an energy axis (binding, kinetic or photon energy,
+        the start voltage): Process ▾ > Calibrate energy… belongs to these."""
+        if self._is_xps_curve(target):
+            return True
+        labels = [self._profile_target_axis_labels(target)[0]]
+        plot_widget = getattr(target, "plot_widget", None)
+        if plot_widget is not None:  # the axis name the graph shows
+            labels.append(plot_widget.getPlotItem().getAxis("bottom").labelText)
+        text = " ".join(str(label or "") for label in labels).casefold()
+        return bool(
+            re.search(r"energy|photon|\bev\b|\bstv\b|start voltage|hν|\bhv\b", text)
+        )
+
+    def open_profile_calibration(self, target) -> None:
+        """Process ▾ > Calibrate energy… of a profile window: the Calibrate
+        dialog on its curve. Without a fit, the lines are found in the data
+        (one peak fitted near each reference line, and the strongest peak)
+        and the Fermi edge in the part of the curve shown; the shift moves
+        the energy axis of the curve's dataset (the image stack of a Z
+        profile, a saved profile) and the open fits of it."""
+        dataset_id, note = self._profile_target_dataset(target)
+        dataset = self.experiment.get(dataset_id) if dataset_id else None
+        if dataset is None:
+            QMessageBox.information(
+                target, "Calibrate energy",
+                note or "This spectrum has no dataset with an energy axis to move.",
+            )
+            return
+        x_values, y_values, _extra = target._operation_profile_data()
+        x = np.asarray(x_values, dtype=np.float64)
+        y = np.asarray(y_values, dtype=np.float64)
+        if x.ndim != 1 or y.shape != x.shape or np.count_nonzero(
+            np.isfinite(x) & np.isfinite(y)
+        ) < 5:
+            QMessageBox.information(
+                target, "Calibrate energy", "The curve has too few points to calibrate."
+            )
+            return
+        x_label, _y_label = self._profile_target_axis_labels(target)
+        axis = guess_axis_mode(x_label)
+        shown = tuple(target.plot_widget.getViewBox().viewRange()[0])
+        fermi = None
+        if axis != "xas":
+            def fermi() -> ec.FermiEdge:
+                return ec.fermi_edge(x, y, binding_energy=axis == "binding", fit_range=shown)
+        dialog = CalibrateDialog(
+            self._profile_target_label(target),
+            ec.data_lines(x, y, axis),
+            axis=axis,
+            fermi=fermi,
+            dataset_name=dataset.name,
+            line_label="Line in the data",
+            no_line="No peak found in the curve",
+            fermi_where="in the part of the curve shown",
+            apply_choices=("dataset",),
+            parent=target,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.apply_profile_calibration(target, dialog.calibration(), dataset_id)
+
+    def apply_profile_calibration(
+        self, target, calibration: Calibration, dataset_id: str
+    ) -> None:
+        """Move the energy axis of ``dataset_id`` by ``calibration.shift``
+        (noted in its metadata), and the open fits of it; one step of
+        ``target``'s Undo (⌘Z, Edit > Undo)."""
+        delta = float(calibration.shift)
+        dataset = self.experiment.get(dataset_id)
+        if dataset is None or not np.isfinite(delta) or delta == 0.0:
+            return
+        self._calibration_count += 1
+        number = self._calibration_count
+        record = dict(
+            calibration.record(),
+            applied_to="dataset",
+            profile=self._profile_target_label(target),
+            id=uuid4().hex,
+            created_utc=datetime.now(timezone.utc).isoformat(),
+        )
+        self._calibrations[number] = {
+            "delta": delta,
+            "record": record,
+            "actions": [("axis", dataset_id), ("note", dataset_id)],
+            "applied": False,
+        }
+        self._step_calibration(number, undo=False)
+        for window in self.peak_fit_windows:
+            if getattr(window, "dataset_id", None) == dataset_id:
+                window.shift_energies(delta, in_dataset=True)
+        self._profile_calibration_steps(target).add(number)
+        self.statusBar().showMessage(
+            f"Shifted the energies of every spectrum of {dataset.name} by "
+            f"{signed(delta)} eV; ⌘Z takes it back."
+        )
+
+    def _profile_calibration_steps(self, target) -> CalibrationSteps:
+        """The calibrations made from a profile window, for its Undo."""
+        steps = getattr(target, "calibration_steps", None)
+        if steps is None:
+            steps = CalibrationSteps(
+                target.plot_widget.marquee,
+                lambda number, undo: self._step_profile_calibration(number, undo),
+            )
+            target.calibration_steps = steps
+        return steps
+
+    def _step_profile_calibration(self, number: int, undo: bool) -> None:
+        entry = self._calibrations.get(number)
+        if entry is None:
+            return
+        self._step_calibration(number, undo=undo)
+        item = self.experiment.get(entry["actions"][0][1])
+        of = f" of {item.name}" if item is not None else ""
+        self.statusBar().showMessage(
+            f"{'Took back' if undo else 'Made again'} the energy calibration{of} "
+            f"({signed(entry['delta'])} eV)."
+        )
 
     # ------------------------------------------------------------- fit maps
     def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:

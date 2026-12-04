@@ -48,7 +48,8 @@ New
   rose plot (:ref:`angle-histogram`).
 * **Preferences > Plots**: defaults for new graphs (:ref:`plot-defaults`).
 * **Process ▾** in the profile windows: Peak fitting, Baseline, Background
-  (XPS curves), Smooth and Normalize on that window's curve.
+  (XPS curves), Smooth, Normalize and Calibrate energy (energy axes) on that
+  window's curve.
 * PNG, JPEG and GIF files import as images; the frames of a GIF become
   layers.
 * Drag datasets from the Data Browser onto a tool's list of datasets (w1
@@ -76,7 +77,9 @@ New
   sits at its reference energy from the XPS table (or one you type), or the
   Fermi edge at 0 eV; for this spectrum, every spectrum of its dataset (its
   energy axis moves) or every open fit; Undo takes it back
-  (:ref:`calibrate`).
+  (:ref:`calibrate`). Also **Process ▾ > Calibrate energy…** in the Z and
+  saved profile windows, without a fit: the line is found in the curve
+  near its reference energy (:ref:`calibrate-profile`).
 * **Fit maps** in Peak fitting: the window's model fitted in every pixel of
   an energy stack, in the background: maps of the area of each line, its
   share and its position, and the fit quality, saved in a new folder;

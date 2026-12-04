@@ -7,6 +7,8 @@ step as the window's own ⌘Z and ⇧⌘Z:
 * the drawing tools of an image (their panel, or the image while they are
   open): the drawing;
 * Peak fitting and XMCD sum rules: their own steps;
+* a profile window after Process ▾ > Calibrate energy…: the calibration,
+  while it is the window's last step (then the views again);
 * an image or graph: the previous view (no Redo);
 * the Data Browser: the last move (no Redo).
 
@@ -144,6 +146,11 @@ class EditUndoMixin:
             layer = front.viewer.drawing_layer
             if layer.is_active():
                 return self._drawing_undo_target(layer)
+        steps = getattr(front, "calibration_steps", None)
+        if steps is not None and (steps.can_undo() or steps.can_redo()):
+            return UndoTarget(
+                "Energy Calibration", steps.can_undo, steps.undo, steps.can_redo, steps.redo
+            )
         controller = controller_for_window(front)
         if controller is not None:
             return UndoTarget("View Change", controller.has_history, controller.previous_view)

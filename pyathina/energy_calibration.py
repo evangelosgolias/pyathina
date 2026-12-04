@@ -11,6 +11,11 @@ density of states:
 
 rising toward high binding energy (falling toward high kinetic energy); on a
 binding-energy axis it then belongs at 0 eV.
+
+A curve without a fit (Process ▾ > Calibrate energy… of a profile window)
+gets its lines from :func:`find_line`: one Voigt on a sloping background
+fitted to the most prominent peak within ± 3 eV of a reference energy (or
+anywhere, for the strongest peak).
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import least_squares
+from scipy.signal import find_peaks, peak_widths
 from scipy.special import erfc
 
 from pyathina import peak_fit as pf
@@ -27,6 +33,10 @@ from pyathina import peak_fit as pf
 # Lines often used to calibrate (their energies come from the XPS table).
 REFERENCE_LINES = (("Au", "4f7/2"), ("Ag", "3d5/2"), ("Cu", "2p3/2"), ("C", "1s"))
 _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
+# How far from its reference energy a line of a curve is looked for (eV).
+SEARCH_EV = 3.0
+# The name of the strongest peak of a curve among its lines.
+STRONGEST = "Strongest peak"
 
 
 def reference_energy(element: str, line: str) -> float | None:
@@ -137,3 +147,134 @@ def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdg
         x, position, sigma, binding_energy=binding_energy
     )
     return FermiEdge(position, error, sigma * _FWHM_PER_SIGMA, full)
+
+
+@dataclass
+class FoundLine:
+    """A peak found and fitted in a curve."""
+
+    position: float
+    position_error: float | None
+    fwhm: float
+
+
+def _sorted_curve(x, y) -> tuple[np.ndarray, np.ndarray]:
+    x = np.asarray(x, dtype=np.float64).reshape(-1)
+    y = np.asarray(y, dtype=np.float64).reshape(-1)
+    if x.shape != y.shape:
+        raise ValueError("x and y differ in length.")
+    keep = np.isfinite(x) & np.isfinite(y)
+    order = np.argsort(x[keep], kind="stable")
+    return x[keep][order], y[keep][order]
+
+
+def find_line(
+    x,
+    y,
+    near: float | None = None,
+    *,
+    search: float = SEARCH_EV,
+    binding_energy: bool | None = None,
+) -> FoundLine:
+    """The position of a line in a curve without a fit: one Voigt fitted
+    to the most prominent peak within ± ``search`` of ``near`` (anywhere
+    when ``near`` is None), over about three times its width, on a Shirley
+    background (rising toward high binding energy, or toward low kinetic
+    energy when ``binding_energy`` is False) or, when ``binding_energy`` is
+    None (XAS), on a sloping line. ValueError when there is no peak
+    there."""
+    xs, ys = _sorted_curve(x, y)
+    if xs.size < 5:
+        raise ValueError("The curve needs at least five points to find a peak.")
+    smooth = pf.smooth3(ys)
+    peaks, properties = find_peaks(smooth, prominence=0.0)
+    if near is not None:
+        near = float(near)
+        inside = np.abs(xs[peaks] - near) <= float(search)
+        peaks = peaks[inside]
+        prominences = properties["prominences"][inside]
+        where = f"within ± {float(search):g} eV of {near:.2f} eV"
+    else:
+        prominences = properties["prominences"]
+        where = "in the curve"
+    # Not a peak of the noise (those stay below about 4.5 σ): σ from the
+    # point-to-point steps.
+    noise = 1.4826 * float(np.median(np.abs(np.diff(ys)))) / math.sqrt(2.0)
+    strong = prominences > 6.0 * noise
+    peaks, prominences = peaks[strong], prominences[strong]
+    if not peaks.size:
+        raise ValueError(f"No peak {where}.")
+    top = int(peaks[int(np.argmax(prominences))])
+    _widths, _heights, left, right = peak_widths(smooth, [top], rel_height=0.5)
+    indices = np.arange(xs.size, dtype=np.float64)
+    step = float(np.median(np.diff(xs))) or 1.0
+    fwhm = float(np.interp(right[0], indices, xs) - np.interp(left[0], indices, xs))
+    fwhm = max(fwhm, 3.0 * step)
+    center = float(xs[top])
+    low, high = center - 1.5 * fwhm, center + 1.5 * fwhm
+    if np.count_nonzero((xs >= low) & (xs <= high)) < 7:  # at least seven points
+        first, last = max(top - 3, 0), min(top + 3, xs.size - 1)
+        low, high = min(low, float(xs[first])), max(high, float(xs[last]))
+    line_model = pf.FitModel(background="linear", fit_range=(low, high))
+    pf.initialize_background(line_model, xs, ys)
+    base = line_model.offset.value + line_model.slope.value * (center - low)
+    model = (
+        line_model
+        if binding_energy is None
+        else pf.FitModel(
+            background="shirley", binding_energy=bool(binding_energy), fit_range=(low, high)
+        )
+    )
+    model.components.append(
+        pf.Component(
+            name="line", shape="voigt",
+            position=pf.Parameter(center),
+            height=pf.Parameter(max(float(smooth[top]) - base, float(prominences.max()) / 2.0)),
+            fwhm_g=pf.Parameter(0.9 * fwhm), fwhm_l=pf.Parameter(0.15 * fwhm),
+        )
+    )
+    if model is not line_model:
+        pf.initialize_background(model, xs, ys)  # the Shirley step from the peak
+    try:
+        result = pf.fit_model(model, xs, ys, position_window=fwhm)
+    except ValueError as exc:
+        raise ValueError(f"The peak at {center:.2f} eV could not be fitted: {exc}") from exc
+    line = result.model.components[0]
+    position = float(line.position.value)
+    if not (math.isfinite(position) and low <= position <= high) or line.height.value <= 0:
+        raise ValueError(f"The peak at {center:.2f} eV could not be fitted.")
+    error = line.position.error
+    error = float(error) if error is not None and math.isfinite(error) else None
+    return FoundLine(position, error, fwhm)
+
+
+def data_lines(
+    x, y, axis: str = "binding", *, search: float = SEARCH_EV
+) -> list[tuple[str, float, float | None]]:
+    """The lines of a curve without a fit, as (name, position, error): on a
+    binding-energy axis each calibration line of the XPS table that is
+    found within ± ``search`` of its energy, then the strongest peak of the
+    curve (unless it is one of those). ``axis``: "binding", "kinetic" or
+    "xas" (no Shirley background)."""
+    xs, ys = _sorted_curve(x, y)
+    if xs.size < 5:
+        return []
+    shirley = {"binding": True, "kinetic": False}.get(axis)
+    lines: list[tuple[str, float, float | None]] = []
+    if axis == "binding":
+        for element, name in REFERENCE_LINES:
+            energy = reference_energy(element, name)
+            if energy is None or not xs[0] - search <= energy <= xs[-1] + search:
+                continue
+            try:
+                found = find_line(xs, ys, energy, search=search, binding_energy=shirley)
+            except ValueError:
+                continue
+            lines.append((f"{element} {name}", found.position, found.position_error))
+    try:
+        strongest = find_line(xs, ys, binding_energy=shirley)
+    except ValueError:
+        return lines
+    if not any(abs(position - strongest.position) < strongest.fwhm / 2.0 for _n, position, _e in lines):
+        lines.append((STRONGEST, strongest.position, strongest.position_error))
+    return lines

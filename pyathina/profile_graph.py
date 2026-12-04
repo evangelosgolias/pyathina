@@ -26,6 +26,7 @@ PROCESS_ACTIONS = (
     ("background", "Background (Shirley, Tougaard)…"),  # XPS curves only
     ("smooth", "Smooth…"),
     ("normalize", "Normalize…"),
+    ("calibrate", "Calibrate energy…"),  # energy axes only
     ("-", ""),
     ("panel", "1D data processing panel"),
 )
@@ -60,14 +61,16 @@ class ProfileGraphMixin:
         self._create_process_menu()
 
     def _create_process_menu(self) -> None:
-        """Process ▾: peak fitting, baseline, background, smoothing and
-        normalization of this window's curve (``process_actions`` by key)."""
+        """Process ▾: peak fitting, baseline, background, smoothing,
+        normalization and energy calibration of this window's curve
+        (``process_actions`` by key)."""
         self.btn_process = ToolButton(
             "Process", "peak",
             tooltip="Fit or process this curve: peak fitting, baseline, "
-            "background, smoothing, normalization",
+            "background, smoothing, normalization, energy calibration",
         )
         self.process_menu = QMenu(self.btn_process)
+        self.process_menu.setToolTipsVisible(True)
         self.process_actions: dict[str, QAction] = {}
         for key, text in PROCESS_ACTIONS:
             if key == "-":

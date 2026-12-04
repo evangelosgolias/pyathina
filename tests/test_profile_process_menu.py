@@ -129,7 +129,7 @@ class ProcessMenuTests(unittest.TestCase):
         self.assertEqual(
             self.entries(z),
             ["Peak fitting…", "Baseline…", "Smooth…", "Normalize…",
-             "1D data processing panel"],
+             "Calibrate energy…", "1D data processing panel"],
         )
         xps = self.window._ensure_xps_profile_window(item_id)
         self.assertIn(BACKGROUND, self.entries(xps))

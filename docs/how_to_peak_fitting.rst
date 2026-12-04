@@ -196,6 +196,23 @@ Undo** with the window in front) takes it back, the dataset's axis and the
 note too; the other windows it moved take theirs back with their own Undo.
 **Save fit** keeps the shift with the fit (``energy_shift``).
 
+.. _calibrate-profile:
+
+Without a fit: **Process ▾ > Calibrate energy…**
+   A Z profile or a saved spectrum on an energy axis opens the same dialog
+   from its **Process ▾** menu. There is no fit there, so **Line in the
+   data** lists the lines athina finds in the curve: one Voigt fitted to
+   the most prominent peak within ± 3 eV of each reference line of the
+   table (Au 4f7/2, Ag 3d5/2, Cu 2p3/2, C 1s), on a Shirley background, and
+   the strongest peak of the curve. **Fermi edge** is fitted in the part of
+   the curve the graph shows: zoom to the edge first. The shift moves the
+   energy axis of the dataset (the image stack of the Z profile, or the
+   saved spectrum) and the open fits of it, noted in its metadata; ⌘Z or
+   **Edit > Undo** in that window takes it back while it is the window's
+   last step (after a zoom, ⌘Z goes back through the views first). An XPS
+   profile takes its energies from its energy scale: calibrate those with
+   its work function.
+
 .. _fit-maps:
 
 Fit maps

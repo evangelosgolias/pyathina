@@ -2,7 +2,9 @@
 typed energies, the Fermi edge, the shift, what it applies to), the shift as
 a step of the fit window's history, and the main window moving the energy
 axis of the spectrum's dataset, noting it in the metadata and taking it back
-with Undo."""
+with Undo. Process ▾ > Calibrate energy… of a profile window: the lines
+found in a curve without a fit, the dialog for them, and the dataset's
+axis moved from there and taken back with ⌘Z or Edit > Undo."""
 
 from __future__ import annotations
 
@@ -19,14 +21,21 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 from scipy.special import erfc
 
 from pyathina import energy_calibration as ec
 from pyathina import peak_fit as pf
 from pyathina.app import MainWindow
 from pyathina.app_peak_fit import CALIBRATION_METADATA_KEY
-from pyathina.calibrate_dialog import FERMI, TYPED, CalibrateDialog, Calibration, signed
+from pyathina.calibrate_dialog import (
+    DATASET_ONLY,
+    FERMI,
+    TYPED,
+    CalibrateDialog,
+    Calibration,
+    signed,
+)
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
@@ -145,6 +154,45 @@ class DialogTests(unittest.TestCase):
         dialog.spin_reference.setValue(1402.0)
         self.assertAlmostEqual(dialog.shift(), -0.3)
         self.assertTrue(dialog.btn_shift.isEnabled())
+
+    def test_lines_found_in_a_curve(self) -> None:
+        app_settings().setValue("calibrate/apply_to", "open_fits")
+        x, y = au4f()
+        dialog = self.dialog(
+            ec.data_lines(x, y, "binding"),
+            dataset_name="Au4f_stack",
+            fermi=lambda: ec.FermiEdge(0.1, None, 0.2, np.zeros(3)),
+            line_label="Line in the data",
+            no_line="No peak found in the curve",
+            fermi_where="in the part of the curve shown",
+            apply_choices=("dataset",),
+        )
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        self.assertIn("Line in the data", labels)
+        self.assertNotIn("Line in the fit", labels)
+        self.assertEqual(dialog.cmb_reference.currentText(), "Au 4f7/2")
+        self.assertEqual(dialog.cmb_line.currentText(), f"Au 4f7/2 (fitted at {AU + OFFSET:.2f} eV)")
+        self.assertAlmostEqual(dialog.shift(), -OFFSET, delta=0.002)
+        # Only the dataset's axis can move from a profile window.
+        self.assertEqual(
+            {key: (button.isEnabled(), button.isChecked()) for key, button in dialog.apply_buttons.items()},
+            {"spectrum": (False, False), "dataset": (True, True), "open_fits": (False, False)},
+        )
+        self.assertEqual(dialog.apply_buttons["open_fits"].toolTip(), DATASET_ONLY)
+        dialog.cmb_reference.setCurrentText(FERMI)
+        self.assertIn("in the part of the curve shown", dialog.lbl_reference_hint.text())
+        dialog.cmb_reference.setCurrentText("Au 4f7/2")
+        dialog._accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.calibration().apply_to, "dataset")
+        # The choice of all three in Peak fitting stays as it was.
+        self.assertEqual(app_settings().value("calibrate/apply_to"), "open_fits")
+        empty = self.dialog(
+            [], dataset_name="Au4f_stack", no_line="No peak found in the curve",
+            apply_choices=("dataset",),
+        )
+        self.assertEqual(empty.cmb_line.currentText(), "No peak found in the curve")
+        self.assertFalse(empty.btn_shift.isEnabled())
 
     def test_signed(self) -> None:
         self.assertEqual(signed(-0.32), "−0.32")
@@ -325,6 +373,219 @@ class AppTests(unittest.TestCase):
         profile = self.window.experiment.get(item.item_id).profile
         np.testing.assert_allclose(profile.coords["energy"].values, x)
         self.assertNotIn(CALIBRATION_METADATA_KEY, profile.attrs)
+
+
+class FindLineTests(unittest.TestCase):
+    def test_a_line_near_its_reference(self) -> None:
+        x, y = au4f()
+        found = ec.find_line(x, y, AU, binding_energy=True)
+        self.assertAlmostEqual(found.position, AU + OFFSET, delta=0.002)
+        self.assertLess(found.position_error, 0.01)
+        self.assertAlmostEqual(found.fwhm, 0.75, delta=0.15)
+        noisy = np.random.default_rng(4).poisson(y).astype(float)
+        found = ec.find_line(x, noisy, AU, binding_energy=True)
+        self.assertAlmostEqual(found.position, AU + OFFSET, delta=0.02)
+
+    def test_the_line_not_its_partner(self) -> None:
+        # Au 4f5/2 lies 3.67 eV higher: within ± 3 eV the stronger 4f7/2 wins.
+        for offset in (-2.5, -1.0, 1.0, 2.5):
+            x, y = au4f(offset)
+            found = ec.find_line(x, y, AU, binding_energy=True)
+            self.assertAlmostEqual(found.position, AU + offset, delta=0.005, msg=offset)
+
+    def test_no_peak(self) -> None:
+        x, y = au4f()
+        with self.assertRaisesRegex(ValueError, "No peak within ± 3 eV of 284.80 eV"):
+            ec.find_line(x, y, 284.8)
+        flat = np.random.default_rng(3).poisson(np.full(x.size, 200.0)).astype(float)
+        with self.assertRaisesRegex(ValueError, "No peak in the curve"):
+            ec.find_line(x, flat)
+        with self.assertRaisesRegex(ValueError, "five points"):
+            ec.find_line(x[:4], y[:4])
+
+    def test_the_lines_of_a_curve(self) -> None:
+        x, y = au4f()
+        lines = ec.data_lines(x, y, "binding")
+        # The strongest peak is that line: listed once.
+        self.assertEqual([name for name, _position, _error in lines], ["Au 4f7/2"])
+        self.assertAlmostEqual(lines[0][1], AU + OFFSET, delta=0.002)
+        # Too far from its table energy: the strongest peak only.
+        x, y = au4f(5.0)
+        lines = ec.data_lines(x, y, "binding")
+        self.assertEqual([name for name, _position, _error in lines], [ec.STRONGEST])
+        self.assertAlmostEqual(lines[0][1], AU + 5.0, delta=0.005)
+        # Kinetic energies (the Shirley step rises toward low energies).
+        x, y = au4f()
+        kinetic = 1482.1 - x
+        lines = ec.data_lines(kinetic, y, "kinetic")
+        self.assertEqual([name for name, _position, _error in lines], [ec.STRONGEST])
+        self.assertAlmostEqual(lines[0][1], 1482.1 - AU - OFFSET, delta=0.002)
+        # XAS: the strongest peak on a sloping line.
+        lines = ec.data_lines(x + 700.0, y, "xas")
+        self.assertEqual([name for name, _position, _error in lines], [ec.STRONGEST])
+        self.assertAlmostEqual(lines[0][1], 700.0 + AU + OFFSET, delta=0.01)
+
+
+class ProfileAppTests(unittest.TestCase):
+    """Process ▾ > Calibrate energy… of the profile windows."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        app_settings().remove("calibrate")
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+
+    def tearDown(self) -> None:
+        for fit in list(self.window.peak_fit_windows):
+            fit.close()
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        app_settings().remove("calibrate")
+
+    def z_profile(self):
+        """The Z profile of an Au 4f energy stack, measured OFFSET too high."""
+        x, y = au4f()
+        data = np.broadcast_to(y[:, None, None], (x.size, 4, 5)).astype(np.float32)
+        stack = xr.DataArray(data, dims=("z", "y", "x"), coords={"z": x, "y": np.arange(4.0), "x": np.arange(5.0)})
+        stack.coords["z"].attrs.update(long_name="Binding energy", units="eV")
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(stack, name="Au4f_stack"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        self.window._set_active_window(item_id, display)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
+        self.window.plot_z_profile()
+        return item_id, self.window.z_profile_window
+
+    def calibrate(self, profile_window) -> CalibrateDialog:
+        """Process ▾ > Calibrate energy…, and Shift with the dialog's first
+        choices."""
+        opened = []
+
+        def shift(dialog) -> QDialog.DialogCode:
+            opened.append(dialog)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(CalibrateDialog, "exec", shift):
+            profile_window.process_actions["calibrate"].trigger()
+        self.assertEqual(len(opened), 1)
+        return opened[0]
+
+    def energies(self, item_id: str) -> np.ndarray:
+        return np.asarray(self.window.experiment.get(item_id).stack.z_coords)
+
+    def front(self, window):
+        """Edit > Undo and Redo as if ``window`` were in front."""
+        return patch.multiple(
+            MainWindow,
+            _front_window=lambda _self: window,
+            _focused_widget=lambda _self: None,
+        )
+
+    def test_the_entry_of_the_energy_curves(self) -> None:
+        item_id, z = self.z_profile()
+        z.process_menu.aboutToShow.emit()
+        action = z.process_actions["calibrate"]
+        self.assertEqual(action.text(), "Calibrate energy…")
+        self.assertTrue(action.isVisible())
+        self.assertTrue(action.isEnabled())
+        xps = self.window._ensure_xps_profile_window(item_id)
+        xps.process_menu.aboutToShow.emit()
+        self.assertTrue(xps.process_actions["calibrate"].isVisible())
+        self.assertFalse(xps.process_actions["calibrate"].isEnabled())
+        self.assertIn("work function", xps.process_actions["calibrate"].toolTip())
+        line = self.window._ensure_line_profile_window()
+        line.process_menu.aboutToShow.emit()
+        self.assertFalse(line.process_actions["calibrate"].isVisible())
+
+    def test_a_z_profile_moves_its_stack(self) -> None:
+        item_id, z = self.z_profile()
+        z.process_actions["peak_fit"].trigger()
+        fit = self.window.peak_fit_windows[-1]
+        energies = self.energies(item_id).copy()
+        dialog = self.calibrate(z)
+        self.assertEqual(dialog.cmb_line.currentText(), f"Au 4f7/2 (fitted at {AU + OFFSET:.2f} eV)")
+        shift = dialog.shift()
+        self.assertAlmostEqual(shift, -OFFSET, delta=0.002)
+        np.testing.assert_allclose(self.energies(item_id), energies + shift)
+        # The window shows the new energies; the open fit of the stack follows.
+        np.testing.assert_allclose(z._operation_profile_data()[0], energies + shift)
+        self.assertAlmostEqual(fit.energy_shift(), shift)
+        attrs = self.window.experiment.get(item_id).stack.data_array.attrs
+        note = attrs[CALIBRATION_METADATA_KEY][0]
+        self.assertEqual((note["applied_to"], note["line"], note["reference"]), ("dataset", "Au 4f7/2", "Au 4f7/2"))
+        self.assertIn("Au4f_stack", note["profile"])
+        self.assertEqual(attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]["operation"], "energy_calibration")
+        self.assertIn("⌘Z takes it back", self.window.statusBar().currentMessage())
+        # ⌘Z in the window takes it back, ⇧⌘Z makes it again.
+        keys = z.plot_widget.marquee.shortcut_handler
+        self.assertTrue(keys("back", True))
+        np.testing.assert_allclose(self.energies(item_id), energies)
+        np.testing.assert_allclose(z._operation_profile_data()[0], energies)
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            f"Took back the energy calibration of Au4f_stack ({signed(shift)} eV).",
+        )
+        self.assertNotIn(
+            CALIBRATION_METADATA_KEY, self.window.experiment.get(item_id).stack.data_array.attrs
+        )
+        self.assertFalse(keys("back", False))  # nothing more to take back
+        self.assertTrue(keys("redo", True))
+        np.testing.assert_allclose(self.energies(item_id), energies + shift)
+        # Edit > Undo with the window in front: the same step.
+        with self.front(z):
+            self.assertEqual(self.window._undo_target().name, "Energy Calibration")
+            self.window.edit_undo()
+            np.testing.assert_allclose(self.energies(item_id), energies)
+            self.window.edit_redo()
+        np.testing.assert_allclose(self.energies(item_id), energies + shift)
+
+    def test_a_view_change_comes_first(self) -> None:
+        item_id, z = self.z_profile()
+        energies = self.energies(item_id).copy()
+        self.calibrate(z)
+        marquee = z.plot_widget.marquee
+        marquee.push_history()  # a zoom after the calibration
+        z.plot_widget.getViewBox().setXRange(83.0, 86.0)
+        self.assertFalse(marquee.shortcut_handler("back", False))  # ⌘Z: the view
+        with self.front(z):
+            self.assertEqual(self.window._undo_target().name, "View Change")
+        self.assertTrue(marquee.previous_view())
+        self.assertTrue(marquee.shortcut_handler("back", True))  # then the calibration
+        np.testing.assert_allclose(self.energies(item_id), energies)
+
+    def test_a_saved_profile_moves_its_axis(self) -> None:
+        x, y = au4f()
+        energy = xr.DataArray(x, dims=("energy",), attrs={"units": "eV", "long_name": "Binding energy"})
+        wave = xr.DataArray(y, dims=("energy",), coords={"energy": energy}, name="Au4f")
+        item = self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        viewer = self.window.saved_profile_windows[item.item_id]
+        shift = self.calibrate(viewer).shift()
+        self.assertAlmostEqual(shift, -OFFSET, delta=0.002)
+        profile = self.window.experiment.get(item.item_id).profile
+        np.testing.assert_allclose(profile.coords["energy"].values, x + shift)
+        self.assertEqual(len(profile.attrs[CALIBRATION_METADATA_KEY]), 1)
+        np.testing.assert_allclose(viewer._operation_profile_data()[0], x + shift)
+        self.assertTrue(viewer.plot_widget.marquee.shortcut_handler("back", True))
+        profile = self.window.experiment.get(item.item_id).profile
+        np.testing.assert_allclose(profile.coords["energy"].values, x)
+        self.assertNotIn(CALIBRATION_METADATA_KEY, profile.attrs)
+
+    def test_an_xps_profile_has_no_axis_to_move(self) -> None:
+        item_id, _z = self.z_profile()
+        energies = self.energies(item_id).copy()
+        xps = self.window._ensure_xps_profile_window(item_id)
+        with patch.object(QMessageBox, "information") as told:
+            self.window.open_profile_calibration(xps)
+        self.assertIn("work function", told.call_args.args[2])
+        np.testing.assert_allclose(self.energies(item_id), energies)
 
 
 if __name__ == "__main__":

@@ -2396,9 +2396,23 @@ class MainWindow(
         actions["panel"].triggered.connect(
             lambda: self._show_1d_operations_for(window)
         )
-        window.process_menu.aboutToShow.connect(
-            lambda: actions["background"].setVisible(self._is_xps_curve(window))
+        actions["calibrate"].triggered.connect(
+            lambda: self.open_profile_calibration(window)
         )
+
+        def about_to_show() -> None:
+            actions["background"].setVisible(self._is_xps_curve(window))
+            calibrate = actions["calibrate"]
+            calibrate.setVisible(self._is_energy_curve(window))
+            if calibrate.isVisible():
+                dataset_id, note = self._profile_target_dataset(window)
+                calibrate.setEnabled(dataset_id is not None)
+                calibrate.setToolTip(
+                    "Shift the energy axis so a line or the Fermi edge sits at "
+                    "its reference energy" if dataset_id is not None else note
+                )
+
+        window.process_menu.aboutToShow.connect(about_to_show)
 
     def _is_xps_curve(self, target) -> bool:
         """An XPS spectrum: from an XPS profile, or on an electron-energy

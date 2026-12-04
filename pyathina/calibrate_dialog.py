@@ -8,7 +8,13 @@ the data of the fit range. The shift, reference − fitted, is added to every
 energy of this spectrum, of every spectrum of its dataset (its energy axis
 moves) or of every open fit. The main window applies it
 (:mod:`pyathina.app_peak_fit`); :mod:`pyathina.energy_calibration` has the
-calculations."""
+calculations.
+
+Process ▾ > Calibrate energy… of a profile window opens the same dialog on
+its curve: the lines are found in the data (a fit of one peak near each
+reference), the edge is fitted in the part of the curve shown, and the shift
+moves the energy axis of the curve's dataset; :class:`CalibrationSteps`
+takes it back with ⌘Z or Edit > Undo in that window."""
 
 from __future__ import annotations
 
@@ -47,6 +53,12 @@ FERMI = "Fermi edge"
 TYPED = "Typed energy"
 SETTINGS_PREFIX = "calibrate/"
 TABLE_HINT = "From athina's XPS table; type another value if your lab uses one."
+NO_FIT_LINE = "No peak in the fit: add one and run the fit"
+# Process ▾ > Calibrate energy… moves a dataset's energy axis only.
+DATASET_ONLY = (
+    "Here the dataset's energy axis moves (and the open fits of it); "
+    "Calibrate in Peak fitting shifts a fit's spectrum alone, or every open fit."
+)
 
 
 @dataclass
@@ -91,8 +103,16 @@ class CalibrateDialog(QDialog):
         fermi: Callable[[], ec.FermiEdge] | None = None,
         dataset_name: str | None = None,
         dataset_note: str = "",
+        line_label: str = "Line in the fit",
+        no_line: str = NO_FIT_LINE,
+        fermi_where: str = "in the fit range",
+        apply_choices: tuple[str, ...] | None = None,
         parent=None,
     ) -> None:
+        """``lines``: (name, position, error) of the lines to choose from
+        (of the fit, or found in a curve: ``line_label`` and ``no_line``
+        say which); ``apply_choices``: the only choices of Apply to (all
+        when None)."""
         super().__init__(parent)
         self.setWindowTitle("Calibrate energy")
         self.setMinimumWidth(460)
@@ -102,6 +122,9 @@ class CalibrateDialog(QDialog):
         self._fermi: ec.FermiEdge | None = None
         self._fermi_error = ""
         self._has_dataset = dataset_name is not None
+        self._no_line = str(no_line)
+        self._fermi_where = str(fermi_where)
+        self._apply_choices = tuple(apply_choices) if apply_choices is not None else None
         settings = app_settings()
 
         heading = wrap_without_widening(QLabel(f"Calibrate the energy: {source_name}"))
@@ -171,9 +194,19 @@ class CalibrateDialog(QDialog):
         self.apply_buttons["open_fits"].setToolTip(
             "Every Peak fitting window that is open (spectra measured with one calibration)"
         )
+        if self._apply_choices is not None:
+            for key, button in self.apply_buttons.items():
+                if key not in self._apply_choices:
+                    button.setEnabled(False)
+                    button.setToolTip(DATASET_ONLY)
         remembered = str(settings.value(SETTINGS_PREFIX + "apply_to", "dataset"))
         if remembered not in self.apply_buttons or not self.apply_buttons[remembered].isEnabled():
             remembered = "dataset" if self._has_dataset else "spectrum"
+        if self._apply_choices is not None:
+            remembered = next(
+                (key for key in self._apply_choices if self.apply_buttons[key].isEnabled()),
+                remembered,
+            )
         self.apply_buttons[remembered].setChecked(True)
         self.chk_keep = QCheckBox("Keep the shift in the dataset's metadata (undo: Edit > Undo)")
         self.chk_keep.setChecked(
@@ -186,7 +219,7 @@ class CalibrateDialog(QDialog):
         grid.addWidget(QLabel("Reference"), 0, 0)
         grid.addWidget(reference, 0, 1)
         grid.addWidget(self.lbl_reference_hint, 1, 1)
-        grid.addWidget(QLabel("Line in the fit"), 2, 0)
+        grid.addWidget(QLabel(str(line_label)), 2, 0)
         grid.addWidget(self.cmb_line, 2, 1)
         grid.addWidget(QLabel("Shift"), 3, 0)
         grid.addWidget(self.lbl_shift, 3, 1)
@@ -268,7 +301,7 @@ class CalibrateDialog(QDialog):
             for name, position in self._lines:
                 self.cmb_line.addItem(f"{name} (fitted at {position:.2f} eV)", position)
             if not self._lines:
-                self.cmb_line.addItem("No peak in the fit: add one and run the fit", None)
+                self.cmb_line.addItem(self._no_line, None)
             self.cmb_line.setEnabled(bool(self._lines))
             matching = self._matching_line(label)
             if matching is not None:
@@ -277,7 +310,10 @@ class CalibrateDialog(QDialog):
         if kind == "line":
             hint = TABLE_HINT
         elif kind == "fermi" and self._axis == "binding":
-            hint = "The Fermi level: 0 eV binding energy. The edge is fitted in the fit range."
+            hint = (
+                "The Fermi level: 0 eV binding energy. "
+                f"The edge is fitted {self._fermi_where}."
+            )
         elif kind == "fermi":
             hint = "Type the kinetic energy of the Fermi level (hν − work function)."
         else:
@@ -367,7 +403,8 @@ class CalibrateDialog(QDialog):
             return
         settings = app_settings()
         settings.setValue(SETTINGS_PREFIX + "reference", self.reference_label())
-        settings.setValue(SETTINGS_PREFIX + "apply_to", self.apply_to())
+        if self._apply_choices is None:  # a choice of all three
+            settings.setValue(SETTINGS_PREFIX + "apply_to", self.apply_to())
         settings.setValue(SETTINGS_PREFIX + "keep", "true" if self._keep_wanted else "false")
         self.accept()
 
@@ -386,3 +423,63 @@ class CalibrateDialog(QDialog):
             apply_to=self.apply_to(),
             keep=self.chk_keep.isChecked(),
         )
+
+
+class CalibrationSteps:
+    """The calibrations made from a profile window, for its ⌘Z and ⇧⌘Z
+    and Edit > Undo and Redo. A calibration is the window's last step until
+    its view changes; going back through the views (⌘Z) makes it the last
+    step again. ``step(number, undo)`` makes or takes back a calibration."""
+
+    def __init__(self, marquee, step: Callable[[int, bool], None]) -> None:
+        self._marquee = marquee
+        self._step = step
+        # (calibration, where the view history stood): made, taken back.
+        self._done: list[tuple[int, object]] = []
+        self._undone: list[tuple[int, object]] = []
+        self._previous = marquee.shortcut_handler
+        marquee.shortcut_handler = self.shortcut
+
+    def add(self, number: int) -> None:
+        self._done.append((int(number), self._marquee.history_mark()))
+        self._undone.clear()
+
+    def _last(self, steps: list[tuple[int, object]]) -> bool:
+        return bool(steps) and steps[-1][1] == self._marquee.history_mark()
+
+    def can_undo(self) -> bool:
+        return self._last(self._done)
+
+    def can_redo(self) -> bool:
+        return self._last(self._undone)
+
+    def undo(self) -> bool:
+        if not self.can_undo():
+            return False
+        entry = self._done.pop()
+        self._step(entry[0], True)
+        self._undone.append(entry)
+        return True
+
+    def redo(self) -> bool:
+        if not self.can_redo():
+            return False
+        entry = self._undone.pop()
+        self._step(entry[0], False)
+        self._done.append(entry)
+        return True
+
+    def shortcut(self, command: str, run: bool) -> bool:
+        """The graph's ⌘Z ("back") and ⇧⌘Z ("redo") while a calibration is
+        the last step; otherwise the views (or another owner)."""
+        if command == "back" and self.can_undo():
+            if run:
+                self.undo()
+            return True
+        if command == "redo" and self.can_redo():
+            if run:
+                self.redo()
+            return True
+        if self._previous is not None:
+            return bool(self._previous(command, run))
+        return False

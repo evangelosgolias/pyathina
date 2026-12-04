@@ -191,9 +191,10 @@ Profile graph windows
 
 Opened with **Operations > 1D data processing**; it acts on the active line,
 Z, XPS or saved profile (its **Target** line). **Process ▾** in a profile
-window opens Peak fitting, Baseline or Background (XPS curves) on that
-window's curve directly, and this panel on it for **Smooth…**,
-**Normalize…** and the rest.
+window opens Peak fitting, Baseline, Background (XPS curves) or Calibrate
+energy (energy axes, :ref:`calibrate-profile`) on that window's curve
+directly, and this panel on it for **Smooth…**, **Normalize…** and the
+rest.
 
 ``Expression``, ``Mean = 1``, ``Mean = 0``, ``Region mean``, ``Region max``
    Arithmetic and normalisation of the curve; **Apply** saves the result.

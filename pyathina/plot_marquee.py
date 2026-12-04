@@ -166,6 +166,12 @@ class MarqueeController(QObject):
     def has_history(self) -> bool:
         return bool(self._history)
 
+    def history_mark(self):
+        """Where the view history stands (the view ⌘Z would go back to):
+        an owner compares it later to tell whether the view changed after
+        a step of its own."""
+        return self._history[-1] if self._history else None
+
     def autoscale(self) -> None:
         self.push_history()
         self.clear_marquee()
