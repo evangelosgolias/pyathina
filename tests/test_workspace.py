@@ -5648,11 +5648,11 @@ class WorkspaceTests(unittest.TestCase):
                 return_value=[source_id],
             ),
             patch(
-                "pyathina.app.XMLDFitDialog.exec",
+                "pyathina.app_xmld.XMLDFitDialog.exec",
                 return_value=QDialog.DialogCode.Accepted,
             ),
             patch(
-                "pyathina.app.XMLDFitDialog.settings",
+                "pyathina.app_xmld.XMLDFitDialog.settings",
                 return_value=settings,
             ),
         ):
@@ -5699,11 +5699,11 @@ class WorkspaceTests(unittest.TestCase):
                 return_value=[source_id],
             ),
             patch(
-                "pyathina.app.XMLDFitDialog.exec",
+                "pyathina.app_xmld.XMLDFitDialog.exec",
                 return_value=QDialog.DialogCode.Accepted,
             ),
             patch(
-                "pyathina.app.XMLDFitDialog.settings",
+                "pyathina.app_xmld.XMLDFitDialog.settings",
                 return_value=settings,
             ),
         ):
