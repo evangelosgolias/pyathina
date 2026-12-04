@@ -77,6 +77,11 @@ New
   Fermi edge at 0 eV; for this spectrum, every spectrum of its dataset (its
   energy axis moves) or every open fit; Undo takes it back
   (:ref:`calibrate`).
+* **Fit maps** in Peak fitting: the window's model fitted in every pixel of
+  an energy stack, in the background: maps of the area of each line, its
+  share and its position, and the fit quality, saved in a new folder;
+  binning, dark pixels left out, **Try 20 pixels** first
+  (:ref:`fit-maps`).
 
 Changed
 ~~~~~~~

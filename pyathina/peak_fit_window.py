@@ -99,6 +99,7 @@ class _State:
     normalized: bool
     regions: dict = field(default_factory=dict)
     energy_shift: float = 0.0  # added to the measured energies
+    dataset_shift: float = 0.0  # the part of it the dataset's axis took too
     calibration: int = 0  # the last calibration made from this window
 
 
@@ -457,6 +458,7 @@ class PeakFitWindow(QMainWindow):
     fit_changed = pyqtSignal()
     quantify_requested = pyqtSignal()
     calibrate_requested = pyqtSignal(object)
+    fit_maps_requested = pyqtSignal(object)
     # Undo or Redo moved from one calibration to another (before, after).
     calibration_stepped = pyqtSignal(int, int)
 
@@ -493,6 +495,7 @@ class PeakFitWindow(QMainWindow):
         self._x_raw = self._x_measured  # + the energy shift
         self._y_raw = y[keep][order]
         self._energy_shift = 0.0
+        self._dataset_shift = 0.0
         self._calibration = 0
         if self._x_raw.size < 4:
             raise ValueError("The spectrum needs at least four points to fit.")
@@ -578,6 +581,11 @@ class PeakFitWindow(QMainWindow):
             tooltip="Shift the energies so that a fitted line (or the Fermi "
             "edge) sits at its reference energy",
         )
+        self.btn_fit_maps = ToolButton(
+            "Fit maps", "grid",
+            tooltip="Fit this model in every pixel of an energy stack: maps of "
+            "the areas, their shares and the positions",
+        )
         self.btn_copy_table = ToolButton(
             "Copy table", "copy", tooltip="Copy the table of components, tab separated",
         )
@@ -593,7 +601,7 @@ class PeakFitWindow(QMainWindow):
         bar = Toolbar()
         bar.add_group(self.btn_fit, self.btn_undo, self.btn_redo)
         bar.add_group(self.btn_components, self.btn_residuals)
-        bar.add_group(self.btn_quantify, self.btn_calibrate)
+        bar.add_group(self.btn_quantify, self.btn_calibrate, self.btn_fit_maps)
         bar.add_end(self.btn_copy_table, self.btn_export, self.btn_save)
         self.btn_fit.clicked.connect(self.run_fit)
         self.btn_undo.clicked.connect(self.undo)
@@ -602,6 +610,7 @@ class PeakFitWindow(QMainWindow):
         self.btn_residuals.toggled.connect(self._residuals_toggled)
         self.btn_quantify.clicked.connect(self.quantify_requested)
         self.btn_calibrate.clicked.connect(lambda: self.calibrate_requested.emit(self))
+        self.btn_fit_maps.clicked.connect(lambda: self.fit_maps_requested.emit(self))
         self.btn_copy_table.clicked.connect(self.copy_table)
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save_fit)
@@ -874,6 +883,7 @@ class PeakFitWindow(QMainWindow):
             normalized=self._normalization is not None,
             regions=dict(self._norm_regions),
             energy_shift=self._energy_shift,
+            dataset_shift=self._dataset_shift,
             calibration=self._calibration,
         )
 
@@ -921,6 +931,7 @@ class PeakFitWindow(QMainWindow):
             self._energy_shift = float(state.energy_shift)
             self._x_raw = self._x_measured + self._energy_shift
             self._x = self._x_raw
+        self._dataset_shift = float(state.dataset_shift)
         self._calibration = state.calibration
         self.model = state.model.copy()
         self._fitted = state.fitted
@@ -952,11 +963,20 @@ class PeakFitWindow(QMainWindow):
         """What was added to the measured energies (Calibrate)."""
         return self._energy_shift
 
-    def shift_energies(self, delta: float, *, calibration: int | None = None) -> None:
+    def spectrum_offset(self) -> float:
+        """The part of the shift that its dataset's energy axis has not
+        taken: what to add to the dataset's energies to be on this
+        spectrum's."""
+        return self._energy_shift - self._dataset_shift
+
+    def shift_energies(
+        self, delta: float, *, calibration: int | None = None, in_dataset: bool = False
+    ) -> None:
         """Move the spectrum's energies by ``delta`` (eV), the model, the
         last fit and the regions with them: one step, which Undo takes
         back. ``calibration`` numbers the calibration made from this
-        window (Undo and Redo then report it: calibration_stepped)."""
+        window (Undo and Redo then report it: calibration_stepped);
+        ``in_dataset``: the dataset's energy axis moved along."""
         delta = float(delta)
         if not np.isfinite(delta) or delta == 0.0:
             return
@@ -978,6 +998,8 @@ class PeakFitWindow(QMainWindow):
             for key, region in state.regions.items()
         }
         state.energy_shift = self._energy_shift + delta
+        if in_dataset:
+            state.dataset_shift = self._dataset_shift + delta
         if calibration is not None:
             state.calibration = int(calibration)
         self._restore(state)
@@ -994,6 +1016,15 @@ class PeakFitWindow(QMainWindow):
             binding_energy=self.axis_mode() == "binding",
             fit_range=self.range_region.getRegion(),
         )
+
+    def map_model(self) -> pf.FitModel | None:
+        """The model to fit in every pixel: the window's, on the fit range
+        shown; None before a fit."""
+        if self.result is None or not self.model.components:
+            return None
+        model = self.model.copy()
+        model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
+        return model
 
     def line_positions(self) -> list[tuple[str, float, float | None]]:
         """(name, position, error) of each peak (not the steps)."""

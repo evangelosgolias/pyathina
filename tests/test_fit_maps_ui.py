@@ -1,0 +1,296 @@
+"""Fit maps from Peak fitting: the dialog (stacks, binnings, what is free,
+which maps, the folder, Try 20 pixels), and the maps made in the
+background and saved in a new folder, each as fit_maps.fit_maps gives it,
+on the energies of the window's spectrum (after Calibrate too)."""
+
+from __future__ import annotations
+
+import os
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import app_settings, use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from pyathina import fit_maps as fm
+from pyathina import peak_fit as pf
+from pyathina.app import MainWindow
+from pyathina.app_peak_fit import fit_map_kind, fit_map_name
+from pyathina.fit_maps_dialog import (
+    FitMapsChoice,
+    FitMapsDialog,
+    StackChoice,
+    describe_model,
+    duration,
+)
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.models import ImageStack
+
+X = np.linspace(4.0, 21.0, 140)
+
+
+def gaussian(name: str, position: float, height: float) -> pf.Component:
+    component = pf.Component(name=name, shape="gaussian")
+    component.position.value = position
+    component.height.value = height
+    component.fwhm_g.value = 1.3
+    return component
+
+
+def two_peaks() -> pf.FitModel:
+    model = pf.FitModel(
+        components=[gaussian("C1", 10.0, 100.0), gaussian("C2", 14.0, 60.0)],
+        background="linear",
+        binding_energy=True,
+    )
+    model.fit_range = (5.0, 20.0)
+    model.offset.value = 20.0
+    model.slope.value = 0.5
+    return model
+
+
+def stack_data(rows: int = 3, columns: int = 4) -> np.ndarray:
+    """Every pixel the two peaks, with heights that change across the image."""
+    rng = np.random.default_rng(0)
+    data = np.empty((X.size, rows, columns), dtype=np.float64)
+    for row in range(rows):
+        for column in range(columns):
+            pixel = two_peaks()
+            pixel.components[0].height.value = 60.0 + 10.0 * column
+            pixel.components[1].height.value = 40.0 + 15.0 * row
+            data[:, row, column] = pf.evaluate(pixel, X).total + rng.normal(0.0, 0.3, X.size)
+    return data
+
+
+class DialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        app_settings().remove("fit_maps")
+
+    def tearDown(self) -> None:
+        app_settings().remove("fit_maps")
+
+    def dialog(self, stacks, **options) -> FitMapsDialog:
+        dialog = FitMapsDialog(two_peaks(), stacks, **options)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_choices_and_what_they_give(self) -> None:
+        stacks = [StackChoice("a", "Fe2p_stack", (120, 512, 512)), StackChoice("b", "small", (40, 12, 16))]
+        dialog = self.dialog(stacks, current="a")
+        self.assertEqual(dialog.cmb_stack.currentText(), "Fe2p_stack (120 energies × 512 × 512)")
+        # The finest binning with at most 16 384 spectra.
+        self.assertEqual(dialog.cmb_binning.currentText(), "4 × 4 (128 × 128 = 16 384 spectra)")
+        self.assertEqual(dialog.edit_folder.text(), "Fe2p_stack fit maps")
+        self.assertEqual(dialog.options(), fm.FitMapOptions(binning=4, leave_out=0.05))
+        self.assertIn("solved together", dialog.lbl_estimate.text())  # heights + line: linear
+        self.assertEqual(dialog.maps(), ("area", "area %", "residual"))
+        # A position map only with free positions.
+        self.assertFalse(dialog.map_boxes["position"].isEnabled())
+        dialog.map_boxes["position"].setChecked(True)
+        self.assertNotIn("position", dialog.maps())
+        dialog.chk_positions.setChecked(True)
+        self.assertIn("position", dialog.maps())
+        self.assertIn("Try 20 pixels", dialog.lbl_estimate.text())  # each pixel fitted
+        # Nothing free, no map or no folder: nothing to fit.
+        for box in (dialog.chk_heights, dialog.chk_background, dialog.chk_positions):
+            box.setChecked(False)
+        self.assertFalse(dialog.btn_fit.isEnabled())
+        dialog.chk_heights.setChecked(True)
+        self.assertTrue(dialog.btn_fit.isEnabled())
+        dialog.edit_folder.setText(" ")
+        self.assertFalse(dialog.btn_fit.isEnabled())
+        dialog.edit_folder.setText("maps")
+        # The folder follows the stack until it is typed.
+        dialog.cmb_stack.setCurrentIndex(1)
+        self.assertEqual(dialog.edit_folder.text(), "small fit maps")
+        offered = [dialog.cmb_binning.itemData(i) for i in range(dialog.cmb_binning.count())]
+        self.assertEqual(offered, [1, 2, 3, 4])
+        self.assertEqual(dialog.cmb_binning.currentData(), 1)
+        dialog.edit_folder.textEdited.emit("mine")
+        dialog.edit_folder.setText("mine")
+        dialog.cmb_stack.setCurrentIndex(0)
+        self.assertEqual(dialog.edit_folder.text(), "mine")
+        dialog.spin_leave_out.setValue(10)
+        dialog._accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(
+            dialog.choice(),
+            FitMapsChoice("a", fm.FitMapOptions(heights=True, background=False, binning=4, leave_out=0.1),
+                          ("area", "area %", "residual"), "mine"),
+        )
+        # The next dialog starts from these choices.
+        again = self.dialog(stacks)
+        self.assertEqual(again.options(), fm.FitMapOptions(background=False, binning=4, leave_out=0.1))
+
+    def test_try_pixels_shows_what_the_trial_says(self) -> None:
+        asked = []
+
+        def trial(item_id, options):
+            asked.append((item_id, options))
+            return "Tried 20 pixels in 0.10 s: all 100 take about 1 s."
+
+        dialog = self.dialog([StackChoice("a", "s", (40, 12, 16))], trial=trial)
+        dialog.btn_try.click()
+        self.assertEqual(asked, [("a", dialog.options())])
+        self.assertEqual(dialog.lbl_estimate.text(), "Tried 20 pixels in 0.10 s: all 100 take about 1 s.")
+        without = self.dialog([StackChoice("a", "s", (40, 12, 16))])
+        self.assertTrue(without.btn_try.isHidden())
+
+    def test_words(self) -> None:
+        model = two_peaks()
+        model.components[0].doublet = True
+        model.components[0].partner = "C1b"
+        self.assertEqual(
+            describe_model(model),
+            "Model: C1 + C1b (doublet) and C2; Linear background; fit range 5–20 eV.",
+        )
+        self.assertEqual(duration(20), "about 20 s")
+        self.assertEqual(duration(400), "about 7 min")
+        self.assertEqual(fit_map_kind("Fe 2p3/2 area %"), "area %")
+        self.assertEqual(fit_map_kind("Fe 2p3/2 area"), "area")
+        self.assertEqual(fit_map_name("Fe 2p3/2 area %"), "Fe_2p3_2_area_pct")
+
+
+class AppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        app_settings().remove("fit_maps")
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+        self.data = stack_data()
+        array = xr.DataArray(
+            self.data, dims=("z", "y", "x"),
+            coords={"z": X, "y": np.arange(3.0) * 0.5, "x": np.arange(4.0) * 0.5},
+        )
+        array.coords["z"].attrs.update(long_name="Binding energy", units="eV")
+        self.item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="peaks"))
+        self.window.display_experiment_item(self.item_id)
+        display = self.window.stack_display_windows[self.item_id]
+        self.app.processEvents()
+        self.window._set_active_window(self.item_id, display)
+        display.show_roi(True)
+        display.viewer.set_roi(0.0, 0.0, 1.0, 1.0)
+        self.window.plot_z_profile()
+        self.window._maybe_set_1d_operations_target(self.window.z_profile_window)
+        self.window.open_peak_fit()
+        self.fit = self.window.peak_fit_windows[-1]
+
+    def tearDown(self) -> None:
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        app_settings().remove("fit_maps")
+
+    def run_fit(self) -> None:
+        fit = self.fit
+        fit.set_background("linear")
+        for position, height in ((10.0, 80.0), (14.0, 50.0)):
+            component = fit.add_component("gaussian")
+            component.position.value = position
+            component.height.value = height
+            component.fwhm_g.value = 1.3
+        fit.range_region.setRegion((5.0, 20.0))
+        fit.run_fit()
+
+    def make_maps(self, choice: FitMapsChoice) -> list:
+        before = {folder.folder_id for folder in self.window.experiment.folders("root")}
+        with patch.object(FitMapsDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(FitMapsDialog, "choice", return_value=choice):
+            self.fit.btn_fit_maps.click()
+        end = time.monotonic() + 30.0
+        while time.monotonic() < end:
+            self.app.processEvents()
+            new = [f for f in self.window.experiment.folders("root") if f.folder_id not in before]
+            if new:
+                return new
+            time.sleep(0.01)
+        self.fail("the maps were not saved")
+
+    def test_not_before_a_fit(self) -> None:
+        with patch.object(QMessageBox, "information") as information:
+            self.fit.btn_fit_maps.click()
+        self.assertIn("Run the fit first", information.call_args.args[2])
+
+    def test_maps_saved_as_fit_maps_gives_them(self) -> None:
+        self.run_fit()
+        model = self.fit.map_model()
+        stacks = self.window._fit_map_stacks(self.fit, model)
+        self.assertEqual([stack.item_id for stack in stacks], [self.item_id])  # not the maps
+        options = fm.FitMapOptions(positions=True, position_window=0.4, leave_out=0.0)
+        (folder,) = self.make_maps(FitMapsChoice(self.item_id, options, ("area", "area %", "position"), "maps"))
+        self.assertEqual(folder.name, "maps")
+        saved = {item.name: item for item in self.window.experiment.items(folder.folder_id)}
+        names = {name: fit_map_name(f"{c.name} {kind}") for c in model.components
+                 for name, kind in ((f"{c.name} area", "area"), (f"{c.name} area %", "area %"),
+                                    (f"{c.name} position", "position"))}
+        self.assertEqual(sorted(saved), sorted(names.values()))  # no residual: not chosen
+        expected = fm.fit_maps(model, X, self.data, options)
+        for key, name in names.items():
+            np.testing.assert_allclose(saved[name].stack.data[0], expected.maps[key], rtol=1e-9, equal_nan=True)
+        first = model.components[0].name
+        area = saved[fit_map_name(f"{first} area")].stack
+        self.assertEqual(area.data_array.attrs["quantity"], f"Area of {first}")
+        np.testing.assert_allclose(area.data_array.coords["x"].values, np.arange(4.0) * 0.5)
+        history = area.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(history["operation"], "peak_fit_maps")
+        self.assertEqual(history["map"], f"{first} area")
+        self.assertEqual(history["options"]["position_window"], 0.4)
+        self.assertEqual(history["kept_pixels"], 12)
+        self.assertEqual(history["source"]["name"], "peaks")
+        percent = saved[fit_map_name(f"{first} area %")].stack
+        self.assertEqual(percent.data_array.attrs["units"], "%")
+        # The heights grow across the image: so do the areas.
+        self.assertTrue(np.all(np.diff(area.data[0], axis=1) > 0))
+        rows = self.window.task_center._rows
+        self.assertTrue(any("Finished" == bar.format() for _title, bar in rows.values()))
+
+    def test_binned_and_a_second_folder(self) -> None:
+        self.run_fit()
+        options = fm.FitMapOptions(binning=2, leave_out=0.0)
+        self.make_maps(FitMapsChoice(self.item_id, options, ("residual",), "maps"))
+        (folder,) = self.make_maps(FitMapsChoice(self.item_id, options, ("residual",), "maps"))
+        self.assertEqual(folder.name, "maps 2")
+        (residual,) = self.window.experiment.items(folder.folder_id)
+        self.assertEqual(residual.name, "residual")
+        self.assertEqual(residual.stack.data.shape, (1, 1, 2))
+        np.testing.assert_allclose(residual.stack.data_array.coords["x"].values, [0.25, 1.25])
+
+    def test_try_pixels(self) -> None:
+        self.run_fit()
+        model = self.fit.map_model()
+        text = self.window._try_fit_maps(self.fit, model, self.item_id, fm.FitMapOptions(leave_out=0.0))
+        self.assertTrue(text.startswith("Tried 12 pixels in"), text)
+        self.assertIn("solved together", text)
+        self.assertIn("Area % there:", text)
+        text = self.window._try_fit_maps(
+            self.fit, model, self.item_id, fm.FitMapOptions(positions=True, leave_out=0.0)
+        )
+        self.assertIn("all 12 take about", text)
+
+    def test_the_energies_follow_a_calibration(self) -> None:
+        self.run_fit()
+        item = self.window.experiment.get(self.item_id)
+        self.fit.shift_energies(0.5)  # this spectrum only
+        np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X + 0.5)
+        self.fit.undo()
+        self.fit.shift_energies(0.5, in_dataset=True)  # the stack moved too
+        np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X)
+
+
+if __name__ == "__main__":
+    unittest.main()

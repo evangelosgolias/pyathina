@@ -14,7 +14,7 @@ from copy import deepcopy
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import moment_maps as mm
@@ -32,7 +32,7 @@ from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.window_placement import place_beside
-from pyathina.workers import BackgroundCall
+from pyathina.workers import BackgroundCall, Progress
 
 # The units of each moment map (p, q and r: integrals over the energy,
 # divided by the edge step).
@@ -45,21 +45,6 @@ MAP_UNITS = {
     "q": "eV",
     "r": "eV",
 }
-
-
-class Progress(QObject):
-    """Progress a worker thread reports, shown in the GUI thread."""
-
-    changed = pyqtSignal(int, int)
-
-    def __init__(self, show, parent: QObject) -> None:
-        super().__init__(parent)
-        self._show = show
-        self.changed.connect(self._relay, Qt.ConnectionType.QueuedConnection)
-
-    @pyqtSlot(int, int)
-    def _relay(self, done: int, total: int) -> None:
-        self._show(done, total)
 
 
 class SumRulesMixin:

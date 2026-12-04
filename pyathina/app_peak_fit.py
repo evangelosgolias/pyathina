@@ -1,34 +1,52 @@
 """The Data Browser's side of Peak fitting: opening a Peak fitting window on
 the active 1D profile, saving its curves next to that profile, the Quantify
 window, which takes the fits of every open Peak fitting window and every fit
-saved in the experiment, and Calibrate, which shifts the energies of the
+saved in the experiment, Calibrate, which shifts the energies of the
 spectrum, of every spectrum of its dataset (the dataset's energy axis
-moves) or of every open fit; Undo in the window it was made from takes a
-calibration back, the dataset's part too. MainWindow takes these methods
-from :class:`PeakFitMixin`; the windows are :mod:`pyathina.peak_fit_window`,
-:mod:`pyathina.quantify_window` and :mod:`pyathina.calibrate_dialog`."""
+moves) or of every open fit (Undo in the window it was made from takes a
+calibration back, the dataset's part too), and Fit maps, the window's model
+fitted in every pixel of an energy stack in the background, the maps saved
+in a new folder. MainWindow takes these methods from :class:`PeakFitMixin`;
+the windows are :mod:`pyathina.peak_fit_window`,
+:mod:`pyathina.quantify_window`, :mod:`pyathina.calibrate_dialog` and
+:mod:`pyathina.fit_maps_dialog`."""
 
 from __future__ import annotations
 
 import json
+import re
+import time
 from copy import deepcopy
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
 from pyathina.calibrate_dialog import CalibrateDialog, Calibration, signed
 from pyathina.experiment import ExperimentItem
+from pyathina.fit_maps_dialog import (
+    TRIAL_PIXELS,
+    FitMapsChoice,
+    FitMapsDialog,
+    StackChoice,
+    duration,
+    spaced,
+)
 from pyathina.image_operations import append_operation_name
+from pyathina.models import ImageStack
+from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify_window import FitEntry, QuantifyWindow
 from pyathina.window_placement import place_beside
+from pyathina.workers import BackgroundCall, Progress
 from pyathina.xpsprofile import XPSProfileWindow, photon_energy_from_metadata
 from pyathina.zprofile import ZProfileWindow
 
@@ -39,6 +57,24 @@ APPLIED_TO = {
     "dataset": "every spectrum of {dataset}",
     "open_fits": "every open fit",
 }
+# The units of each kind of fit map.
+FIT_MAP_UNITS = {"area": "", "area %": "%", "position": "eV", "residual": ""}
+
+
+def fit_map_kind(key: str) -> str:
+    """The kind of a map, as FitMapsDialog names them: "Fe 2p3/2 area %"
+    → "area %"."""
+    if key == "residual":
+        return "residual"
+    for kind in ("area %", "area", "position"):
+        if key.endswith(" " + kind):
+            return kind
+    return key
+
+
+def fit_map_name(key: str) -> str:
+    """A dataset name for a map: "Fe 2p3/2 area %" → "Fe_2p3_2_area_pct"."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", key.replace("%", "pct")).strip("_") or "map"
 
 
 def saved_fit_record(item: ExperimentItem) -> dict | None:
@@ -92,6 +128,7 @@ class PeakFitMixin:
         # Calibrations by number: what they did to datasets, for Undo.
         self._calibrations: dict[int, dict] = {}
         self._calibration_count = 0
+        self._fit_map_runs = 0
 
     def open_peak_fit(self, target=None, profile_type: str | None = None) -> None:
         """Peak fitting of the active 1D profile (XPS core levels, XAS
@@ -141,6 +178,7 @@ class PeakFitMixin:
         window.fit_changed.connect(self._refresh_quantify)
         window.quantify_requested.connect(self.open_quantify)
         window.calibrate_requested.connect(self.open_calibration)
+        window.fit_maps_requested.connect(self.open_fit_maps)
         window.calibration_stepped.connect(self._calibration_stepped)
         # Closed is gone: its fit, plots and undo steps are freed.
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -376,7 +414,11 @@ class PeakFitMixin:
         }
         self._step_calibration(number, undo=False)
         for other in windows:
-            other.shift_energies(delta, calibration=number if other is window else None)
+            other.shift_energies(
+                delta,
+                calibration=number if other is window else None,
+                in_dataset=apply_to == "dataset",
+            )
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
         self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(delta)} eV.")
@@ -474,3 +516,251 @@ class PeakFitMixin:
                 data_array.attrs[CALIBRATION_METADATA_KEY] = notes
             else:
                 data_array.attrs.pop(CALIBRATION_METADATA_KEY, None)
+
+    # ------------------------------------------------------------- fit maps
+    def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:
+        """The energies of a stack on the scale of the window's spectrum:
+        its own dataset with what Calibrate gave the spectrum alone, any
+        other stack with the whole shift (it is on the measured scale)."""
+        offset = (
+            window.spectrum_offset()
+            if item.item_id == getattr(window, "dataset_id", None)
+            else window.energy_shift()
+        )
+        return np.asarray(item.stack.z_coords, dtype=np.float64) + offset
+
+    def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
+        """The image stacks with at least three energies in the fit range."""
+        low, high = sorted(float(v) for v in model.fit_range)
+        stacks = []
+        for item in self.experiment.items():
+            if not item.is_image or item.kind == "backup":
+                continue
+            shape = tuple(int(n) for n in item.stack.data.shape)
+            if len(shape) != 3 or shape[0] < 3:
+                continue
+            x = self._fit_map_energies(window, item)
+            if np.count_nonzero((x >= low) & (x <= high)) < 3:
+                continue
+            stacks.append(StackChoice(item.item_id, item.name, shape))
+        return stacks
+
+    def open_fit_maps(self, window: PeakFitWindow) -> None:
+        """Fit maps: the window's model in every pixel of an energy stack;
+        ask how (the dialog), then fit in the background."""
+        title = "Fit maps"
+        model = window.map_model()
+        if model is None:
+            QMessageBox.information(
+                window, title, "Run the fit first: every pixel starts from the window's fit."
+            )
+            return
+        if all(component.is_step for component in model.components):
+            QMessageBox.information(window, title, "The model has no peak to map.")
+            return
+        stacks = self._fit_map_stacks(window, model)
+        if not stacks:
+            QMessageBox.information(
+                window,
+                title,
+                "Fit maps need an image stack with at least three of its energies "
+                "in the fit range.",
+            )
+            return
+        dialog = FitMapsDialog(
+            model,
+            stacks,
+            current=getattr(window, "dataset_id", None),
+            trial=lambda item_id, options: self._try_fit_maps(window, model, item_id, options),
+            parent=window,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        choice = dialog.choice()
+        dialog.deleteLater()
+        if accepted:
+            self._run_fit_maps(window, model, choice)
+
+    def _try_fit_maps(
+        self, window: PeakFitWindow, model: pf.FitModel, item_id: str, options: fm.FitMapOptions
+    ) -> str:
+        """Fit a few of the pixels that would be kept, spread over the
+        image; say how long all would take, and their area %."""
+        item = self.experiment.get(item_id)
+        if item is None or not item.is_image:
+            return "The stack is no longer there."
+        x = self._fit_map_energies(window, item)
+        data = bin_stack(item.stack.data, options.binning)
+        _layers, rows, columns = data.shape
+        low, high = sorted(float(v) for v in model.fit_range)
+        sums = np.zeros((rows, columns))
+        counts = np.zeros((rows, columns))
+        for layer in np.flatnonzero(np.isfinite(x) & (x >= low) & (x <= high)):
+            values = np.asarray(data[layer], dtype=np.float64)
+            good = np.isfinite(values)
+            sums += np.where(good, values, 0.0)
+            counts += good
+        signal = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan).ravel()
+        finite = np.isfinite(signal)
+        if not np.any(finite):
+            return "The stack has no data in the fit range."
+        kept = np.flatnonzero(finite & (signal >= options.leave_out * float(np.max(signal[finite]))))
+        picks = np.unique(
+            kept[np.linspace(0, kept.size - 1, min(TRIAL_PIXELS, kept.size)).round().astype(int)]
+        )
+        row_index, column_index = np.unravel_index(picks, (rows, columns))
+        sample = np.asarray(data[:, row_index, column_index])[:, np.newaxis, :]
+        start = time.perf_counter()
+        maps = fm.fit_maps(model, x, sample, replace(options, binning=1, leave_out=0.0))
+        elapsed = time.perf_counter() - start
+        text = f"Tried {picks.size} pixels in {elapsed:.2f} s"
+        if maps.failed:
+            text += f" ({maps.failed} did not converge)"
+        if maps.linear:
+            text += f": all {spaced(kept.size)} are solved together, in seconds."
+        else:
+            text += f": all {spaced(kept.size)} take {duration(elapsed / picks.size * kept.size)}."
+        shares = [
+            f"{key[: -len(' area %')]} {np.nanmean(values):.0f} %"
+            for key, values in maps.maps.items()
+            if key.endswith(" area %") and np.any(np.isfinite(values))
+        ]
+        if shares:
+            text += " Area % there: " + ", ".join(shares) + "."
+        return text
+
+    def _run_fit_maps(self, window: PeakFitWindow, model: pf.FitModel, choice: FitMapsChoice) -> None:
+        item = self.experiment.get(choice.item_id)
+        if item is None or not item.is_image:
+            return
+        self._fit_map_runs += 1
+        task_id = f"fit_maps_{self._fit_map_runs}"
+        label = f"Fit maps of {item.name}"
+        experiment = self.experiment
+        x = self._fit_map_energies(window, item)
+        offset = float(x[0] - float(np.asarray(item.stack.z_coords)[0]))
+        data = item.stack.data
+        source = window.source_name
+        self.task_center.update_task(task_id, label, 0, 1)
+        self.statusBar().showMessage(f"{label}…")
+        progress = Progress(
+            lambda done, total: self.task_center.update_task(task_id, label, done, total),
+            self,
+        )
+
+        def work() -> fm.FitMaps:
+            return fm.fit_maps(
+                model, x, data, choice.options,
+                progress=lambda done, total: progress.changed.emit(int(done), int(total)),
+                # Another experiment opened: stop, nothing will be saved.
+                cancelled=lambda: self.experiment is not experiment,
+            )
+
+        def done(maps, error) -> None:
+            if self._saving:  # change nothing while the experiment is written
+                QTimer.singleShot(250, lambda: done(maps, error))
+                return
+            if job in self._background_calls:
+                self._background_calls.remove(job)
+            job.deleteLater()
+            progress.deleteLater()
+            if (
+                isinstance(error, InterruptedError)
+                or self.experiment is not experiment
+                or self.experiment.get(item.item_id) is None
+            ):
+                self.task_center.update_task(
+                    task_id, f"{label}: not saved, the stack or its experiment is closed",
+                    1, 1, state="cancelled",
+                )
+                return
+            if error is not None:
+                self.task_center.update_task(task_id, label, 0, 1, state="failed")
+                self.statusBar().showMessage(f"{label}: failed.")
+                QMessageBox.warning(self, "Fit maps", f"No maps were made:\n{error}")
+                return
+            folder = self._save_fit_maps(maps, item, model, choice, offset, source)
+            self.task_center.update_task(task_id, label, 1, 1, state="finished")
+            kept = int(np.count_nonzero(maps.kept))
+            message = (
+                f"Saved fit maps in {self.experiment.folder_path(folder.folder_id)} "
+                f"({kept} of {maps.kept.size} pixels fitted"
+            )
+            if maps.failed:
+                message += f", {maps.failed} did not converge"
+            self.statusBar().showMessage(message + ")")
+
+        job = BackgroundCall(work, on_done=done, parent=self)
+        self._background_calls.append(job)
+        job.start()
+
+    def _new_folder(self, name: str):
+        """A new folder in the current one (a number added when the name
+        is taken)."""
+        parent_id = self.experiment.current_folder_id
+        taken = {folder.name.casefold() for folder in self.experiment.folders(parent_id)}
+        chosen, number = name, 2
+        while chosen.casefold() in taken:
+            chosen = f"{name} {number}"
+            number += 1
+        return self.experiment.create_folder(chosen, parent_id=parent_id)
+
+    def _save_fit_maps(
+        self,
+        maps: fm.FitMaps,
+        item: ExperimentItem,
+        model: pf.FitModel,
+        choice: FitMapsChoice,
+        offset: float,
+        source: str,
+    ):
+        """The chosen maps as images in a new folder, on the stack's x and y
+        (binned: the mean of each block), each with how it was made."""
+        folder = self._new_folder(choice.folder)
+        rows, columns = maps.kept.shape
+        binning = maps.binning
+        coords = item.stack.data_array.coords
+
+        def binned(axis: str, count: int) -> xr.DataArray:
+            values = np.asarray(coords[axis].values, dtype=np.float64)
+            values = values[: count * binning].reshape(count, binning).mean(axis=1)
+            return xr.DataArray(values, dims=(axis,), attrs=dict(coords[axis].attrs))
+
+        y, x = binned("y", rows), binned("x", columns)
+        record = {
+            "fit": source,
+            "model": pf.model_to_record(model),
+            "options": asdict(choice.options),
+            "linear": bool(maps.linear),
+            "binning": int(binning),
+            "kept_pixels": int(np.count_nonzero(maps.kept)),
+            "pixels": int(maps.kept.size),
+            "failed_pixels": int(maps.failed),
+            "energy_offset": float(offset),
+        }
+        for key, values in maps.maps.items():
+            kind = fit_map_kind(key)
+            if kind not in choice.maps:
+                continue
+            name = fit_map_name(key)
+            data_array = xr.DataArray(
+                np.asarray(values, dtype=np.float64)[np.newaxis],
+                dims=("z", "y", "x"),
+                coords={
+                    "z": xr.DataArray(
+                        [0.0], dims=("z",), attrs={"long_name": "layer", "units": "index"}
+                    ),
+                    "y": y,
+                    "x": x,
+                },
+                attrs={"quantity": maps.labels.get(key, key), "units": FIT_MAP_UNITS.get(kind, "")},
+                name=name,
+            )
+            stack = ImageStack.from_xarray(data_array, name=name, source_path=item.stack.source_path)
+            self._record_image_operation(
+                stack, item, "peak_fit_maps", function_name="fit_maps", map=key, **record
+            )
+            self.experiment.add_stack(
+                stack, name=name, kind="fit map", derived=True, parent_id=folder.folder_id
+            )
+        self._refresh_browser(select_id=folder.folder_id)
+        return folder

@@ -195,6 +195,47 @@ Undo** with the window in front) takes it back, the dataset's axis and the
 note too; the other windows it moved take theirs back with their own Undo.
 **Save fit** keeps the shift with the fit (``energy_shift``).
 
+.. _fit-maps:
+
+Fit maps
+--------
+
+**Fit maps** in the toolbar fits the window's model in every pixel of an
+energy stack: maps of where each chemical state is, and how much of it.
+Each pixel starts from the window's fit (run it first); only what is ticked
+under **Free in each pixel** may change there.
+
+``Stack``
+   The image stacks with at least three energies in the fit range; the
+   stack of the window's Z profile comes first.
+``Binning``
+   The mean of b × b pixels: less noise, fewer spectra to fit (the finest
+   binning with at most 16 384 spectra to start with).
+``Leave out``
+   Pixels whose mean signal in the fit range is below this share of the
+   brightest pixel's (no sample, a shadow) stay empty.
+``Free in each pixel``
+   **Heights** and **Background** (its offset, slope or Shirley k) to start
+   with: then, unless the Shirley k is free, every pixel is solved at once
+   by linear least squares, in seconds. **Positions** (within ± the window
+   given) and **Widths** fit each pixel on its own: slower. A background
+   from the data (Shirley or Tougaard of the data, edge steps through
+   points) is made from each pixel's own spectrum.
+``Maps``
+   The area of each line (a doublet's two lines together, over the fit
+   range), its share of the area of all peaks (%), its position (with free
+   positions) and the fit quality (the residual standard error).
+``Save in``
+   The new folder, in the current one (a number is added when the name is
+   taken).
+
+**Try 20 pixels** fits 20 of the pixels that would be kept, spread over the
+image, and says how long all of them would take and their area %. **Fit
+all** runs in the background (**Window > Background Tasks**); each map keeps
+the model, the settings and how many pixels were fitted. When the window's
+spectrum was calibrated (:ref:`calibrate`), the stack's energies are moved
+the same way.
+
 .. _quantify:
 
 Atomic % (Quantify)

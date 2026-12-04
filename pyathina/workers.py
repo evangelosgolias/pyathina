@@ -5,7 +5,7 @@ import threading
 from typing import Optional, Sequence
 
 import numpy as np
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal, pyqtSlot
 
 from pyathina.processing import (
     ROI,
@@ -214,6 +214,22 @@ class BackgroundCall(QObject):
 
     def _relay(self, result, error) -> None:
         self._on_done(result, error)
+
+
+class Progress(QObject):
+    """Progress a worker thread reports (``changed.emit(done, total)``),
+    shown in the GUI thread by ``show(done, total)``."""
+
+    changed = pyqtSignal(int, int)
+
+    def __init__(self, show, parent: QObject) -> None:
+        super().__init__(parent)
+        self._show = show
+        self.changed.connect(self._relay, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot(int, int)
+    def _relay(self, done: int, total: int) -> None:
+        self._show(done, total)
 
 
 def create_xmld_fit_thread(worker: XMLDFitWorker) -> QThread:
