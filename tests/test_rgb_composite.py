@@ -98,6 +98,43 @@ class FunctionTests(unittest.TestCase):
         rare = np.concatenate([np.zeros(996), np.ones(4)])
         self.assertTrue(0.0 < otsu_threshold(rare) <= 1.0)
 
+    def test_otsu_keeps_rare_signals_and_leaves_out_stray_pixels(self) -> None:
+        from pyathina.rgb_composite import _otsu_split
+
+        rng = np.random.default_rng(1)
+        shape = (256, 256)
+
+        def present(image) -> float:
+            return float(np.mean(image >= otsu_threshold(image)))
+
+        # A signal on 0.3 % of the pixels (under the top 0.5 %) is found.
+        image = rng.normal(10.0, 1.0, shape)
+        signal = np.zeros(shape, dtype=bool)
+        signal.flat[rng.choice(signal.size, 196, replace=False)] = True
+        image[signal] = rng.normal(30.0, 1.0, 196)
+        self.assertEqual(present(image), 196 / signal.size)
+        # A small particle far out in a quiet map is a particle.
+        quiet = rng.normal(0.0, 0.001, (512, 512))
+        quiet[100:105, 200:205] = 2.0
+        self.assertEqual(present(quiet), 25 / quiet.size)
+        # Hot and dead pixels (single, a bad row, spread over 2 × 2, at both
+        # ends) do not take the split from the two groups.
+        bimodal = np.where(
+            rng.random(shape) < 0.5, rng.normal(10, 1, shape), rng.normal(30, 1, shape)
+        )
+        for strays in (
+            {(0, slice(0, 5)): 1e6},
+            {(slice(50, 52), slice(60, 62)): 1e6},
+            {(7, 9): 1e6, (100, 3): 1e4, (200, 200): -1e6, (30, 30): -1e6},
+        ):
+            spoiled = bimodal.copy()
+            for where, value in strays.items():
+                spoiled[where] = value
+            self.assertTrue(14.0 < otsu_threshold(spoiled) < 26.0, strays)
+        # Without strays the split is Otsu's own (a long tail included).
+        tail = rng.lognormal(0.0, 1.0, shape)
+        self.assertEqual(otsu_threshold(tail), _otsu_split(tail.ravel(), tail.min(), tail.max(), 256))
+
     def test_overlap_codes_bits_and_no_data(self) -> None:
         first = np.array([[0.0, 1.0], [1.0, np.nan]])
         second = np.array([[0.0, 0.0], [1.0, 1.0]])
@@ -329,6 +366,31 @@ class CompositeWindowTests(unittest.TestCase):
         )
         record = composite.settings_record()
         self.assertEqual([entry["name"] for entry in record["channels"]], ["maps"] * 3)
+        # Reopened by its own layers (the stack gone), it still tells them
+        # apart; so does a composite saved before the shown names were kept.
+        saved = composite.save_composite()
+        self.window.experiment.remove(stack_id)
+        composite.set_channels(["", "", ""])
+        composite.load_composite(saved)
+        self.assertEqual(composite.channel_ids(), [saved.item_id] * 3)
+        names = ["maps layer 0", "maps layer 1", "maps layer 2"]
+        self.assertEqual(composite.channel_names(), names)
+        for entry in saved.stack.data_array.attrs[COMPOSITE_METADATA_KEY]["channels"]:
+            entry.pop("shown")
+        self.assertEqual(composite.channel_names(), names)
+
+    def test_layers_of_one_energy_go_by_their_numbers(self) -> None:
+        data = np.stack(list(self.maps.values())).astype(np.float32)
+        stack = ImageStack(data, name="scan")
+        stack.data_array.coords["z"] = ("z", np.array([707.5, 707.5, 720.0]))
+        stack.data_array.coords["z"].attrs.update(units="eV")
+        stack_id = self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(stack.data_array, name="scan")
+        )
+        composite = self.open([stack_id])
+        self.assertEqual(
+            composite.channel_names(), ["scan layer 0", "scan layer 1", "scan 720 eV"]
+        )
 
     def test_the_mask_menu_offers_only_classes_that_can_occur(self) -> None:
         composite = self.open(self.ids[:2])

@@ -174,7 +174,9 @@ def wrap_without_widening(label: QLabel) -> QLabel:
     word longer than the room (a long dataset name) is cut at the edge.
     Give it the whole text as a tooltip where that matters."""
     label.setWordWrap(True)
-    label.setSizePolicy(QSizePolicy.Policy.Ignored, label.sizePolicy().verticalPolicy())
+    policy = label.sizePolicy()  # keeps the height-for-width of word wrap
+    policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+    label.setSizePolicy(policy)
     return label
 
 

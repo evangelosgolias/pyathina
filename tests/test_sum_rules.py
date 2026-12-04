@@ -150,6 +150,24 @@ class EdgeStepTests(unittest.TestCase):
             barium, gauss(barium, 781.0, 1.0, 2.0) + gauss(barium, 796.0, 1.0, 2.6)
         )
         self.assertEqual((guess.edge_set, guess.symbol), ("m45", "Ba"))
+        # The lines are measured above the level before them: a falling
+        # background does not make Ba's M₅ line the stronger.
+        falling = 3.0 - 0.05 * (barium - 770.0)
+        guess = xe.guess_edges(
+            barium, falling + gauss(barium, 781.0, 1.2, 0.8) + gauss(barium, 796.0, 1.2, 1.0)
+        )
+        self.assertEqual((guess.edge_set, guess.symbol), ("m45", "Ba"))
+        # Cu²⁺ has its L₃ line nearer Pr M₅ than Cu L₃; Pr's M₅ and M₄ lines
+        # are alike, Cu's L₃ line is the stronger by far.
+        copper = np.arange(920.0, 965.0, 0.1)
+        guess = xe.guess_edges(
+            copper, gauss(copper, 930.6, 1.6, 4.0) + gauss(copper, 950.4, 1.6, 1.5)
+        )
+        self.assertEqual((guess.edge_set, guess.symbol), ("l23", "Cu"))
+        guess = xe.guess_edges(
+            copper, gauss(copper, 929.5, 1.6, 3.0) + gauss(copper, 949.0, 1.6, 2.4)
+        )
+        self.assertEqual((guess.edge_set, guess.symbol), ("m45", "Pr"))
 
     def test_repeated_energies_are_averaged(self) -> None:
         doubled = np.repeat(X, 2)
@@ -454,6 +472,15 @@ class WindowTests(unittest.TestCase):
         window.set_holes(6.5)
         window.set_spectra(x + 482.0, w1, w2, names=("Gd_plus", "Gd_minus"))
         self.assertEqual(window.settings.holes, 6.5)
+        # Also an element the user chose over the guess, when the points
+        # are found again on another range; Undo brings back the points.
+        window.set_element("Tb")
+        chosen, points = window.settings.holes, window.settings.steps.points()
+        window.set_spectra(x[40:] + 482.0, w1[40:], w2[40:], names=("Gd_plus", "Gd_minus"))
+        self.assertNotEqual(window.settings.steps.points(), points)
+        self.assertEqual((window.settings.element, window.settings.holes), ("Tb", chosen))
+        window.undo()
+        self.assertEqual(window.settings.steps.points(), points)
 
     def test_long_values_do_not_widen_the_window(self) -> None:
         window = self.window
@@ -462,10 +489,15 @@ class WindowTests(unittest.TestCase):
         before = window.minimumSizeHint().width()
         text = "-123.4567891 ± 0.0000012 (a value far too long for its tile)"
         for tile in (window.tile_orbital, window.tile_spin, window.tile_ratio, window.tile_total):
-            tile.value.setText(text)
+            tile.set_value(text)
         self.app.processEvents()
         self.assertEqual(window.minimumSizeHint().width(), before)
         self.assertEqual(window.tile_spin.value.text(), text)  # Copy gets it whole
+        # The tooltip shows it whole too, with what the ± means.
+        self.assertTrue(window.tile_spin.value.toolTip().startswith(text))
+        self.assertIn("standard deviation", window.tile_spin.value.toolTip())
+        window.tile_spin.set_value("—")
+        self.assertTrue(window.tile_spin.value.toolTip().startswith("±"))
 
     def test_long_names_do_not_widen_the_window(self) -> None:
         window = self.window
@@ -720,11 +752,24 @@ class AppTests(unittest.TestCase):
         window.sources_changed.emit()
         before = window._w1.copy()
         item = self.window.experiment.get(self.plus)
-        item.stack.data_array.values *= 2.0  # edited in place
-        self.window.experiment.touch(self.plus)
+        # Processed in place: the dataset gets the new stack.
+        doubled = item.stack.copy()
+        doubled.data_array.values *= 2.0
+        self.window.experiment.update_stack(self.plus, doubled, update_name=False)
         self.window._refresh_browser()
         self.wait()
         np.testing.assert_allclose(window._w1, 2.0 * before, rtol=1e-6)
+        # A drawing on w1's image changes no spectrum: nothing is made again
+        # and the zoomed graph stays.
+        window.plot_xmcd.setXRange(705.0, 712.0, padding=0.0)
+        result, shown = window.result, window.plot_xmcd.viewRange()[0]
+        self.window._save_drawing_state(
+            self.plus, [{"id": "bar", "kind": "scalebar", "points": [[1.0, 1.0]]}]
+        )
+        self.window._refresh_browser()
+        self.wait()
+        self.assertIs(window.result, result)
+        self.assertEqual(window.plot_xmcd.viewRange()[0], shown)
 
     def test_the_area_of_another_window_of_w1(self) -> None:
         window = self.open()

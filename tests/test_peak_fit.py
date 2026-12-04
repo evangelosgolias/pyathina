@@ -276,6 +276,17 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertTrue(first.is_step)
         self.assertEqual((second.widths_from, third.widths_from), ("", second.uid))
         self.assertEqual(pf.value(window.model, third, "fwhm_g"), 0.7)
+        # The middle of a chain becomes a step: the end keeps the widths of
+        # the start, not the middle's own (unused) ones.
+        first.shape = "voigt"
+        first.fwhm_g.value, second.fwhm_g.value = 0.6, 2.5
+        second.widths_from, third.widths_from = first.uid, second.uid
+        for card in window.cards.values():
+            card.refresh()
+        card = window.cards[second.uid]
+        card.cmb_shape.setCurrentIndex(card.cmb_shape.findData("step_arctan"))
+        self.assertEqual((second.widths_from, third.widths_from), ("", first.uid))
+        self.assertEqual(pf.value(window.model, third, "fwhm_g"), 0.6)
 
     def test_xas_doublets_and_heights_on_the_whole_background(self) -> None:
         e, mu = fe_l23()

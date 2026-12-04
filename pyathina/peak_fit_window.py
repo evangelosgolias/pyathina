@@ -335,12 +335,15 @@ class ComponentCard(QFrame):
             return
         self.about_to_edit.emit()
         was_step = self.component.is_step
+        # Where its widths come from, before a step's link goes.
+        source = pf.width_source(self._window.model, self.component)
         self.component.shape = shape
         if self.component.is_step != was_step:
             self.component.widths_from = ""
         if self.component.is_step and not was_step:
-            # A step lends no widths: those that took them keep them.
-            self._window.release_widths(self.component)
+            # A step lends no widths: those that took them keep them (from
+            # where this one took its own, as when it is removed).
+            self._window.release_widths(self.component, source)
         self.edited.emit(self.component.uid, "structure")
 
     def _doublet_changed(self, checked: bool) -> None:

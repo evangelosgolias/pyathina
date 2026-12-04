@@ -168,6 +168,18 @@ class PointTraceWindowTests(unittest.TestCase):
         spot = profile.point_trace.graph_dot.points()[0].pos()
         self.assertAlmostEqual(spot.x(), np.log10(distance[index]))
         self.assertAlmostEqual(spot.y(), np.log10(values[index]))
+        # The sample nearest on screen: log10(1.445) is nearer log10(2) than
+        # log10(1), though 1.445 is nearer 1.
+        self.hover(profile, float(np.log10(1.445)))
+        self.assertEqual(self.dots(), [(4.0, 3.0, "hover")])
+        # The Measure cursors sit at log10 of their distances: their dots
+        # are where distances 2 and 6 lie on the line.
+        profile.btn_measure.setChecked(True)
+        profile._move_crosshair(0, float(np.log10(2.0)), 0.0)
+        profile._move_crosshair(1, float(np.log10(6.0)), 0.0)
+        self.assertEqual(
+            self.dots()[1:], [(4.0, 3.0, "cursor1"), (8.0, 3.0, "cursor2")]
+        )
 
     def test_the_dots_follow_the_line(self) -> None:
         self.draw_line((2.0, 3.0), (10.0, 3.0))

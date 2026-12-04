@@ -164,22 +164,73 @@ def auto_levels(image, low_percent: float = 1.0, high_percent: float = 99.0) -> 
 
 
 def otsu_threshold(image, bins: int = 256) -> float:
-    """The level that best splits the pixels into two groups (Otsu). When
-    a few hot or dead pixels lie far out (the full range more than twice the
-    0.5–99.5 % range), the histogram spans the percentiles instead, the
-    pixels beyond counting at its ends, so that they do not squeeze the
-    rest into one bin."""
-    values = np.asarray(image, dtype=np.float64)
-    values = values[np.isfinite(values)]
+    """The level that best splits the pixels into two groups (Otsu).
+
+    A handful of hot or dead pixels far out would take the split for
+    themselves, the rest squeezed into a few of the histogram's bins: then
+    they count at the edge of the rest and the split is made again. A rare
+    signal keeps its split: more than a handful of pixels, not that far
+    out, or a particle (3 × 3 pixels or more)."""
+    data = np.asarray(image, dtype=np.float64)
+    finite = np.isfinite(data)
+    values = data[finite]
     if values.size == 0:
         return 0.0
     low, high = float(values.min()), float(values.max())
     if high <= low:
         return low
-    inner_low, inner_high = (float(value) for value in np.percentile(values, [0.5, 99.5]))
-    if inner_high > inner_low and high - low > 2.0 * (inner_high - inner_low):
-        low, high = inner_low, inner_high
-        values = np.clip(values, low, high)
+    level = _otsu_split(values, low, high, bins)
+    few = max(3, values.size // 10000)
+    for _ in range(3):  # hot and dead pixels, at several levels: one at a time
+        above = values >= level
+        count = int(np.count_nonzero(above))
+        if 0 < count <= few:  # hot pixels?
+            side, rest = finite & (data >= level), values[~above]
+        elif 0 < values.size - count <= few:  # dead pixels?
+            side, rest = finite & (data < level), values[above]
+        else:
+            break
+        # The spread of the rest without the strays at its other end.
+        core_low, core_high = (float(v) for v in np.percentile(rest, [0.05, 99.95]))
+        if not core_low < core_high or 64.0 * (core_high - core_low) >= high - low:
+            break  # nothing left to split, or the rest is not squeezed
+        if _holds_object(side):
+            break
+        low, high = float(rest.min()), float(rest.max())
+        data = np.clip(data, low, high)  # NaN stay NaN
+        values = data[finite]
+        level = _otsu_split(values, low, high, bins)
+    return level
+
+
+def _holds_object(mask: np.ndarray) -> bool:
+    """Whether pixels of ``mask`` (an image) form an object 3 × 3 pixels
+    across or more: a particle, not hot or dead pixels (spread over 2 × 2 at
+    most by resampling) or a bad row or column."""
+    if mask.ndim != 2:
+        return False
+    rows, columns = np.nonzero(mask)  # a handful
+    left = set(zip(rows.tolist(), columns.tolist()))
+    while left:
+        group = [left.pop()]
+        top = bottom = group[0][0]
+        first = last = group[0][1]
+        while group:  # the pixels touching this one, corners too
+            row, column = group.pop()
+            top, bottom = min(top, row), max(bottom, row)
+            first, last = min(first, column), max(last, column)
+            for step in ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)):
+                pixel = (row + step[0], column + step[1])
+                if pixel in left:
+                    left.remove(pixel)
+                    group.append(pixel)
+        if bottom - top >= 2 and last - first >= 2:
+            return True
+    return False
+
+
+def _otsu_split(values: np.ndarray, low: float, high: float, bins: int) -> float:
+    """Otsu's level for ``values`` in a histogram from ``low`` to ``high``."""
     counts, edges = np.histogram(values, bins=bins, range=(low, high))
     centers = 0.5 * (edges[:-1] + edges[1:])
     weights = counts.astype(np.float64)
@@ -339,16 +390,38 @@ def legend_pixmap(mode: str, palette: str, names, present=(True, True, True), si
     return pixmap
 
 
-def _composite_layer_name(item, layer: int) -> str:
-    """For a layer of a saved composite, the name of the map it holds
-    (else empty)."""
+def _composite_channels(item) -> list:
+    """The channels a saved composite's record lists (else [])."""
     stack = getattr(item, "stack", None)
     record = stack.data_array.attrs.get(COMPOSITE_METADATA_KEY) if stack is not None else None
     if isinstance(record, dict) and isinstance(record.get("channels"), list):
-        channels = record["channels"]
-        if 0 <= int(layer) < len(channels) and isinstance(channels[int(layer)], dict):
-            return str(channels[int(layer)].get("name") or "")
+        return record["channels"]
+    return []
+
+
+def _composite_layer_name(item, layer: int) -> str:
+    """For a layer of a saved composite, the name of the map it holds
+    (else empty)."""
+    channels = _composite_channels(item)
+    if 0 <= int(layer) < len(channels) and isinstance(channels[int(layer)], dict):
+        return str(channels[int(layer)].get("name") or "")
     return ""
+
+
+def _composite_shown_name(item, layer: int) -> str:
+    """For a layer of a saved composite, its map's name as it was shown
+    (else empty): the layers of one stack keep their energies or numbers."""
+    channels = _composite_channels(item)
+    if not (0 <= int(layer) < len(channels) and isinstance(channels[int(layer)], dict)):
+        return ""
+    entry = channels[int(layer)]
+    name = str(entry.get("name") or "")
+    shown = str(entry.get("shown") or "")
+    if shown or not name:
+        return shown
+    # Saved before the names were kept: tell layers of one stack apart.
+    alike = sum(isinstance(other, dict) and other.get("name") == name for other in channels)
+    return f"{name} layer {_int_or(entry.get('layer'), 0)}" if alike > 1 else name
 
 
 def _layer_name(item, layer: int) -> str:
@@ -361,15 +434,18 @@ def _layer_name(item, layer: int) -> str:
 def _shown_name(item, layer: int) -> str:
     """A map's name as the legend, the classes and the masks show it: a
     layer of a stack of more than one also by its energy or number."""
-    name = _composite_layer_name(item, layer)
+    name = _composite_shown_name(item, layer)
     if name:
         return name
     stack = getattr(item, "stack", None)
     if stack is not None and stack.n_images > 1:
         units = str(stack.axis_units("z") or "").strip()
-        if units in {"", "index"}:
+        z = stack.z_coords
+        value = z[int(layer)] if 0 <= int(layer) < z.size else np.nan
+        # By its number where the energy does not tell it apart.
+        if units in {"", "index"} or not np.isfinite(value) or np.count_nonzero(z == value) > 1:
             return f"{item.name} layer {int(layer)}"
-        return f"{item.name} {stack.z_value(int(layer)):.6g} {units}"
+        return f"{item.name} {value:.6g} {units}"
     return str(getattr(item, "name", ""))
 
 
@@ -1078,6 +1154,7 @@ class RGBCompositeWindow(QMainWindow):
                 entry.update(
                     item_id=str(item.item_id),
                     name=_layer_name(item, layer),
+                    shown=_shown_name(item, layer),
                     data_browser_path=str(self._item_path(item)),
                     system_path=_system_path(item),
                     layer=int(layer),

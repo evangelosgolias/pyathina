@@ -430,6 +430,7 @@ class InfoCursor(QObject):
         self.column = 0  # image: the pixel
         self.row = 0
         self.point = 0  # graph: the point on the trace
+        self._last_x: float | None = None  # graph: the x read last
         self._trace_item: pg.PlotDataItem | None = None
         self._watched_trace: pg.PlotDataItem | None = None
         self._refresh_timer = QTimer(self)
@@ -547,7 +548,14 @@ class InfoCursor(QObject):
             self._trace_item = None
             return None
         if self._trace_item not in items:
+            lost = self._trace_item is not None
             self._trace_item = items[0]
+            if lost and self._last_x is not None:
+                # Its trace went (an appended profile removed): stay at the
+                # same x on the first one, not at the same point number.
+                xs, _ys = self._trace_item.getOriginalDataset()
+                if xs is not None and len(xs):
+                    self.point = _nearest(np.asarray(xs, dtype=np.float64), self._last_x)
         return self._trace_item
 
     def _choose_trace(self, index: int) -> None:
@@ -586,6 +594,12 @@ class InfoCursor(QObject):
         """Put the cursor on its pixel or point and read the values."""
         if not self._shown:
             return
+        if not self._placed:
+            # The data came after the cursor showed (a profile that started
+            # empty): start in the middle of the view, once it has the data.
+            if getattr(self.view_box, "_autoRangeNeedsUpdate", False):
+                self.view_box.updateAutoRange()
+            self._place_in_view()
         lines = self._refresh_image() if self.is_image() else self._refresh_graph()
         self.bar.set_lines(lines)
         self.changed.emit()
@@ -638,6 +652,8 @@ class InfoCursor(QObject):
         xs, _ys = item.getOriginalDataset()
         self.point = max(0, min(self.point, len(xs) - 1))
         x, y = self._point_position(item)
+        if math.isfinite(x):
+            self._last_x = x
         log_x, log_y = log_axes(self.plot)
         view_x, view_y = to_view(x, log_x), to_view(y, log_y)
         self._set_target(
@@ -750,11 +766,21 @@ class InfoCursor(QObject):
             if readout is None:
                 return
             rows, columns = np.asarray(readout.image).shape
+            # The pixels are drawn evenly across the image's rect, in the
+            # order its sides give (see _pixel_centre).
+            rect = readout.rect
+            drawn = rect is not None and bool(rect.width()) and bool(rect.height())
             if right:
-                sign = self._screen_sign(readout.x, self.column, horizontal=True)
+                sign = self._screen_sign(
+                    readout.x, self.column, horizontal=True,
+                    drawn=rect.width() if drawn else 0.0,
+                )
                 self.column = max(0, min(columns - 1, self.column + sign * right))
             if down:
-                sign = self._screen_sign(readout.y, self.row, horizontal=False)
+                sign = self._screen_sign(
+                    readout.y, self.row, horizontal=False,
+                    drawn=rect.height() if drawn else 0.0,
+                )
                 self.row = max(0, min(rows - 1, self.row + sign * down))
         elif right:
             item = self._trace(self._current_traces())
@@ -765,13 +791,20 @@ class InfoCursor(QObject):
             self.point = max(0, min(len(xs) - 1, self.point + sign * right))
         self.refresh()
 
-    def _screen_sign(self, coords, index: int, *, horizontal: bool) -> int:
-        """+1 when the next index lies right of (below) this one on screen."""
-        coords = np.asarray(coords, dtype=np.float64)
-        if coords.size < 2:
-            return 1
-        low = max(0, min(index, coords.size - 2))
-        increasing = coords[low + 1] >= coords[low]
+    def _screen_sign(
+        self, coords, index: int, *, horizontal: bool, drawn: float = 0.0
+    ) -> int:
+        """+1 when the next index lies right of (below) this one on screen.
+        ``drawn``: the width (height) of the rect an image is drawn in, whose
+        sign says which way its columns (rows) run; else the coordinates."""
+        if drawn and math.isfinite(drawn):
+            increasing = drawn > 0
+        else:
+            coords = np.asarray(coords, dtype=np.float64)
+            if coords.size < 2:
+                return 1
+            low = max(0, min(index, coords.size - 2))
+            increasing = coords[low + 1] >= coords[low]
         if horizontal:
             inverted = self.view_box.xInverted()
             return 1 if increasing != inverted else -1

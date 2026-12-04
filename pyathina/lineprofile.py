@@ -36,6 +36,7 @@ from pyathina.profile_measurement import (
     style_measurement_state,
     measurement_readout_html,
 )
+from pyathina.info_cursor import from_view, log_axes
 from pyathina.point_trace import PointTrace, point_trace_button
 
 
@@ -1051,10 +1052,12 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         )
 
     def _point_trace_cursors(self) -> list[float]:
-        """Where the Measure cursors are on the x axis (Point trace)."""
+        """Where the Measure cursors are on the x axis (Point trace), in the
+        graph's units: on a log axis the cursors sit at log10 of them."""
         if not self._default_measurement_mode_active():
             return []
-        return [x for x, _y in self._measure_points_raw]
+        log_x = log_axes(self.plot_widget.getPlotItem())[0]
+        return [from_view(x, log_x) for x, _y in self._measure_points_raw]
 
     def _update_measurement_action_states(self) -> None:
         default_mode = self._default_measurement_mode_active()

@@ -891,9 +891,10 @@ class LineSliceWindow(QMainWindow):
         """Fit the slice image exactly (other plot items, such as hidden
         measurement cursors at 0, must not stretch the axes)."""
         rect = getattr(self, "_image_rect", None)
-        if rect is not None and rect.width() > 0 and rect.height() > 0:
+        if rect is not None and rect.width() and rect.height():
+            # Normalized: energies (z) that fall give a rect of negative height.
             self.plot.enableAutoRange(x=False, y=False)
-            self.plot.vb.setRange(rect=rect, padding=0.0)
+            self.plot.vb.setRange(rect=rect.normalized(), padding=0.0)
         else:
             self.plot.enableAutoRange(x=True, y=True)
             self.plot.autoRange()

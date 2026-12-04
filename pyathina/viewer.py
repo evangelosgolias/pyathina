@@ -699,7 +699,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._image_rect() if self.current_image is not None else None
         )
         self.drawing_layer.active_changed.connect(self._drawing_active_changed)
-        # The measuring targets stay above drawn objects.
+        # The measuring targets stay above drawn objects; the ROIs too, but
+        # for while the drawing tools are open (see _place_rois).
         for item in (
             *self.measurement_targets,
             self.measurement_line,
@@ -707,6 +708,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self.xps_trace_marker,
         ):
             above_drawing(self.plot.vb, item)
+        self._place_rois()
         self.marquee.shortcut_handler = self._drawing_shortcut
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
@@ -730,9 +732,25 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._layer_wheel_enabled = enabled
 
     # ------------------------------------------------------------ drawing
+    def _place_rois(self) -> None:
+        """The ROIs and the line show above drawn objects, so a filled shape
+        does not hide them; while the drawing tools are open they go under
+        the drawn objects, which then have the mouse."""
+        items = [self.roi, self.line_roi, self.ellipse_roi, self.point_selection]
+        if self.polygon_roi is not None:
+            items.append(self.polygon_roi)
+        under = self.drawing_layer.is_active()
+        for item in items:
+            if under:
+                if item.parentItem() is not self.plot.vb.childGroup:
+                    item.setParentItem(self.plot.vb.childGroup)
+            else:
+                above_drawing(self.plot.vb, item)
+
     def _drawing_active_changed(self, active: bool) -> None:
         """One mouse mode at a time: opening the drawing tools stops an
         unfinished ROI or line-profile drawing and the marquee."""
+        self._place_rois()
         if not active:
             return
         armed = self._draw_mode is not None or self._line_draw_mode
@@ -2643,6 +2661,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         )
         self._make_selection_clickable(self.polygon_roi)
         self.plot.addItem(self.polygon_roi)
+        self._place_rois()
         self.polygon_preview.hide()
         self._polygon_points.clear()
         self._selection_type = "polygon"

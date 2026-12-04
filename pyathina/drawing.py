@@ -614,11 +614,64 @@ def rescaled_drawing(attrs, old_axes, new_axes, units: str) -> dict | None:
     if map_x is None or map_y is None:
         return None
     for record in records:
-        if record["pin"] == "image":
-            record["points"] = [
-                [map_x(x), map_y(y)] for x, y in record["points"]
-            ]
+        if record["pin"] != "image":
+            continue
+        before = record["points"]
+        record["points"] = [[map_x(x), map_y(y)] for x, y in before]
+        factor = record.get("scale_factor")
+        if is_mark(record) and factor not in (None, 1.0) and len(before) > 1:
+            # A mark calibrated with Set scale… keeps its value: its factor
+            # (units per axis unit) follows the axis units.
+            old = math.dist(before[0][:2], before[1][:2])
+            new = math.dist(record["points"][0], record["points"][1])
+            if old > 0.0 and new > 0.0 and math.isfinite(old / new):
+                record["scale_factor"] = float(factor) * old / new
     return with_drawing(attrs, records, units)
+
+
+def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | None:
+    """A saved analysis' geometry (where a profile was measured, see
+    pyathina.analysis) in physical coordinates on the same pixels when the
+    image's x and y coordinates change, as :func:`rescaled_drawing` does
+    for its drawing; with ``axis_units`` ({"x": …, "y": …}) the new units.
+    None when it cannot follow."""
+    if not isinstance(geometry, dict):
+        return None
+    map_x = _coordinate_map(old_axes[0], new_axes[0])
+    map_y = _coordinate_map(old_axes[1], new_axes[1])
+    if map_x is None or map_y is None:
+        return None
+
+    def point(value) -> list[float]:
+        values = [float(v) for v in value]
+        return [map_x(values[0]), map_y(values[1]), *values[2:]]
+
+    def box(value) -> list[float]:
+        x, y, width, height = (float(v) for v in value)
+        x0, x1 = map_x(x), map_x(x + width)
+        y0, y1 = map_y(y), map_y(y + height)
+        return [min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)]
+
+    result = copy.deepcopy(geometry)
+    try:
+        for key in ("physical", "bounds"):
+            if key in result:
+                result[key] = box(result[key])
+        for key in ("point", "start_physical", "end_physical"):
+            if key in result:
+                result[key] = point(result[key])
+        if isinstance(result.get("points"), (list, tuple)):
+            result["points"] = [point(value) for value in result["points"]]
+        scale = result.get("xps_scale")
+        if isinstance(scale, dict):
+            for key in ("low_ke_physical", "high_ke_physical"):
+                if key in scale:
+                    scale[key] = point(scale[key])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if isinstance(axis_units, dict) and "axis_units" in result:
+        result["axis_units"] = {"x": str(axis_units.get("x", "")), "y": str(axis_units.get("y", ""))}
+    return result
 
 
 def legacy_key_records(attrs) -> list[dict]:

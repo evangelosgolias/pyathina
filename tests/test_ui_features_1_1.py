@@ -293,6 +293,26 @@ class SmallUiTests(unittest.TestCase):
             self.assertEqual(dat.siblingAtColumn(2).data(), "Elmitec DAT")
             self.assertEqual(tif.siblingAtColumn(2).data(), "TIFF")
 
+    def test_wrapped_labels_grow_in_height_but_never_widen(self) -> None:
+        from PyQt6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+        from pyathina.ui_features import wrap_without_widening
+
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        label = wrap_without_widening(QLabel("a long dataset name " * 12))
+        layout.addWidget(label)
+        policy = label.sizePolicy()
+        self.assertEqual(policy.horizontalPolicy(), QSizePolicy.Policy.Ignored)
+        self.assertTrue(policy.hasHeightForWidth())
+        holder.resize(160, 40)
+        holder.show()
+        QApplication.processEvents()
+        self.assertLessEqual(holder.width(), 160)
+        self.assertGreater(label.heightForWidth(150), label.fontMetrics().height() * 2)
+        holder.close()
+        holder.deleteLater()
+
     def test_profile_scale_hint_names_the_axis_units(self) -> None:
         from pyathina.zprofile import ZProfileWindow
 

@@ -128,7 +128,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    Count only pixels where another map of the same size, an amplitude say, is
    at least the value given: the angle of a weak pixel is mostly noise. A map
    with one layer serves every layer; a map with as many layers as the image
-   goes layer by layer.
+   goes layer by layer. A 4D dataset is not listed: extract the chunk you
+   want first (**Operations > 4D data processing**).
 
 ``Angles in``
    Degrees or radians: from the map's units, else guessed from its values.
@@ -150,8 +151,9 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 
 ``Series``
    One rose per layer, labelled with its z value (1.6 nm, 5 nm, …), or one
-   per dataset selected in the Data Browser: side by side, on one scale, in a
-   column, a row or a grid. **Save data…** there writes them all to one CSV.
+   per dataset selected in the Data Browser (4D datasets left out): side by
+   side, on one scale, in a column, a row or a grid. **Save data…** there
+   writes them all to one CSV.
 
 ``Save data…`` and ``Save as profile``
    The counts and percentages per bin as CSV, or as a profile in the Data

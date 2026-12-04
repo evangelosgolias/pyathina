@@ -402,6 +402,26 @@ class WindowTests(unittest.TestCase):
         self.settle()
         series = histogram.series_windows[-1]
         self.assertEqual([name for name, _ in series.entries], ["phase", "amplitude"])
+        self.assertEqual(series.windowTitle(), "Angles per dataset")
+        # A 4D dataset is left out, and the series and the message say so.
+        hyper = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((2, 2, 30, 40), np.float32), name="hyper")
+        )
+        with patch.object(
+            self.window.workspace,
+            "selected_item_ids",
+            return_value=[self.item_id, self.amp_id, hyper],
+        ):
+            histogram.show_dataset_series()
+        self.settle()
+        series = histogram.series_windows[-1]
+        self.assertEqual([name for name, _ in series.entries], ["phase", "amplitude"])
+        self.assertIn("4D datasets left out", series.windowTitle())
+        with patch.object(
+            self.window.workspace, "selected_item_ids", return_value=[self.item_id, hyper]
+        ), patch.object(QMessageBox, "information") as told:
+            histogram.show_dataset_series()
+        self.assertIn("4D datasets are left out", told.call_args.args[2])
 
     def test_save_as_profile_and_csv(self) -> None:
         histogram = self.open_histogram()

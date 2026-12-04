@@ -243,10 +243,16 @@ class PointTrace(QObject):
 
     # ------------------------------------------------------------- dots
     def hover_index(self) -> int | None:
-        """The sample under the mouse (None when the mouse is away)."""
+        """The sample under the mouse (None when the mouse is away): the
+        nearest on screen, so on a log axis the nearest in log10."""
         if self._hover_x is None:
             return None
-        return nearest_sample(self._samples(), self._hover_x)
+        if not log_axes(self.plot)[0]:
+            return nearest_sample(self._samples(), self._hover_x)
+        samples = np.asarray(self._samples(), dtype=np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            logs = np.where(samples > 0, np.log10(np.abs(samples)), np.nan)
+        return nearest_sample(logs, to_view(self._hover_x, True))
 
     def dots(self) -> list[tuple[float, float, str]]:
         """The dots on the image: the hovered sample, then the cursors."""

@@ -566,7 +566,8 @@ class AngleHistogramWindow(QMainWindow):
         self.cmb_only.addItem("All pixels", "")
         self.cmb_only.setToolTip(
             "Count only pixels where another map (an amplitude, say) is at "
-            "least the value given: angles in weak pixels are mostly noise."
+            "least the value given: angles in weak pixels are mostly noise. "
+            "4D datasets are not listed: extract the chunk first."
         )
         self.spin_threshold = QDoubleSpinBox()
         self.spin_threshold.setRange(-1e12, 1e12)
@@ -1073,17 +1074,17 @@ class AngleHistogramWindow(QMainWindow):
         """One rose per dataset selected in the Data Browser (their first
         layers), counted as the window counts, on one scale."""
         window = self.target
-        items = [
-            item for item in self._selected_items()
-            if item.stack is not None and not item.is_4d
-        ]
+        selected = [item for item in self._selected_items() if item.stack is not None]
+        items = [item for item in selected if not item.is_4d]
+        left_out = len(selected) - len(items)
         if window is None or len(items) < 2:
-            QMessageBox.information(
-                self,
-                "Angle histogram series",
+            text = (
                 "Select two or more angle maps in the Data Browser, and keep "
-                "one of them, or a map like them, as the active image.",
+                "one of them, or a map like them, as the active image."
             )
+            if left_out:
+                text += " 4D datasets are left out: extract their chunks first."
+            QMessageBox.information(self, "Angle histogram series", text)
             return
         entries = []
         try:
@@ -1094,7 +1095,10 @@ class AngleHistogramWindow(QMainWindow):
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))
             return
-        self._open_series(entries, "Angles per dataset")
+        self._open_series(
+            entries,
+            "Angles per dataset" + (" (4D datasets left out)" if left_out else ""),
+        )
 
     def _open_series(self, entries, title: str) -> None:
         colors = self._wedge_colors(entries[0][1])

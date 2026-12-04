@@ -405,33 +405,38 @@ class EdgeGuess:
     symbol: str = ""
 
 
-# Elements without a 4f electron: their M₄ white line is stronger than
-# their M₅ line, so a spectrum whose first white line is the stronger is not
-# theirs (Co L₃ at 778.1 eV lies only a few eV below Ba M₅ at 780.5 eV).
-WEAK_FIRST_LINE = ("Ba", "La")
+# How much stronger the first white line may be than the second (each
+# above the level just before it) at the M₄,₅ edges whose M₅ line is not
+# the stronger by far: of Ba and La (M₅ the weaker: Co L₃ at 778.1 eV lies
+# a few eV below Ba M₅ at 780.5 eV) and of Ce and Pr (M₅ and M₄ alike: Cu
+# L₃ at 932.7 eV lies a few eV above Pr M₅ at 928.8 eV, and the L₃ line of
+# Cu²⁺ is below 932 eV). A spectrum whose first line is stronger is not
+# theirs.
+FIRST_LINE_AT_MOST = {"Ba": 1.15, "La": 1.15, "Ce": 2.0, "Pr": 2.0}
 
 
-def _first_line_stronger(xs, smooth, first: float, splitting: float) -> bool:
-    """Whether the white line just above the first edge is stronger than
-    the one above the second (as at the L₂,₃ edges of the 3d metals, and
-    not at the M₄,₅ edges of Ba and La)."""
+def _line_heights(xs, smooth, first: float, splitting: float) -> tuple[float, float]:
+    """The heights of the white lines at the first and at the second edge,
+    each above the lowest level in the few eV before it, so that neither a
+    sloping background nor the first edge's step counts."""
 
-    def top(at: float) -> float:
-        near = (xs >= at - 1.0) & (xs <= at + 4.0)
-        return float(np.max(smooth[near])) if np.any(near) else -np.inf
+    def height(at: float) -> float:
+        line = (xs >= at - 3.0) & (xs <= at + 4.0)
+        before = (xs >= at - 9.0) & (xs < at - 3.0)
+        if not (np.any(line) and np.any(before)):
+            return np.nan
+        return float(np.max(smooth[line]) - np.min(smooth[before]))
 
-    # Clearly stronger: by 5 % of the spectrum's range.
-    margin = 0.05 * float(np.ptp(smooth)) if smooth.size else 0.0
-    return top(first) > top(first + splitting) + margin
+    return height(first), height(first + splitting)
 
 
 def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
     """The edges of a spectrum on a photon-energy axis (eV): L₃ and L₂ (or
     M₅ and M₄) of an element of :data:`GUESS_ELEMENTS` whose two edges lie
     in the range (± ``tolerance``), the one nearest the strongest white
-    line when there are several (not one of :data:`WEAK_FIRST_LINE` when
-    the first white line is the stronger); else one edge (a K edge, such
-    as O K)."""
+    line when there are several (not one of :data:`FIRST_LINE_AT_MOST`
+    when the first white line is the stronger by more); else one edge (a K
+    edge, such as O K)."""
     xs, ys = _sorted(x, y)
     if xs.size < 3:
         return EdgeGuess("k")
@@ -447,10 +452,11 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
             first, splitting = lines
             if first < low or first + splitting > high:
                 continue
-            if symbol in WEAK_FIRST_LINE and _first_line_stronger(
-                xs, smooth, first, splitting
-            ):
-                continue
+            most = FIRST_LINE_AT_MOST.get(symbol)
+            if most is not None:
+                first_line, second_line = _line_heights(xs, smooth, first, splitting)
+                if first_line > 0.0 and first_line > most * second_line:
+                    continue
             distance = abs(first - peak)
             if best is None or distance < best[0]:
                 best = (distance, EdgeGuess(edge_set, splitting, symbol))

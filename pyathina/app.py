@@ -119,6 +119,7 @@ from pyathina.image_operations import (
     detect_image_edges,
     fft_magnitude_stack,
     insert_stack_data,
+    keep_every_layer_marks,
     layer_labels,
     parse_layer_selection,
     parse_remove_selection,
@@ -264,6 +265,7 @@ from pyathina.drawing import (
     PROFILE_STYLE,
     normalize_style,
     rescaled_drawing,
+    rescaled_geometry,
     with_drawing,
 )
 from pyathina.drawing_palette import DrawingPalette
@@ -7044,15 +7046,19 @@ class MainWindow(QMainWindow):
             )
             if moved is not None:
                 scaled_stack.data_array.attrs = moved
+            self._rescale_saved_geometry(
+                item.item_id,
+                self._stack_xy_values(item.full_stack),
+                self._stack_xy_values(scaled_stack),
+                {"x": scaled_stack.axis_units("x"), "y": scaled_stack.axis_units("y")},
+            )
             item = self.experiment.update_stack(
                 item.item_id,
                 scaled_stack,
                 update_name=False,
                 whole=True,
             )
-            display = self.stack_display_windows.get(item.item_id)
-            if display is not None:
-                display.set_stack(item.stack, item.name)
+            self._refresh_views_of_item(item)  # every window of the image
         else:
             assert item.profile is not None
             profile = item.profile.copy(deep=True)
@@ -7104,14 +7110,31 @@ class MainWindow(QMainWindow):
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(f"Updated scaling for {item.name}")
 
+    def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units) -> None:
+        """Set scaling of an image: its saved profiles keep where they were
+        measured on its pixels (their marks stay with the image)."""
+        for other in self.experiment.items():
+            metadata = self._stored_analysis_metadata(other)
+            source = metadata.get("source") if metadata is not None else None
+            if not (
+                isinstance(source, dict)
+                and str(source.get("item_id", "")) == str(source_id)
+            ):
+                continue
+            geometry = rescaled_geometry(
+                metadata.get("geometry"), old_axes, new_axes, axis_units
+            )
+            if geometry is not None:
+                self._store_analysis_metadata(other, {**metadata, "geometry": geometry})
+
     @staticmethod
     def _profile_axis_label(profile: xr.DataArray) -> str:
+        """A profile's x label: the axis' name with its units (once)."""
         axis = profile.dims[0]
-        coord = profile.coords.get(axis)
-        attrs = coord.attrs if coord is not None else {}
-        label = str(attrs.get("long_name", axis))
-        units = str(attrs.get("units", "")).strip()
-        return f"{label} ({units})" if units else label
+        attrs = profile.coords[axis].attrs if axis in profile.coords else {}
+        name = str(attrs.get("long_name") or attrs.get("standard_name") or axis)
+        units = str(attrs.get("units") or "").strip()
+        return f"{name} ({units})" if units and f"({units})" not in name else name
 
     def backup_experiment_item(self, item_id: str) -> None:
         item = self.experiment.get(item_id)
@@ -7381,12 +7404,14 @@ class MainWindow(QMainWindow):
             deleted_backup=backup is not None,
         )
         result.name = f"{item.name}_avg"
+        # The stack goes: its drawing and its marks of every layer stay with
+        # the average (marks of one layer have no place on it).
+        keep_every_layer_marks(result.data_array.attrs)
         saved = self.experiment.add_stack(
             result,
             name=result.name,
             kind="average",
             parent_id=item.parent_id,
-            derived=True,  # marks on a layer have no place on the average
         )
         removed_ids = {item.item_id}
         if backup is not None:
@@ -14171,12 +14196,17 @@ class MainWindow(QMainWindow):
 
     def _on_display_drawing_stopped(self, item_id: str) -> None:
         """An ROI or line drawing was stopped unfinished (the drawing tools
-        took the mouse): the profile or OD that was to follow it is off, so
-        a later change of an ROI does not start it."""
-        if self._pending_profile_after_draw.pop(str(item_id), None) is None:
-            return
-        display = self.stack_display_windows.get(str(item_id))
-        self._clear_profile_draw_selection_if_idle(display)
+        took the mouse): the profile, OD or background removal that was to
+        follow it is off, so a later ROI or line does not start it, and the
+        panel's draw button goes off."""
+        item_id = str(item_id)
+        self._pending_profile_after_draw.pop(item_id, None)
+        pending = self._pending_background_removal
+        if pending is not None and pending.get("item_id") == item_id:
+            self._pending_background_removal = None
+        self._clear_profile_draw_selection_if_idle(
+            self.stack_display_windows.get(item_id)
+        )
 
     def _clear_profile_draw_selection_if_idle(self, display=None) -> None:
         viewer = getattr(display, "viewer", None)
@@ -17189,14 +17219,15 @@ class MainWindow(QMainWindow):
         self._sum_rules_follow_sources()
 
     def _sum_rules_state(self, item_ids) -> list:
-        """What w1 and w2 are now: their data and metadata objects, when
-        they last changed, and the chunk a 4D dataset shows."""
+        """What w1 and w2 are now: their data and metadata objects (which
+        processing and edits replace; a drawing on the image does not) and
+        the chunk a 4D dataset shows."""
         state = []
         for item_id in item_ids:
             item = self.experiment.get(str(item_id)) if item_id else None
             state.append(
                 None if item is None
-                else (item.change_signature(), item.modified_utc, item.current_chunk)
+                else (item.change_signature(), item.current_chunk)
             )
         return state
 
@@ -17261,14 +17292,6 @@ class MainWindow(QMainWindow):
             region_text=spectra["region_text"],
             sources=spectra["record"],
         )
-
-    @staticmethod
-    def _profile_axis_label(profile: xr.DataArray) -> str:
-        axis = profile.dims[0]
-        attrs = profile.coords[axis].attrs if axis in profile.coords else {}
-        name = str(attrs.get("long_name") or attrs.get("standard_name") or axis)
-        units = str(attrs.get("units") or "")
-        return f"{name} ({units})" if units and f"({units})" not in name else name
 
     def _sum_rule_spectra(self, w1_id: str, w2_id: str, region: str) -> dict:
         """The spectra of w1 and w2: a stack's mean over the area drawn in

@@ -19,6 +19,7 @@ import xarray as xr
 from scipy import ndimage
 
 from pyathina.experiment import (
+    DRAWING_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
@@ -1959,6 +1960,21 @@ def subset_layer_metadata(
             labels[index] for index in indices
         ]
     return result
+
+
+def keep_every_layer_marks(attrs: dict) -> None:
+    """For an image made of all the layers of a stack (their average, when
+    the stack goes): the drawing and the measurement marks on every layer
+    stay, those of one layer have no place on it."""
+    for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
+        records = attrs.get(key)
+        if not isinstance(records, (list, tuple)):
+            continue
+        kept = _marks_on_layers(records, [])
+        if kept:
+            attrs[key] = kept
+        else:
+            attrs.pop(key, None)
 
 
 def _marks_on_layers(marks, indices: list[int]) -> list:

@@ -119,6 +119,12 @@ def _hint(text: str = "") -> QLabel:
     return label
 
 
+_TILE_TIP = (
+    "± one standard deviation from the noise of the spectra: the spread over "
+    "copies of w1 and w2 with as much noise again"
+)
+
+
 class _Tile(QFrame):
     """One result: its name, its value, a note."""
 
@@ -131,15 +137,20 @@ class _Tile(QFrame):
         layout.setSpacing(1)
         heading = QLabel(title)
         set_label_role(heading, "hint")
-        # Shortened to fit: a long value never widens the window (Copy
-        # gives it whole).
+        # Shortened to fit: a long value never widens the window (the
+        # tooltip and Copy give it whole).
         self.value = ElidedLabel("—")
         self.value.setStyleSheet("font-size: 20px; font-weight: 600;")
         self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.value.setToolTip(_TILE_TIP)
         self.note = _hint(note)
         layout.addWidget(heading)
         layout.addWidget(self.value)
         layout.addWidget(self.note)
+
+    def set_value(self, text: str) -> None:
+        self.value.setText(text)
+        self.value.setToolTip(_TILE_TIP if text == "—" else f"{text}\n\n{_TILE_TIP}")
 
 
 class SumRulesWindow(QMainWindow):
@@ -168,6 +179,9 @@ class SumRulesWindow(QMainWindow):
         self.error = ""
         self._undo: list[sr.SumRuleSettings] = []
         self._redo: list[sr.SumRuleSettings] = []
+        # The edge and element guessed for the spectra the settings were
+        # made on: the user's own choices stay until spectra show another.
+        self._guessed: tuple[str, str] | None = None
         self._dragging = False
         self._drag_undo = False  # a drag's undo step, taken at its first change
         self._placing = False
@@ -550,11 +564,6 @@ class SumRulesWindow(QMainWindow):
             "Total" + unit, "m<sub>orb</sub> + m<sub>spin</sub><sup>eff</sup>"
         )
         for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
-            tile.value.setToolTip(
-                "± one standard deviation from the noise of the spectra: the "
-                "spread over copies of w1 and w2 with as much noise again"
-            )
-        for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
             tiles.addWidget(tile, stretch=1)
         side.addLayout(tiles)
         self.lbl_summary = _hint()
@@ -672,6 +681,7 @@ class SumRulesWindow(QMainWindow):
         if xs.size < 8:
             self.clear_spectra("The spectra need at least eight energies.")
             return
+        same_energies = np.array_equal(self._x, xs)
         self._x, self._w1, self._w2 = xs, first, second
         self._x_label = str(x_label or "Photon energy (eV)")
         self._names = (str(names[0]), str(names[1]))
@@ -688,14 +698,17 @@ class SumRulesWindow(QMainWindow):
                 return
             self._show_settings()
         elif not self._points_fit_spectra():
-            # Another energy range: the edge and element it shows (with the
-            # element's n_h), and the points found again.
+            # Another energy range: the edge and element it shows when it
+            # shows another (with the element's n_h), and the points found
+            # again; Undo brings back those set before.
+            self._snapshot()
             self._guess_edge_into(self.settings)
             self._find_points_into(self.settings, keep_shape=True)
             self._show_settings()
         self.refresh()
-        self.plot_xas.enableAutoRange()
-        self.plot_xmcd.enableAutoRange()
+        if not same_energies:  # else the graphs stay as they are (zoomed)
+            self.plot_xas.enableAutoRange()
+            self.plot_xmcd.enableAutoRange()
 
     def clear_spectra(self, message: str) -> None:
         self._x = np.zeros(0)
@@ -737,6 +750,7 @@ class SumRulesWindow(QMainWindow):
         element = prefs["element"] if prefs["element"] in sr.ELEMENTS[edge] else ""
         holes = prefs["holes"]
         guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        self._guessed = (guess.edge_set, guess.symbol)
         if guess.edge_set in sr.EDGES and guess.symbol in sr.ELEMENTS[guess.edge_set]:
             if guess.symbol != element:
                 presets = sr.hole_presets(guess.symbol)
@@ -760,9 +774,13 @@ class SumRulesWindow(QMainWindow):
 
     def _guess_edge_into(self, settings: sr.SumRuleSettings) -> None:
         """The edge and element the spectra show, with the element's first
-        n_h, when they show another element than ``settings`` (else it is
-        left as it is)."""
+        n_h, when they show another element than the spectra before them and
+        than ``settings`` (else it is left as it is: an edge, element or n_h
+        the user chose stays)."""
         guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        guessed, self._guessed = self._guessed, (guess.edge_set, guess.symbol)
+        if guessed == self._guessed:
+            return
         if guess.edge_set not in sr.EDGES or guess.symbol not in sr.ELEMENTS[guess.edge_set]:
             return
         if (guess.edge_set, guess.symbol) == (settings.edge, settings.element):
@@ -1146,7 +1164,7 @@ class SumRulesWindow(QMainWindow):
         for label in (self.label_r, self.label_p, self.label_q, *self.edge_labels):
             label.setText("")
         for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
-            tile.value.setText("—")
+            tile.set_value("—")
 
     def _draw(self) -> None:
         result = self.result
@@ -1269,7 +1287,7 @@ class SumRulesWindow(QMainWindow):
             (self.tile_orbital, "orbital"), (self.tile_spin, "spin"),
             (self.tile_ratio, "ratio"), (self.tile_total, "total"),
         ):
-            tile.value.setText(_with_error(moments[name], errors.get(name)))
+            tile.set_value(_with_error(moments[name], errors.get(name)))
         parts = [
             f"p = {_fmt(result.p)}, q = {_fmt(result.q)}, r = {_fmt(result.r)} "
             "(edge step = 1)"
@@ -1311,7 +1329,7 @@ class SumRulesWindow(QMainWindow):
 
     def _show_message(self, text: str) -> None:
         for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
-            tile.value.setText("—")
+            tile.set_value("—")
         self.lbl_summary.setText(text)
 
     # --------------------------------------------------------------- output

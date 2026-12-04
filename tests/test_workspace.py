@@ -7274,12 +7274,15 @@ class WorkspaceTests(unittest.TestCase):
             np.arange(3 * 2 * 4, dtype=np.float64).reshape(3, 2, 4),
             name="stacky",
         )
-        # A mark and a text on layer 2, a scale bar for every layer.
+        # A mark and a text on layer 2; a mark, a text and a scale bar on
+        # every layer.
         stack.data_array.attrs[MEASUREMENT_METADATA_KEY] = [
-            {"type": "distance", "points": [[0.5, 0.5], [1.5, 0.5]], "layer": 2}
+            {"type": "distance", "points": [[0.5, 0.5], [1.5, 0.5]], "layer": 2},
+            {"type": "distance", "points": [[0.5, 1.0], [2.5, 1.0]]},
         ]
         stack.data_array.attrs[DRAWING_METADATA_KEY] = [
             {"id": "t1", "kind": "text", "text": "here", "layer": 2},
+            {"id": "t2", "kind": "text", "text": "everywhere"},
             {"id": "s1", "kind": "scalebar"},
         ]
         source_id = self.window.add_stack_to_experiment(stack)
@@ -7311,11 +7314,15 @@ class WorkspaceTests(unittest.TestCase):
         ][-1]
         self.assertEqual(operation["operation"], "average_delete_stack")
         self.assertTrue(operation["deleted_backup"])
-        # Marks of a layer have no place on the average; the key stays.
+        # The stack is gone: what was drawn on every layer stays with the
+        # average, what was on one layer has no place on it.
         attrs = saved.stack.data_array.attrs
-        self.assertNotIn(MEASUREMENT_METADATA_KEY, attrs)
         self.assertEqual(
-            [record["kind"] for record in attrs[DRAWING_METADATA_KEY]], ["scalebar"]
+            [mark["points"] for mark in attrs[MEASUREMENT_METADATA_KEY]],
+            [[[0.5, 1.0], [2.5, 1.0]]],
+        )
+        self.assertEqual(
+            [record["id"] for record in attrs[DRAWING_METADATA_KEY]], ["t2", "s1"]
         )
 
     def test_partition_roi_preserves_coordinates_and_trace_metadata(

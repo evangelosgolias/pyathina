@@ -13,6 +13,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtCore import QEvent, QPoint
@@ -201,6 +202,39 @@ class ImageCursorTests(unittest.TestCase):
         self.assertFalse(cursor.is_shown())
         self.assertFalse(keys["Alt+Right"].isEnabled())
 
+    def test_keys_follow_the_screen_where_coordinates_turn_back(self) -> None:
+        data = np.arange(2 * 7 * 8, dtype=float).reshape(2, 7, 8)
+        array = xr.DataArray(
+            data, dims=("z", "y", "x"),
+            coords={
+                "z": [0.0, 1.0],
+                "y": [0.0, 1.0, 2.0, 1.5, 4.0, 5.0, 6.0],  # one step back
+                "x": [7.0, 6.0, 5.0, 4.0, 4.5, 2.0, 1.0, 0.0],
+            },
+        )
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="uneven", data_array=array)
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.resize(700, 600)
+        self.app.processEvents()
+        cursor = info_cursor_for(display)
+        cursor.show()
+        view_box = display.viewer.plot.vb
+        for column, row in ((3, 2), (4, 3), (2, 2), (3, 3)):
+            for right, down in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                cursor.column, cursor.row = column, row
+                cursor.refresh()
+                before = view_box.mapViewToScene(cursor.target.pos())
+                cursor.step(right, down)
+                after = view_box.mapViewToScene(cursor.target.pos())
+                if right:
+                    self.assertGreater((after.x() - before.x()) * right, 0.0)
+                else:
+                    self.assertGreater((after.y() - before.y()) * down, 0.0)
+        cursor.hide()
+
     def test_the_line_never_widens_a_narrow_window(self) -> None:
         self.display.show()
         self.display.resize(300, 500)
@@ -316,6 +350,18 @@ class GraphCursorTests(unittest.TestCase):
         self.assertEqual(self.cursor.point, point)  # the same x
         self.assertAlmostEqual(self.cursor.values()["y"], np.cos(self.x[point]))
 
+    def test_a_trace_that_goes_leaves_the_cursor_at_its_x(self) -> None:
+        coarse = self.x[::3] + 0.01  # other points: other numbers
+        self.window.add_dropped_profile("other-id", "other", coarse, np.cos(coarse))
+        self.app.processEvents()
+        self.cursor.bar.trace_chosen.emit(1)
+        self.cursor.move_to(6.0)
+        x = self.cursor.values()["x"]
+        self.assertAlmostEqual(x, coarse[int(np.argmin(abs(coarse - 6.0)))])
+        self.window.remove_dropped_profile(0)
+        self.app.processEvents()
+        self.assertEqual(self.cursor.values()["x"], self.x[int(np.argmin(abs(self.x - x)))])
+
     def test_short_profiles_and_hidden_appended_ones(self) -> None:
         # A profile of two points (two layers) is read too; so is an
         # appended one of one point, until it is hidden.
@@ -380,6 +426,9 @@ class GraphCursorTests(unittest.TestCase):
         self.assertAlmostEqual(
             cursor.values()["y"], np.cos(self.x[cursor.values()["point"]])
         )
+        # It starts in the middle of the view, as on a profile with data.
+        (x0, x1), _ = window.plot_widget.getViewBox().viewRange()
+        self.assertAlmostEqual(cursor.values()["x"], 0.5 * (x0 + x1), delta=0.05)
         cursor.hide()
         window.close()
         window.deleteLater()
@@ -457,6 +506,29 @@ class PlaneProfileCursorTests(unittest.TestCase):
         self.assertEqual(cursor.row, 3)
         self.assertEqual(cursor.values()["value"], 706.0)
         cursor.hide()
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+
+
+    def test_falling_energies_fill_the_view(self) -> None:
+        window = LineSliceWindow()
+        window.resize(900, 600)
+        window.show()
+        distance = np.linspace(0.0, 4.0, 41)
+        energy = np.linspace(710.0, 700.0, 11)  # a scan downwards
+        image = np.add.outer(energy, distance)
+        window.set_slice(
+            distance, energy, image, "img", ((0, 0), (4, 0)), 1,
+            x_label="distance (µm)", y_label="Photon energy (eV)",
+        )
+        window.autorange()
+        self.app.processEvents()
+        (x0, x1), (y0, y1) = window.plot.vb.viewRange()
+        self.assertAlmostEqual(x0, -0.05)
+        self.assertAlmostEqual(x1, 4.05)
+        self.assertAlmostEqual(y0, 699.5)
+        self.assertAlmostEqual(y1, 710.5)
         window.close()
         window.deleteLater()
         self.app.processEvents()

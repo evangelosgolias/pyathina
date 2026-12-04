@@ -15,10 +15,12 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+from unittest.mock import MagicMock, patch
+
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
 from pyathina.app import MainWindow
@@ -305,6 +307,25 @@ class ProfileMarkTests(unittest.TestCase):
         self.assertEqual(
             saved_records({DRAWING_METADATA_KEY: [mark.record]}), []
         )
+
+    def test_set_scaling_keeps_the_marks_on_their_pixels(self) -> None:
+        box, line = self.save_profile(RECTANGLE), self.save_profile(XPS_LINE, "src_line")
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.scaling.return_value = (  # 0.1 µm per pixel
+            {"x": (0.0, 1.3), "y": (0.0, 1.1), "z": (0.0, 2.0)},
+            {"x": "", "y": "", "z": ""},
+            {"x": "um", "y": "um", "z": ""},
+        )
+        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            self.window.set_item_scaling(self.source_id)
+        geometry = get_analysis_metadata(self.window.experiment.get(box.item_id))["geometry"]
+        np.testing.assert_allclose(geometry["physical"], [0.2, 0.3, 0.5, 0.4])
+        geometry = get_analysis_metadata(self.window.experiment.get(line.item_id))["geometry"]
+        np.testing.assert_allclose(geometry["end_physical"], [1.0, 0.3])
+        np.testing.assert_allclose(geometry["xps_scale"]["high_ke_physical"], [0.9, 0.3])
+        mark = self.layer.item(self.mark_id(box))
+        np.testing.assert_allclose(mark.record["points"], [[0.2, 0.3], [0.7, 0.7]])
 
     def test_delete_and_clear_all_hide_marks_and_undo_brings_them_back(self) -> None:
         box = self.save_profile(RECTANGLE)

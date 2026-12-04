@@ -384,10 +384,19 @@ class MarkWindowTests(unittest.TestCase):
         first.setPos(1.0, 2.0)
         second.setPos(4.0, 6.0)
         record = self.display.save_measurement_mark("distance")
+        # A mark calibrated with Set scale… (5 µm read as 2.5).
+        self.display.set_measurement_scale(2.5)
+        calibrated = self.display.save_measurement_mark("distance")
         layer = self.display.viewer.drawing_layer
         layer.add_record({
             "id": "t", "kind": "text", "points": [[5, 5]], "text": "x"
         })
+        self.window.display_experiment_item(self.item_id)  # a second window
+        other = next(
+            window
+            for window in self.window.additional_stack_display_windows.values()
+            if window.item_id == self.item_id
+        )
         dialog = MagicMock()
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.scaling.return_value = (
@@ -397,21 +406,41 @@ class MarkWindowTests(unittest.TestCase):
         )
         with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
             self.window.set_item_scaling(self.item_id)
-        mark = self.attrs()[MEASUREMENT_METADATA_KEY][0]
+        mark, kept = self.attrs()[MEASUREMENT_METADATA_KEY]
         self.assertEqual(mark["points"], [[2.0, 4.0], [8.0, 12.0]])
         self.assertEqual(mark["label"], "D = 10 nm")
+        self.assertEqual(kept["label"], "D = 2.5 nm")  # its value stays
         self.assertEqual(self.attrs()[DRAWING_METADATA_KEY][0]["points"], [[10.0, 10.0]])
         layer = self.display.viewer.drawing_layer
         self.assertEqual(layer.item(record["id"]).label_text(), "D = 10 nm")
+        self.assertEqual(layer.item(calibrated["id"]).label_text(), "D = 2.5 nm")
+        # The other window shows the new scale too, and keeps it on an edit.
+        self.assertEqual(float(other.stack.x_coords[-1]), 20.0)
+        self.assertEqual(
+            other.viewer.drawing_layer.item("t").record["points"], [[10.0, 10.0]]
+        )
+        other.viewer.drawing_layer.select(["t"])
+        self.assertTrue(other.viewer.drawing_layer.nudge(1.0, 0.0))
+        (x, y), = self.attrs()[DRAWING_METADATA_KEY][0]["points"]
+        self.assertLess(abs(x - 10.0), 1.0)
+        self.assertEqual(y, 10.0)
 
     def test_the_drawing_tools_call_off_a_pending_profile(self) -> None:
         # Z-profile without an area arms a rectangle; the drawing tools stop
         # that drawing, so a later ROI change must not open a profile.
         self.window._arm_profile_drawing(self.display, "rectangle", "z", "Draw")
         self.assertIn(self.item_id, self.window._pending_profile_after_draw)
+        self.window.processing.select_draw_mode("rectangle")
         self.display.viewer.drawing_layer.set_active(True)
         self.assertNotIn(self.item_id, self.window._pending_profile_after_draw)
         self.assertIsNone(self.display.viewer.drawing_mode())
+        self.assertFalse(self.window.processing.draw_shape_buttons["rectangle"].isChecked())
+        # A background removal waiting for a drawn line is off too.
+        self.display.viewer.drawing_layer.set_active(False)
+        self.window._pending_background_removal = {"item_id": self.item_id, "order": 1}
+        self.display.viewer.start_line_profile_drawing()
+        self.display.viewer.drawing_layer.set_active(True)
+        self.assertIsNone(self.window._pending_background_removal)
 
     def test_stacking_order_reaches_other_windows_and_stays(self) -> None:
         self.window.start_active_measurement("distance")
