@@ -6,7 +6,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QDoubleValidator, QKeySequence
+from PyQt6.QtGui import QAction, QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -155,6 +155,29 @@ def defer_call(parent, callback, milliseconds: int = 0):
             callback()
 
     QTimer.singleShot(milliseconds, run)
+
+
+def menu_text(name: str) -> str:
+    """A name as the text of a menu entry: "&" shows as it is, instead of
+    marking the next letter as the entry's mnemonic."""
+    return name.replace("&", "&&")
+
+
+def add_menu_entry(menu, text: str) -> QAction:
+    """Add an entry that shows ``text`` as it is (the name of a window,
+    file, notebook or command can be anything) and stays in its menu.
+
+    "&" shows as it is. On macOS, Qt moves an entry whose text starts with
+    About, Config, Preference, Options, Setting, Setup, Quit or Exit (or
+    ends with About) to the application menu, in place of its About,
+    Settings or Quit entry, as soon as the entry joins its menu; when the
+    entry is deleted (menus rebuilt as they open) or its role changes, that
+    entry of the application menu is hidden. So the role is set before the
+    entry joins the menu."""
+    action = QAction(menu_text(text), menu)
+    action.setMenuRole(QAction.MenuRole.NoRole)
+    menu.addAction(action)
+    return action
 
 
 class RefreshingComboBox(QComboBox):

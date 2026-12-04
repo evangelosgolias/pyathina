@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profileoverview import SavedProfilesOverviewWindow
-from pyathina.ui_features import UserCommand
+from pyathina.ui_features import UserCommand, add_menu_entry
 from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
 MANUAL_URL = "https://evangelosgolias.gitlab.io/pyathina/"
@@ -62,11 +62,6 @@ _NOT_WINDOWS = frozenset(
         Qt.WindowType.Desktop,
     }
 )
-
-
-def menu_text(title: str) -> str:
-    """A window title as a menu entry: "&" shown, not a mnemonic."""
-    return title.replace("&", "&&")
 
 
 class WindowMenusMixin:
@@ -145,9 +140,7 @@ class WindowMenusMixin:
                 menu.addSeparator()
                 continue
             command_id, text = entry
-            action = menu.addAction(text)
-            # Never moved to the application menu by its words (macOS).
-            action.setMenuRole(QAction.MenuRole.NoRole)
+            action = add_menu_entry(menu, text)
             if command_id == "command_palette":
                 action.setText(f"{text}\t{COMMAND_PALETTE_KEY}")
                 action.triggered.connect(self.show_command_palette)
@@ -191,8 +184,7 @@ class WindowMenusMixin:
                 self._window_list_actions.append(menu.addSeparator())
             previous = group
             title = window.windowTitle().replace("[*]", "").strip()
-            action = menu.addAction(menu_text(title))
-            action.setMenuRole(QAction.MenuRole.NoRole)
+            action = add_menu_entry(menu, title)
             if window is front:
                 action.setCheckable(True)
                 action.setChecked(True)

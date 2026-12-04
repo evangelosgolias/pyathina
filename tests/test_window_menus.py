@@ -11,7 +11,9 @@ show its current key, and they are never moved by their words on macOS."""
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -22,6 +24,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6 import sip
+from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
@@ -33,6 +36,7 @@ from pyathina.app_window_menus import (
 )
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
+from pyathina.ui_features import add_menu_entry
 
 
 def texts(menu: QMenu) -> list[str]:
@@ -52,6 +56,68 @@ def texts(menu: QMenu) -> list[str]:
             text += " ✓"
         shown.append(text)
     return shown
+
+
+# The words with which Qt on macOS moves an entry left to its default role
+# (TextHeuristicRole) to the application menu: starting with these, or
+# ending with "about" (qcocoamenuitem.mm, detectMenuRole).
+QT_APPLICATION_MENU_WORDS = (
+    "about", "config", "preference", "options", "setting", "setup", "quit",
+    "exit",
+)
+
+
+def moved_by_qt(text: str) -> bool:
+    caption = text.replace("&", "").casefold()
+    return any(
+        name.startswith(QT_APPLICATION_MENU_WORDS) or name.endswith("about")
+        for name in (caption, caption.split("\t")[0])
+    )
+
+
+def menu_bar_entries(window) -> list[QAction]:
+    """Every entry of the menu bar, submenus included, each menu filled as
+    when it opens."""
+    entries = []
+    menus = [action.menu() for action in window.menuBar().actions()]
+    while menus:
+        menu = menus.pop(0)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.isSeparator():
+                continue
+            entries.append(action)
+            if action.menu() is not None:
+                menus.append(action.menu())
+    return entries
+
+
+class RolesWhenAdded(QMenu):
+    """A menu that notes the role each entry has as it joins: on macOS, Qt
+    places the entry (in the application menu, by its words) right then."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.roles: list[QAction.MenuRole] = []
+
+    def actionEvent(self, event) -> None:
+        if event.type() == QEvent.Type.ActionAdded:
+            self.roles.append(event.action().menuRole())
+        super().actionEvent(event)
+
+
+class MenuEntryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_an_entry_has_its_role_before_it_joins_the_menu(self) -> None:
+        menu = RolesWhenAdded()
+        action = add_menu_entry(menu, "Settings & notes")
+        self.assertEqual(menu.roles, [QAction.MenuRole.NoRole])
+        self.assertEqual(action.text(), "Settings && notes")
+        self.assertIs(action.parent(), menu)  # menu.clear() deletes it
+        self.assertEqual(menu.actions(), [action])
 
 
 class WindowAndHelpMenuTests(unittest.TestCase):
@@ -343,6 +409,53 @@ class WindowAndHelpMenuTests(unittest.TestCase):
                     self.assertEqual(
                         action.menuRole(), QAction.MenuRole.NoRole, action.text()
                     )
+
+    def test_no_menu_bar_entry_moves_to_the_application_menu(self) -> None:
+        # Names Qt would move to the application menu in place of About,
+        # Settings or Quit; Notebooks and Open Recent are rebuilt each time
+        # they open, and deleting a moved entry hid that entry there.
+        for title in ("Settings", "Setup & tips", "About the sample",
+                      "Quit notes", "Exit plan", "Options", "Preferences",
+                      "Config", "Notes about"):
+            self.window.experiment.add_notebook(title)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "About").mkdir()
+        recent = [Path(folder.name) / "Settings.h5", Path(folder.name) / "About" / "run.h5"]
+        for path in recent:
+            path.write_bytes(b"")
+        self.window._recent_experiment_paths = [str(path) for path in recent]
+        commands = list(self.window._commands)
+        self.window._favorite_commands = set(commands)
+        self.window._recent_commands = commands
+        self.window._rebuild_command_menus()
+        self.window.show()
+        self.show_image("Settings & about")
+        entries = menu_bar_entries(self.window)
+        shown = [action.text() for action in entries]
+        for text in ("Setup && tips", "About the sample", "Settings && about"):
+            self.assertIn(text, shown)  # "&" shows as it is
+        self.assertEqual(
+            sum(text.startswith(("1. Settings.h5", "2. run.h5")) for text in shown), 2
+        )
+        self.assertEqual(
+            [
+                action.text() for action in entries
+                if action.menuRole() == QAction.MenuRole.TextHeuristicRole
+                and moved_by_qt(action.text())
+            ],
+            [],
+        )
+        # The one entry athina itself puts in the application menu.
+        self.assertEqual(
+            [
+                (action.text(), action.menuRole()) for action in entries
+                if action.menuRole() not in (
+                    QAction.MenuRole.TextHeuristicRole, QAction.MenuRole.NoRole
+                )
+            ],
+            [("Preferences...", QAction.MenuRole.PreferencesRole)],
+        )
 
     def test_commands_in_the_palette_and_the_cheatsheet(self) -> None:
         commands = self.window._commands

@@ -154,7 +154,7 @@ from pyathina.tool_windows import (
     kinds_closing_with_experiment,
     windows_of,
 )
-from pyathina.ui_features import defer_call
+from pyathina.ui_features import add_menu_entry, defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.data_editor import DataEditorWindow
@@ -4029,7 +4029,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
                     if shortcut
                     else command.label
                 )
-                action = menu.addAction(label)
+                action = add_menu_entry(menu, label)
                 action.setEnabled(command.is_enabled())
                 action.triggered.connect(
                     lambda _checked=False, value=command_id: self.run_command(value)
@@ -4596,9 +4596,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
         for index, path_text in enumerate(existing_paths, start=1):
             path = Path(path_text)
             label = f"{index}. {path.name} — {path.parent}"
-            action = self.recent_experiments_menu.addAction(
-                label.replace("&", "&&")
-            )
+            action = add_menu_entry(self.recent_experiments_menu, label)
             action.setToolTip(path_text)
             action.triggered.connect(
                 lambda _checked=False, value=path_text: (
@@ -6967,7 +6965,7 @@ class MainWindow(SumRulesMixin, DrawingMixin, WindowMenusMixin, QMainWindow):
             return
         self.notebooks_menu.addSeparator()
         for notebook in notebooks:
-            action = self.notebooks_menu.addAction(notebook.title)
+            action = add_menu_entry(self.notebooks_menu, notebook.title)
             action.triggered.connect(
                 lambda _checked=False, notebook_id=notebook.notebook_id: (
                     self.show_notebook(notebook_id)

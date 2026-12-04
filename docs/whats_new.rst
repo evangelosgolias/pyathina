@@ -63,6 +63,14 @@ Changed
 * The RGB composite follows its maps when they are processed or edited.
 * Cursor A's line and long names never widen a window.
 
+Fixed
+~~~~~
+
+* On macOS, a notebook, recent experiment or window whose name starts with
+  Settings, Setup, Options, About, Quit or Exit stays in its menu. It went to
+  the application menu in place of Settings, About or Quit, and could then
+  hide that entry. Notebook names with "&" show it.
+
 1.10.0 — 1 December 2026
 ------------------------
 
