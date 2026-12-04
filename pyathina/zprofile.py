@@ -28,6 +28,7 @@ from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
 )
+from pyathina.live_profile import LiveProfileHideMixin
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_measurement import style_measurement_state
 from pyathina.lineprofile import LineProfileWindow
@@ -168,7 +169,7 @@ class ZProfileScaleDialog(QDialog):
             self._updating = False
 
 
-class ZProfileWindow(ProfileGraphMixin, QMainWindow):
+class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     hidden = pyqtSignal()
     save_requested = pyqtSignal()
     comparison_requested = pyqtSignal()
@@ -451,17 +452,6 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.edit_compare_path.returnPressed.connect(
             self.comparison_requested
         )
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if event.spontaneous():
-            # Minimized (the yellow button, ⌘M) or hidden by the system:
-            # still open, so its area stays on the image.
-            return
-        if getattr(self, "_suppress_hidden_signal_once", False):
-            self._suppress_hidden_signal_once = False
-            return
-        self.hidden.emit()
 
     def clear_profile(self) -> None:
         self.btn_measure.setChecked(False)

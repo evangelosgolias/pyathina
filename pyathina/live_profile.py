@@ -1,0 +1,28 @@
+"""What the live profile windows share: the line, plane, Z and T profiles,
+and the XPS profile (a line profile).
+
+Closing such a window, or athina hiding it, emits its ``hidden`` signal; the
+app then removes the line or area of the image it was made from. Minimized
+(the yellow button, ⌘M) or hidden by the system, the window is still open,
+so its line or area stays. Spaces hides a window without the signal: it sets
+``_suppress_hidden_signal_once`` first.
+"""
+
+from __future__ import annotations
+
+
+class LiveProfileHideMixin:
+    """``hideEvent`` of a live profile window. The window class defines its
+    ``hidden = pyqtSignal()`` (PyQt registers signals only on QObject
+    classes) and lists this mixin before its Qt base class."""
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().hideEvent(event)
+        if event.spontaneous():
+            # Minimized or hidden by the system: still open, so its line
+            # or area stays on the image.
+            return
+        if getattr(self, "_suppress_hidden_signal_once", False):
+            self._suppress_hidden_signal_once = False
+            return
+        self.hidden.emit()

@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.formatting import axis_unit, compact_number, parse_finite_range
+from pyathina.live_profile import LiveProfileHideMixin
 from pyathina.info_cursor import (
     ImageReadout,
     InfoCursor,
@@ -65,7 +66,7 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
 
 
-class LineSliceWindow(QMainWindow):
+class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     hidden = pyqtSignal()
     activated = pyqtSignal()
     distance_measurement_changed = pyqtSignal(object, object)
@@ -425,17 +426,6 @@ class LineSliceWindow(QMainWindow):
         if self._handle_histogram_shortcut_event(event):
             return
         super().keyPressEvent(event)
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if event.spontaneous():
-            # Minimized (the yellow button, ⌘M) or hidden by the system:
-            # still open, so its line stays on the image.
-            return
-        if getattr(self, "_suppress_hidden_signal_once", False):
-            self._suppress_hidden_signal_once = False
-            return
-        self.hidden.emit()
 
     def clear_profile(self) -> None:
         self.stop_distance_measurement()

@@ -32,6 +32,7 @@ from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
 )
+from pyathina.live_profile import LiveProfileHideMixin
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_measurement import (
     CURSOR_COLORS,
@@ -230,7 +231,7 @@ class DistanceCalibrationDialog(QDialog):
         return self._show_scale_requested
 
 
-class LineProfileWindow(ProfileGraphMixin, QMainWindow):
+class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     hidden = pyqtSignal()
     profile_width_changed = pyqtSignal(int)
     save_requested = pyqtSignal()
@@ -522,17 +523,6 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.scene().sigMouseClicked.connect(
             self._plot_mouse_clicked
         )
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if event.spontaneous():
-            # Minimized (the yellow button, ⌘M) or hidden by the system:
-            # still open, so its line stays on the image.
-            return
-        if getattr(self, "_suppress_hidden_signal_once", False):
-            self._suppress_hidden_signal_once = False
-            return
-        self.hidden.emit()
 
     def clear_profile(self) -> None:
         self.operations_bar.cancel_region_operation()
