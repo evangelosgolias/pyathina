@@ -263,6 +263,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
+                "STXM",
             ],
         )
         self.assertEqual(
@@ -1393,7 +1394,7 @@ class WorkspaceTests(unittest.TestCase):
         self.window._show_processing_window()
 
         self.assertFalse(individual.isVisible())
-        self.assertEqual(self.window.processing.tabs.count(), 5)
+        self.assertEqual(self.window.processing.tabs.count(), 6)
         self.assertEqual(
             [
                 self.window.processing.tabs.tabText(index)
@@ -1405,6 +1406,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
+                "STXM",
             ],
         )
 
@@ -2424,7 +2426,7 @@ class WorkspaceTests(unittest.TestCase):
                 "Import...", "-",
                 "Operations", "1D data processing", "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
-                "Explore datasets", "Magnetism", "-",
+                "Explore datasets", "Magnetism", "STXM", "-",
                 "Spectral PCA / clusters", "Robust PCA background",
                 "Particle analysis", "-",
                 "Background Tasks", "Spaces", "-",

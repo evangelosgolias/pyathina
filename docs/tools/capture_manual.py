@@ -756,6 +756,53 @@ capture(
 )
 composite.close()
 
+# ---------------------------------------------------------------- 17 STXM
+# A transmission stack: an iron-rich particle and one without iron, under a
+# beam whose I₀ falls with energy.
+rng = np.random.default_rng(17)
+iron = np.clip(1 - ((xx + 0.4) ** 2 + yy ** 2) / 0.3 ** 2, 0, None)
+other = np.clip(1 - ((xx - 0.45) ** 2 + (yy - 0.1) ** 2) / 0.28 ** 2, 0, None)
+edge = 1 / (1 + np.exp(-(energy - 708.0) / 0.6)) + 1.5 * np.exp(-((energy - 709.0) / 0.8) ** 2)
+beam = 1000.0 * (1 - 0.01 * (energy - 700.0))
+transmitted = np.asarray(
+    [
+        level * np.exp(-(iron * (0.1 + 0.4 * jump) + 0.3 * other))
+        + rng.normal(0.0, 4.0, iron.shape)
+        for level, jump in zip(beam, edge)
+    ],
+    dtype=np.float32,
+)
+stxm_id = window.add_stack_to_experiment(calibrated(transmitted, "Fe_STXM", z=energy))
+window.display_experiment_item(stxm_id)
+stxm_display = window.stack_display_windows[stxm_id]
+stxm_display.set_frame(9)
+window._set_active_window(stxm_id, stxm_display)
+panel.resize(560, 600)
+panel.show()
+window.processing.select_tab("stxm")
+p.spin_stxm_pre.setValue(5)
+p.spin_stxm_on.setValue(9)
+p.spin_stxm_width.setValue(1)
+capture(
+    "stxm-tab",
+    panel,
+    "STXM",
+    [
+        (p.cmb_stxm_i0, "I₀ from", "An ROI on an empty area, a value or a dataset."),
+        (p.btn_stxm_od, "Calculate OD", "−ln(I/I₀) of the target, saved as <name>_od."),
+        (p.cmb_stxm_map_from, "From", "An OD stack, or raw intensities."),
+        (p.btn_stxm_on_shown, "Edges", "The pre-edge and on-edge layers; Shown takes the layer shown."),
+        (
+            (p.spin_stxm_width, QPoint(p.spin_stxm_width.width() + 14, p.spin_stxm_width.height() // 2)),
+            "Average",
+            "Each side averages ± this many layers.",
+        ),
+        (p.btn_stxm_map, "Make element map", "OD(on) − OD(pre), saved as <name>_map."),
+        (p.btn_stxm_spectrum, "Spectra", "The OD spectrum of the ROI, and the RGB composite."),
+    ],
+)
+panel.hide()
+
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()
 os._exit(0)

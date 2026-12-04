@@ -539,3 +539,24 @@ Magnetism and ferroelectric tools
 ``Inspect XMLD fit``
    Opens the XMLD fit inspection window for a saved fit result.
 
+STXM
+----
+
+``I₀ from`` and ``Calculate OD``
+   The optical density OD = −ln(I/I₀) of the target stack, with I₀ from an
+   ROI on an empty area (draw it before or after pressing), a value or a
+   dataset (a spectrum, an image or a stack); saved as ``<name>_od``.
+
+``From``, ``Pre-edge``, ``On-edge``, ``Average`` and ``Make element map``
+   OD(on-edge) − OD(pre-edge) of an OD stack, or −ln(I_on/I_pre) of
+   intensities, each side averaged over ± layers; **Shown** takes the layer
+   the window shows. Saved as ``<name>_map``.
+
+``OD spectrum``
+   The Z-profile of the ROI on the target.
+
+``RGB composite``
+   Up to three maps in one image (:doc:`how_to_rgb_composite`).
+
+More: :doc:`how_to_stxm`.
+

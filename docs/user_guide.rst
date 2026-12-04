@@ -144,6 +144,14 @@ matching radius map; **Angle histogram** counts the pixels of an angle map
 per direction, as a rose that follows the image. Choose angle units and
 periodicity before interpreting the plot. More: :doc:`how_to_xmcd_domains`.
 
+STXM stacks
+-----------
+
+For transmission stacks the **STXM** tab calculates the optical density
+OD = −ln(I/I₀), with I₀ from an empty area, a value or a dataset, and element
+maps, OD(on-edge) − OD(pre-edge). Up to three maps then go into an **RGB
+composite** with their overlap classes. More: :doc:`how_to_stxm`.
+
 Experimental analysis
 ----------------------
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import json
 import pprint
@@ -125,7 +125,20 @@ from pyathina.profile_operations import (
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.icons import icon, set_icon
 from pyathina.window_placement import show_remembered
-from pyathina.ui_features import FlowLayout, defer_call
+from pyathina.ui_features import (
+    CompactDoubleSpinBox,
+    FlowLayout,
+    RefreshingComboBox,
+    defer_call,
+)
+from pyathina.stxm import (
+    I0_SOURCE_LABELS,
+    I0_SOURCES,
+    MAP_SOURCE_LABELS,
+    MAP_SOURCES,
+    is_optical_density,
+    layer_text,
+)
 from pyathina.preferences import Preferences
 from pyathina.drawing import saved_records
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
@@ -5277,6 +5290,9 @@ class ProcessingPanel(QWidget):
     domain_polar_plot_requested = pyqtSignal()
     angle_histogram_requested = pyqtSignal()
     rgb_composite_requested = pyqtSignal()
+    stxm_od_requested = pyqtSignal()
+    stxm_map_requested = pyqtSignal()
+    stxm_spectrum_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
@@ -5374,6 +5390,11 @@ class ProcessingPanel(QWidget):
                 self._build_xmcd_tab(),
                 "Magnetism",
                 "Standard XMC(L)D uses two equally shaped image datasets selected in the Data Browser or, when none are selected, the front graph of a two-layer stack (w1 = layer 0, w2 = layer 1); interactive XMCD accepts two equally shaped single images. Combinations and XMLD fitting operate on one selected image stack. Domain segmentation uses the active displayed image. Domain polar plots pair equal-shaped angle and radius datasets pixel by pixel.",
+            ),
+            "stxm": (
+                self._build_stxm_tab(),
+                "STXM",
+                "Transmission (STXM) stacks: the optical density OD = −ln(I/I₀) with I₀ from an ROI on an empty area, a value or a dataset; element maps OD(on-edge) − OD(pre-edge); the OD spectrum of an ROI; an RGB composite of maps.",
             ),
         }
         self.tab_pages = {
@@ -6855,6 +6876,327 @@ class ProcessingPanel(QWidget):
         )
         return tab
 
+    def _build_stxm_tab(self) -> QWidget:
+        """Transmission (STXM) stacks: optical density, element maps, the OD
+        spectrum of an ROI and an RGB composite of maps."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self._stxm_item_id = ""
+        self._stxm_stack = None
+        self._stxm_frame = 0
+        self._stxm_layers: dict[str, tuple[int, int, int]] = {}
+        # () -> [(name, item_id)]: the datasets that can give I₀.
+        self.stxm_dataset_provider: Callable[[], list] | None = None
+        self.lbl_stxm_target = QLabel("Target: no active image window")
+        self.lbl_stxm_target.setWordWrap(True)
+        set_label_role(self.lbl_stxm_target, "heading")
+
+        # Optical density
+        self.cmb_stxm_i0 = QComboBox()
+        for key in I0_SOURCES:
+            self.cmb_stxm_i0.addItem(I0_SOURCE_LABELS[key], key)
+        self.cmb_stxm_i0.setToolTip(
+            "I₀, the intensity without sample: the mean of an ROI on an empty "
+            "area (layer by layer), a value, or a dataset"
+        )
+        self.lbl_stxm_i0 = QLabel("I₀")
+        self.spin_stxm_i0 = CompactDoubleSpinBox(significant_digits=6)
+        self.spin_stxm_i0.setRange(1e-12, 1e15)
+        self.spin_stxm_i0.setDecimals(12)
+        self.spin_stxm_i0.setValue(1.0)
+        self.spin_stxm_i0.setKeyboardTracking(False)
+        self.spin_stxm_i0.setToolTip("The same I₀ for every pixel and energy")
+        self.cmb_stxm_i0_dataset = RefreshingComboBox(self._fill_stxm_datasets)
+        self.cmb_stxm_i0_dataset.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_stxm_i0_dataset.setMinimumContentsLength(10)
+        self.cmb_stxm_i0_dataset.setToolTip(
+            "A saved spectrum with one value per energy, an image of the "
+            "target's size, or a stack of its shape"
+        )
+        self.btn_stxm_od = QPushButton("Calculate OD")
+        self.btn_stxm_od.setToolTip(
+            "OD = −ln(I/I₀) of the target stack, saved as <name>_od"
+        )
+        self.lbl_stxm_od_hint = QLabel()
+        self.lbl_stxm_od_hint.setWordWrap(True)
+        set_label_role(self.lbl_stxm_od_hint, "hint")
+        od_group = QGroupBox("Optical density")
+        od_layout = QGridLayout(od_group)
+        od_layout.setContentsMargins(8, 6, 8, 8)
+        od_layout.setHorizontalSpacing(8)
+        od_layout.setVerticalSpacing(6)
+        od_layout.addWidget(QLabel("I₀ from"), 0, 0)
+        od_layout.addWidget(self.cmb_stxm_i0, 0, 1)
+        od_layout.addWidget(self.lbl_stxm_i0, 1, 0)
+        od_layout.addWidget(self.spin_stxm_i0, 1, 1)
+        od_layout.addWidget(self.cmb_stxm_i0_dataset, 1, 1)
+        od_layout.addWidget(
+            self._compact_action_button(self.btn_stxm_od, expand=True), 2, 0, 1, 2
+        )
+        od_layout.addWidget(self.lbl_stxm_od_hint, 3, 0, 1, 2)
+        od_layout.setColumnStretch(1, 1)
+
+        # Element map
+        self.cmb_stxm_map_from = QComboBox()
+        for key in MAP_SOURCES:
+            self.cmb_stxm_map_from.addItem(MAP_SOURCE_LABELS[key], key)
+        self.cmb_stxm_map_from.setToolTip(
+            "What the target holds. From intensities the map is the OD jump "
+            "up to a constant (I₀ changes with energy)."
+        )
+        self.spin_stxm_pre = QSpinBox()
+        self.spin_stxm_on = QSpinBox()
+        self.spin_stxm_width = QSpinBox()
+        self.spin_stxm_width.setRange(0, 20)
+        self.spin_stxm_width.setPrefix("± ")
+        self.spin_stxm_width.setSuffix(" layers")
+        self.spin_stxm_width.valueChanged.connect(
+            lambda value: self.spin_stxm_width.setSuffix(
+                " layer" if value == 1 else " layers"
+            )
+        )
+        self.spin_stxm_width.setToolTip(
+            "Average each side over its layer and this many on either side"
+        )
+        self.lbl_stxm_pre = QLabel()
+        self.lbl_stxm_on = QLabel()
+        self.btn_stxm_pre_shown = QPushButton("Shown")
+        self.btn_stxm_on_shown = QPushButton("Shown")
+        for spin in (self.spin_stxm_pre, self.spin_stxm_on):
+            spin.setRange(0, 0)
+            spin.setKeyboardTracking(False)
+            spin.setToolTip("Layer (from 0)")
+        for button, side in (
+            (self.btn_stxm_pre_shown, "pre-edge"),
+            (self.btn_stxm_on_shown, "on-edge"),
+        ):
+            self._compact_action_button(
+                button, tooltip=f"Use the layer the target window shows as the {side}"
+            )
+        self.btn_stxm_map = QPushButton("Make element map")
+        self.btn_stxm_map.setToolTip(
+            "OD(on-edge) − OD(pre-edge) of the target, saved as <name>_map"
+        )
+        map_group = QGroupBox("Element map")
+        map_layout = QGridLayout(map_group)
+        map_layout.setContentsMargins(8, 6, 8, 8)
+        map_layout.setHorizontalSpacing(8)
+        map_layout.setVerticalSpacing(6)
+        map_layout.addWidget(QLabel("From"), 0, 0)
+        map_layout.addWidget(self.cmb_stxm_map_from, 0, 1, 1, 3)
+        map_layout.addWidget(QLabel("Pre-edge"), 1, 0)
+        map_layout.addWidget(self.spin_stxm_pre, 1, 1)
+        map_layout.addWidget(self.lbl_stxm_pre, 1, 2)
+        map_layout.addWidget(self.btn_stxm_pre_shown, 1, 3)
+        map_layout.addWidget(QLabel("On-edge"), 2, 0)
+        map_layout.addWidget(self.spin_stxm_on, 2, 1)
+        map_layout.addWidget(self.lbl_stxm_on, 2, 2)
+        map_layout.addWidget(self.btn_stxm_on_shown, 2, 3)
+        map_layout.addWidget(QLabel("Average"), 3, 0)
+        map_layout.addWidget(
+            self.spin_stxm_width, 3, 1, 1, 3, Qt.AlignmentFlag.AlignLeft
+        )
+        map_layout.addWidget(
+            self._compact_action_button(self.btn_stxm_map, expand=True), 4, 0, 1, 4
+        )
+        map_layout.setColumnStretch(2, 1)
+
+        # Spectra and composites
+        self.btn_stxm_spectrum = QPushButton("OD spectrum")
+        self.btn_stxm_spectrum.setToolTip(
+            "The spectrum of the ROI on the target (Z-profile): the OD "
+            "spectrum when the target is an OD stack"
+        )
+        self.btn_stxm_composite = QPushButton("RGB composite")
+        self.btn_stxm_composite.setToolTip(
+            "Up to three element maps in one image, and where they overlap; "
+            "starts from the maps selected in the Data Browser"
+        )
+        tools_group = self._compact_group(
+            "Spectra and composites",
+            [(self.btn_stxm_spectrum, self.btn_stxm_composite)],
+        )
+
+        layout.setSpacing(6)
+        layout.addWidget(self.lbl_stxm_target)
+        layout.addWidget(od_group)
+        layout.addWidget(map_group)
+        layout.addWidget(tools_group)
+        layout.addStretch()
+
+        settings = app_settings()
+        source = str(settings.value("stxm/i0_source", "roi"))
+        self.cmb_stxm_i0.setCurrentIndex(max(0, self.cmb_stxm_i0.findData(source)))
+        try:
+            self.spin_stxm_i0.setValue(float(settings.value("stxm/i0_value", 1.0)))
+        except (TypeError, ValueError):
+            pass
+        self.cmb_stxm_i0.currentIndexChanged.connect(self._stxm_i0_source_changed)
+        self.spin_stxm_i0.valueChanged.connect(
+            lambda value: app_settings().setValue("stxm/i0_value", float(value))
+        )
+        self.btn_stxm_od.clicked.connect(
+            lambda _checked=False: self.stxm_od_requested.emit()
+        )
+        self.btn_stxm_map.clicked.connect(
+            lambda _checked=False: self.stxm_map_requested.emit()
+        )
+        self.btn_stxm_spectrum.clicked.connect(
+            lambda _checked=False: self.stxm_spectrum_requested.emit()
+        )
+        self.btn_stxm_composite.clicked.connect(
+            lambda _checked=False: self.rgb_composite_requested.emit()
+        )
+        for spin in (self.spin_stxm_pre, self.spin_stxm_on, self.spin_stxm_width):
+            spin.valueChanged.connect(self._stxm_layers_changed)
+        self.btn_stxm_pre_shown.clicked.connect(
+            lambda _checked=False: self.spin_stxm_pre.setValue(self._stxm_frame)
+        )
+        self.btn_stxm_on_shown.clicked.connect(
+            lambda _checked=False: self.spin_stxm_on.setValue(self._stxm_frame)
+        )
+        self._update_stxm_i0_widgets()
+        self._update_stxm_target(None, None)
+        return tab
+
+    def _fill_stxm_datasets(self) -> None:
+        combo = self.cmb_stxm_i0_dataset
+        current = str(combo.currentData() or "")
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("(pick a dataset)", "")
+        provider = self.stxm_dataset_provider
+        for name, item_id in provider() if callable(provider) else []:
+            combo.addItem(str(name), str(item_id))
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+        combo.blockSignals(False)
+
+    def stxm_i0_source(self) -> str:
+        """Where I₀ comes from: "roi", "value" or "dataset"."""
+        return str(self.cmb_stxm_i0.currentData() or "roi")
+
+    def stxm_i0_dataset_id(self) -> str:
+        return str(self.cmb_stxm_i0_dataset.currentData() or "")
+
+    def stxm_map_source(self) -> str:
+        """What the target holds for an element map: "od" or "intensities"."""
+        return str(self.cmb_stxm_map_from.currentData() or "od")
+
+    def stxm_layers(self) -> tuple[int, int, int]:
+        """Pre-edge layer, on-edge layer, and ± layers to average."""
+        return (
+            int(self.spin_stxm_pre.value()),
+            int(self.spin_stxm_on.value()),
+            int(self.spin_stxm_width.value()),
+        )
+
+    def set_stxm_frame(self, index: int) -> None:
+        """The layer the target window shows (for the Shown buttons)."""
+        self._stxm_frame = max(0, int(index))
+
+    def _stxm_i0_source_changed(self, *_args) -> None:
+        app_settings().setValue("stxm/i0_source", self.stxm_i0_source())
+        self._update_stxm_i0_widgets()
+
+    def _update_stxm_i0_widgets(self) -> None:
+        source = self.stxm_i0_source()
+        self.spin_stxm_i0.setVisible(source == "value")
+        self.cmb_stxm_i0_dataset.setVisible(source == "dataset")
+        self.lbl_stxm_i0.setVisible(source != "roi")
+        self.lbl_stxm_i0.setText("I₀" if source == "value" else "Dataset")
+        if source == "dataset":
+            self._fill_stxm_datasets()
+        self.lbl_stxm_od_hint.setText(
+            {
+                "roi": (
+                    "Draw a rectangle on an area without sample (ROI Draw in "
+                    "Profilers), or press Calculate OD and draw it then."
+                ),
+                "value": (
+                    "The same I₀ for every pixel and energy: how I₀ changes "
+                    "with energy stays in the OD (an empty area or an I₀ "
+                    "spectrum takes it out)."
+                ),
+                "dataset": (
+                    "A spectrum with one value per energy, an image of the "
+                    "target's size, or a stack of its shape."
+                ),
+            }[source]
+        )
+
+    def _update_stxm_target(self, item, current_frame) -> None:
+        stack = getattr(item, "stack", None) if item is not None else None
+        enabled = stack is not None
+        self._stxm_stack = stack
+        if current_frame is not None:
+            self.set_stxm_frame(current_frame)
+        if not enabled:
+            self.lbl_stxm_target.setText("Target: no active image window")
+            count = 1
+        else:
+            count = stack.n_images
+            text = f"Target: {item.name}"
+            if count > 1:
+                text += f" ({count} layers, {layer_text(stack, 0)} – {layer_text(stack, count - 1)})"
+            if is_optical_density(stack):
+                text += " · OD"
+            self.lbl_stxm_target.setText(text)
+        item_id = str(item.item_id) if enabled else ""
+        if item_id != self._stxm_item_id:
+            self._stxm_item_id = item_id
+            pre, on, width = self._stxm_layers.get(
+                item_id,
+                (0, self._stxm_frame if 0 < self._stxm_frame < count else count - 1, 0),
+            )
+            for spin, value in (
+                (self.spin_stxm_pre, pre),
+                (self.spin_stxm_on, on),
+                (self.spin_stxm_width, width),
+            ):
+                spin.blockSignals(True)
+                if spin is not self.spin_stxm_width:
+                    spin.setRange(0, max(0, count - 1))
+                spin.setValue(int(value))
+                spin.blockSignals(False)
+            if enabled:
+                self.cmb_stxm_map_from.setCurrentIndex(
+                    self.cmb_stxm_map_from.findData(
+                        "od" if is_optical_density(stack) else "intensities"
+                    )
+                )
+        layered = enabled and count > 1
+        self.btn_stxm_od.setEnabled(enabled)
+        for widget in (
+            self.cmb_stxm_map_from,
+            self.spin_stxm_pre,
+            self.spin_stxm_on,
+            self.spin_stxm_width,
+            self.btn_stxm_pre_shown,
+            self.btn_stxm_on_shown,
+            self.btn_stxm_map,
+            self.btn_stxm_spectrum,
+        ):
+            widget.setEnabled(layered)
+        self._update_stxm_layer_labels(stack if enabled else None)
+
+    def _update_stxm_layer_labels(self, stack=None) -> None:
+        for spin, label in (
+            (self.spin_stxm_pre, self.lbl_stxm_pre),
+            (self.spin_stxm_on, self.lbl_stxm_on),
+        ):
+            label.setText(
+                layer_text(stack, spin.value())
+                if stack is not None and spin.value() < stack.n_images
+                else ""
+            )
+
+    def _stxm_layers_changed(self, *_args) -> None:
+        if self._stxm_item_id:
+            self._stxm_layers[self._stxm_item_id] = self.stxm_layers()
+        self._update_stxm_layer_labels(self._stxm_stack)
+
     def set_worker_range(self, maximum: int) -> None:
         maximum = max(1, int(maximum))
         self.spin_workers.setRange(1, maximum)
@@ -7006,6 +7348,7 @@ class ProcessingPanel(QWidget):
             else "Target: no active image window"
         )
         self.lbl_explore_target.setText(target_text)
+        self._update_stxm_target(item, current_frame)
         context_widgets = (
             self.btn_z_profile,
             self.btn_line_profile,

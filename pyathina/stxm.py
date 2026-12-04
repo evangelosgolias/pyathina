@@ -1,0 +1,255 @@
+"""STXM: optical density and element maps from transmission image stacks.
+
+A scanning transmission X-ray microscope (STXM) records the intensity *I*
+that passes the sample, pixel by pixel and energy by energy. By Beer–Lambert,
+*I* = *I₀* e^(−μt), so the **optical density**
+
+    OD = −ln(I / I₀) = μ t
+
+grows with the absorption μ and the thickness t of the sample. *I₀* is the
+intensity without sample. It comes from
+
+* an ROI on an empty area of the same stack: its mean, energy by energy;
+* a value;
+* or another dataset: a spectrum with one value per energy (a saved 1D
+  profile), an image of the same size, or a stack of the same shape.
+
+An **element map** is the jump of the OD at the element's absorption edge,
+OD(on-edge) − OD(pre-edge): the rest of the sample absorbs the two energies
+about alike, so it cancels. Each side can average a few layers around the one
+chosen. From a stack of intensities the map is −ln(I_on / I_pre): the same
+jump up to a constant, ln(I₀_on / I₀_pre), the same for every pixel.
+
+Results remember how they were made under ``STXM_METADATA_KEY``.
+"""
+
+from __future__ import annotations
+
+import warnings
+from datetime import datetime, timezone
+from typing import Any
+
+import numpy as np
+import xarray as xr
+
+from pyathina.models import ImageStack
+
+STXM_METADATA_KEY = "pyathina_stxm"
+OD_KIND = "optical density"
+MAP_KIND = "element map"
+MAP_SOURCES = ("od", "intensities")
+MAP_SOURCE_LABELS = {
+    "od": "OD stack: OD(on) − OD(pre)",
+    "intensities": "Intensities: −ln(I on / I pre)",
+}
+I0_SOURCES = ("roi", "value", "dataset")
+I0_SOURCE_LABELS = {
+    "roi": "ROI on an empty area",
+    "value": "A value",
+    "dataset": "A dataset",
+}
+
+
+def broadcast_i0(i0, shape) -> np.ndarray:
+    """I₀ in the shape of a stack ``(layers, rows, columns)``: from a number,
+    a spectrum (one value per layer), an image ``(rows, columns)`` or a stack
+    of that shape."""
+    layers, rows, columns = (int(value) for value in shape)
+    reference = np.asarray(i0, dtype=np.float64)
+    if reference.size == 1:
+        return np.full((layers, rows, columns), float(reference.reshape(-1)[0]))
+    if reference.shape == (layers, rows, columns):
+        return reference
+    squeezed = np.squeeze(reference)
+    if squeezed.ndim == 1 and squeezed.size == layers:
+        return np.broadcast_to(squeezed[:, None, None], (layers, rows, columns))
+    if squeezed.shape == (rows, columns):
+        return np.broadcast_to(squeezed[None], (layers, rows, columns))
+    raise ValueError(
+        f"I₀ has the shape {tuple(reference.shape)}; it needs one value, "
+        f"{layers} values (one per layer), an image of {columns} × {rows} "
+        "pixels or a stack of that size."
+    )
+
+
+def optical_density(intensity, i0) -> tuple[np.ndarray, int]:
+    """OD = −ln(I/I₀) of a stack, as float32, and the number of pixels where
+    I or I₀ is not positive: their OD is NaN (no value)."""
+    data = np.asarray(intensity)
+    if data.ndim == 2:
+        data = data[None]
+    if data.ndim != 3:
+        raise ValueError("The optical density needs an image or a stack.")
+    reference = broadcast_i0(i0, data.shape)
+    od = np.empty(data.shape, dtype=np.float32)
+    bad = 0
+    for index in range(data.shape[0]):  # a layer at a time: less memory
+        layer = np.asarray(data[index], dtype=np.float64)
+        level = np.asarray(reference[index], dtype=np.float64)
+        valid = np.isfinite(layer) & np.isfinite(level) & (layer > 0) & (level > 0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            values = -np.log(layer / level)
+        values[~valid] = np.nan
+        bad += int(np.count_nonzero(~valid & np.isfinite(layer)))
+        od[index] = values
+    return od, bad
+
+
+def i0_from_mask(intensity, mask) -> np.ndarray:
+    """I₀ from an empty area: the mean of the pixels in ``mask``, layer by
+    layer."""
+    data = np.asarray(intensity)
+    if data.ndim == 2:
+        data = data[None]
+    mask = np.asarray(mask, dtype=bool)
+    if mask.shape != tuple(data.shape[-2:]):
+        raise ValueError("The ROI belongs to an image of another size.")
+    if not mask.any():
+        raise ValueError("The ROI holds no pixels.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        values = np.array(
+            [np.nanmean(np.asarray(layer, dtype=np.float64)[mask]) for layer in data]
+        )
+    if not np.all(np.isfinite(values)):
+        raise ValueError("The ROI has no values on some layers.")
+    return values
+
+
+def layer_range(index: int, width: int, count: int) -> tuple[int, int]:
+    """First and last layer (inclusive) of ``index`` ± ``width``, kept inside
+    a stack of ``count`` layers."""
+    first = max(0, int(index) - max(0, int(width)))
+    last = min(int(count) - 1, int(index) + max(0, int(width)))
+    return first, last
+
+
+def element_map(
+    data, pre: int, on: int, width: int = 0, *, intensities: bool = False
+) -> np.ndarray:
+    """OD(on-edge) − OD(pre-edge) of an OD stack; each side is the mean of
+    its layer ± ``width`` layers. With ``intensities`` the stack holds
+    intensities and the map is −ln(I_on / I_pre) (NaN where either side is
+    not positive)."""
+    data = np.asarray(data)
+    if data.ndim != 3 or data.shape[0] < 2:
+        raise ValueError("An element map needs a stack of at least two layers.")
+    count = int(data.shape[0])
+    for name, index in (("pre-edge", pre), ("on-edge", on)):
+        if not 0 <= int(index) < count:
+            raise ValueError(
+                f"The {name} layer {int(index)} is outside the stack (0–{count - 1})."
+            )
+    if int(pre) == int(on):
+        raise ValueError("Pick different layers for the pre-edge and the on-edge.")
+
+    def mean(index: int) -> np.ndarray:
+        first, last = layer_range(index, width, count)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmean(np.asarray(data[first:last + 1], dtype=np.float64), axis=0)
+
+    on_values, pre_values = mean(int(on)), mean(int(pre))
+    if not intensities:
+        return (on_values - pre_values).astype(np.float32)
+    valid = (on_values > 0) & (pre_values > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        values = -np.log(on_values / pre_values)
+    values[~valid] = np.nan
+    return values.astype(np.float32)
+
+
+def layer_text(stack: ImageStack, index: int) -> str:
+    """A layer's energy (z value and unit, ``708 eV``), or its number."""
+    units = str(stack.axis_units("z") or "").strip()
+    if units in {"", "index"}:
+        return f"layer {int(index)}"
+    return f"{stack.z_value(int(index)):.6g} {units}"
+
+
+def stxm_record(stack: ImageStack | None) -> dict | None:
+    """How a dataset was made here (``STXM_METADATA_KEY``), or None."""
+    if stack is None:
+        return None
+    record = stack.data_array.attrs.get(STXM_METADATA_KEY)
+    return record if isinstance(record, dict) else None
+
+
+def is_optical_density(stack: ImageStack | None) -> bool:
+    record = stxm_record(stack)
+    return record is not None and record.get("kind") == OD_KIND
+
+
+def _record(kind: str, **details: Any) -> dict:
+    return {
+        "kind": kind,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        **details,
+    }
+
+
+def od_stack(stack: ImageStack, i0, *, i0_record: dict) -> tuple[ImageStack, int]:
+    """The optical density of ``stack`` as a new stack with the same axes,
+    and the number of pixels without a value."""
+    od, bad = optical_density(stack.data, i0)
+    source = stack.data_array
+    attrs = dict(source.attrs)
+    attrs.update(long_name="optical density", units="")
+    attrs[STXM_METADATA_KEY] = _record(
+        OD_KIND, i0=dict(i0_record), pixels_without_value=int(bad)
+    )
+    data_array = xr.DataArray(
+        od,
+        dims=source.dims,
+        coords={axis: source.coords[axis].copy(deep=True) for axis in source.dims},
+        attrs=attrs,
+        name=source.name,
+    )
+    return ImageStack.from_xarray(data_array, name=f"{stack.name}_od"), bad
+
+
+def element_map_stack(
+    stack: ImageStack, pre: int, on: int, width: int = 0, *, source: str = "od"
+) -> ImageStack:
+    """The element map of ``stack`` (an OD stack, or with ``source`` =
+    "intensities" a stack of intensities) as a one-layer stack at the
+    on-edge energy."""
+    intensities = source == "intensities"
+    values = element_map(stack.data, pre, on, width, intensities=intensities)
+    source = stack.data_array
+    count = stack.n_images
+    pre_first, pre_last = layer_range(pre, width, count)
+    on_first, on_last = layer_range(on, width, count)
+    attrs = dict(source.attrs)
+    attrs.update(long_name="OD difference", units="")
+    attrs[STXM_METADATA_KEY] = _record(
+        MAP_KIND,
+        source="intensities" if intensities else "od",
+        pre_edge={
+            "layer": int(pre),
+            "z": float(stack.z_value(pre)),
+            "layers": [pre_first, pre_last],
+        },
+        on_edge={
+            "layer": int(on),
+            "z": float(stack.z_value(on)),
+            "layers": [on_first, on_last],
+        },
+        average_width=int(width),
+        z_units=str(stack.axis_units("z") or ""),
+    )
+    z = source.coords["z"]
+    data_array = xr.DataArray(
+        values[None],
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(
+                np.array([float(stack.z_value(on))]), dims=("z",), attrs=dict(z.attrs)
+            ),
+            "y": source.coords["y"].copy(deep=True),
+            "x": source.coords["x"].copy(deep=True),
+        },
+        attrs=attrs,
+        name=source.name,
+    )
+    return ImageStack.from_xarray(data_array, name=f"{stack.name}_map")

@@ -1,0 +1,248 @@
+"""STXM: optical density with I₀ from an ROI, a value or a dataset, and
+element maps."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import QRectF
+from PyQt6.QtWidgets import QApplication
+
+from pyathina.app import MainWindow
+from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.stxm import (
+    STXM_METADATA_KEY,
+    broadcast_i0,
+    element_map,
+    i0_from_mask,
+    is_optical_density,
+    layer_range,
+    optical_density,
+)
+
+ENERGY = np.linspace(700.0, 720.0, 11)
+I0 = 1000.0 * (1 + 0.01 * (ENERGY - 700.0))
+YY, XX = np.mgrid[0:30, 0:40].astype(float)
+PARTICLE = ((XX - 25) ** 2 + (YY - 15) ** 2 < 8 ** 2).astype(float)
+# Absorption jumps from 0.2 to 1.0 at the 708 eV edge; a membrane absorbs 0.1.
+MU = np.where(ENERGY >= 708.0, 1.0, 0.2)
+INTENSITY = np.array(
+    [I0[k] * np.exp(-0.5 * PARTICLE * MU[k] - 0.1) for k in range(ENERGY.size)]
+)
+
+
+def stxm_stack(name: str = "Fe_stack") -> ImageStack:
+    data_array = xr.DataArray(
+        INTENSITY.astype(np.float32),
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(ENERGY, dims=("z",), attrs={"long_name": "Photon energy", "units": "eV"}),
+            "y": xr.DataArray(np.linspace(0, 2.9, 30), dims=("y",), attrs={"units": "µm"}),
+            "x": xr.DataArray(np.linspace(0, 3.9, 40), dims=("x",), attrs={"units": "µm"}),
+        },
+    )
+    return ImageStack.from_xarray(data_array, name=name)
+
+
+class FunctionTests(unittest.TestCase):
+    def test_broadcast_i0(self) -> None:
+        shape = (3, 2, 4)
+        self.assertTrue(np.all(broadcast_i0(5.0, shape) == 5.0))
+        spectrum = broadcast_i0([1.0, 2.0, 3.0], shape)
+        self.assertEqual(spectrum.shape, shape)
+        self.assertEqual(spectrum[2, 1, 3], 3.0)
+        image = broadcast_i0(np.arange(8.0).reshape(2, 4), shape)
+        self.assertEqual(image[1, 1, 2], 6.0)
+        stack = np.ones(shape)
+        self.assertIs(broadcast_i0(stack, shape), stack)
+        # A one-layer image stack serves every layer.
+        self.assertEqual(broadcast_i0(np.ones((1, 2, 4)), shape).shape, shape)
+        with self.assertRaisesRegex(ValueError, "3 values"):
+            broadcast_i0([1.0, 2.0], shape)
+
+    def test_optical_density(self) -> None:
+        od, bad = optical_density(INTENSITY, I0)
+        self.assertEqual(od.dtype, np.float32)
+        self.assertAlmostEqual(float(od[0, 0, 0]), 0.1, places=5)
+        self.assertAlmostEqual(float(od[0, 15, 25]), 0.2, places=5)
+        self.assertAlmostEqual(float(od[10, 15, 25]), 0.6, places=5)
+        self.assertEqual(bad, 0)
+        # Not positive: no OD.
+        data = np.array([[[100.0, 0.0, -1.0, np.nan]]])
+        od, bad = optical_density(data, 100.0)
+        self.assertEqual(float(od[0, 0, 0]), 0.0)
+        self.assertTrue(np.isnan(od[0, 0, 1:]).all())
+        self.assertEqual(bad, 2)  # NaN pixels had no value anyway
+        od, bad = optical_density(np.ones((1, 1, 2)), [0.0])
+        self.assertEqual(bad, 2)
+
+    def test_i0_from_an_empty_area(self) -> None:
+        mask = np.zeros((30, 40), dtype=bool)
+        mask[:, :5] = True
+        np.testing.assert_allclose(i0_from_mask(INTENSITY, mask), I0 * np.exp(-0.1))
+        with self.assertRaisesRegex(ValueError, "no pixels"):
+            i0_from_mask(INTENSITY, np.zeros((30, 40), dtype=bool))
+        with self.assertRaisesRegex(ValueError, "another size"):
+            i0_from_mask(INTENSITY, np.ones((3, 4), dtype=bool))
+
+    def test_element_map(self) -> None:
+        od, _bad = optical_density(INTENSITY, I0)
+        values = element_map(od, 2, 8, width=1)
+        self.assertAlmostEqual(float(values[15, 25]), 0.4, places=5)
+        self.assertAlmostEqual(float(values[0, 0]), 0.0, places=5)
+        # From intensities: the same jump up to a constant, the I₀ ratio.
+        raw = element_map(INTENSITY, 2, 8, width=1, intensities=True)
+        offset = np.log(I0[7:10].mean() / I0[1:4].mean())
+        self.assertAlmostEqual(float(raw[15, 25]), 0.4 - offset, places=3)
+        self.assertAlmostEqual(float(raw[0, 0]), -offset, places=3)
+        self.assertEqual(layer_range(0, 2, 11), (0, 2))
+        self.assertEqual(layer_range(10, 2, 11), (8, 10))
+        with self.assertRaisesRegex(ValueError, "different layers"):
+            element_map(od, 3, 3)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            element_map(od, 0, 11)
+        with self.assertRaisesRegex(ValueError, "two layers"):
+            element_map(od[:1], 0, 0)
+
+
+class STXMPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+        self.item_id = self.window.add_stack_to_experiment(stxm_stack())
+        self.window.display_experiment_item(self.item_id)
+        self.display = self.window.stack_display_windows[self.item_id]
+        self.activate()
+        self.panel = self.window.processing
+
+    def tearDown(self) -> None:
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def activate(self, item_id: str | None = None) -> None:
+        self.app.processEvents()
+        item_id = item_id or self.item_id
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+
+    def items_named(self, suffix: str) -> list:
+        return [item for item in self.window.experiment.items() if item.name.endswith(suffix)]
+
+    def test_tab_follows_the_target(self) -> None:
+        tabs = self.panel.tabs
+        self.assertEqual(tabs.tabText(tabs.count() - 1), "STXM")
+        self.assertEqual(
+            self.panel.lbl_stxm_target.text(),
+            "Target: Fe_stack (11 layers, 700 eV – 720 eV)",
+        )
+        self.assertEqual(self.panel.stxm_layers(), (0, 10, 0))
+        self.assertEqual(self.panel.lbl_stxm_on.text(), "720 eV")
+        self.assertEqual(self.panel.stxm_map_source(), "intensities")
+        self.assertTrue(self.panel.btn_stxm_map.isEnabled())
+        # Shown: the layer the window shows.
+        self.display.set_frame(4)
+        self.panel.btn_stxm_on_shown.click()
+        self.assertEqual(self.panel.spin_stxm_on.value(), 4)
+        self.assertEqual(self.panel.lbl_stxm_on.text(), "708 eV")
+
+    def test_od_from_an_roi_drawn_after_pressing(self) -> None:
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("roi"))
+        # No ROI yet: drawing starts, the OD waits for it.
+        self.assertIsNone(self.window.stxm_optical_density())
+        self.assertEqual(
+            self.window._pending_profile_after_draw.get(self.item_id), "stxm_od"
+        )
+        viewer = self.display.viewer
+        viewer.start_drawing("select")  # the drawing ends with this rectangle
+        viewer.set_rectangle_roi(QRectF(0.05, 0.05, 0.3, 2.5))
+        self.app.processEvents()
+        saved = self.items_named("_od")
+        self.assertEqual([item.name for item in saved], ["Fe_stack_od"])
+        od = saved[0].stack
+        self.assertTrue(is_optical_density(od))
+        self.assertAlmostEqual(float(od.data[0, 0, 0]), 0.0, places=5)
+        self.assertAlmostEqual(float(od.data[10, 15, 25]), 0.5, places=5)
+        record = od.data_array.attrs[STXM_METADATA_KEY]
+        self.assertEqual(record["i0"]["source"], "roi")
+        np.testing.assert_allclose(record["i0"]["values"], I0 * np.exp(-0.1), rtol=1e-6)
+        # The OD stack opens and becomes the target.
+        self.assertIn(saved[0].item_id, self.window.stack_display_windows)
+
+    def test_od_from_a_value_and_from_a_spectrum(self) -> None:
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("value"))
+        self.panel.spin_stxm_i0.setValue(1000.0)
+        saved = self.window.stxm_optical_density()
+        self.assertAlmostEqual(float(saved.stack.data[0, 0, 0]), 0.1, places=5)
+
+        spectrum = xr.DataArray(I0, dims=("energy",), coords={"energy": ENERGY})
+        profile = self.window.experiment.add_profile(spectrum, name="I0", kind="z profile")
+        self.activate()
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("dataset"))
+        self.panel._fill_stxm_datasets()
+        combo = self.panel.cmb_stxm_i0_dataset
+        combo.setCurrentIndex(combo.findData(profile.item_id))
+        saved = self.window.stxm_optical_density()
+        self.assertAlmostEqual(float(saved.stack.data[10, 0, 0]), 0.1, places=5)
+        self.assertAlmostEqual(float(saved.stack.data[10, 15, 25]), 0.6, places=5)
+        record = saved.stack.data_array.attrs[STXM_METADATA_KEY]["i0"]
+        self.assertEqual(record["name"], "I0")
+
+    def test_element_maps(self) -> None:
+        # I₀ from the empty area follows the energy: the OD jump is exact.
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("roi"))
+        self.display.viewer.set_rectangle_roi(QRectF(0.05, 0.05, 0.3, 2.5))
+        od = self.window.stxm_optical_density()
+        self.activate(od.item_id)
+        self.assertEqual(self.panel.stxm_map_source(), "od")
+        self.assertTrue(self.panel.lbl_stxm_target.text().endswith("· OD"))
+        self.panel.spin_stxm_pre.setValue(2)
+        self.panel.spin_stxm_on.setValue(8)
+        self.panel.spin_stxm_width.setValue(1)
+        self.assertEqual(self.panel.spin_stxm_width.suffix(), " layer")
+        element = self.window.stxm_element_map()
+        self.assertEqual(element.name, "Fe_stack_od_map")
+        self.assertEqual(element.stack.data.shape, (1, 30, 40))
+        self.assertAlmostEqual(element.stack.z_value(0), 716.0)
+        self.assertAlmostEqual(float(element.stack.data[0, 15, 25]), 0.4, places=4)
+        record = element.stack.data_array.attrs[STXM_METADATA_KEY]
+        self.assertEqual(record["pre_edge"]["layers"], [1, 3])
+        self.assertEqual(record["source"], "od")
+        # Each target keeps its own layers.
+        self.activate()
+        self.assertEqual(self.panel.stxm_layers(), (0, 10, 0))
+        self.activate(od.item_id)
+        self.assertEqual(self.panel.stxm_layers(), (2, 8, 1))
+
+    def test_record_survives_a_project_file(self) -> None:
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("roi"))
+        self.display.viewer.set_rectangle_roi(QRectF(0.05, 0.05, 0.3, 2.5))
+        saved = self.window.stxm_optical_density()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stxm.h5"
+            save_experiment_hdf5(self.window.experiment, path)
+            restored = load_experiment_hdf5(path)
+        record = restored.get(saved.item_id).stack.data_array.attrs[STXM_METADATA_KEY]
+        self.assertEqual(record["kind"], "optical density")
+        self.assertEqual(record["i0"]["source"], "roi")
+        self.assertEqual(len(record["i0"]["values"]), 11)
+
+
+if __name__ == "__main__":
+    unittest.main()

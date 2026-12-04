@@ -9,6 +9,7 @@ from PyQt6.QtCore import QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDoubleValidator, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -154,6 +155,18 @@ def defer_call(parent, callback, milliseconds: int = 0):
             callback()
 
     QTimer.singleShot(milliseconds, run)
+
+
+class RefreshingComboBox(QComboBox):
+    """A list (of datasets, say) that fills itself again when it opens."""
+
+    def __init__(self, refresh: Callable[[], None], parent=None) -> None:
+        super().__init__(parent)
+        self._refresh = refresh
+
+    def showPopup(self) -> None:  # noqa: N802 (Qt API)
+        self._refresh()
+        super().showPopup()
 
 
 class CompactDoubleSpinBox(QDoubleSpinBox):

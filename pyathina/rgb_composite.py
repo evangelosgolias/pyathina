@@ -62,7 +62,7 @@ from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, RefreshingComboBox
 
 COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
 CLASS_METADATA_KEY = "pyathina_overlap_classes"
@@ -371,22 +371,10 @@ def composite_record(channels: list[dict], *, mode: str, palette: str) -> dict:
 
 
 # ---------------------------------------------------------------- window
-class _RefreshingCombo(QComboBox):
-    """A list of datasets that fills itself again when it opens."""
-
-    def __init__(self, refresh: Callable[[], None], parent=None) -> None:
-        super().__init__(parent)
-        self._refresh = refresh
-
-    def showPopup(self) -> None:  # noqa: N802 (Qt API)
-        self._refresh()
-        super().showPopup()
-
-
 @dataclass
 class _Row:
     chip: QLabel
-    combo: _RefreshingCombo
+    combo: RefreshingComboBox
     layer: QSpinBox
     low: CompactDoubleSpinBox
     high: CompactDoubleSpinBox
@@ -477,7 +465,7 @@ class RGBCompositeWindow(QMainWindow):
         for index in range(CHANNELS):
             chip = QLabel()
             chip.setFixedSize(16, 16)
-            combo = _RefreshingCombo(lambda i=index: self._fill_combo(i))
+            combo = RefreshingComboBox(lambda i=index: self._fill_combo(i))
             combo.setMinimumWidth(170)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             low = CompactDoubleSpinBox(significant_digits=5)
