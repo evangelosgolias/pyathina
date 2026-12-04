@@ -40,7 +40,7 @@ from pyathina.app import MainWindow
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
-from pyathina.set_bar import SetBar, SetResultsWindow
+from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set
 from pyathina.spectrum_sets import SpectrumSet, find_sets, natural_key
 
 X = np.linspace(80.0, 92.0, 160)
@@ -320,6 +320,21 @@ class SetBarTests(unittest.TestCase):
         self.assertTrue(self.bar.cmb_set.isEnabled())
         self.assertFalse(self.bar.btn_previous.isEnabled())  # at the first
 
+    def test_sets_given_during_a_run_wait_for_its_end(self) -> None:
+        self.bar.set_sets([make_set("a", ("1", "2", "3"))])
+        self.bar.choose("a")
+        self.bar.show_member(1)
+        del self.members[:]
+        self.bar.set_busy(True)
+        # The Data Browser changes in the middle of the run: the spectrum
+        # shown stays, and nothing can be chosen.
+        self.bar.set_sets([make_set("a", ("1", "3"))])
+        self.assertEqual((self.bar.current_member(), self.members), ("2", []))
+        self.assertFalse(self.bar.btn_next.isEnabled())
+        self.bar.set_busy(False)
+        self.assertEqual(self.members, ["3"])
+        self.assertEqual(self.bar.lbl_position.text(), "2 of 2")
+
     def test_results_window(self) -> None:
         def rows(exact: bool):
             value = "1.234567891" if exact else "1.235"
@@ -464,6 +479,44 @@ class PeakFitSetTests(AppTestCase):
         results.table.cellDoubleClicked.emit(0, 0)
         self.assertEqual(fit.member_id, spectrum_set.members[0])
 
+    def test_two_lines_of_one_name_in_the_results(self) -> None:
+        fit = self.fit
+        for component in fit.model.components:
+            component.name = "Au 4f7/2"  # two chemical states, one name
+        spectrum_set = self.area_set(self.image_id)
+        fit.set_bar.choose(spectrum_set.key)
+        self.assertEqual(fit.fit_set(), 3)
+        header, rows = fit.set_results(exact=True)
+        self.assertIn("Au 4f7/2 position", header)
+        self.assertIn("Au 4f7/2 (2) position", header)
+        second = header.index("Au 4f7/2 (2) position")
+        for _item_id, cells in rows:
+            self.assertAlmostEqual(float(cells[1]), 84.0, delta=0.5)
+            self.assertAlmostEqual(float(cells[second]), 87.7, delta=0.5)
+
+    def test_the_data_browser_changing_during_fit_all(self) -> None:
+        fit = self.fit
+        spectrum_set = self.area_set(self.image_id)
+        fit.set_bar.choose(spectrum_set.key)
+        shown = fit.member_id
+        fewer = SpectrumSet(
+            spectrum_set.key, spectrum_set.name, spectrum_set.members[1:],
+            spectrum_set.names[1:], spectrum_set.kind, spectrum_set.source_id,
+        )
+        seen = []
+        original = run_over_set
+
+        def run(parent, title, members, work):
+            fit.set_sets([fewer])  # the shown spectrum left the set
+            seen.append(fit.member_id)
+            return original(parent, title, members, work)
+
+        with patch("pyathina.peak_fit_window.run_over_set", run):
+            fit.fit_set()
+        self.assertEqual(seen, [shown])  # it stayed during the run
+        self.assertEqual(fit.member_id, fewer.members[0])  # then the set moved on
+        self.assertIs(fit.result, fit._set_fits[fewer.members[0]].result)
+
     def test_run_fit_fills_its_row(self) -> None:
         fit = self.fit
         spectrum_set = self.area_set(self.image_id)
@@ -491,6 +544,15 @@ class PeakFitSetTests(AppTestCase):
             self.assertEqual(operation["input_profiles"][0]["item_id"], second)
         record = operation[pf.PEAK_FIT_METADATA_KEY]
         self.assertEqual(record["source"], self.window.experiment.get(second).name)
+
+    def test_save_fit_refreshes_the_data_browser_twice(self) -> None:
+        fit = self.fit
+        fit.run_fit()
+        workspace = self.window.workspace
+        with patch.object(workspace, "refresh_experiment", wraps=workspace.refresh_experiment) as refresh:
+            fit.save_fit()
+        # The fit (it is shown), then its background and lines together.
+        self.assertEqual(refresh.call_count, 2)
 
     def test_the_set_follows_the_data_browser(self) -> None:
         fit = self.fit
@@ -647,6 +709,17 @@ class OperationsSetTests(AppTestCase):
         # The new folder is a set of its own.
         keys = {s.key for s in find_sets(self.window.experiment)}
         self.assertIn(f"folder:{folder.folder_id}", keys)
+
+    def test_apply_to_all_refreshes_the_data_browser_once(self) -> None:
+        spectrum_set = self.area_set(self.image_id)
+        operation = {"kind": "whole_line_mean", "operation": "normalize"}
+        workspace = self.window.workspace
+        with patch.object(workspace, "refresh_experiment", wraps=workspace.refresh_experiment) as refresh:
+            saved = self.window.apply_operation_to_set(spectrum_set, operation)
+        self.assertEqual(len(saved), 3)
+        self.assertEqual(refresh.call_count, 1)
+        folder = self.window.experiment.get(saved[0].item_id).parent_id
+        self.assertEqual(self.window.workspace.selected_folder_id(), folder)
 
     def test_apply_to_all_says_what_failed(self) -> None:
         spectrum_set = self.area_set(self.image_id)

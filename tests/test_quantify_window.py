@@ -159,6 +159,29 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window._factors, {})
         self.assertEqual(self.window._left_out, set())
 
+    def test_two_lines_of_one_name_are_two_rows(self) -> None:
+        # Two chemical states both called Fe 2p3/2 (Add element line twice).
+        self.fits = [
+            FitEntry("fe", "Fe 2p", model_of(
+                component("Fe 2p3/2", 707.0, 100.0), component("Fe 2p3/2", 710.0, 40.0),
+            ), 900.0),
+            FitEntry("c", "C 1s", model_of(component("C 1s", 285.0, 20.0)), 900.0),
+        ]
+        self.window.refresh_fits()
+        table = self.window.table
+        self.assertEqual(table.rowCount(), 3)
+        table.item(1, LINE).setCheckState(Qt.CheckState.Unchecked)
+        self.app.processEvents()
+        rows = self.window.quantification.rows
+        self.assertTrue(rows[0].population.include)
+        self.assertFalse(rows[1].population.include)
+        self.assertIsNotNone(rows[0].percent)
+        table.item(0, SIGMA).setText("2")
+        self.app.processEvents()
+        rows = self.window.quantification.rows
+        self.assertEqual(rows[0].sigma, 2.0)
+        self.assertNotEqual(rows[1].sigma, 2.0)
+
     def test_al_ka_factors(self) -> None:
         self.window.set_source("al_ka")
         self.assertFalse(self.window.spin_hv.isEnabled())

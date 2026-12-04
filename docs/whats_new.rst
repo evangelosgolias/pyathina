@@ -104,6 +104,11 @@ Changed
   drawings and the Measure cursors on their pixels.
 * The RGB composite follows its maps when they are processed or edited.
 * Cursor A's line and long names never widen a window.
+* Faster: **Apply to all** of a set (50 spectra in a fraction of a second,
+  was about 2 s), **Save fit** and saving the sum rules' curves refresh the Data
+  Browser once; the Data Browser itself rebuilds two to three times faster
+  in a large experiment; moment maps and fit maps of a stack of whole-number
+  counts no longer copy it whole first.
 
 Fixed
 ~~~~~
@@ -118,6 +123,17 @@ Fixed
   Settings, Setup, Options, About, Quit or Exit stays in its menu. It went to
   the application menu in place of Settings, About or Quit, and could then
   hide that entry. Notebook names with "&" show it.
+* **Atomic %**: two lines of one name in a fit (two chemical states) are two
+  rows; unticking one, or typing its σ, no longer does it to both.
+* **Results of the set…** in Peak fitting shows both of two lines of one
+  name ("C 1s" and "C 1s (2)"); one of them was missing.
+* **Fit maps** of a stack whose signal is negative everywhere fitted no
+  pixel; they now fit every pixel with data, and **Try 20 pixels** says when
+  there is none.
+* While **Fit all** or **Sum rules of all** runs, a change in the Data
+  Browser no longer switches the spectrum shown in the middle of the run.
+* **Moment maps** stop when another experiment opens, and are not saved when
+  w1 or w2 was removed meanwhile, as fit maps.
 
 1.10.0 — 1 December 2026
 ------------------------

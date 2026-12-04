@@ -18,7 +18,6 @@ positions within a window around the window's fit.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -99,6 +98,20 @@ def _signal(data) -> np.ndarray:
     return np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
 
 
+def kept_pixels(signal, leave_out: float) -> np.ndarray:
+    """The pixels with enough signal: finite and at least ``leave_out`` of
+    the brightest; every finite pixel when none is above zero (a share of
+    the brightest means nothing in a stack of negative values)."""
+    signal = np.asarray(signal, dtype=np.float64)
+    finite = np.isfinite(signal)
+    if not np.any(finite):
+        return finite
+    brightest = float(np.max(signal[finite]))
+    if brightest <= 0:
+        return finite
+    return finite & (signal >= float(leave_out) * brightest)
+
+
 def fit_maps(
     model: pf.FitModel,
     x,
@@ -134,9 +147,7 @@ def fit_maps(
     for start in range(0, pixels, block):
         stop = min(start + block, pixels)
         signal[start:stop] = _signal(flat[inside, start:stop].astype(np.float64))
-    finite = np.isfinite(signal)
-    brightest = float(np.max(signal[finite])) if np.any(finite) else float("nan")
-    kept = finite & (signal >= float(options.leave_out) * brightest) if math.isfinite(brightest) else finite
+    kept = kept_pixels(signal, options.leave_out)
 
     heights = {c.uid: np.full(pixels, np.nan) for c in template.components}
     positions = {c.uid: np.full(pixels, np.nan) for c in template.components}

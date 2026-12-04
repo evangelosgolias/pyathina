@@ -282,6 +282,14 @@ class AppTests(unittest.TestCase):
         )
         self.assertIn("all 12 take about", text)
 
+    def test_try_pixels_of_a_stack_without_signal(self) -> None:
+        self.run_fit()
+        model = self.fit.map_model()
+        item = self.window.experiment.get(self.item_id)
+        item.stack.data[...] = np.nan
+        text = self.window._try_fit_maps(self.fit, model, self.item_id, fm.FitMapOptions())
+        self.assertEqual(text, "The stack has no data in the fit range.")
+
     def test_the_energies_follow_a_calibration(self) -> None:
         self.run_fit()
         item = self.window.experiment.get(self.item_id)

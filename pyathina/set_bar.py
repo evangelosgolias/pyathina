@@ -98,6 +98,9 @@ class SetBar(QFrame):
         self._set: SpectrumSet | None = None
         self._index = -1
         self._hint = hint
+        # While the tool runs on the set: sets given meanwhile wait for its end.
+        self._busy = False
+        self._waiting: list[SpectrumSet] | None = None
         # The dataset the tool shows: a set that has it starts there.
         self.preferred_member: str | None = None
 
@@ -187,7 +190,11 @@ class SetBar(QFrame):
         """The sets to choose from (the Data Browser changed): the set
         chosen stays with its spectra as they are now; the spectrum shown
         stays, else the one at its place is shown; a set that is gone
-        leaves no set chosen."""
+        leaves no set chosen. While the tool runs on the set they wait for
+        the run to end (the spectrum shown stays until then)."""
+        if self._busy:
+            self._waiting = list(sets)
+            return
         key = self._set.key if self._set is not None else None
         shown = self.current_member()
         self._sets = list(sets)
@@ -251,10 +258,15 @@ class SetBar(QFrame):
 
     def set_busy(self, busy: bool) -> None:
         """Nothing to choose while the tool runs on the set."""
+        self._busy = bool(busy)
         for widget in (self.cmb_set, self.btn_previous, self.btn_next, *self._actions):
             widget.setEnabled(not busy)
         if not busy:
-            self._update()
+            waiting, self._waiting = self._waiting, None
+            if waiting is not None:
+                self.set_sets(waiting)  # the Data Browser changed meanwhile
+            else:
+                self._update()
 
     # -------------------------------------------------------------- views
     def _set_chosen(self, index: int) -> None:

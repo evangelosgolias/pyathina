@@ -100,16 +100,17 @@ class SetsMixin:
             result_name = made[0][3]
             safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", result_name).strip("_") or "operation"
             folder = self._new_folder(f"{self._set_label(spectrum_set)} {safe}")
-            for item, x, values, name, details in made:
-                details = dict(details)
-                details["set"] = {"name": spectrum_set.name, "kind": spectrum_set.kind}
-                result = self._save_saved_profile_operation(
-                    SimpleNamespace(item_id=item.item_id), x, values, name, details,
-                    display=False, show_on_source=False, parent_id=folder.folder_id,
-                )
-                if result is not None:
-                    saved.append(result)
-            self._refresh_browser(select_id=folder.folder_id)
+            with self.one_browser_refresh():  # one refresh, not one per spectrum
+                for item, x, values, name, details in made:
+                    details = dict(details)
+                    details["set"] = {"name": spectrum_set.name, "kind": spectrum_set.kind}
+                    result = self._save_saved_profile_operation(
+                        SimpleNamespace(item_id=item.item_id), x, values, name, details,
+                        display=False, show_on_source=False, parent_id=folder.folder_id,
+                    )
+                    if result is not None:
+                        saved.append(result)
+                self._refresh_browser(select_id=folder.folder_id)
             self.statusBar().showMessage(
                 f"{label}: {len(saved)} spectra saved in "
                 f"{self.experiment.folder_path(folder.folder_id)}"

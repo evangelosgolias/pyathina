@@ -77,13 +77,13 @@ def bin_stack(stack, binning: int) -> np.ndarray:
     """The mean of ``binning`` × ``binning`` pixels of every layer (the
     edge rows and columns that do not fill a block are dropped)."""
     data = np.asarray(stack)
-    if not np.issubdtype(data.dtype, np.floating):
-        data = data.astype(np.float64)  # counts: whole numbers
     if data.ndim != 3:
         raise ValueError("A stack of images (energies × rows × columns) is needed.")
     b = max(int(binning), 1)
     if b == 1:
-        return data  # no copy: the pixels are read a block at a time
+        # No copy, whole-number counts too: the pixels are read (and made
+        # float) a block at a time.
+        return data
     layers, rows, columns = data.shape
     rows_b, columns_b = rows // b, columns // b
     if rows_b == 0 or columns_b == 0:
@@ -155,13 +155,15 @@ def pixel_moments(
     binning: int = 1,
     leave_out: float = 0.2,
     progress=None,
+    cancelled=None,
 ) -> MomentMaps:
     """The sum rules in every pixel of two stacks (energies × rows ×
     columns) at the energies ``x`` (``x2``: those of the second stack, when
     they differ). ``split``: where the first integral (p) ends, for all
     pixels. ``leave_out``: pixels whose edge step is below this fraction of
     the median edge step come out NaN. ``progress(done, total)`` is called
-    after each block of pixels."""
+    after each block of pixels; ``cancelled()`` true stops the work
+    (InterruptedError)."""
     x = np.asarray(x, dtype=np.float64)
     first = bin_stack(stack1, binning)
     second = bin_stack(stack2, binning)
@@ -245,6 +247,8 @@ def pixel_moments(
     results = {key: np.full(pixels, np.nan) for key in ("jump", "p", "q", "r")}
     block = max(256, VALUES_PER_BLOCK // max(int(layers1.size), 1))
     for start in range(0, pixels, block):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("The moment maps were stopped.")
         stop = min(start + block, pixels)
         w1 = flat1[layers1, start:stop].astype(np.float64)
         w2 = flat2[layers2, start:stop].astype(np.float64)

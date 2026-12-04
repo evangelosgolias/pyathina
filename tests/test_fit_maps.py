@@ -135,6 +135,17 @@ class FitMapTests(unittest.TestCase):
         self.assertEqual(maps.kept[0].tolist(), [True, False, False])
         self.assertTrue(np.all(np.isnan(maps.maps["C1 area"][0, 1:])))
 
+    def test_a_stack_of_negative_values_keeps_its_pixels(self) -> None:
+        np.testing.assert_array_equal(
+            fm.kept_pixels([-5.0, -1.0, np.nan], 0.05), [True, True, False]
+        )
+        np.testing.assert_array_equal(fm.kept_pixels([10.0, 0.2, 1.0], 0.05), [True, False, True])
+        self.assertFalse(np.any(fm.kept_pixels([np.nan, np.nan], 0.05)))
+        model = two_peaks("linear")
+        stack = -stack_of(model, [{"heights": (100, 60)}, {}, {}], noise=0.0)
+        maps = fm.fit_maps(model, X, stack, fm.FitMapOptions(leave_out=0.05))
+        self.assertTrue(np.all(maps.kept))
+
     def test_binning_progress_and_cancel(self) -> None:
         model = two_peaks("linear")
         stack = stack_of(model, [{"heights": (100 - 10 * i, 60)} for i in range(8)]).reshape(X.size, 2, 4)

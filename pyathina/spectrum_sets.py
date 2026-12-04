@@ -162,7 +162,12 @@ def find_sets(experiment: Experiment) -> list[SpectrumSet]:
     Data Browser order), then the spectra of each folder."""
     sets: list[SpectrumSet] = []
     areas: dict[str, list[ExperimentItem]] = {}
+    spectra: dict[str, list[ExperimentItem]] = {}  # by folder: one pass
     for item in experiment.items():
+        if item.profile is None:
+            continue
+        if is_spectrum(item):
+            spectra.setdefault(item.parent_id, []).append(item)
         if area_geometry(item) is None or profile_operation(item) is not None:
             continue
         image_id = area_source_id(item)
@@ -189,7 +194,7 @@ def find_sets(experiment: Experiment) -> list[SpectrumSet]:
         folder for folder in experiment.folders() if folder.folder_id != ROOT_FOLDER_ID
     ]
     for folder in folders:
-        members = [item for item in experiment.items(folder.folder_id) if is_spectrum(item)]
+        members = spectra.get(folder.folder_id, [])
         if len(members) < 2:
             continue
         members.sort(key=lambda item: natural_key(item.name))

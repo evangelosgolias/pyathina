@@ -124,6 +124,15 @@ class MomentMapTests(unittest.TestCase):
         )
         np.testing.assert_allclose(counts.orbital, maps.orbital, rtol=0.02)
 
+    def test_counts_are_not_copied_and_a_run_can_stop(self) -> None:
+        counts = np.ones((3, 8, 8), dtype=np.uint16)
+        self.assertIs(mm.bin_stack(counts, 1), counts)  # read a block at a time
+        binned = mm.bin_stack(counts, 2)
+        self.assertEqual((binned.dtype, binned.shape), (np.float32, (3, 4, 4)))
+        w1, w2 = stacks([{}])
+        with self.assertRaises(InterruptedError):
+            mm.pixel_moments(X, w1, w2, self.settings, split=self.split, cancelled=lambda: True)
+
     def test_bad_input_is_explained(self) -> None:
         w1, w2 = stacks([{}])
         with self.assertRaisesRegex(ValueError, "same size"):

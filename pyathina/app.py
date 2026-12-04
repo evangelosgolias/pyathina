@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -517,6 +518,10 @@ class MainWindow(
         # (front window, focus) while running a command palette command.
         self._command_context: tuple | None = None
         self._saving = False
+        # While above 0, Data Browser refreshes wait for one at the end
+        # (many datasets saved in a row: see one_browser_refresh).
+        self._browser_hold = 0
+        self._browser_held: list[str | None] | None = None
         # Bumped by data changes (not by moving windows).
         self._data_generation = 0
         # Updates the unsaved-changes marker shortly after changes.
@@ -12175,7 +12180,25 @@ class MainWindow(
             return None
         return item, window
 
+    @contextmanager
+    def one_browser_refresh(self):
+        """Save many datasets in a row with one refresh of the Data Browser
+        (and of what follows it) at the end, not one per dataset."""
+        self._browser_hold += 1
+        try:
+            yield
+        finally:
+            self._browser_hold -= 1
+            held = self._browser_held
+            if not self._browser_hold and held is not None:
+                self._browser_held = None
+                self._refresh_browser(select_id=held[0])
+
     def _refresh_browser(self, select_id: str | None = None) -> None:
+        if self._browser_hold:  # once, at the end (the last selection asked for)
+            if select_id is not None or self._browser_held is None:
+                self._browser_held = [select_id]
+            return
         self.workspace.refresh_experiment(
             self.experiment,
             self.active_window_id,

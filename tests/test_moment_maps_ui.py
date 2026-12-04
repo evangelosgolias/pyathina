@@ -193,6 +193,24 @@ class AppTests(unittest.TestCase):
         rows = self.window.task_center._rows
         self.assertTrue(any("Finished" == bar.format() for _title, bar in rows.values()))
 
+    def test_nothing_saved_when_w2_is_removed_meanwhile(self) -> None:
+        rules = self.open_rules()
+        before = {folder.folder_id for folder in self.window.experiment.folders("root")}
+        options = MomentMapOptions(1, 0.2, ("spin",), "Fe_plus moment maps")
+        with patch.object(MomentMapsDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(MomentMapsDialog, "options", return_value=options):
+            rules.btn_maps.click()
+        self.window.experiment.remove(self.minus)  # before the maps come back
+        end = time.monotonic() + 20.0
+        while self.window._background_calls and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.app.processEvents()
+        after = {folder.folder_id for folder in self.window.experiment.folders("root")}
+        self.assertEqual(after, before)
+        rows = self.window.task_center._rows
+        self.assertTrue(any(bar.format() == "Cancelled" for _title, bar in rows.values()))
+
     def test_binned_maps_and_a_second_folder(self) -> None:
         rules = self.open_rules()
         options = MomentMapOptions(2, 0.2, ("spin",), "Fe_plus moment maps")

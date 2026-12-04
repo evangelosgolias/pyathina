@@ -1941,7 +1941,9 @@ class PeakFitWindow(QMainWindow):
             )
         finally:
             self.set_bar.set_busy(False)
-        entry = self._set_fits.get(shown) if shown is not None else None
+        # (Unless the Data Browser changed the set meanwhile and another
+        # spectrum is shown now.)
+        entry = self._set_fits.get(shown) if shown is not None and shown == self.member_id else None
         if entry is not None and entry.result is not None:
             self._show_fit(entry.result)
         self.show_set_results()
@@ -1960,16 +1962,26 @@ class PeakFitWindow(QMainWindow):
             value = float(value) + 0.0  # no "-0"
             return f"{value:.10g}" if exact else _fmt(value, digits)
 
-        tables: dict[str, list[dict]] = {}
+        def labelled(rows: list[dict]) -> dict[str, dict]:
+            # Two lines of one name (two chemical states): "C 1s (2)".
+            seen: dict[str, int] = {}
+            named = {}
+            for row in rows:
+                name = row["name"]
+                seen[name] = seen.get(name, 0) + 1
+                named[name if seen[name] == 1 else f"{name} ({seen[name]})"] = row
+            return named
+
+        tables: dict[str, dict[str, dict]] = {}
         lines: list[str] = []
         for item_id in spectrum_set.members:
             entry = self._set_fits.get(item_id)
             if entry is None or entry.result is None:
                 continue
-            tables[item_id] = pf.component_table(entry.result.model)
-            for row in tables[item_id]:
-                if row["name"] not in lines:
-                    lines.append(row["name"])
+            tables[item_id] = labelled(pf.component_table(entry.result.model))
+            for line in tables[item_id]:
+                if line not in lines:
+                    lines.append(line)
         header = ["Spectrum"]
         for line in lines:
             header += [f"{line} position", "±", f"{line} FWHM", f"{line} area", f"{line} area %"]
@@ -1981,7 +1993,7 @@ class PeakFitWindow(QMainWindow):
                 note = entry.error if entry is not None else "not fitted"
                 rows.append((item_id, [name] + [""] * (5 * len(lines) + 2) + [note]))
                 continue
-            by_name = {row["name"]: row for row in tables[item_id]}
+            by_name = tables[item_id]
             cells = [name]
             for line in lines:
                 row = by_name.get(line)

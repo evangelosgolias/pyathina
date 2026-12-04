@@ -17,7 +17,7 @@ use_isolated_settings()
 
 from PyQt6.QtCore import QFileInfo
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileIconProvider
+from PyQt6.QtWidgets import QApplication, QFileIconProvider, QWidget
 
 from pyathina.cloud_files import (
     SF_DATALESS,
@@ -28,7 +28,7 @@ from pyathina.cloud_files import (
     is_online_only,
     online_only_files,
 )
-from pyathina.workspace import ImportFileModel, NameOnlyIconProvider
+from pyathina.workspace import ImportFileModel, NameOnlyIconProvider, import_icon_provider
 
 
 def _stat(*, flags: int = 0, attributes: int = 0, mode: int = stat.S_IFREG):
@@ -194,6 +194,34 @@ class ImportListIconTests(unittest.TestCase):
     def test_import_list_uses_names_only(self) -> None:
         model = ImportFileModel()
         self.assertIsInstance(model.iconProvider(), NameOnlyIconProvider)
+        self.assertIs(model.iconProvider(), import_icon_provider())  # one for all
+
+    def test_a_list_whose_python_side_is_gone_still_has_its_provider(self) -> None:
+        # deleteLater() gives the window to C++; with no event loop running
+        # it stays, while its Python side (the model's) is collected. The
+        # list still watches its folder: a change there asks the provider,
+        # which was deleted with the Python side (a crash).
+        import gc
+        import time
+
+        def events(seconds: float) -> None:
+            # Not QTest.qWait, which would run the deletion.
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+
+        with tempfile.TemporaryDirectory() as directory:
+            window = QWidget()
+            model = ImportFileModel(window)
+            model.setRootPath(directory)
+            events(0.2)
+            window.deleteLater()
+            del window, model
+            gc.collect()
+            for index in range(10):
+                (Path(directory) / f"new_{index}.dat").write_text("x")
+                events(0.05)  # no crash
 
 
 if __name__ == "__main__":

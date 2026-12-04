@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import logging
 import math
 from collections.abc import Callable, Sequence
@@ -467,8 +468,19 @@ def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> tuple[int, int, int, int]:
     return totals
 
 
+# The type icons, rendered once per name and colour (not for every row of
+# every rebuild); let go at exit before PyQt's own clean-up (atexit runs its
+# handlers in reverse order, and PyQt registered its own when imported).
+_TYPE_ICONS: dict[tuple[str, str], QIcon] = {}
+atexit.register(_TYPE_ICONS.clear)
+
+
 def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
-    tree_item.setIcon(_TYPE_COLUMN, icon(name, color=theme_tokens().muted, size=14))
+    color = theme_tokens().muted
+    shown = _TYPE_ICONS.get((name, color))
+    if shown is None:
+        shown = _TYPE_ICONS[(name, color)] = icon(name, color=color, size=14)
+    tree_item.setIcon(_TYPE_COLUMN, shown)
 
 
 # An image window's key for Close and remove dataset… (⌘⌫ on macOS), as the
@@ -2359,6 +2371,24 @@ class NameOnlyIconProvider(QFileIconProvider):
         return f"{suffix.upper()} file" if suffix else "File"
 
 
+_IMPORT_ICON_PROVIDER: NameOnlyIconProvider | None = None
+
+
+def import_icon_provider() -> NameOnlyIconProvider:
+    """The one icon provider of every Import list, kept while athina runs.
+
+    QFileSystemModel does not own its provider, and a model can outlive its
+    Python side: deleteLater() gives a window to C++, and when the deletion
+    has not happened yet (no event loop ran) the window's Python objects can
+    be collected while the window and its model live on, still watching
+    their folder. A provider kept by the model's Python side was deleted
+    with it, and the next change in the folder made Qt call it (a crash)."""
+    global _IMPORT_ICON_PROVIDER
+    if _IMPORT_ICON_PROVIDER is None:
+        _IMPORT_ICON_PROVIDER = NameOnlyIconProvider()
+    return _IMPORT_ICON_PROVIDER
+
+
 class ImportFileModel(QFileSystemModel):
     """The Import window's file list: readable kinds and the same decimal
     sizes as the Data Browser. Icons and types come from file names only
@@ -2366,9 +2396,7 @@ class ImportFileModel(QFileSystemModel):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # QFileSystemModel does not own its provider: keep it here.
-        self._icon_provider = NameOnlyIconProvider()
-        self.setIconProvider(self._icon_provider)
+        self.setIconProvider(import_icon_provider())
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and index.isValid():
@@ -3795,8 +3823,17 @@ class WorkspaceDock(QWidget):
         experiment: Experiment,
         folder_id: str,
         active_item_id: str | None,
+        children: tuple[dict, dict] | None = None,
     ) -> None:
-        folders = self._sorted_folders(experiment.folders(folder_id))
+        if children is None:  # the folders and datasets of each folder, in one pass
+            folders_in: dict[str, list[ExperimentFolder]] = {}
+            items_in: dict[str, list[ExperimentItem]] = {}
+            for folder in experiment.folders():
+                folders_in.setdefault(str(folder.parent_id), []).append(folder)
+            for item in experiment.items():
+                items_in.setdefault(str(item.parent_id), []).append(item)
+            children = (folders_in, items_in)
+        folders = self._sorted_folders(children[0].get(str(folder_id), []))
         for folder in folders:
             folder_item = self._make_folder_item(folder)
             parent_item.addChild(folder_item)
@@ -3805,8 +3842,9 @@ class WorkspaceDock(QWidget):
                 experiment,
                 folder.folder_id,
                 active_item_id,
+                children,
             )
-        for item in self._sorted_items(experiment.items(folder_id)):
+        for item in self._sorted_items(children[1].get(str(folder_id), [])):
             item_node = self._make_dataset_item(item, active_item_id)
             parent_item.addChild(item_node)
 
@@ -4250,6 +4288,8 @@ class WorkspaceDock(QWidget):
             for item in self.data_tree.selectedItems()
             if item.data(0, Qt.ItemDataRole.UserRole + 1) == "dataset"
         }
+        if len(selected_ids) < 2:  # no order to find: no walk through the tree
+            return list(selected_ids)
         ordered: list[str] = []
 
         def visit(item: QTreeWidgetItem) -> None:

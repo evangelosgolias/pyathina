@@ -56,6 +56,7 @@ class Population:
     factor: float = 1.0
     sigma: float | None = None
     include: bool = True
+    uid: str = ""  # the component's: names can repeat (two chemical states)
 
 
 @dataclass
@@ -137,6 +138,7 @@ def populations_from_model(
                 lines=lines,
                 area=areas[component.uid],
                 photon_energy=photon_energy,
+                uid=component.uid,
             )
         )
     return populations

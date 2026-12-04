@@ -100,7 +100,8 @@ class QuantifyWindow(QMainWindow):
         self.resize(760, 480)
         self._fits_source = fits
         self.fits: list[FitEntry] = []
-        # Typed values: σ per (fit, line), ÷ I₀ per fit; lines left out.
+        # Typed values: σ per (fit, line), ÷ I₀ per fit; lines left out. A
+        # line is its component's uid: two lines can have one name.
         self._sigmas: dict[tuple[str, str], float] = {}
         self._factors: dict[str, float] = {}
         self._left_out: set[tuple[str, str]] = set()
@@ -227,7 +228,8 @@ class QuantifyWindow(QMainWindow):
         self.recompute()
 
     def set_sigma(self, fit_key: str, line: str, sigma: float | None) -> None:
-        """Type σ for a line (None: the table's again)."""
+        """Type σ for a line (its component's uid; None: the table's
+        again)."""
         if sigma is None:
             self._sigmas.pop((fit_key, line), None)
         else:
@@ -270,7 +272,7 @@ class QuantifyWindow(QMainWindow):
             for population in qn.populations_from_model(
                 entry.model, entry.name, photon_energy=entry.photon_energy
             ):
-                key = (entry.key, population.name)
+                key = (entry.key, population.uid or population.name)
                 population.sigma = self._sigmas.get(key)
                 population.factor = self._factors.get(entry.key, 1.0)
                 population.include = key not in self._left_out

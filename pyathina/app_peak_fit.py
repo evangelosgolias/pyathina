@@ -206,28 +206,36 @@ class PeakFitMixin:
         if member is not None and self.experiment.get(member) is not None:
             target = SimpleNamespace(item_id=member)
         saved = []
+
+        def save(index: int, x_values, y_values, name, details) -> None:
+            # Only the fit opens and marks the image: the background and
+            # the lines go to the Data Browser beside it.
+            if isinstance(target, SimpleNamespace):
+                item = self._save_saved_profile_operation(
+                    target, x_values, y_values, name, details,
+                    display=index == 0, show_on_source=index == 0,
+                )
+            else:
+                item = self._save_1d_profile_operation(
+                    target,
+                    profile_type,
+                    x_values,
+                    y_values,
+                    name,
+                    details,
+                    display=index == 0,
+                    show_on_source=index == 0,
+                )
+            if item is not None:
+                saved.append(item)
+
+        curves = list(curves)
         try:
-            for index, (x_values, y_values, name, details) in enumerate(curves):
-                # Only the fit opens and marks the image: the background
-                # and the lines go to the Data Browser beside it.
-                if isinstance(target, SimpleNamespace):
-                    item = self._save_saved_profile_operation(
-                        target, x_values, y_values, name, details,
-                        display=index == 0, show_on_source=index == 0,
-                    )
-                else:
-                    item = self._save_1d_profile_operation(
-                        target,
-                        profile_type,
-                        x_values,
-                        y_values,
-                        name,
-                        details,
-                        display=index == 0,
-                        show_on_source=index == 0,
-                    )
-                if item is not None:
-                    saved.append(item)
+            if curves:
+                save(0, *curves[0])
+            with self.one_browser_refresh():  # the rest: one refresh
+                for index, curve in enumerate(curves[1:], start=1):
+                    save(index, *curve)
         except RuntimeError:  # the profile window was closed meanwhile
             pass
         if not saved:
@@ -774,10 +782,9 @@ class PeakFitMixin:
             sums += np.where(good, values, 0.0)
             counts += good
         signal = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan).ravel()
-        finite = np.isfinite(signal)
-        if not np.any(finite):
+        kept = np.flatnonzero(fm.kept_pixels(signal, options.leave_out))
+        if not kept.size:
             return "The stack has no data in the fit range."
-        kept = np.flatnonzero(finite & (signal >= options.leave_out * float(np.max(signal[finite]))))
         picks = np.unique(
             kept[np.linspace(0, kept.size - 1, min(TRIAL_PIXELS, kept.size)).round().astype(int)]
         )

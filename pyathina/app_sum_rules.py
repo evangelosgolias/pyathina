@@ -492,6 +492,8 @@ class SumRulesMixin:
                 binning=options.binning,
                 leave_out=options.leave_out,
                 progress=lambda done, total: progress.changed.emit(int(done), int(total)),
+                # Another experiment opened: stop, nothing will be saved.
+                cancelled=lambda: self.experiment is not experiment,
             )
 
         def done(maps, error) -> None:
@@ -502,16 +504,20 @@ class SumRulesMixin:
                 self._background_calls.remove(job)
             job.deleteLater()
             progress.deleteLater()
+            if (
+                isinstance(error, InterruptedError)
+                or self.experiment is not experiment
+                or any(self.experiment.get(item.item_id) is None for item in (first, second))
+            ):
+                self.task_center.update_task(
+                    task_id, f"{label}: not saved, w1, w2 or their experiment is closed",
+                    1, 1, state="cancelled",
+                )
+                return
             if error is not None:
                 self.task_center.update_task(task_id, label, 0, 1, state="failed")
                 self.statusBar().showMessage(f"{label}: failed.")
                 QMessageBox.warning(self, "Moment maps", f"No maps were made:\n{error}")
-                return
-            if self.experiment is not experiment:
-                self.task_center.update_task(
-                    task_id, f"{label}: not saved, another experiment is open", 1, 1,
-                    state="cancelled",
-                )
                 return
             folder = self._save_moment_maps(maps, first, second, settings, options)
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
@@ -680,16 +686,17 @@ class SumRulesMixin:
             "edge steps": "Edge steps (edge step = 1)",
         }
         saved = []
-        for index, (x_values, y_values, name, details) in enumerate(payload):
-            operation = deepcopy(dict(details))
-            operation["input_profiles"] = deepcopy(sources)
-            y_label = y_labels.get(str(details.get("curve", "")), "Signal")
-            saved.append(
-                self._save_sum_rule_curve(
-                    first, x_values, y_values, str(name), operation, inputs,
-                    y_label, show_on_source=index == 0,
+        with self.one_browser_refresh():  # one refresh for all the curves
+            for index, (x_values, y_values, name, details) in enumerate(payload):
+                operation = deepcopy(dict(details))
+                operation["input_profiles"] = deepcopy(sources)
+                y_label = y_labels.get(str(details.get("curve", "")), "Signal")
+                saved.append(
+                    self._save_sum_rule_curve(
+                        first, x_values, y_values, str(name), operation, inputs,
+                        y_label, show_on_source=index == 0,
+                    )
                 )
-            )
         if not saved:
             return
         self.display_experiment_item(saved[0].item_id)
