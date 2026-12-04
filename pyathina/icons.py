@@ -215,6 +215,13 @@ _PATHS: dict[str, str] = {
         '<circle cx="18" cy="6" r="2.2"/>'
         '<path d="M18 1.5v1M22.5 6h-1M21.4 2.6l-.8.8"/>'
     ),
+    # A peak through its data points (Process: fitting and 1D tools).
+    "peak": (
+        '<path d="M3 18.5C6 18.5 7.4 17 8.8 12.8S10.8 5 12 5s1.8 3.6 3.2 7.8'
+        'S18 18.5 21 18.5"/>'
+        '<circle cx="5.6" cy="15.2" r=".7"/><circle cx="9.6" cy="7.6" r=".7"/>'
+        '<circle cx="15.6" cy="9.4" r=".7"/><circle cx="18.6" cy="15.6" r=".7"/>'
+    ),
 }
 
 # Squares with a label, painted with text: (label, filled). The label of a

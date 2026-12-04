@@ -15,9 +15,11 @@ spacing.
 2. **Point trace** — the mouse over the graph shows its point on the
    image (on to start with).
 3. **Measure** — two cursors for distances and intensity differences.
-4. **Live curve** — follows the line as you move it, and the layer as you
+4. **Process ▾** — peak fitting (:doc:`../how_to_peak_fitting`),
+   baseline, background (XPS), smoothing and normalization of this curve.
+5. **Live curve** — follows the line as you move it, and the layer as you
    change it.
-5. **Save** — keeps the curve and the line in the :doc:`data_browser`.
+6. **Save** — keeps the curve and the line in the :doc:`data_browser`.
 
 Steps
 -----

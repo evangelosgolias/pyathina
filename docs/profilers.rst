@@ -130,9 +130,11 @@ Measure, compare, and keep the result
 
 **Measure** enables two graph cursors: drag them to inspect coordinate and
 intensity differences. **Style** changes appearance; **Compare** overlays
-a compatible saved curve. For smoothing, normalisation, baseline subtraction or
-peak fitting (:doc:`how_to_peak_fitting`), activate the curve and open
-**Operations > 1D data processing**.
+a compatible saved curve. For peak fitting (:doc:`how_to_peak_fitting`),
+baseline or background subtraction, smoothing or normalisation, open the
+curve window's **Process ▾** menu; it works on that window's curve.
+**Operations > 1D data processing** holds the same tools for the active
+curve.
 
 Press **Save** in a curve window to keep its values and sampling geometry.
 Moving the live ROI afterwards does not rewrite that saved measurement. Use

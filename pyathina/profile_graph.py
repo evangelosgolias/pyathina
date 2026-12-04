@@ -17,6 +17,18 @@ from pyathina.profile_style import (
 )
 from pyathina.toolbar import ToolButton
 
+# The Process ▾ menu of the profile windows: (key, text); "-" is a line.
+# The main window connects each entry to this window's curve.
+PROCESS_ACTIONS = (
+    ("peak_fit", "Peak fitting…"),
+    ("baseline", "Baseline…"),
+    ("background", "Background (Shirley, Tougaard)…"),  # XPS curves only
+    ("smooth", "Smooth…"),
+    ("normalize", "Normalize…"),
+    ("-", ""),
+    ("panel", "1D data processing panel"),
+)
+
 
 class ProfileGraphMixin:
     """Shared appended-curve controls for 1D profile graph windows."""
@@ -41,6 +53,24 @@ class ProfileGraphMixin:
         self.btn_copy_figure = make_copy_figure_button(
             lambda: self.plot_widget
         )
+        self._create_process_menu()
+
+    def _create_process_menu(self) -> None:
+        """Process ▾: peak fitting, baseline, background, smoothing and
+        normalization of this window's curve (``process_actions`` by key)."""
+        self.btn_process = ToolButton(
+            "Process", "peak",
+            tooltip="Fit or process this curve: peak fitting, baseline, "
+            "background, smoothing, normalization",
+        )
+        self.process_menu = QMenu(self.btn_process)
+        self.process_actions: dict[str, QAction] = {}
+        for key, text in PROCESS_ACTIONS:
+            if key == "-":
+                self.process_menu.addSeparator()
+                continue
+            self.process_actions[key] = self.process_menu.addAction(text)
+        self.btn_process.set_menu(self.process_menu)
 
     def make_info_cursor(self) -> InfoCursor:
         """Cursor A on the graph (⌘I): reads a point of a trace (see

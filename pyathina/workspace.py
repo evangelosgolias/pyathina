@@ -8046,6 +8046,15 @@ class OneDOperationsPanel(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
+        self._scroll = scroll
+        # Process ▾ in a profile window opens the panel at one of these:
+        # (group, the control that gets the keyboard focus).
+        self._sections: dict[str, tuple[QWidget, QWidget]] = {
+            "operations": (operations_group, self.operations_bar.btn_normalize_average),
+            "smoothing": (smoothing_group, self.cmb_smoothing_algorithm),
+            "baseline": (baseline_group, self.btn_baseline),
+            "fitting": (fitting_group, self.btn_peak_fit),
+        }
 
         self.operations_bar.result_ready.connect(self._emit_operation_result)
         self.operations_bar.remove_profile_requested.connect(
@@ -8230,6 +8239,16 @@ class OneDOperationsPanel(QWidget):
             label=self._target_label_text.removeprefix("Target: "),
             profile_type=self._profile_type,
         )
+
+    def show_section(self, name: str) -> None:
+        """Scroll to one group of the panel ("operations", "smoothing",
+        "baseline" or "fitting") and put the keyboard focus in it."""
+        group, focus = self._sections.get(name, (None, None))
+        if group is None:
+            return
+        self._scroll.ensureWidgetVisible(group, 0, 8)
+        if focus is not None and focus.isEnabled():
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _emit_operation_result(self, x, y, name: str, details: dict) -> None:
         if self._target is None:

@@ -12,9 +12,11 @@ intensity inside the ROI, layer by layer.
 
 1. **Set scale** — calibrate or relabel the horizontal axis.
 2. **Measure** — two cursors for positions and differences.
-3. **Live curve** — follows the ROI as you move it; the dashed line marks the
+3. **Process ▾** — peak fitting (:doc:`../how_to_peak_fitting`),
+   baseline, smoothing and normalization of this curve.
+4. **Live curve** — follows the ROI as you move it; the dashed line marks the
    layer shown in the image window.
-4. **Save** — keeps the curve and its ROI in the :doc:`data_browser`.
+5. **Save** — keeps the curve and its ROI in the :doc:`data_browser`.
 
 Steps
 -----
@@ -52,6 +54,7 @@ Good to know
   Data Browser onto the graph to add more curves.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
-* Smoothing, baselines and arithmetic: **Operations > 1D data processing**.
+* Fitting, baselines, smoothing and normalization: **Process ▾**, or
+  **Operations > 1D data processing** for the active curve.
 
 See also: :doc:`line_profile` · :doc:`plane_profile` · :doc:`../profilers`

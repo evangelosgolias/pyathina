@@ -348,6 +348,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
             self.btn_measure,
             self.btn_scale_line,
             self.chk_compare_profile,
+            self.btn_process,
         )
         self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
         self.toolbar.add_end(self.btn_copy_figure, self.btn_save_profile)

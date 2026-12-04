@@ -45,6 +45,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.item_id = str(item_id)
         self._profile_name = str(name)
+        self.profile_type = str(profile_type)  # e.g. "xps profile"
         self._x = np.asarray(x, dtype=np.float64).copy()
         self._y = np.asarray(y, dtype=np.float64).copy()
         self._annotation_color = str(annotation_color)
@@ -127,7 +128,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             button.hide()
         self.toolbar = Toolbar()
         self.toolbar.add_group(self.chk_show_source, self.btn_show_all)
-        self.toolbar.add_group(self.btn_measure)
+        self.toolbar.add_group(self.btn_measure, self.btn_process)
         self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
         self.toolbar.add_end(self.btn_copy_figure)
         self.measurement_toolbar = Toolbar()

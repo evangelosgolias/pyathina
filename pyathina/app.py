@@ -2280,6 +2280,64 @@ class MainWindow(QMainWindow):
         self._one_d_operations_user_hidden = True
         self._mark_experiment_layout_dirty("one_d_operations_hidden")
 
+    def _show_1d_operations_for(self, target, section: str | None = None) -> None:
+        """Open 1D data processing on ``target``'s curve, at ``section``
+        ("operations", "smoothing", "baseline" or "fitting")."""
+        self._set_1d_operations_target(target)
+        self._show_1d_operations_window()
+        if section:
+            # After the panel's layout has settled, so the scroll is right.
+            QTimer.singleShot(0, lambda: self.one_d_operations.show_section(section))
+
+    def _connect_process_menu(self, window) -> None:
+        """A profile window's Process ▾ menu works on that window's curve,
+        whichever profile is the 1D data processing target."""
+        actions = getattr(window, "process_actions", None)
+        if not actions:
+            return
+
+        def kind() -> str:
+            return self._profile_target_type(window)
+
+        actions["peak_fit"].triggered.connect(
+            lambda: self.open_peak_fit(window, kind())
+        )
+        actions["baseline"].triggered.connect(
+            lambda: self.open_profile_baseline_subtraction(window, kind())
+        )
+        actions["background"].triggered.connect(
+            lambda: self.open_xps_background_subtraction(window, kind())
+        )
+        actions["smooth"].triggered.connect(
+            lambda: self._show_1d_operations_for(window, "smoothing")
+        )
+        actions["normalize"].triggered.connect(
+            lambda: self._show_1d_operations_for(window, "operations")
+        )
+        actions["panel"].triggered.connect(
+            lambda: self._show_1d_operations_for(window)
+        )
+        window.process_menu.aboutToShow.connect(
+            lambda: actions["background"].setVisible(self._is_xps_curve(window))
+        )
+
+    def _is_xps_curve(self, target) -> bool:
+        """An XPS spectrum: from an XPS profile, or on an electron-energy
+        axis (Shirley and Tougaard backgrounds belong to these only)."""
+        if isinstance(target, XPSProfileWindow):
+            return True
+        if "xps" in str(getattr(target, "profile_type", "") or "").lower():
+            return True
+        labels = [self._profile_target_axis_labels(target)[0]]
+        plot_widget = getattr(target, "plot_widget", None)
+        if plot_widget is not None:  # the axis name the graph shows
+            labels.append(plot_widget.getPlotItem().getAxis("bottom").labelText)
+        text = " ".join(str(label or "") for label in labels).lower()
+        return any(
+            word in text
+            for word in ("binding", "kinetic", "start voltage", "stv")
+        )
+
     def _profile_target_type(self, target) -> str:
         if isinstance(target, SavedProfilesOverviewWindow):
             analysis_type = target.current_operation_analysis_type()
@@ -11685,6 +11743,7 @@ class MainWindow(QMainWindow):
             display_id=profile_display_id,
         )
         window.profile_display_id = display_id
+        self._connect_process_menu(window)
         window.closed.connect(
             lambda _item_id, target=window: (
                 self._on_saved_profile_instance_closed(target)
@@ -13831,6 +13890,7 @@ class MainWindow(QMainWindow):
     def _ensure_z_profile_window(self) -> ZProfileWindow:
         if self.z_profile_window is None:
             self.z_profile_window = ZProfileWindow(self)
+            self._connect_process_menu(self.z_profile_window)
             self.z_profile_window.save_requested.connect(
                 self.save_z_profile
             )
@@ -13880,6 +13940,7 @@ class MainWindow(QMainWindow):
         if self.line_profile_window is None:
             self.line_profile_window = LineProfileWindow(self)
             self._connect_point_trace(self.line_profile_window)
+            self._connect_process_menu(self.line_profile_window)
             self.line_profile_window.profile_width_changed.connect(
                 lambda width: self._on_line_profile_width_changed(
                     width,
@@ -13969,6 +14030,7 @@ class MainWindow(QMainWindow):
 
         window = XPSProfileWindow(self)
         self._connect_point_trace(window)
+        self._connect_process_menu(window)
         if key:
             self.xps_profile_windows[key] = window
         self.xps_profile_window = window
@@ -16999,6 +17061,7 @@ class MainWindow(QMainWindow):
     def _ensure_t_profile_window(self) -> TProfileWindow:
         if self.t_profile_window is None:
             self.t_profile_window = TProfileWindow(self)
+            self._connect_process_menu(self.t_profile_window)
             self.t_profile_window.save_requested.connect(self.save_t_profile)
             self.t_profile_window.layer_change_requested.connect(
                 self._set_t_profile_source_chunk

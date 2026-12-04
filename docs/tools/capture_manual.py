@@ -419,6 +419,7 @@ capture(
     [
         (z_window.btn_set_z_scale, "Set scale", "Calibrate or relabel the horizontal axis."),
         (z_window.btn_measure, "Measure", "Two cursors for positions and differences."),
+        (z_window.btn_process, "Process", "Peak fitting, baseline, smoothing, normalization."),
         (QPoint(420, 330), "Live curve", "Follows the ROI as you move it. The red line marks the current layer."),
         (z_window.btn_save_profile, "Save", "Keeps the curve and its ROI in the Data Browser."),
     ],
@@ -441,6 +442,7 @@ capture(
         (line_window.spin_profile_width, "Width", "Pixels averaged across the line. Wider = less noise."),
         (line_window.btn_point_trace, "Point trace", "The mouse over the graph shows its point on the image."),
         (line_window.btn_measure, "Measure", "Two cursors for distances and intensity differences."),
+        (line_window.btn_process, "Process", "Peak fitting, baseline, background, smoothing."),
         (QPoint(420, 320), "Live curve", "Drag the line's ends or body on the image; the curve follows."),
         (line_window.btn_save_profile, "Save", "Keeps the curve and the line in the Data Browser."),
     ],
