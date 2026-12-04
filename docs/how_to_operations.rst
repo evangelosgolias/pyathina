@@ -208,6 +208,16 @@ window's curve directly, and this panel on it for **Smooth…**,
    Fits the curve with peaks, doublets, edge steps and a background
    (:doc:`how_to_peak_fitting`).
 
+``Set`` (the blue bar at the top)
+   A set of spectra (:ref:`spectrum-sets`): ◀ and ▶ bring each spectrum's
+   window to the front, as the target. Make an operation on one spectrum
+   (``Mean = 1``, ``Mean = 0``, ``Region mean`` or ``Region max``, the
+   marquee's Pull to zero, ``Smooth``, or an expression of w1 alone), then
+   **Apply to all** makes it on every spectrum of the set, with the same
+   region and parameters; the results go to a new folder ("Au4f norm_max"),
+   which is a set of its own for Peak fitting. A spectrum it cannot be made
+   on (the region outside its energies, a zero reference) is named.
+
 Drift correction
 ----------------
 

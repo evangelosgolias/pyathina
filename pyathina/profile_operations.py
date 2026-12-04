@@ -627,6 +627,101 @@ def smooth_profile(
     return np.asarray(result, dtype=np.float64), details
 
 
+def _smoothing_arguments(parameters: dict) -> dict:
+    """The arguments of smooth_profile from the smoothing controls."""
+    return {
+        "algorithm": str(parameters.get("algorithm", "binomial")),
+        "window": int(parameters.get("window", 5)),
+        "passes": int(parameters.get("passes", 1)),
+        "sigma": float(parameters.get("sigma", 1.0)),
+        "percentile": float(parameters.get("percentile", 50.0)),
+        "polynomial_order": int(parameters.get("polynomial_order", 2)),
+        "span_percent": float(parameters.get("span_percent", 15.0)),
+        "robust_iterations": int(parameters.get("robust_iterations", 2)),
+        "coefficients": parameters.get("coefficients", ""),
+    }
+
+
+def operation_label(operation: dict | None) -> str:
+    """Words for an operation that can be repeated on a set."""
+    if not operation:
+        return ""
+    kind = operation.get("kind")
+    if kind == "whole_line_mean":
+        return "Mean = 1" if operation.get("operation") == "normalize" else "Mean = 0"
+    if kind == "region":
+        low, high = operation["region"]
+        span = f"{low:.6g} – {high:.6g}"
+        if operation.get("operation") == "offset":
+            return f"Region mean = 0 ({span})"
+        statistic = "mean" if operation.get("statistic") == "mean" else "maximum"
+        return f"Region {statistic} = 1 ({span})"
+    if kind == "smoothing":
+        return f"Smooth ({_algorithm_label(str(operation['parameters'].get('algorithm', '')))})"
+    if kind == "expression":
+        return f"{operation['name']} = {operation['expression']}"
+    return ""
+
+
+def repeat_operation(operation: dict, x, y) -> tuple[np.ndarray, str, dict]:
+    """An operation of the 1D operations (``last_operation``) made again on
+    another spectrum: (values, the result's name, the record the operation
+    keeps). ValueError when it cannot be made on it."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if x.shape != y.shape or y.ndim != 1 or y.size == 0:
+        raise ValueError("The spectrum is empty or its x and y differ in length.")
+    kind = operation.get("kind")
+    if kind == "smoothing":
+        result, details = smooth_profile(x, y, **_smoothing_arguments(operation["parameters"]))
+        return result, "smooth_" + str(details.get("algorithm", "profile")), details
+    if kind == "whole_line_mean":
+        finite = np.isfinite(y)
+        if not np.any(finite):
+            raise ValueError("The spectrum has no finite values.")
+        average = float(np.mean(y[finite]))
+        if operation.get("operation") == "normalize":
+            if average == 0.0:
+                raise ValueError("Its mean is zero.")
+            return y / average, "norm_average", {
+                "operation": "normalize", "statistic": "whole_line_mean",
+                "reference_value": average, "target_value": 1.0,
+            }
+        return y - average, "zero_average", {
+            "operation": "offset", "statistic": "whole_line_mean",
+            "reference_value": average, "target_value": 0.0,
+        }
+    if kind == "region":
+        low, high = sorted(float(value) for value in operation["region"])
+        mask = (x >= low) & (x <= high) & np.isfinite(y)
+        if not np.any(mask):
+            raise ValueError(f"It has no data between {low:.6g} and {high:.6g}.")
+        if operation.get("operation") == "offset":
+            reference = float(np.mean(y[mask]))
+            return y - reference, "zero_region", {
+                "operation": "offset", "statistic": "mean", "region": [low, high],
+                "reference_value": reference, "target_value": 0.0,
+            }
+        statistic = "mean" if operation.get("statistic") == "mean" else "max"
+        reference = float(np.mean(y[mask]) if statistic == "mean" else np.max(y[mask]))
+        if not np.isfinite(reference) or reference == 0.0:
+            raise ValueError("Its reference value is zero or not finite.")
+        return y / reference, "norm_mean" if statistic == "mean" else "norm_max", {
+            "operation": "normalize", "statistic": statistic, "region": [low, high],
+            "reference_value": reference,
+        }
+    if kind == "expression":
+        try:
+            result = evaluate_profile_expression(operation["expression"], y)
+        except (SyntaxError, TypeError) as exc:
+            raise ValueError(str(exc)) from exc
+        return result, str(operation["name"]), {
+            "operation": "expression", "expression": operation["expression"],
+            "variables": ["w1"], "line_labels": {},
+        }
+    raise ValueError("This operation cannot be made again on a set.")
+
+
 class FormulaDialog(QDialog):
     def __init__(
         self,
@@ -841,6 +936,9 @@ class ProfileOperationsBar(QWidget):
         self.plot_widget = plot_widget
         self.data_provider = data_provider
         self._expanded = bool(expanded)
+        # The last operation made, when it can be made again on every
+        # spectrum of a set (repeat_operation); None otherwise.
+        self.last_operation: dict | None = None
         self._pending_normalization: str | None = None
         self._region: pg.LinearRegionItem | None = None
         self._region_plot_widget: pg.PlotWidget | None = None
@@ -1126,6 +1224,12 @@ class ProfileOperationsBar(QWidget):
         except (SyntaxError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Invalid line expression", str(exc))
             return
+        # Only w1: it can be made on the spectra of a set too.
+        self.last_operation = None if aligned_profiles else {
+            "kind": "expression",
+            "expression": dialog.expression(),
+            "name": dialog.result_name(),
+        }
         self.result_ready.emit(
             x.copy(),
             result,
@@ -1168,23 +1272,12 @@ class ProfileOperationsBar(QWidget):
             )
             return
         try:
-            result, details = smooth_profile(
-                x,
-                w1,
-                algorithm=str(parameters.get("algorithm", "binomial")),
-                window=int(parameters.get("window", 5)),
-                passes=int(parameters.get("passes", 1)),
-                sigma=float(parameters.get("sigma", 1.0)),
-                percentile=float(parameters.get("percentile", 50.0)),
-                polynomial_order=int(parameters.get("polynomial_order", 2)),
-                span_percent=float(parameters.get("span_percent", 15.0)),
-                robust_iterations=int(parameters.get("robust_iterations", 2)),
-                coefficients=parameters.get("coefficients", ""),
-            )
+            result, details = smooth_profile(x, w1, **_smoothing_arguments(parameters))
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot smooth profile", str(exc))
             return
         name = "smooth_" + str(details.get("algorithm", "profile"))
+        self.last_operation = {"kind": "smoothing", "parameters": dict(parameters)}
         self.result_ready.emit(x.copy(), result, name, details)
 
     def _apply_smoothing(self, parameters: dict) -> None:
@@ -1235,6 +1328,7 @@ class ProfileOperationsBar(QWidget):
             }
         else:
             raise ValueError(f"Unsupported whole-line operation: {operation}")
+        self.last_operation = {"kind": "whole_line_mean", "operation": operation}
         self.result_ready.emit(x.copy(), result, name, details)
 
     def _start_normalization(self, statistic: str) -> None:
@@ -1346,6 +1440,10 @@ class ProfileOperationsBar(QWidget):
             return False
         x, w1, mask = values
         reference = float(np.mean(w1[mask]))
+        self.last_operation = {
+            "kind": "region", "operation": "offset", "statistic": "mean",
+            "region": [float(low), float(high)],
+        }
         self.result_ready.emit(
             x.copy(),
             w1 - reference,
@@ -1398,6 +1496,10 @@ class ProfileOperationsBar(QWidget):
             "statistic": statistic,
             "region": [low, high],
             "reference_value": reference,
+        }
+        self.last_operation = {
+            "kind": "region", "operation": "normalize", "statistic": statistic,
+            "region": [float(low), float(high)],
         }
         self.result_ready.emit(x.copy(), result, name, details)
         return True

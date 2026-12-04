@@ -6,7 +6,10 @@ spectrum, of every spectrum of its dataset (the dataset's energy axis
 moves) or of every open fit (Undo in the window it was made from takes a
 calibration back, the dataset's part too), and Fit maps, the window's model
 fitted in every pixel of an energy stack in the background, the maps saved
-in a new folder. MainWindow takes these methods from :class:`PeakFitMixin`;
+in a new folder. A Peak fitting window steps through the sets of spectra
+of the Data Browser (:mod:`pyathina.spectrum_sets`): the spectra come from
+here, and Save fit saves next to the spectrum shown. MainWindow takes these
+methods from :class:`PeakFitMixin`;
 the windows are :mod:`pyathina.peak_fit_window`,
 :mod:`pyathina.quantify_window`, :mod:`pyathina.calibrate_dialog` and
 :mod:`pyathina.fit_maps_dialog`."""
@@ -19,6 +22,7 @@ import time
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
@@ -45,6 +49,7 @@ from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify_window import FitEntry, QuantifyWindow
+from pyathina.spectrum_sets import SetSpectrum
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 from pyathina.xpsprofile import XPSProfileWindow, photon_energy_from_metadata
@@ -169,11 +174,13 @@ class PeakFitMixin:
             parent=self,
         )
         window.result_ready.connect(
-            lambda curves, target=target, profile_type=profile_type: (
-                self._save_peak_fit_curves(target, profile_type, curves)
+            lambda curves, target=target, profile_type=profile_type, window=window: (
+                self._save_peak_fit_curves(target, profile_type, curves, window)
             )
         )
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
+        window.spectrum_source = self._set_spectrum
+        window.set_sets(self._spectrum_sets())
         window.closed.connect(self._remove_peak_fit_window)
         window.fit_changed.connect(self._refresh_quantify)
         window.quantify_requested.connect(self.open_quantify)
@@ -188,24 +195,36 @@ class PeakFitMixin:
         window.raise_()
         window.activateWindow()
 
-    def _save_peak_fit_curves(self, target, profile_type: str, curves) -> None:
+    def _save_peak_fit_curves(
+        self, target, profile_type: str, curves, window: PeakFitWindow | None = None
+    ) -> None:
         """Save the curves of a peak fit: the fit is shown, the background
-        and the components go to the Data Browser beside it."""
+        and the components go to the Data Browser beside it. A spectrum of
+        a set (the window shows one): beside that dataset."""
+        member = getattr(window, "member_id", None) if window is not None else None
+        if member is not None and self.experiment.get(member) is not None:
+            target = SimpleNamespace(item_id=member)
         saved = []
         try:
             for index, (x_values, y_values, name, details) in enumerate(curves):
                 # Only the fit opens and marks the image: the background
                 # and the lines go to the Data Browser beside it.
-                item = self._save_1d_profile_operation(
-                    target,
-                    profile_type,
-                    x_values,
-                    y_values,
-                    name,
-                    details,
-                    display=index == 0,
-                    show_on_source=index == 0,
-                )
+                if isinstance(target, SimpleNamespace):
+                    item = self._save_saved_profile_operation(
+                        target, x_values, y_values, name, details,
+                        display=index == 0, show_on_source=index == 0,
+                    )
+                else:
+                    item = self._save_1d_profile_operation(
+                        target,
+                        profile_type,
+                        x_values,
+                        y_values,
+                        name,
+                        details,
+                        display=index == 0,
+                        show_on_source=index == 0,
+                    )
                 if item is not None:
                     saved.append(item)
         except RuntimeError:  # the profile window was closed meanwhile
@@ -228,6 +247,32 @@ class PeakFitMixin:
         if window in self.peak_fit_windows:
             self.peak_fit_windows.remove(window)
             self._refresh_quantify()
+
+    # ----------------------------------------------------------------- sets
+    def _set_spectrum(self, item_id: str) -> SetSpectrum:
+        """A spectrum of a set, for a tool: its data, labels and photon
+        energy. ValueError when it is no longer there."""
+        item = self.experiment.get(str(item_id))
+        if item is None or not item.is_line_profile:
+            raise ValueError("That spectrum is no longer in the Data Browser.")
+        profile = item.profile
+        axis = profile.dims[0]
+        x = np.asarray(
+            profile.coords[axis].values if axis in profile.coords else np.arange(profile.size),
+            dtype=np.float64,
+        )
+        metadata = stored_analysis_metadata(item)
+        result = metadata.get("result") if isinstance(metadata, dict) else None
+        result = result if isinstance(result, dict) else {}
+        return SetSpectrum(
+            item_id=item.item_id,
+            name=item.name,
+            x=x,
+            y=np.asarray(profile.values, dtype=np.float64),
+            x_label=str(result.get("x_label") or self._profile_axis_label(profile)),
+            y_label=str(result.get("y_label") or "Signal"),
+            photon_energy=self._photon_energy_in(metadata, profile.attrs),
+        )
 
     # -------------------------------------------------------- photon energy
     def _profile_target_photon_energy(self, target) -> float | None:

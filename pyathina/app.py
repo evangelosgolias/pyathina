@@ -149,6 +149,7 @@ from pyathina import qt_gc
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_peak_fit import PeakFitMixin
+from pyathina.app_sets import SetsMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
@@ -481,6 +482,7 @@ COMMAND_SHORTCUT_ALIASES = {
 
 class MainWindow(
     PeakFitMixin,
+    SetsMixin,
     SumRulesMixin,
     DrawingMixin,
     WindowMenusMixin,
@@ -1324,6 +1326,7 @@ class MainWindow(
             self.open_xps_background_subtraction
         )
         self.one_d_operations.peak_fit_requested.connect(self.open_peak_fit)
+        self._init_sets()
         self.one_d_operations_window.user_hidden.connect(
             self._one_d_operations_window_user_hidden
         )
@@ -12171,6 +12174,7 @@ class MainWindow(
         self._schedule_modified_marker()
         self._update_saved_drift_selection()
         self._refresh_sum_rule_sources()
+        self._refresh_spectrum_sets()
         self._refresh_quantify()
 
     def _refresh_browser_preview(self) -> None:
@@ -15651,12 +15655,14 @@ class MainWindow(
         *,
         name: str,
         kind: str,
+        parent_id: str | None = None,
     ) -> ExperimentItem:
+        """Save a profile in the current folder (or ``parent_id``)."""
         item = self.experiment.add_profile(
             profile,
             name=name,
             kind=kind,
-            parent_id=self.experiment.current_folder_id,
+            parent_id=parent_id or self.experiment.current_folder_id,
         )
         self._refresh_browser(select_id=item.item_id)
         self._mark_experiment_dirty(f"save_{kind}")
@@ -15939,7 +15945,10 @@ class MainWindow(
         *,
         display: bool = True,
         show_on_source: bool = True,
+        parent_id: str | None = None,
     ) -> ExperimentItem | None:
+        """Save the result of a 1D operation on a saved profile (the
+        ``item_id`` of ``window``) in the current folder or ``parent_id``."""
         item = self.experiment.get(window.item_id)
         if item is None or item.profile is None:
             return None
@@ -15957,7 +15966,7 @@ class MainWindow(
             # A profile loaded from a file (an Igor wave, say) has no
             # analysis record: save the result as a profile like it.
             saved = self._save_plain_profile_operation(
-                item, x, values, result_name, details
+                item, x, values, result_name, details, parent_id=parent_id
             )
             if display:
                 self.display_experiment_item(saved.item_id)
@@ -16006,6 +16015,7 @@ class MainWindow(
             profile,
             name=f"{item.name}_{safe_name}_{suffix}",
             kind=kind,
+            parent_id=parent_id,
         )
         annotated = self._annotate_saved_analysis(
             saved, show_on_source=show_on_source
@@ -16024,6 +16034,7 @@ class MainWindow(
         details: dict,
         *,
         inputs: list[dict] | None = None,
+        parent_id: str | None = None,
     ) -> ExperimentItem:
         """The result of a 1D operation on a profile without an analysis
         record: a profile with the source's axis, units and kind, and the
@@ -16061,6 +16072,7 @@ class MainWindow(
             profile,
             name=f"{item.name}_{safe_name or 'operation'}",
             kind=str(item.kind or "profile"),
+            parent_id=parent_id,
         )
 
     def _profile_target_axis_labels(self, target) -> tuple[str, str]:

@@ -82,6 +82,11 @@ New
   share and its position, and the fit quality, saved in a new folder;
   binning, dark pixels left out, **Try 20 pixels** first
   (:ref:`fit-maps`).
+* **Sets of spectra**: the saved areas of an image, or the spectra of a
+  folder. A blue bar in Peak fitting, the XMCD sum rules and 1D data
+  processing steps through a set (◀ ▶); **Fit all with this model**,
+  **Sum rules of all** and **Apply to all** run the tool on every spectrum,
+  and **Results of the set…** shows the table (:ref:`spectrum-sets`).
 
 Changed
 ~~~~~~~

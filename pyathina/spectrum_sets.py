@@ -1,0 +1,206 @@
+"""Sets of spectra: groups of 1D datasets that Peak fitting, the sum rules
+and the 1D operations step through and run on all at once.
+
+Two kinds are found in the Data Browser:
+
+* the areas of one image: its Z profiles saved from an area (rectangle,
+  ellipse, circle, polygon or point), as they were saved (not the results
+  of operations on them);
+* the spectra of one folder: the 1D datasets directly in it, without line
+  profiles and the curves that Save fit and the sum rules made.
+
+A set needs at least two spectra; its spectra are in name order (ROI 2
+before ROI 10).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import numpy as np
+
+from pyathina import peak_fit as pf
+from pyathina.analysis import (  # noqa: F401 (area_mask: used with the sets)
+    PROFILE_OPERATION_METADATA_KEY,
+    area_mask,
+    stored_analysis_metadata,
+)
+from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
+
+# The geometry types of an area (a Z profile's region; not a line).
+AREA_TYPES = frozenset(
+    {"rectangular_roi", "rectangle", "circle", "ellipse", "polygon", "point"}
+)
+# Results that are not spectra of their own: fit curves, sum-rule curves.
+RESULT_OPERATIONS = frozenset({"peak_fit", "xmcd_sum_rules"})
+SET_HINT = (
+    "A set: two or more Z profiles saved from areas of one image, or two or "
+    "more spectra in one folder of the Data Browser"
+)
+
+
+@dataclass(frozen=True)
+class SpectrumSet:
+    """A group of spectra: ``members`` are dataset ids, in order."""
+
+    key: str  # "areas:<image id>" or "folder:<folder id>"
+    name: str  # "Fe_L23 · 6 areas"
+    members: tuple[str, ...]
+    names: tuple[str, ...]  # the members' names
+    kind: str  # "areas" or "folder"
+    source_id: str  # the image or the folder
+
+    def __len__(self) -> int:
+        return len(self.members)
+
+    def index(self, item_id: str | None) -> int:
+        """The position of a dataset in the set; −1 when it is not in it."""
+        try:
+            return self.members.index(str(item_id))
+        except ValueError:
+            return -1
+
+    def name_of(self, item_id: str | None) -> str:
+        index = self.index(item_id)
+        return self.names[index] if index >= 0 else ""
+
+
+@dataclass
+class SetSpectrum:
+    """One spectrum of a set, as a tool needs it."""
+
+    item_id: str
+    name: str
+    x: np.ndarray
+    y: np.ndarray
+    x_label: str = "Energy"
+    y_label: str = "Signal"
+    photon_energy: float | None = None
+
+
+def natural_key(text: str) -> tuple:
+    """Sort key that puts ROI 2 before ROI 10."""
+    return tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part.casefold())
+        for part in re.split(r"(\d+)", str(text))
+        if part
+    )
+
+
+def profile_operation(item: ExperimentItem) -> dict | None:
+    """The 1D operation that made a dataset (its record), None for a
+    profile as it was saved or loaded."""
+    if item.profile is None:
+        return None
+    metadata = stored_analysis_metadata(item)
+    if isinstance(metadata, dict):
+        parameters = metadata.get("parameters")
+        operation = (
+            parameters.get("profile_operation") if isinstance(parameters, dict) else None
+        )
+    else:
+        operation = item.profile.attrs.get(PROFILE_OPERATION_METADATA_KEY)
+    return operation if isinstance(operation, dict) else None
+
+
+def is_result_curve(item: ExperimentItem) -> bool:
+    """A curve of a peak fit or of the sum rules (not a spectrum)."""
+    operation = profile_operation(item)
+    if operation is None:
+        return False
+    return (
+        str(operation.get("operation", "")) in RESULT_OPERATIONS
+        or pf.PEAK_FIT_METADATA_KEY in operation
+    )
+
+
+def area_geometry(item: ExperimentItem) -> dict | None:
+    """The area a Z profile was saved from (its geometry record); None for
+    other datasets."""
+    if item.profile is None or item.profile.ndim != 1:
+        return None
+    metadata = stored_analysis_metadata(item)
+    if not isinstance(metadata, dict) or metadata.get("analysis_type") != "z_profile":
+        return None
+    geometry = metadata.get("geometry")
+    if not isinstance(geometry, dict) or geometry.get("type") not in AREA_TYPES:
+        return None
+    return geometry
+
+
+def area_source_id(item: ExperimentItem) -> str:
+    """The image an area's Z profile was taken from ("" if unknown)."""
+    metadata = stored_analysis_metadata(item)
+    source = metadata.get("source") if isinstance(metadata, dict) else None
+    return str(source.get("item_id", "")) if isinstance(source, dict) else ""
+
+
+def area_statistic(item: ExperimentItem) -> str:
+    """How the area's pixels were combined: "mean" or "sum"."""
+    metadata = stored_analysis_metadata(item)
+    parameters = metadata.get("parameters") if isinstance(metadata, dict) else None
+    statistic = parameters.get("statistic") if isinstance(parameters, dict) else None
+    return "sum" if statistic == "sum" else "mean"
+
+
+def is_spectrum(item: ExperimentItem) -> bool:
+    """A 1D dataset on an energy (or other spectral) axis: not a line
+    profile across an image, not a result curve."""
+    if not item.is_line_profile or item.profile.size < 2:
+        return False
+    metadata = stored_analysis_metadata(item)
+    if isinstance(metadata, dict) and metadata.get("analysis_type") == "line_profile":
+        return False
+    if item.profile.dims[0] == "distance":
+        return False
+    return not is_result_curve(item)
+
+
+def find_sets(experiment: Experiment) -> list[SpectrumSet]:
+    """The sets of the experiment: the areas of each image (images in
+    Data Browser order), then the spectra of each folder."""
+    sets: list[SpectrumSet] = []
+    areas: dict[str, list[ExperimentItem]] = {}
+    for item in experiment.items():
+        if area_geometry(item) is None or profile_operation(item) is not None:
+            continue
+        image_id = area_source_id(item)
+        image = experiment.get(image_id)
+        if image is None or image.stack is None:
+            continue
+        areas.setdefault(image_id, []).append(item)
+    for image_id, members in areas.items():
+        if len(members) < 2:
+            continue
+        members.sort(key=lambda item: natural_key(item.name))
+        image = experiment.get(image_id)
+        sets.append(
+            SpectrumSet(
+                key=f"areas:{image_id}",
+                name=f"{image.name} · {len(members)} areas",
+                members=tuple(item.item_id for item in members),
+                names=tuple(item.name for item in members),
+                kind="areas",
+                source_id=image_id,
+            )
+        )
+    folders = [experiment.root_folder()] + [
+        folder for folder in experiment.folders() if folder.folder_id != ROOT_FOLDER_ID
+    ]
+    for folder in folders:
+        members = [item for item in experiment.items(folder.folder_id) if is_spectrum(item)]
+        if len(members) < 2:
+            continue
+        members.sort(key=lambda item: natural_key(item.name))
+        sets.append(
+            SpectrumSet(
+                key=f"folder:{folder.folder_id}",
+                name=f"{experiment.folder_path(folder.folder_id)} · {len(members)} spectra",
+                members=tuple(item.item_id for item in members),
+                names=tuple(item.name for item in members),
+                kind="folder",
+                source_id=folder.folder_id,
+            )
+        )
+    return sets

@@ -12,7 +12,10 @@ widths and areas. Run fit (⌘↩) fits; ⌘Z and ⇧⌘Z step through the chang
 Quantify asks the main window for the atomic % of every open or saved fit
 (:mod:`pyathina.quantify_window`); Calibrate for the shift that puts a fitted
 line where it belongs (:mod:`pyathina.calibrate_dialog`), which the window
-then applies as one more step of its history.
+then applies as one more step of its history. The set bar under the toolbar
+steps through a set of spectra (:mod:`pyathina.spectrum_sets`): Fit all
+with this model fits each from the model shown, and Results of the set
+shows their table.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import csv
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Callable
 from uuid import uuid4
 
 import numpy as np
@@ -67,7 +71,9 @@ from pyathina.edge_steps_editor import (
 )
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
+from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
+from pyathina.spectrum_sets import SetSpectrum, SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import (
@@ -101,6 +107,17 @@ class _State:
     energy_shift: float = 0.0  # added to the measured energies
     dataset_shift: float = 0.0  # the part of it the dataset's axis took too
     calibration: int = 0  # the last calibration made from this window
+
+
+@dataclass
+class _SetFit:
+    """The last fit of a spectrum of a set (or why it failed)."""
+
+    name: str
+    result: pf.FitResult | None
+    error: str = ""
+    offset: float = 0.0  # what Calibrate added to its energies
+    normalized: bool = False
 
 
 def guess_axis_mode(x_label: str) -> str:
@@ -524,12 +541,20 @@ class PeakFitWindow(QMainWindow):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(30)
         self._refresh_timer.timeout.connect(self.refresh)
+        # Sets of spectra: where their spectra come from (the main window
+        # sets it), the dataset of the spectrum a set shows, the last fit
+        # of each spectrum, and the table of those fits.
+        self.spectrum_source: Callable[[str], SetSpectrum] | None = None
+        self.member_id: str | None = None
+        self._set_fits: dict[str, _SetFit] = {}
+        self._set_results_window: SetResultsWindow | None = None
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
         outer.setContentsMargins(8, 6, 8, 6)
         outer.setSpacing(6)
         outer.addWidget(self._build_toolbar())
+        outer.addWidget(self._build_set_bar())
         body = QHBoxLayout()
         body.setSpacing(8)
         body.addWidget(self._build_controls())
@@ -615,6 +640,28 @@ class PeakFitWindow(QMainWindow):
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save_fit)
         return bar
+
+    def _build_set_bar(self) -> SetBar:
+        self.set_bar = SetBar(self)
+        self.btn_fit_set = set_action_button(
+            "Fit all with this model",
+            "Fit every spectrum of the set, each from this model (its values, "
+            "what is fixed, the fit range and the normalization)",
+            short="Fit all",
+        )
+        self.btn_set_results = set_action_button(
+            "Results of the set…",
+            "The table of the last fit of each spectrum of the set: position, "
+            "FWHM, area and area % of each line, RSE and R²",
+            short="Results…",
+        )
+        self.set_bar.add_action(self.btn_fit_set)
+        self.set_bar.add_action(self.btn_set_results)
+        self.set_bar.set_changed.connect(self._set_changed)
+        self.set_bar.member_changed.connect(self.show_member)
+        self.btn_fit_set.clicked.connect(self.fit_set)
+        self.btn_set_results.clicked.connect(self.show_set_results)
+        return self.set_bar
 
     def _build_controls(self) -> QWidget:
         content = QWidget()
@@ -956,6 +1003,7 @@ class PeakFitWindow(QMainWindow):
         self._rebuild_cards()
         self._update_history_buttons()
         self.refresh()
+        self._keep_member_fit()
         self.fit_changed.emit()
 
     # -------------------------------------------------------- calibration
@@ -1141,27 +1189,26 @@ class PeakFitWindow(QMainWindow):
         self._y = self._y_raw
         if not on:
             return None
-        if self.model.background == "edge_steps":
-            steps = self.model.edge_steps
-            if steps is None:
-                return "Place the edge-step points first."
-            try:
-                normalized, details = xe.normalize_by_points(self._x_raw, self._y_raw, steps)
-            except ValueError as exc:
-                return str(exc)
-            self._normalization = details
-            self._y = normalized
-            return None
         try:
-            normalized, details = pf.normalize_xas(
-                self._x_raw, self._y_raw,
-                pre=self._norm_regions["pre"], post=self._norm_regions["post"],
-            )
+            normalized, details = self._normalized(self._x_raw, self._y_raw)
         except ValueError as exc:
             return str(exc)
         self._normalization = details
         self._y = normalized
         return None
+
+    def _normalized(self, x, y) -> tuple[np.ndarray, dict]:
+        """``y`` normalized (edge step = 1) by the edge-step points or the
+        pre- and post-edge regions of the window; ValueError when it
+        cannot be."""
+        if self.model.background == "edge_steps":
+            steps = self.model.edge_steps
+            if steps is None:
+                raise ValueError("Place the edge-step points first.")
+            return xe.normalize_by_points(x, y, steps)
+        return pf.normalize_xas(
+            x, y, pre=self._norm_regions["pre"], post=self._norm_regions["post"]
+        )
 
     def _apply_normalization(self, on: bool) -> None:
         """Normalize (or not) and scale the components' heights along, so
@@ -1532,6 +1579,7 @@ class PeakFitWindow(QMainWindow):
     def _rebuild_cards(self) -> None:
         for card in self.cards.values():
             self.cards_layout.removeWidget(card)
+            card.hide()  # gone at once, not when it is deleted
             card.deleteLater()
         self.cards = {}
         for component in self.model.components:
@@ -1715,17 +1763,298 @@ class PeakFitWindow(QMainWindow):
         except ValueError as exc:
             self.lbl_stats.setText(str(exc))
             return None
+        self._show_fit(result)
+        return result
+
+    def _show_fit(self, result: pf.FitResult) -> None:
+        """Show a fit of the spectrum shown: one step (Undo takes it back)."""
         self._snapshot()
         self.model = result.model.copy()  # edits leave the fit's record alone
         self.result = result
         self._fitted = True
         self._sync_model_widgets()
-        for card in self.cards.values():
-            card.component = self.model.find(card.component.uid) or card.component
-            card.refresh()
+        if set(self.cards) == {component.uid for component in self.model.components}:
+            for card in self.cards.values():
+                card.component = self.model.find(card.component.uid) or card.component
+                card.refresh()
+        else:
+            self._rebuild_cards()
         self.refresh()
+        self._keep_member_fit()
         self.fit_changed.emit()
-        return result
+
+    # ---------------------------------------------------------------- sets
+    def set_sets(self, sets: list[SpectrumSet]) -> None:
+        """The sets of spectra to choose from (the main window keeps them
+        current with the Data Browser)."""
+        self.set_bar.preferred_member = self.member_id or self.dataset_id
+        self.set_bar.set_sets(sets)
+        self._refresh_set_results()
+
+    def show_member(self, item_id: str) -> bool:
+        """Show a spectrum of the set: its last fit, else the model shown
+        now as its start. False (and why, under the graph) when it cannot
+        be shown."""
+        item_id = str(item_id)
+        if item_id == self.member_id:
+            return True
+        if self.member_id is None and item_id == self.dataset_id:
+            # The spectrum the window was opened on.
+            self.member_id = item_id
+            self._refresh_set_results()
+            return True
+        if self.spectrum_source is None:
+            return False
+        try:
+            spectrum = self.spectrum_source(item_id)
+            self._load_spectrum(spectrum)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return False
+        return True
+
+    def _load_spectrum(self, spectrum: SetSpectrum) -> None:
+        """Show another spectrum: the model goes along (or its own last
+        fit comes back), the normalization is made again on it; the steps
+        of Undo belong to the spectrum left."""
+        x = np.asarray(spectrum.x, dtype=np.float64).reshape(-1)
+        y = np.asarray(spectrum.y, dtype=np.float64).reshape(-1)
+        if x.shape != y.shape:
+            raise ValueError(f"{spectrum.name}: x and y differ in length.")
+        keep = np.isfinite(x) & np.isfinite(y)
+        order = np.argsort(x[keep], kind="stable")
+        x, y = x[keep][order], y[keep][order]
+        if x.size < 4:
+            raise ValueError(f"{spectrum.name}: the spectrum needs at least four points to fit.")
+        self._keep_member_fit()
+        stored = self._set_fits.get(spectrum.item_id)
+        offset = stored.offset if stored is not None else 0.0
+        self._x_measured = x
+        self._energy_shift = offset
+        self._dataset_shift = 0.0
+        self._calibration = 0
+        self._x_raw = x + offset
+        self._y_raw = y
+        self._x = self._x_raw
+        self._y = self._y_raw
+        self.source_name = str(spectrum.name)
+        self.setWindowTitle(f"Peak fitting — {self.source_name}")
+        self._x_label = str(spectrum.x_label)
+        self._y_label = str(spectrum.y_label)
+        self.plot.setLabel("bottom", self._x_label)
+        energy = spectrum.photon_energy
+        self.photon_energy = (
+            float(energy) if energy is not None and np.isfinite(energy) and energy > 0 else None
+        )
+        self.dataset_id = str(spectrum.item_id)
+        self.dataset_note = ""
+        self.member_id = str(spectrum.item_id)
+        self._undo.clear()
+        self._redo.clear()
+        if stored is not None and stored.result is not None:
+            self.model = stored.result.model.copy()
+            self.result = stored.result
+            self._fitted = True
+        else:
+            self.model = self.model.copy()
+            self.result = None
+            self._fitted = False
+            self._clear_errors()
+        error = self._normalize_data(self._normalization is not None)
+        self.chk_normalize.blockSignals(True)
+        self.chk_normalize.setChecked(self._normalization is not None)
+        self.chk_normalize.blockSignals(False)
+        self._update_normalization_widgets()
+        if error:
+            self.lbl_norm.setText(error)
+        self.plot.setLabel(
+            "left", "Normalized" if self._normalization is not None else self._y_label
+        )
+        self._sync_model_widgets()
+        self._rebuild_cards()
+        self._update_history_buttons()
+        self.refresh()
+        self.plot.autoRange()
+        self._refresh_set_results()
+        self.fit_changed.emit()
+
+    def _keep_member_fit(self) -> None:
+        """Remember the fit of the spectrum of the set shown (its last)."""
+        if self.member_id is None or not self._fitted or self.result is None:
+            return
+        self._set_fits[self.member_id] = _SetFit(
+            name=self.source_name,
+            result=self.result,
+            offset=self.spectrum_offset(),
+            normalized=self._normalization is not None,
+        )
+        self._refresh_set_results()
+
+    def fit_set(self) -> int:
+        """Fit every spectrum of the set, each from the model shown (its
+        values, what is fixed, the fit range and the normalization); the
+        spectrum shown gets its fit as one step. Opens the table of the
+        results; returns how many were fitted."""
+        spectrum_set = self.set_bar.current_set()
+        if spectrum_set is None or self.spectrum_source is None:
+            return 0
+        start = self.model.copy()
+        start.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
+        if not start.components and start.background in ("none",):
+            self.lbl_stats.setText("Add a component first.")
+            return 0
+        normalized = self._normalization is not None
+        shown = self.member_id
+        fitted = 0
+
+        def fit_one(item_id: str) -> None:
+            nonlocal fitted
+            name = spectrum_set.name_of(item_id)
+            stored = self._set_fits.get(item_id)
+            offset = stored.offset if stored is not None else 0.0
+            try:
+                if item_id == shown:
+                    x, y = self._x, self._y
+                    offset = self.spectrum_offset()
+                else:
+                    spectrum = self.spectrum_source(item_id)
+                    name = spectrum.name
+                    x = np.asarray(spectrum.x, dtype=np.float64).reshape(-1)
+                    y = np.asarray(spectrum.y, dtype=np.float64).reshape(-1)
+                    keep = np.isfinite(x) & np.isfinite(y)
+                    order = np.argsort(x[keep], kind="stable")
+                    x, y = x[keep][order] + offset, y[keep][order]
+                    if normalized:
+                        y, _details = self._normalized(x, y)
+                result = pf.fit_model(start, x, y)
+            except ValueError as exc:
+                self._set_fits[item_id] = _SetFit(name, None, str(exc), offset, normalized)
+                return
+            self._set_fits[item_id] = _SetFit(name, result, "", offset, normalized)
+            fitted += 1
+
+        self.set_bar.set_busy(True)
+        try:
+            run_over_set(
+                self, "Fitting the set",
+                list(zip(spectrum_set.members, spectrum_set.names)), fit_one,
+            )
+        finally:
+            self.set_bar.set_busy(False)
+        entry = self._set_fits.get(shown) if shown is not None else None
+        if entry is not None and entry.result is not None:
+            self._show_fit(entry.result)
+        self.show_set_results()
+        return fitted
+
+    def set_results(self, exact: bool = False) -> tuple[list[str], list[tuple[str, list[str]]]]:
+        """The last fit of each spectrum of the set: the header and
+        (dataset, cells) of each spectrum; ``exact``: all digits."""
+        spectrum_set = self.set_bar.current_set()
+        if spectrum_set is None:
+            return ["Spectrum"], []
+
+        def number(value, digits: int = 6) -> str:
+            if value is None or not np.isfinite(value):
+                return ""
+            value = float(value) + 0.0  # no "-0"
+            return f"{value:.10g}" if exact else _fmt(value, digits)
+
+        tables: dict[str, list[dict]] = {}
+        lines: list[str] = []
+        for item_id in spectrum_set.members:
+            entry = self._set_fits.get(item_id)
+            if entry is None or entry.result is None:
+                continue
+            tables[item_id] = pf.component_table(entry.result.model)
+            for row in tables[item_id]:
+                if row["name"] not in lines:
+                    lines.append(row["name"])
+        header = ["Spectrum"]
+        for line in lines:
+            header += [f"{line} position", "±", f"{line} FWHM", f"{line} area", f"{line} area %"]
+        header += ["RSE", "R²", "Note"]
+        rows = []
+        for item_id, name in zip(spectrum_set.members, spectrum_set.names):
+            entry = self._set_fits.get(item_id)
+            if entry is None or entry.result is None:
+                note = entry.error if entry is not None else "not fitted"
+                rows.append((item_id, [name] + [""] * (5 * len(lines) + 2) + [note]))
+                continue
+            by_name = {row["name"]: row for row in tables[item_id]}
+            cells = [name]
+            for line in lines:
+                row = by_name.get(line)
+                if row is None:
+                    cells += [""] * 5
+                    continue
+                percent = row["area_percent"]
+                cells += [
+                    number(row["position"]),
+                    number(row["position_error"], 2),
+                    number(row["fwhm"], 4),
+                    number(row["area"]),
+                    "" if percent is None else (
+                        f"{percent:.10g}" if exact else f"{percent:.1f}"
+                    ),
+                ]
+            result = entry.result
+            notes = []
+            if not result.success:
+                notes.append(f"not converged: {result.message}")
+            if entry.normalized:
+                notes.append("normalized")
+            cells += [
+                number(result.rse, 4),
+                f"{result.r_squared:.10g}" if exact else f"{result.r_squared:.5f}",
+                "; ".join(notes),
+            ]
+            rows.append((item_id, cells))
+        return header, rows
+
+    def show_set_results(self) -> None:
+        """The table of the fits of the set (one window, kept current)."""
+        spectrum_set = self.set_bar.current_set()
+        if spectrum_set is None:
+            return
+        window = self._set_results_window
+        if window is None:
+            window = SetResultsWindow(
+                "Fits of the set",
+                self.set_results,
+                note="The last fit of each spectrum: Fit all with this model, "
+                "or Run fit while it is shown. Double-click a row to show "
+                "that spectrum.",
+                file_name="set_fits.csv",
+                parent=self,
+            )
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            window.member_requested.connect(self.set_bar.show_item)
+            window.closed.connect(self._set_results_closed)
+            self._set_results_window = window
+        self._refresh_set_results()
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _set_results_closed(self, window) -> None:
+        if self._set_results_window is window:
+            self._set_results_window = None
+
+    def _refresh_set_results(self) -> None:
+        window = self._set_results_window
+        if window is None:
+            return
+        spectrum_set = self.set_bar.current_set()
+        window.set_title(
+            f"Fits of the set — {spectrum_set.name}" if spectrum_set is not None
+            else "Fits of the set — no set chosen"
+        )
+        window.current = self.member_id
+        window.refresh()
+
+    def _set_changed(self, spectrum_set: SpectrumSet | None) -> None:
+        self._refresh_set_results()
 
     # ------------------------------------------------------------ drawing
     def _rebuild_line_items(self) -> None:

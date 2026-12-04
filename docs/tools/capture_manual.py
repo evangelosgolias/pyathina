@@ -861,7 +861,7 @@ truth.offset.value = 100.0
 truth.shirley.value = 0.08
 counts = np.random.default_rng(18).poisson(pf.evaluate(truth, binding).total).astype(float)
 fit = PeakFitWindow(
-    binding, counts, source_name="Au4f_zprof", x_label="Binding energy (eV)",
+    binding, counts, source_name="Au4f_zprof_1", x_label="Binding energy (eV)",
     y_label="Counts", parent=window,
 )
 metal = fit.add_element_line("Au", "4f")
@@ -874,6 +874,26 @@ second.widths_from = metal.uid
 fit._rebuild_cards()
 fit.range_region.setRegion((80.5, 91.5))
 fit.run_fit()
+# A set: four areas of one image, the oxide growing from one to the next.
+from pyathina.spectrum_sets import SetSpectrum, SpectrumSet  # noqa: E402
+
+area_ids = ("area1", "area2", "area3", "area4")
+area_names = tuple(f"Au4f_zprof_{k}" for k in range(1, 5))
+
+
+def area_spectrum(item_id):
+    k = area_ids.index(item_id)
+    model = truth.copy()
+    model.components[1].height.value = 250.0 * (1 + k)
+    values = np.random.default_rng(180 + k).poisson(pf.evaluate(model, binding).total)
+    return SetSpectrum(item_id, area_names[k], binding, values.astype(float),
+                       "Binding energy (eV)", "Counts")
+
+
+fit.spectrum_source = area_spectrum
+fit.dataset_id = "area1"  # the spectrum shown is the first of the set
+fit.set_sets([SpectrumSet("areas:au", "Au4f · 4 areas", area_ids, area_names, "areas", "au")])
+fit.set_bar.choose("areas:au")
 fit.resize(1100, 760)
 fit.show()
 settle(400)
@@ -895,6 +915,7 @@ capture(
     "Peak fitting",
     [
         (fit.btn_fit, "Run fit", "Fit the free values; Undo and Redo step through changes."),
+        (fit.set_bar.cmb_set, "Set", "Step through a set of spectra; fit all; their table."),
         (fit.cmb_axis, "Axis", "Binding or kinetic energy (XPS), or photon energy (XAS)."),
         (fit.cmb_background, "Background", "Shirley, linear or constant, fitted; or from the data."),
         (fit.btn_add_peak, "Add", "Peaks, element lines from the XPS table, steps, templates."),

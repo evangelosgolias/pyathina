@@ -537,7 +537,17 @@ def rule_style() -> str:
     return f"color: {tokens().neutral_border};"
 
 
+def set_bar_style() -> str:
+    """The blue bar of a set of spectra (pyathina.set_bar)."""
+    t = tokens()
+    return (
+        f"QFrame#setBar {{ background: {t.on_bg}; border: 1px solid {t.on_border}; "
+        "border-radius: 6px; }"
+    )
+
+
 THEMED_STYLES = {
+    "set_bar": set_bar_style,
     "tool_separator": tool_separator_style,
     "tool_caption": tool_caption_style,
     "thumbnail": thumbnail_style,

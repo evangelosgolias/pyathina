@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.analysis import area_mask
 from pyathina.drawing import (
     LINE_END_COLORS,
     PROFILE_KIND,
@@ -1775,47 +1776,14 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         if self.current_image is None:
             return np.zeros((0, 0), dtype=bool)
         geometry = self.selection_geometry()
-        if geometry is None:
-            return np.zeros(self.current_image.shape, dtype=bool)
-        yy, xx = np.meshgrid(self.y_coords, self.x_coords, indexing="ij")
-        geometry_type = geometry["type"]
-        if geometry_type == "point":
-            mask = np.zeros(self.current_image.shape, dtype=bool)
-            x, y = geometry["point"]
-            column = int(np.argmin(np.abs(self.x_coords - x)))
-            row = int(np.argmin(np.abs(self.y_coords - y)))
-            mask[row, column] = True
-            return mask
-        if geometry_type in {"rectangle", "circle", "ellipse"}:
-            x, y, width, height = geometry["bounds"]
-            x0, x1 = sorted((x, x + width))
-            y0, y1 = sorted((y, y + height))
-            if geometry_type == "rectangle":
-                return (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
-            rx = max((x1 - x0) / 2.0, np.finfo(float).eps)
-            ry = max((y1 - y0) / 2.0, np.finfo(float).eps)
-            cx = (x0 + x1) / 2.0
-            cy = (y0 + y1) / 2.0
-            return ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0
-        if geometry_type == "polygon":
-            vertices = np.asarray(geometry["points"], dtype=np.float64)
-            if vertices.shape[0] < 3:
-                return np.zeros(self.current_image.shape, dtype=bool)
-            inside = np.zeros(xx.shape, dtype=bool)
-            x_vertices = vertices[:, 0]
-            y_vertices = vertices[:, 1]
-            previous = len(vertices) - 1
-            for current in range(len(vertices)):
-                xi, yi = x_vertices[current], y_vertices[current]
-                xj, yj = x_vertices[previous], y_vertices[previous]
-                crossing = ((yi > yy) != (yj > yy)) & (
-                    xx
-                    < (xj - xi) * (yy - yi) / (yj - yi + 1e-300) + xi
-                )
-                inside ^= crossing
-                previous = current
-            return inside
-        return np.zeros(self.current_image.shape, dtype=bool)
+        empty = np.zeros(self.current_image.shape, dtype=bool)
+        if geometry is None or geometry["type"] == "line":
+            return empty
+        try:
+            mask = area_mask(geometry, self.x_coords, self.y_coords)
+        except (KeyError, ValueError):
+            return empty
+        return mask if mask.shape == empty.shape else empty
 
     def _on_area_selection_changed(self, *_args) -> None:
         geometry = self.selection_geometry()

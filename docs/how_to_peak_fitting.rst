@@ -14,9 +14,10 @@ choose **Process ▾ > Peak fitting…**; or activate the window and press
    :alt: The peak fitting window with an Au 4f doublet and a second state.
    :width: 720px
 
-   (1) Run fit, Undo and Redo, (2) the energy axis, (3) the background,
-   (4) adding peaks, element lines, steps and templates, (5) a component,
-   (6) its handle on the graph, (7) the fit range, (8) the residuals and the
+   (1) Run fit, Undo and Redo, (2) the set of spectra shown
+   (:ref:`spectrum-sets`), (3) the energy axis, (4) the background,
+   (5) adding peaks, element lines, steps and templates, (6) a component,
+   (7) its handle on the graph, (8) the fit range, (9) the residuals and the
    table.
 
 Work through it in this order:
@@ -235,6 +236,46 @@ all** runs in the background (**Window > Background Tasks**); each map keeps
 the model, the settings and how many pixels were fitted. When the window's
 spectrum was calibrated (:ref:`calibrate`), the stack's energies are moved
 the same way.
+
+.. _spectrum-sets:
+
+Sets of spectra
+---------------
+
+The blue bar under the toolbar steps through a **set**: spectra that are
+fitted the same way. athina finds two kinds in the Data Browser:
+
+* the **areas of one image**: two or more Z profiles saved from areas
+  (rectangles, ellipses, polygons, points) of one image stack, such as the
+  ROIs of one XPEEM stack ("Au4f · 6 areas");
+* the **spectra of one folder**: two or more spectra directly in one
+  folder, such as the same core level of several samples ("root/Fe · 4
+  spectra"). Line profiles and the curves of Save fit and of the sum rules
+  are not spectra of a set.
+
+The spectra of a set are in name order (ROI 2 before ROI 10). Choose a set
+in **Set**; ◀ and ▶ step through it. The model goes along to each spectrum
+as its start; a spectrum that was fitted shows its own fit again. The
+normalization (XAS) is made again on each spectrum, with the same regions
+or points. Undo belongs to the spectrum shown: it starts afresh on the next.
+
+``Fit all with this model``
+   Fits every spectrum of the set from the model shown: its values, what is
+   fixed, the fit range and the normalization. The spectrum shown gets its
+   fit as one step (Undo takes it back). **Stop** in the progress ends it
+   after the spectrum it is on.
+``Results of the set…``
+   The last fit of each spectrum, one row each: the position (±), FWHM,
+   area and area % of every line, RSE and R², and why a spectrum was not
+   fitted. **Run fit** on a spectrum of the set updates its row; the
+   spectrum shown is in bold, and a double-click shows another. **Copy
+   table** and **Export…** (CSV, all digits).
+
+**Save fit** saves the fit of the spectrum shown beside that dataset, as
+usual. In a narrow window the buttons read **Fit all** and **Results…**.
+The set follows the Data Browser: a spectrum added or removed joins or
+leaves it. The sum rules (:ref:`sum-rules-sets`) and the 1D operations
+(:doc:`how_to_operations`) have the same bar.
 
 .. _quantify:
 

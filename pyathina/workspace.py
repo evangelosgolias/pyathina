@@ -119,7 +119,9 @@ from pyathina.models import ImageStack
 from pyathina.profile_operations import (
     SMOOTHING_ALGORITHMS,
     ProfileOperationsBar,
+    operation_label,
 )
+from pyathina.set_bar import SetBar, set_action_button
 from pyathina.icons import icon, set_icon
 from pyathina.window_placement import show_remembered
 from pyathina.dataset_drops import (
@@ -129,6 +131,7 @@ from pyathina.dataset_drops import (
 )
 from pyathina.ui_features import (
     CompactDoubleSpinBox,
+    ElidedLabel,
     FlowLayout,
     RefreshingComboBox,
     defer_call,
@@ -7390,6 +7393,10 @@ class OneDOperationsPanel(QWidget):
     baseline_requested = pyqtSignal(object, str)
     background_requested = pyqtSignal(object, str)
     peak_fit_requested = pyqtSignal(object, str)
+    # Sets of spectra: show one of the set (its window becomes the
+    # target); make the last operation on every spectrum of the set.
+    set_member_requested = pyqtSignal(str)
+    set_operation_requested = pyqtSignal(object, object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -7410,6 +7417,19 @@ class OneDOperationsPanel(QWidget):
         set_label_role(self.lbl_target, "heading")
         layout.addWidget(title)
         layout.addWidget(self.lbl_target)
+
+        self.set_bar = SetBar(self, compact=True)
+        self.btn_set_apply = set_action_button(
+            "Apply to all",
+            "Make the last operation (Mean = 1, Mean = 0, Region mean or "
+            "maximum, Smooth, an expression of w1) on every spectrum of the "
+            "set: the results go to a new folder",
+        )
+        self.lbl_set_operation = ElidedLabel("")
+        set_label_role(self.lbl_set_operation, "hint")
+        self.set_bar.add_action(self.btn_set_apply)
+        self.set_bar.add_action(self.lbl_set_operation, stretch=1)
+        layout.addWidget(self.set_bar)
 
         operations_group = QGroupBox("Operations")
         operations_layout = QVBoxLayout(operations_group)
@@ -7592,6 +7612,9 @@ class OneDOperationsPanel(QWidget):
         self.operations_bar.remove_profile_requested.connect(
             self._remove_extra_profile
         )
+        self.set_bar.member_changed.connect(self.set_member_requested)
+        self.set_bar.set_changed.connect(lambda _set: self._show_set_operation())
+        self.btn_set_apply.clicked.connect(self.apply_to_set)
         self.cmb_smoothing_algorithm.currentIndexChanged.connect(
             self._update_smoothing_parameter_state
         )
@@ -7782,7 +7805,36 @@ class OneDOperationsPanel(QWidget):
         if focus is not None and focus.isEnabled():
             focus.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    # ------------------------------------------------------------- sets
+    def set_sets(self, sets) -> None:
+        """The sets of spectra to choose from (the main window keeps them
+        current with the Data Browser)."""
+        self.set_bar.set_sets(sets)
+        self._show_set_operation()
+
+    def apply_to_set(self) -> None:
+        """Make the last operation on every spectrum of the set chosen."""
+        spectrum_set = self.set_bar.current_set()
+        operation = self.operations_bar.last_operation
+        if spectrum_set is not None and operation is not None:
+            self.set_operation_requested.emit(spectrum_set, dict(operation))
+
+    def _show_set_operation(self) -> None:
+        operation = self.operations_bar.last_operation
+        label = operation_label(operation)
+        self.btn_set_apply.setEnabled(bool(label))
+        self.lbl_set_operation.setText(
+            f"Last: {label}" if label else "Make an operation on one spectrum first"
+        )
+        self.lbl_set_operation.setToolTip(
+            f"Apply to all makes {label} on each spectrum of the set" if label
+            else "Mean = 1, Mean = 0, Region mean or maximum, Smooth or an "
+            "expression of w1 on one spectrum; then Apply to all makes it "
+            "on every spectrum of the set"
+        )
+
     def _emit_operation_result(self, x, y, name: str, details: dict) -> None:
+        self._show_set_operation()
         if self._target is None:
             return
         self.operation_result_requested.emit(

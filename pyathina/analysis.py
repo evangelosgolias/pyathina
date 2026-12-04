@@ -164,6 +164,53 @@ def line_roi_metadata(
     }
 
 
+def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
+    """The pixels (rows = y, columns = x) inside an area: a saved Z
+    profile's geometry or an image window's selection, on the image's x
+    and y coordinates. ValueError for a geometry that is not an area."""
+    x_coords = np.asarray(x_coords, dtype=np.float64)
+    y_coords = np.asarray(y_coords, dtype=np.float64)
+    shape = (y_coords.size, x_coords.size)
+    kind = geometry.get("type")
+    if kind == "point":
+        mask = np.zeros(shape, dtype=bool)
+        if x_coords.size and y_coords.size:
+            x, y = (float(value) for value in geometry["point"])
+            mask[int(np.argmin(np.abs(y_coords - y))), int(np.argmin(np.abs(x_coords - x)))] = True
+        return mask
+    yy, xx = np.meshgrid(y_coords, x_coords, indexing="ij")
+    if kind in {"rectangle", "rectangular_roi", "circle", "ellipse"}:
+        bounds = geometry["physical"] if kind == "rectangular_roi" else geometry["bounds"]
+        x, y, width, height = (float(value) for value in bounds)
+        x0, x1 = sorted((x, x + width))
+        y0, y1 = sorted((y, y + height))
+        if kind in {"rectangle", "rectangular_roi"}:
+            return (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
+        rx = max((x1 - x0) / 2.0, np.finfo(float).eps)
+        ry = max((y1 - y0) / 2.0, np.finfo(float).eps)
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        return ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0
+    if kind == "polygon":
+        vertices = np.asarray(geometry["points"], dtype=np.float64)
+        if vertices.ndim != 2 or vertices.shape[0] < 3:
+            return np.zeros(shape, dtype=bool)
+        inside = np.zeros(shape, dtype=bool)
+        x_vertices = vertices[:, 0]
+        y_vertices = vertices[:, 1]
+        previous = len(vertices) - 1
+        for current in range(len(vertices)):
+            xi, yi = x_vertices[current], y_vertices[current]
+            xj, yj = x_vertices[previous], y_vertices[previous]
+            crossing = ((yi > yy) != (yj > yy)) & (
+                xx < (xj - xi) * (yy - yi) / (yj - yi + 1e-300) + xi
+            )
+            inside ^= crossing
+            previous = current
+        return inside
+    raise ValueError(f"Not an area: {kind!r}.")
+
+
 def analysis_metadata(
     analysis_type: str,
     item: ExperimentItem,

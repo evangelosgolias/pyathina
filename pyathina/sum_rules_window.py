@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import math
+from typing import Callable
 
 import numpy as np
 import pyqtgraph as pg
@@ -46,7 +47,9 @@ from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
+from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
+from pyathina.spectrum_sets import SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, wrap_without_widening
@@ -67,6 +70,10 @@ REGION_TIP = (
 )
 # How far the post-edge point moves for the stability line (x units: eV).
 STABILITY_SHIFT = 2.0
+SET_HINT = (
+    "A set: two or more Z profiles saved from areas of an image of the size "
+    "of w1 and w2 (two energy stacks); each area is averaged in both"
+)
 
 
 def _fmt(number, digits: int = 4) -> str:
@@ -192,12 +199,20 @@ class SumRulesWindow(QMainWindow):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(30)
         self._refresh_timer.timeout.connect(self.refresh)
+        # Sets of areas: the spectra of an area (the main window sets it:
+        # a dict as for the spectra shown), the result of each area and
+        # their table.
+        self.member_spectra: Callable[[str], dict] | None = None
+        self._stacks_region = True  # w1 and w2 are stacks: a region applies
+        self._set_results: dict[str, tuple[str, int | None, sr.SumRuleResult | None, str]] = {}
+        self._set_results_window: SetResultsWindow | None = None
 
         central = QWidget(self)
         outer = QVBoxLayout(central)
         outer.setContentsMargins(8, 6, 8, 6)
         outer.setSpacing(6)
         outer.addWidget(self._build_toolbar())
+        outer.addWidget(self._build_set_bar())
         body = QHBoxLayout()
         body.setSpacing(8)
         body.addWidget(self._build_controls())
@@ -251,6 +266,27 @@ class SumRulesWindow(QMainWindow):
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save)
         return bar
+
+    def _build_set_bar(self) -> SetBar:
+        self.set_bar = SetBar(self, hint=SET_HINT)
+        self.btn_run_set = set_action_button(
+            "Sum rules of all",
+            "The sum rules of this window (its points and settings) on every "
+            "area of the set: w1 and w2 averaged over each area",
+            short="Run all",
+        )
+        self.btn_set_results = set_action_button(
+            "Results of the set…",
+            "The table of the moments of each area of the set",
+            short="Results…",
+        )
+        self.set_bar.add_action(self.btn_run_set)
+        self.set_bar.add_action(self.btn_set_results)
+        self.set_bar.set_changed.connect(self._set_changed)
+        self.set_bar.member_changed.connect(lambda _item_id: self._refresh_set_results())
+        self.btn_run_set.clicked.connect(self.run_set)
+        self.btn_set_results.clicked.connect(self.show_set_results)
+        return self.set_bar
 
     def _build_controls(self) -> QWidget:
         content = QWidget()
@@ -660,13 +696,21 @@ class SumRulesWindow(QMainWindow):
         )
 
     def region(self) -> str:
+        """"roi", "image", or "area:<id>" for the area of a set shown."""
+        member = self.set_bar.current_member()
+        if member is not None:
+            return f"area:{member}"
         return str(self.cmb_region.currentData() or "roi")
 
     def set_region_enabled(self, on: bool) -> None:
-        """The region is for stacks: off when w1 and w2 are profiles."""
-        self.cmb_region.setEnabled(bool(on) and self.cmb_region.count() > 0)
+        """The region is for stacks: off when w1 and w2 are profiles, and
+        while a set of areas gives it."""
+        self._stacks_region = bool(on)
+        in_set = self.set_bar.current_set() is not None
+        self.cmb_region.setEnabled(bool(on) and not in_set and self.cmb_region.count() > 0)
         self.cmb_region.setToolTip(
-            REGION_TIP if on else "Saved profiles are used as they are: no region"
+            "The area of the set shown (the set bar)" if in_set
+            else REGION_TIP if on else "Saved profiles are used as they are: no region"
         )
 
     def set_spectra(
@@ -720,6 +764,138 @@ class SumRulesWindow(QMainWindow):
         if not same_energies:  # else the graphs stay as they are (zoomed)
             self.plot_xas.enableAutoRange()
             self.plot_xmcd.enableAutoRange()
+
+    # ---------------------------------------------------------------- sets
+    def set_sets(self, sets: list[SpectrumSet]) -> None:
+        """The sets of areas to choose from (the main window: those on
+        images of the size of w1 and w2)."""
+        self.set_bar.set_sets(sets)
+        self._refresh_set_results()
+
+    def _set_changed(self, _spectrum_set: SpectrumSet | None) -> None:
+        self.set_region_enabled(self._stacks_region)
+        self._refresh_set_results()
+
+    def run_set(self) -> int:
+        """The sum rules of the window (its points and settings) on every
+        area of the set; opens the table. Returns how many were made."""
+        spectrum_set = self.set_bar.current_set()
+        if spectrum_set is None or self.member_spectra is None or self.settings is None:
+            return 0
+        settings = self.settings
+        made = 0
+
+        def analyse(item_id: str) -> None:
+            nonlocal made
+            name = spectrum_set.name_of(item_id)
+            pixels = None
+            try:
+                spectra = self.member_spectra(item_id)
+                pixels = spectra.get("pixels")
+                (x1, y1), (x2, y2) = spectra["curves"]
+                xs, first, second = sr.common_grid(x1, y1, x2, y2)
+                result = sr.analyse(xs, first, second, settings)
+            except ValueError as exc:
+                self._set_results[item_id] = (name, pixels, None, str(exc))
+                return
+            self._set_results[item_id] = (name, pixels, result, "")
+            made += 1
+
+        self.set_bar.set_busy(True)
+        try:
+            run_over_set(
+                self, "Sum rules of the set",
+                list(zip(spectrum_set.members, spectrum_set.names)), analyse,
+            )
+        finally:
+            self.set_bar.set_busy(False)
+        self.show_set_results()
+        return made
+
+    def set_results(self, exact: bool = False) -> tuple[list[str], list[tuple[str, list[str]]]]:
+        """The sum rules of each area of the set: the header and (area,
+        cells) of each; ``exact``: all digits."""
+        spectrum_set = self.set_bar.current_set()
+        unit = self._x_unit()
+        header = [
+            "Area", "Pixels", "Edge step", "m_orb (μB/atom)", "m_spin^eff (μB/atom)",
+            "m_orb / m_spin^eff", "m_total (μB/atom)", f"p ({unit})", f"q ({unit})",
+            f"r ({unit})", "Note",
+        ]
+        if spectrum_set is None:
+            return header, []
+
+        def number(value, digits: int = 4) -> str:
+            if value is None or not np.isfinite(value):
+                return ""
+            value = float(value) + 0.0  # no "-0"
+            return f"{value:.10g}" if exact else _fmt(value, digits)
+
+        rows = []
+        for item_id, name in zip(spectrum_set.members, spectrum_set.names):
+            entry = self._set_results.get(item_id)
+            if entry is None:
+                rows.append((item_id, [name] + [""] * 9 + ["not made"]))
+                continue
+            _name, pixels, result, error = entry
+            cells = [name, "" if pixels is None else str(pixels)]
+            if result is None:
+                rows.append((item_id, cells + [""] * 8 + [error]))
+                continue
+            moments = result.moments
+            cells += [
+                number(result.jump),
+                number(moments["orbital"]),
+                number(moments["spin"]),
+                number(moments["ratio"]),
+                number(moments["total"]),
+                number(result.p),
+                number(result.q),
+                number(result.r),
+                self._swap_hint(moments) and "check w1/w2" or "",
+            ]
+            rows.append((item_id, cells))
+        return header, rows
+
+    def show_set_results(self) -> None:
+        """The table of the sum rules of the set (one window, kept
+        current)."""
+        if self.set_bar.current_set() is None:
+            return
+        window = self._set_results_window
+        if window is None:
+            window = SetResultsWindow(
+                "Sum rules of the set",
+                self.set_results,
+                note="Each area with the points and settings the window had at "
+                "Sum rules of all. Double-click a row to show that area.",
+                file_name="set_sum_rules.csv",
+                parent=self,
+            )
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            window.member_requested.connect(self.set_bar.show_item)
+            window.closed.connect(self._set_results_closed)
+            self._set_results_window = window
+        self._refresh_set_results()
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _set_results_closed(self, window) -> None:
+        if self._set_results_window is window:
+            self._set_results_window = None
+
+    def _refresh_set_results(self) -> None:
+        window = self._set_results_window
+        if window is None:
+            return
+        spectrum_set = self.set_bar.current_set()
+        window.set_title(
+            f"Sum rules of the set — {spectrum_set.name}" if spectrum_set is not None
+            else "Sum rules of the set — no set chosen"
+        )
+        window.current = self.set_bar.current_member()
+        window.refresh()
 
     def can_make_maps(self) -> bool:
         """Maps need the sum rules' result and two energy stacks as w1 and

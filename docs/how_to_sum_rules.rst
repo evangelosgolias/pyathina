@@ -159,5 +159,29 @@ In the dialog:
 The maps are made in the background (**Window > Background Tasks** shows
 the progress); a 512 × 512 pair of 450 energies takes about a second.
 
+.. _sum-rules-sets:
+
+Sets of areas
+-------------
+
+With two energy stacks of one size as w1 and w2, the blue bar under the
+toolbar offers the **sets of areas**: two or more Z profiles saved from
+areas of an image of that size (draw an area, **Z profile**, save it;
+repeat). Choose a set in **Set**: each area is averaged in both stacks
+(the **Region** box is off meanwhile), and ◀ and ▶ step through the areas.
+
+``Sum rules of all``
+   The sum rules of every area with the window's points and settings as
+   they are (set them up on one area first).
+``Results of the set…``
+   One row per area: its pixels, the edge step, m\ :sub:`orb`,
+   m\ :sub:`spin`\ :sup:`eff`, their ratio, m\ :sub:`total`, p, q and r,
+   and "check w1/w2" where the signs suggest w1 and w2 the other way round.
+   **Copy table** and **Export…** (CSV, all digits); a double-click shows
+   that area.
+
+**Save** saves the curves of the area shown, with the area in their
+record. See :ref:`spectrum-sets` for what makes a set.
+
 See also: :doc:`basics/xmcd` · :doc:`how_to_peak_fitting` (the same four
 points as a fit background)

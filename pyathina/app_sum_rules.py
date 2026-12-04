@@ -1,8 +1,10 @@
 """The Data Browser's side of the XMCD sum rules: the datasets offered as
 w1 and w2, their spectra (a stack's mean over the area drawn in its image
 window or over the whole image, or a saved z-profile as it is), following
-them as they change, saving the curves, and the moment maps (the sum rules
-in every pixel, made in the background and saved in a new folder).
+them as they change, saving the curves, the moment maps (the sum rules in
+every pixel, made in the background and saved in a new folder) and the
+sets of areas (the saved Z profiles of an image of the size of w1 and w2:
+each area averaged in both stacks).
 MainWindow takes these methods from :class:`SumRulesMixin`; the window
 itself is :mod:`pyathina.sum_rules_window`."""
 
@@ -22,6 +24,7 @@ from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
 from pyathina.analysis import (
     analysis_metadata,
+    area_mask,
     get_analysis_metadata,
     source_metadata,
     z_profile_data_array,
@@ -30,6 +33,7 @@ from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
+from pyathina.spectrum_sets import SpectrumSet, area_geometry, find_sets
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
@@ -135,6 +139,11 @@ class SumRulesMixin:
             window.save_requested.connect(self._save_sum_rule_curves)
             window.maps_requested.connect(self.make_moment_maps)
             window.closed.connect(lambda _window: self._sum_rules_timer.stop())
+            # Another set or area of a set: its spectra (later, so that a
+            # refresh of the sets does not run into a refresh of spectra).
+            window.set_bar.set_changed.connect(lambda _set: self._sum_rules_timer.start())
+            window.set_bar.member_changed.connect(lambda _id: self._sum_rules_timer.start())
+            window.member_spectra = self._sum_rule_member_spectra
             self.sum_rules_window = window
         entries = self._sum_rule_sources()
         w1, w2 = self._sum_rule_pair(
@@ -214,6 +223,7 @@ class SumRulesMixin:
         if window is None:
             return
         w1_id, w2_id = window.source_ids()
+        window.set_sets(self._sum_rule_sets(w1_id, w2_id))
         self._sum_rules_made_from = self._sum_rules_state((w1_id, w2_id))
         message = ""
         if not w1_id or not w2_id:
@@ -258,11 +268,14 @@ class SumRulesMixin:
         mask = None
         geometry = None
         region_text = ""
+        pixels = None
         if stacks:
             owner = stacks[0]
             shape = tuple(owner.stack.data.shape[1:])
             units = {"x": owner.stack.axis_units("x"), "y": owner.stack.axis_units("y")}
-            if region == "roi":
+            if region.startswith("area:"):
+                mask, geometry, region_text = self._sum_rule_area(region[5:], stacks)
+            elif region == "roi":
                 for other in stacks[1:]:
                     if tuple(other.stack.data.shape[1:]) != shape:
                         raise ValueError(
@@ -327,8 +340,13 @@ class SumRulesMixin:
             }
         if stacks:
             record["region"] = {"mode": region, "geometry": deepcopy(geometry)}
+            pixels = (
+                int(np.count_nonzero(mask)) if mask is not None
+                else int(np.prod(stacks[0].stack.data.shape[1:]))
+            )
         return {
             "curves": curves,
+            "pixels": pixels,
             "names": (items[0].name, items[1].name),
             "x_label": labels[0],
             "region_text": region_text,
@@ -341,6 +359,67 @@ class SumRulesMixin:
                 "x_label": labels[0],
             },
         }
+
+    # ---------------------------------------------------------------- sets
+    def _sum_rule_sets(
+        self, w1_id: str | None, w2_id: str | None, *, sets: list[SpectrumSet] | None = None
+    ) -> list[SpectrumSet]:
+        """The sets of areas the sum rules can step through: those on an
+        image of the size of w1 and w2 (two stacks); ``sets``: all the sets
+        (found again when not given)."""
+        items = [self.experiment.get(str(item_id)) if item_id else None for item_id in (w1_id, w2_id)]
+        if not all(self._sum_rule_stack(item) for item in items):
+            return []
+        shape = tuple(items[0].stack.data.shape[1:])
+        if tuple(items[1].stack.data.shape[1:]) != shape:
+            return []
+        chosen = []
+        for spectrum_set in find_sets(self.experiment) if sets is None else sets:
+            image = self.experiment.get(spectrum_set.source_id)
+            if (
+                spectrum_set.kind == "areas"
+                and image is not None
+                and image.stack is not None
+                and tuple(image.stack.data.shape[1:]) == shape
+            ):
+                chosen.append(spectrum_set)
+        return chosen
+
+    def _sum_rule_area(
+        self, area_id: str, stacks: list[ExperimentItem]
+    ) -> tuple[np.ndarray, dict, str]:
+        """The pixels of a saved area (a Z profile of a set) in the stacks
+        of w1 and w2, its record and the words for it."""
+        area = self.experiment.get(str(area_id))
+        geometry = area_geometry(area) if area is not None else None
+        if geometry is None:
+            raise ValueError("The area of the set is no longer in the Data Browser.")
+        owner = stacks[0]
+        shape = tuple(owner.stack.data.shape[1:])
+        for other in stacks[1:]:
+            if tuple(other.stack.data.shape[1:]) != shape:
+                raise ValueError(
+                    f"{owner.name} and {other.name} have images of different sizes: "
+                    "the areas of a set need aligned stacks of one size."
+                )
+        mask = area_mask(geometry, owner.stack.x_coords, owner.stack.y_coords)
+        count = int(np.count_nonzero(mask))
+        if mask.shape != shape or not count:
+            raise ValueError(f"The area {area.name} holds no pixels of {owner.name}.")
+        record = deepcopy(geometry)
+        record["area"] = {"item_id": area.item_id, "name": area.name}
+        record["pixel_count"] = count
+        return mask, record, f"Area {area.name}: {count} px"
+
+    def _sum_rule_member_spectra(self, area_id: str) -> dict:
+        """The spectra of w1 and w2 over one area of a set."""
+        window = self.sum_rules_window
+        if window is None:
+            raise ValueError("The sum rules window is closed.")
+        w1_id, w2_id = window.source_ids()
+        if not w1_id or not w2_id:
+            raise ValueError("Choose w1 and w2 first.")
+        return self._sum_rule_spectra(w1_id, w2_id, f"area:{area_id}")
 
     # ---------------------------------------------------------------- maps
     def make_moment_maps(self) -> None:
