@@ -58,6 +58,11 @@ New
 * **Folder sizes** in the Data Browser: a folder's **Size** is the memory of
   all it holds, original copies included, so the top folder shows the whole
   experiment; hover it to see how much is original copies and backups.
+* **An empty Data Browser** says where to drop files and folders, with
+  **Open Experiment…**, **Import…** and **Recent** buttons; it goes away
+  with the first dataset.
+* **Keys for the experiment**: ⌘N new, ⌘O open, ⌘S save and ⇧⌘I
+  **Import**, from every window.
 
 Changed
 ~~~~~~~
@@ -76,6 +81,8 @@ Changed
 Fixed
 ~~~~~
 
+* **Keyboard shortcuts** no longer lets a command take a key a menu holds
+  (⌘S, ⌘Z, ⌘K…), which then never ran the command.
 * ⌘Z in Peak fitting or the sum rules undid a Data Browser move that was
   waiting to be undone, instead of their own last step.
 * After **New** or **Open**, Undo no longer offers a move made in the

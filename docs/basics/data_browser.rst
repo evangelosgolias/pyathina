@@ -16,7 +16,9 @@ appears here, and is saved with **File > Save Experiment**.
    **keyboard shortcuts** icons.
 3. **Datasets and folders** — select to inspect, double-click to display,
    drag to reorganise. Drag files from Finder here to import them
-   (:doc:`importing`). **Size** is each dataset's size (13 MB, 300 MB,
+   (:doc:`importing`). While the experiment is empty, the list says so
+   and offers **Open Experiment…** (⌘O), **Import…** (⇧⌘I) and **Recent**
+   (the experiments you opened lately). **Size** is each dataset's size (13 MB, 300 MB,
    1.2 GB); hover it to see the memory including the original copy. A
    folder's **Size** is the memory of all it holds, original copies
    included (the top folder's: the whole experiment); hover it to see how

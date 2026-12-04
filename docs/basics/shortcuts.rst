@@ -76,6 +76,10 @@ Data Browser: ↵ display · ⌘R rename · ⇧⌘N new folder · ⌘F set curre
 folder · ⌘I metadata · ⌘D duplicate · ⇧⌘M make stack · ⌘⌫ remove · Space
 details · ⇧⌘F filter. In **Edit data**, ⌘↵ applies the changes.
 
+Experiment: ⌘N new · ⌘O open · ⌘S save (the **File** menu) · ⇧⌘I
+**Import** (Operations > Import...). They work from every window and are
+kept for these menus: no command can take them.
+
 Windows: ⌘M minimizes the front window; the **Window** menu lists every open
 window — choose one to bring it to the front.
 

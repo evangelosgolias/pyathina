@@ -159,6 +159,10 @@ def general_entries() -> list[CheatsheetEntry]:
     """Keys and mouse actions that are not editable commands."""
     keys = [
         ("Ctrl+K", "Search and run any command"),
+        ("Ctrl+N", "New experiment (File > New Experiment)"),
+        ("Ctrl+O", "Open an experiment (File > Open Experiment...)"),
+        ("Ctrl+S", "Save the experiment (File > Save Experiment)"),
+        ("Ctrl+Shift+I", "Import files, stacks and folders (Operations > Import...)"),
         ("Ctrl+C", "Copy the front graph or image, with axes"),
         (
             "Ctrl+A",

@@ -431,9 +431,16 @@ class ShortcutEditorDialog(QDialog):
         shortcuts: dict[str, str],
         defaults: dict[str, str],
         parent=None,
+        *,
+        reserved: dict[str, str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Keyboard shortcuts")
+        # Keys the menus hold (⌘S: Save Experiment…): no command may take one.
+        self._reserved = {
+            QKeySequence(str(key)).toString(QKeySequence.SequenceFormat.PortableText): text
+            for key, text in (reserved or {}).items()
+        }
         self.resize(760, 520)
         self._commands = sorted(
             commands,
@@ -536,6 +543,15 @@ class ShortcutEditorDialog(QDialog):
             )
             if not text:
                 continue
+            if text in self._reserved:
+                QMessageBox.warning(
+                    self,
+                    "Shortcut taken",
+                    f"{QKeySequence(text).toString(QKeySequence.SequenceFormat.NativeText)} is kept for "
+                    f"{self._reserved[text]}; choose another key for "
+                    f"{command.label}.",
+                )
+                return
             previous = seen.get(text)
             if previous is not None and not self._may_share(previous, command, text):
                 QMessageBox.warning(

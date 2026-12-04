@@ -24,6 +24,7 @@ from PyQt6.QtCore import (
     QPoint,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     QSizeF,
     QTimer,
@@ -2380,6 +2381,76 @@ class ImportFileModel(QFileSystemModel):
         return super().data(index, role)
 
 
+class EmptyBrowserHint(QWidget):
+    """What the Data Browser shows under the top folder while the experiment
+    is empty: where to drop files and folders, and buttons that do what
+    File > Open Experiment..., Operations > Import... and File > Open Recent
+    do. The frame is drawn only here; the hint goes with the first dataset
+    or folder."""
+
+    open_requested = pyqtSignal()
+    import_requested = pyqtSignal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        # Right-clicks fall through to the Data Browser's own menu; drags
+        # to the Data Browser (the hint takes no drops).
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.icon_label = QLabel()
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title = QLabel("Drop files or folders here")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setWordWrap(True)
+        font = self.title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        self.title.setFont(font)
+        self.btn_open = QPushButton("Open Experiment…")
+        self.btn_import = QPushButton("Import…")
+        self.btn_recent = QPushButton("Recent")
+        self.recent_menu = QMenu(self.btn_recent)
+        self.btn_recent.setMenu(self.recent_menu)
+        self.btn_open.setToolTip("Open an athina experiment (File > Open Experiment...)")
+        self.btn_import.setToolTip("Load files, stacks and folders (Operations > Import...)")
+        self.btn_recent.setToolTip("Experiments opened lately (File > Open Recent)")
+        # One row, wrapped when the Data Browser is narrow: never wider.
+        buttons = QWidget()
+        flow = FlowLayout(buttons, spacing=6)
+        for button in (self.btn_open, self.btn_import, self.btn_recent):
+            flow.addWidget(button)
+        centred = QHBoxLayout()
+        centred.addStretch(1)
+        centred.addWidget(buttons)
+        centred.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addStretch(1)
+        layout.addWidget(self.icon_label)
+        layout.addWidget(self.title)
+        layout.addLayout(centred)
+        layout.addStretch(2)
+        self.btn_open.clicked.connect(self.open_requested)
+        self.btn_import.clicked.connect(self.import_requested)
+        self.refresh_look()
+
+    def refresh_look(self) -> None:
+        """Colours of the current appearance (light or dark)."""
+        self.icon_label.setPixmap(
+            icon("folder", color=theme_tokens().muted, size=36).pixmap(36, 36)
+        )
+        set_label_role(self.title, "hint")
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(theme_tokens().accent), 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+        painter.end()
+
+
 class DataBrowserTree(QTreeWidget):
     dataset_dropped = pyqtSignal(list, str)
     folder_dropped = pyqtSignal(str, str)
@@ -2402,6 +2473,35 @@ class DataBrowserTree(QTreeWidget):
         # Rename starts with a slow second click or the Rename command
         # (⌘R); Return is reserved for displaying datasets.
         self.setEditTriggers(QAbstractItemView.EditTrigger.SelectedClicked)
+        self.empty_hint = EmptyBrowserHint(self.viewport())
+        self.empty_hint.hide()
+
+    def show_empty_hint(self, shown: bool) -> None:
+        """Show the hint of an empty experiment under the top folder."""
+        if shown:
+            self.empty_hint.refresh_look()
+            self.empty_hint.show()
+            self._place_empty_hint()
+        else:
+            self.empty_hint.hide()
+
+    def _place_empty_hint(self) -> None:
+        root = self.topLevelItem(0)
+        top = self.visualItemRect(root).bottom() + 1 if root is not None else 0
+        margin = 8
+        viewport = self.viewport()
+        self.empty_hint.setGeometry(
+            margin,
+            max(top, 0) + margin,
+            max(viewport.width() - 2 * margin, 0),
+            max(viewport.height() - max(top, 0) - 2 * margin, 0),
+        )
+        self.empty_hint.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        if not self.empty_hint.isHidden():
+            self._place_empty_hint()
 
     @staticmethod
     def local_paths(mime) -> list[str]:
@@ -2652,6 +2752,9 @@ class WorkspaceDock(QWidget):
     load_pattern_stack_requested = pyqtSignal(str, bool)
     browse_experiment_requested = pyqtSignal()
     browse_paths_requested = pyqtSignal(object)
+    # The empty Data Browser's buttons: Open Experiment..., Recent (its menu).
+    open_experiment_requested = pyqtSignal()
+    recent_menu_requested = pyqtSignal(object)
     import_experiment_nodes_requested = pyqtSignal(object, str)
     display_requested = pyqtSignal(str)
     remove_items_requested = pyqtSignal(list)
@@ -3183,6 +3286,12 @@ class WorkspaceDock(QWidget):
         self.data_tree.dataset_dropped.connect(self.move_items_requested)
         self.data_tree.files_dropped.connect(self.files_dropped)
         self.data_tree.folder_dropped.connect(self.move_folder_requested)
+        hint = self.data_tree.empty_hint
+        hint.open_requested.connect(self.open_experiment_requested)
+        hint.import_requested.connect(self.show_import_window)
+        hint.recent_menu.aboutToShow.connect(
+            lambda: self.recent_menu_requested.emit(hint.recent_menu)
+        )
         self.data_tree.experiment_nodes_dropped.connect(
             self.import_experiment_nodes_requested
         )
@@ -3512,6 +3621,7 @@ class WorkspaceDock(QWidget):
                 self.data_tree.blockSignals(False)
             self._selected_dataset_order = retained_ids
         self._show_folder_sizes()
+        self.data_tree.show_empty_hint(root_item.childCount() == 0)
         self._apply_tree_filter()
         self._update_current_folder_status()
         self._update_preview()

@@ -467,6 +467,10 @@ DATA_EDIT_COMMANDS = frozenset(
 )
 
 
+# Operations > Import... (⇧⌘I): the File menu's New, Open and Save take the
+# standard keys (⌘N, ⌘O, ⌘S).
+IMPORT_SHORTCUT = "Ctrl+Shift+I"
+
 # Additional keys for commands that keep their default shortcut.
 COMMAND_SHORTCUT_ALIASES = {
     "browser_remove": ("Del",),
@@ -732,7 +736,11 @@ class MainWindow(
         file_menu = self.menuBar().addMenu("File")
         self.file_menu = file_menu
         new_project = file_menu.addAction("New Experiment")
+        new_project.setShortcut(QKeySequence.StandardKey.New)
         open_project = file_menu.addAction("Open Experiment...")
+        open_project.setShortcut(QKeySequence.StandardKey.Open)
+        self.action_new_experiment = new_project
+        self.action_open_experiment = open_project
         self.recent_experiments_menu = file_menu.addMenu(
             "Open Recent .h5 experiment..."
         )
@@ -747,6 +755,8 @@ class MainWindow(
         )
         file_menu.addSeparator()
         save_project = file_menu.addAction("Save Experiment")
+        save_project.setShortcut(QKeySequence.StandardKey.Save)
+        self.action_save_experiment = save_project
         save_project_as = file_menu.addAction("Save Experiment As...")
         self.action_revert_experiment = file_menu.addAction(
             "Revert Changes..."
@@ -791,6 +801,7 @@ class MainWindow(
         operations_menu = self.menuBar().addMenu("Operations")
         self.operations_menu = operations_menu
         self.action_show_import = operations_menu.addAction("Import...")
+        self.action_show_import.setShortcut(QKeySequence(IMPORT_SHORTCUT))
         self.action_show_import.triggered.connect(
             self.workspace.show_import_window
         )
@@ -1089,6 +1100,9 @@ class MainWindow(
         self.workspace.datasets_changed.connect(self._on_datasets_changed)
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
         self.workspace.files_dropped.connect(self.import_dropped_files)
+        # The empty Data Browser's buttons.
+        self.workspace.open_experiment_requested.connect(self.open_experiment_dialog)
+        self.workspace.recent_menu_requested.connect(self._rebuild_recent_experiments_menu)
         self.setAcceptDrops(True)
         self.workspace.load_stack_paths_requested.connect(
             self.load_workspace_stack_paths
@@ -3925,11 +3939,20 @@ class MainWindow(
     def show_shortcut_editor(self) -> None:
         defaults = self._command_default_shortcuts()
         shortcuts = self._effective_command_shortcuts()
+        # Keys the menus hold (⌘S, ⌘Z, ⌘K…), unless a command shares one
+        # by default (⌘⌫: Remove in the Data Browser).
+        reserved = {
+            entry.sequence: entry.description
+            for entry in general_entries()
+            if entry.sequence
+            and self._shortcut_text_from_string(entry.sequence) not in defaults.values()
+        }
         dialog = ShortcutEditorDialog(
             list(self._commands.values()),
             shortcuts,
             defaults,
             self,
+            reserved=reserved,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -4573,8 +4596,11 @@ class MainWindow(
             # Only a file that could not be read leaves the list.
             self._forget_recent_experiment(candidate)
 
-    def _rebuild_recent_experiments_menu(self) -> None:
-        self.recent_experiments_menu.clear()
+    def _rebuild_recent_experiments_menu(self, menu=None) -> None:
+        """File > Open Recent, or another menu of the same entries (the
+        empty Data Browser's Recent button)."""
+        menu = self.recent_experiments_menu if menu is None else menu
+        menu.clear()
         existing_paths = [
             str(Path(path).expanduser().resolve())
             for path in self._recent_experiment_paths
@@ -4587,7 +4613,7 @@ class MainWindow(
                 existing_paths,
             )
         if not existing_paths:
-            empty_action = self.recent_experiments_menu.addAction(
+            empty_action = menu.addAction(
                 "No recent experiments"
             )
             empty_action.setEnabled(False)
@@ -4595,15 +4621,15 @@ class MainWindow(
         for index, path_text in enumerate(existing_paths, start=1):
             path = Path(path_text)
             label = f"{index}. {path.name} — {path.parent}"
-            action = add_menu_entry(self.recent_experiments_menu, label)
+            action = add_menu_entry(menu, label)
             action.setToolTip(path_text)
             action.triggered.connect(
                 lambda _checked=False, value=path_text: (
                     self._open_recent_experiment(value)
                 )
             )
-        self.recent_experiments_menu.addSeparator()
-        clear_action = self.recent_experiments_menu.addAction(
+        menu.addSeparator()
+        clear_action = menu.addAction(
             "Clear Recent Experiments"
         )
         clear_action.triggered.connect(self._clear_recent_experiments)
