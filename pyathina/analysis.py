@@ -17,6 +17,9 @@ from pyathina.models import ImageStack
 
 
 ANALYSIS_METADATA_KEY = "pyathina_analysis"
+# How a 1D operation (baseline, background, peak fit, …) made a profile
+# from one without an analysis record (a loaded Igor wave, say).
+PROFILE_OPERATION_METADATA_KEY = "pyathina_profile_operation"
 ANALYSIS_SCHEMA_VERSION = 2
 ANALYSIS_ANNOTATION_KEY = "annotation"
 ANALYSIS_ANNOTATION_COLORS = (

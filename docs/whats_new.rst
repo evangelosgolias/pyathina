@@ -67,6 +67,11 @@ New
   their ratio in every pixel of two energy stacks, with the sum rules of the
   window; binning, pixels with a small edge step left out, saved in a new
   folder (:ref:`moment-maps`).
+* **Quantify** in Peak fitting: the atomic % of the elements from the areas
+  of the fitted lines of every open or saved fit, with the Yeh–Lindau cross
+  sections at each spectrum's photon energy or the Al Kα sensitivity
+  factors; type your own σ or ÷ I₀, leave lines out, copy or export the
+  table (:ref:`quantify`).
 
 Changed
 ~~~~~~~

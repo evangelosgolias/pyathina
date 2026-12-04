@@ -9,6 +9,8 @@ values can be typed, fixed (Fix) or dragged on the graph by the component's
 handle. On the right: the data, the fit, the background and each component,
 the fit range (drag its edges), the residuals and the table of positions,
 widths and areas. Run fit (⌘↩) fits; ⌘Z and ⇧⌘Z step through the changes.
+Quantify asks the main window for the atomic % of every open or saved fit
+(:mod:`pyathina.quantify_window`).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import csv
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import pyqtgraph as pg
@@ -445,6 +448,9 @@ class PeakFitWindow(QMainWindow):
     # [(x, y, name, details), …]: the fit, the background and each line.
     result_ready = pyqtSignal(object)
     closed = pyqtSignal(object)
+    # A fit was run, or Undo/Redo brought back another one.
+    fit_changed = pyqtSignal()
+    quantify_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -454,10 +460,18 @@ class PeakFitWindow(QMainWindow):
         source_name: str,
         x_label: str = "Energy",
         y_label: str = "Signal",
+        photon_energy: float | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(f"Peak fitting — {source_name}")
+        self.fit_id = uuid4().hex  # names the fit while the window is open
+        # The photon energy of the spectrum (its metadata), for Quantify.
+        self.photon_energy = (
+            float(photon_energy)
+            if photon_energy is not None and np.isfinite(photon_energy) and photon_energy > 0
+            else None
+        )
         self.resize(1240, 780)
         x = np.asarray(x_values, dtype=np.float64).reshape(-1)
         y = np.asarray(y_values, dtype=np.float64).reshape(-1)
@@ -540,6 +554,10 @@ class PeakFitWindow(QMainWindow):
         )
         self.btn_residuals.setChecked(True)
         self.btn_residuals.set_state("on")
+        self.btn_quantify = ToolButton(
+            "Quantify", "atom",
+            tooltip="Atomic % from the areas of the lines of every open or saved fit",
+        )
         self.btn_copy_table = ToolButton(
             "Copy table", "copy", tooltip="Copy the table of components, tab separated",
         )
@@ -555,12 +573,14 @@ class PeakFitWindow(QMainWindow):
         bar = Toolbar()
         bar.add_group(self.btn_fit, self.btn_undo, self.btn_redo)
         bar.add_group(self.btn_components, self.btn_residuals)
+        bar.add_group(self.btn_quantify)
         bar.add_end(self.btn_copy_table, self.btn_export, self.btn_save)
         self.btn_fit.clicked.connect(self.run_fit)
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo.clicked.connect(self.redo)
         self.btn_components.toggled.connect(self._components_toggled)
         self.btn_residuals.toggled.connect(self._residuals_toggled)
+        self.btn_quantify.clicked.connect(self.quantify_requested)
         self.btn_copy_table.clicked.connect(self.copy_table)
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save_fit)
@@ -889,6 +909,7 @@ class PeakFitWindow(QMainWindow):
         self._rebuild_cards()
         self._update_history_buttons()
         self.refresh()
+        self.fit_changed.emit()
 
     def _sync_model_widgets(self) -> None:
         """Show the model's background and fit range."""
@@ -1580,6 +1601,7 @@ class PeakFitWindow(QMainWindow):
             card.component = self.model.find(card.component.uid) or card.component
             card.refresh()
         self.refresh()
+        self.fit_changed.emit()
         return result
 
     # ------------------------------------------------------------ drawing
@@ -1868,6 +1890,8 @@ class PeakFitWindow(QMainWindow):
         record = pf.fit_record(
             self.result, source=self.source_name, normalization=self._normalization
         )
+        if self.photon_energy is not None:
+            record["photon_energy"] = self.photon_energy
         details = {
             "operation": "peak_fit",
             pf.PEAK_FIT_METADATA_KEY: record,

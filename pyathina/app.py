@@ -61,6 +61,7 @@ from pyathina.region_operations import (
 from pyathina.analysis import (
     ANALYSIS_ANNOTATION_KEY,
     ANALYSIS_METADATA_KEY,
+    PROFILE_OPERATION_METADATA_KEY,
     add_analysis_annotation,
     analysis_metadata,
     analysis_tag,
@@ -147,6 +148,7 @@ from pyathina.qt_exit import install_application_event_filter
 from pyathina import qt_gc
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
+from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
@@ -177,7 +179,6 @@ from pyathina.shortcut_cheatsheet import (
 )
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
-from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 from pyathina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
@@ -384,9 +385,6 @@ PLOT_MENU = (
 # Plot menu entries that are on or off rather than run once.
 PLOT_MENU_CHECKABLE = frozenset({"linked_view"})
 XPS_MIN_BINDING_ENERGY_EV = -10.0
-# How a 1D operation (baseline, background, peak fit, …) made a profile
-# from one without an analysis record (a loaded Igor wave, say).
-PROFILE_OPERATION_METADATA_KEY = "pyathina_profile_operation"
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
 # Saves slower than this show a progress window.
@@ -482,6 +480,7 @@ COMMAND_SHORTCUT_ALIASES = {
 
 
 class MainWindow(
+    PeakFitMixin,
     SumRulesMixin,
     DrawingMixin,
     WindowMenusMixin,
@@ -570,7 +569,7 @@ class MainWindow(
         self.spectral_pca_windows: list[SpectralPCAWindow] = []
         self.profile_baseline_windows: list[BaselineSubtractionWindow] = []
         self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
-        self.peak_fit_windows: list[PeakFitWindow] = []
+        self._init_peak_fit()
         self._init_sum_rules()
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []
@@ -3434,6 +3433,12 @@ class MainWindow(
                 self.open_peak_fit,
                 "Profilers",
                 lambda: self._one_d_operations_target is not None,
+            ),
+            UserCommand(
+                "quantify",
+                "Atomic % from the peak fits (Quantify)",
+                self.open_quantify,
+                "Profilers",
             ),
             UserCommand(
                 "xps_reference",
@@ -12166,6 +12171,7 @@ class MainWindow(
         self._schedule_modified_marker()
         self._update_saved_drift_selection()
         self._refresh_sum_rule_sources()
+        self._refresh_quantify()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
@@ -16216,97 +16222,6 @@ class MainWindow(
     ) -> None:
         if window in self.xps_background_windows:
             self.xps_background_windows.remove(window)
-
-    def open_peak_fit(self, target=None, profile_type: str | None = None) -> None:
-        """Peak fitting of the active 1D profile (XPS core levels, XAS
-        edges)."""
-        target = target or self._one_d_operations_target
-        if profile_type is None:
-            profile_type = self._one_d_operations_profile_type
-        if target is None or not callable(
-            getattr(target, "_operation_profile_data", None)
-        ):
-            QMessageBox.information(
-                self,
-                "No 1D profile",
-                "Activate a line, XPS, Z, or saved profile before opening "
-                "Peak fitting.",
-            )
-            return
-        x_values, y_values, _extra = target._operation_profile_data()
-        x = np.asarray(x_values, dtype=np.float64)
-        y = np.asarray(y_values, dtype=np.float64)
-        if x.ndim != 1 or y.shape != x.shape or np.count_nonzero(
-            np.isfinite(x) & np.isfinite(y)
-        ) < 4:
-            QMessageBox.information(
-                self,
-                "No 1D profile",
-                "The active profile has too few points to fit.",
-            )
-            return
-        x_label, y_label = self._profile_target_axis_labels(target)
-        window = PeakFitWindow(
-            x,
-            y,
-            source_name=self._profile_target_label(target),
-            x_label=x_label,
-            y_label=y_label,
-            parent=self,
-        )
-        window.result_ready.connect(
-            lambda curves, target=target, profile_type=profile_type: (
-                self._save_peak_fit_curves(target, profile_type, curves)
-            )
-        )
-        window.closed.connect(self._remove_peak_fit_window)
-        # Closed is gone: its fit, plots and undo steps are freed.
-        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.peak_fit_windows.append(window)
-        place_beside(window, self._placement_anchor())
-        window.show()
-        window.raise_()
-        window.activateWindow()
-
-    def _save_peak_fit_curves(self, target, profile_type: str, curves) -> None:
-        """Save the curves of a peak fit: the fit is shown, the background
-        and the components go to the Data Browser beside it."""
-        saved = []
-        try:
-            for index, (x_values, y_values, name, details) in enumerate(curves):
-                # Only the fit opens and marks the image: the background
-                # and the lines go to the Data Browser beside it.
-                item = self._save_1d_profile_operation(
-                    target,
-                    profile_type,
-                    x_values,
-                    y_values,
-                    name,
-                    details,
-                    display=index == 0,
-                    show_on_source=index == 0,
-                )
-                if item is not None:
-                    saved.append(item)
-        except RuntimeError:  # the profile window was closed meanwhile
-            pass
-        if not saved:
-            QMessageBox.information(
-                self,
-                "Save fit",
-                "Nothing was saved: the profile this fit was made from is no "
-                "longer there (closed or removed). Open it again and fit it "
-                "from there.",
-            )
-            return
-        self.statusBar().showMessage(
-            f"Saved {saved[0].name} and {len(saved) - 1} more curves in "
-            f"{self.experiment.folder_path(saved[0].parent_id)}"
-        )
-
-    def _remove_peak_fit_window(self, window: PeakFitWindow) -> None:
-        if window in self.peak_fit_windows:
-            self.peak_fit_windows.remove(window)
 
     def save_plane_profile(self) -> None:
         window = self.line_slice_window

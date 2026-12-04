@@ -155,3 +155,44 @@ Results
 
 The statistics line gives the number of points, of free parameters, the
 residual standard error (RSE: the typical size of a residual) and R².
+
+.. _quantify:
+
+Atomic % (Quantify)
+-------------------
+
+**Quantify** in the toolbar (or ⌘K, "atomic") opens one window over the
+fits of every open Peak fitting window and every fit saved in the Data
+Browser with **Save fit**: the core levels of a sample are usually measured
+as separate spectra, each fitted in its own window. A saved fit whose
+window is still open is listed once. The window follows the fits as they
+are run, saved, closed or removed.
+
+One row per fitted line (a doublet's two lines are one row); the element
+and the level come from the name of the component ("Fe 2p3/2", "O 1s
+(OH)"), as **+ Element…** names them:
+
+``Area``
+   The area of the line inside the fit range (a doublet: both lines).
+``σ``
+   The cross section, from athina's XPS table (:doc:`xps_reference`):
+   **Yeh–Lindau (photon energy)**, the photoionisation cross sections at the
+   photon energy (synchrotron light), or the **Al Kα table**, the
+   sensitivity factors of a lab source, relative to C 1s. The photon energy
+   is each fit's own when its spectrum has one (the energy scale of an XPS
+   profile, or ``Photon Energy`` or ``hv`` in the metadata of its image or
+   profile), else the one typed **at hν**.
+``÷ I₀``
+   Divides the areas of that spectrum: its photon flux, or its dwell time.
+``Area / σ``, ``At %``
+   The amount of atoms, and its share of all the lines counted.
+
+The line under the table adds up the lines of each element (its chemical
+states, a doublet's two lines). Double-click **σ** or **÷ I₀** to type your
+own (it shows in bold; clear it to go back to the table's), and untick a
+line to leave it out, for instance when an element was measured at two
+core levels. A line without σ (a satellite, a component named "Peak 1") is
+not counted until you type one. **Copy table** and **Export…** give the
+table and the totals. The transmission of the analyser and the mean free
+path of the electrons are not included: type a σ that includes them when
+they matter.

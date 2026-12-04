@@ -1,0 +1,305 @@
+"""The Quantify window of Peak fitting: one row per fitted line of every open
+or saved fit, σ from athina's XPS table (each fit's photon energy, else the
+one typed), typed σ and ÷ I₀, lines left out, the element totals, Copy and
+Export; and the main window giving it the fits."""
+
+from __future__ import annotations
+
+import csv
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import app_settings, use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
+
+from pyathina import peak_fit as pf
+from pyathina import quantify as qn
+from pyathina.app import MainWindow
+from pyathina.app_peak_fit import saved_fit_record
+from pyathina.models import ImageStack
+from pyathina.quantify_window import (
+    AMOUNT,
+    FACTOR,
+    FIT,
+    LINE,
+    NO_FITS,
+    PERCENT,
+    SIGMA,
+    FitEntry,
+    QuantifyWindow,
+)
+
+
+def component(name: str, position: float, height: float, *, doublet=None) -> pf.Component:
+    item = pf.Component(name=name, shape="gaussian")
+    item.position.value = position
+    item.height.value = height
+    item.fwhm_g.value = 1.2
+    if doublet is not None:
+        item.doublet = True
+        item.partner, item.splitting.value, item.ratio.value = doublet
+    return item
+
+
+def model_of(*components) -> pf.FitModel:
+    model = pf.FitModel(components=list(components), background="none")
+    model.fit_range = (200.0, 760.0)
+    return model
+
+
+def entries() -> list[FitEntry]:
+    return [
+        FitEntry("fe", "Fe 2p", model_of(component("Fe 2p3/2", 707.0, 100.0, doublet=("Fe 2p1/2", 13.1, 0.5))), 900.0),
+        FitEntry("o", "O 1s", model_of(component("O 1s (lattice)", 530.0, 60.0), component("O 1s (OH)", 531.5, 15.0))),
+        FitEntry("c", "C 1s", model_of(component("C 1s", 285.0, 20.0)), 900.0),
+    ]
+
+
+def expected(fits: list[FitEntry], *, photon_energy: float, source: str = "yeh_lindau") -> qn.Quantification:
+    populations = []
+    for entry in fits:
+        populations.extend(
+            qn.populations_from_model(entry.model, entry.name, photon_energy=entry.photon_energy)
+        )
+    return qn.atomic_percent(populations, source=source, photon_energy=photon_energy)
+
+
+class WindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        app_settings().remove("quantify")
+        self.fits = entries()
+        self.window = QuantifyWindow(lambda: self.fits)
+        self.addCleanup(self.window.deleteLater)
+        self.window.set_source("yeh_lindau")
+        self.window.spin_hv.setValue(1000.0)
+        self.window.refresh_fits()
+
+    def tearDown(self) -> None:
+        app_settings().remove("quantify")
+
+    def cell(self, row: int, column: int) -> str:
+        return self.window.table.item(row, column).text()
+
+    def test_rows_and_atomic_percent_as_the_engine_gives_them(self) -> None:
+        table = self.window.table
+        self.assertEqual(table.rowCount(), 4)
+        self.assertEqual(table.horizontalHeaderItem(SIGMA).text(), "σ (Mb)")
+        self.assertEqual((self.cell(0, FIT), self.cell(0, LINE)), ("Fe 2p", "Fe 2p3/2 + 2p1/2"))
+        self.assertEqual(self.cell(2, LINE), "O 1s (OH)")
+        truth = expected(self.fits, photon_energy=1000.0)
+        for index, row in enumerate(truth.rows):
+            self.assertEqual(self.cell(index, PERCENT), f"{row.percent:.1f}")
+        self.assertEqual(self.window.quantification.elements, truth.elements)
+        self.assertAlmostEqual(sum(truth.elements.values()), 100.0)
+        # Fe and C have their own 900 eV; O takes the field's 1000 eV.
+        self.assertAlmostEqual(
+            self.window.quantification.rows[0].sigma,
+            qn.table_sigma("Fe", ("2p3/2", "2p1/2"), source="yeh_lindau", photon_energy=900.0),
+        )
+        self.assertAlmostEqual(
+            self.window.quantification.rows[1].sigma,
+            qn.table_sigma("O", ("1s",), source="yeh_lindau", photon_energy=1000.0),
+        )
+        totals = self.window.lbl_totals.text()
+        self.assertIn("<b>Fe</b>", totals)
+        self.assertLess(totals.index("<b>O</b>"), totals.index("<b>C</b>"))  # largest first
+        self.assertTrue(self.window.lbl_warnings.isHidden())
+        # Another photon energy changes O's σ only, and is remembered.
+        self.window.spin_hv.setValue(600.0)
+        self.assertEqual(self.window.quantification.elements, expected(self.fits, photon_energy=600.0).elements)
+        self.assertEqual(float(app_settings().value("quantify/photon_energy")), 600.0)
+
+    def test_typed_sigma_and_factor_and_lines_left_out(self) -> None:
+        table = self.window.table
+        table.item(3, SIGMA).setText("0,5")  # C 1s, typed with a decimal comma
+        self.app.processEvents()
+        self.assertEqual(self.window.quantification.rows[3].sigma, 0.5)
+        self.assertTrue(table.item(3, SIGMA).font().bold())
+        area = self.window.quantification.rows[3].population.area
+        self.assertAlmostEqual(self.window.quantification.rows[3].amount, area / 0.5)
+        table.item(3, SIGMA).setText("")  # the table's again
+        self.app.processEvents()
+        self.assertNotEqual(self.window.quantification.rows[3].sigma, 0.5)
+        self.assertFalse(table.item(3, SIGMA).font().bold())
+        # ÷ I₀ divides every line of that spectrum.
+        before = [row.amount for row in self.window.quantification.rows]
+        table.item(1, FACTOR).setText("4")
+        self.app.processEvents()
+        rows = self.window.quantification.rows
+        self.assertAlmostEqual(rows[1].amount, before[1] / 4)
+        self.assertAlmostEqual(rows[2].amount, before[2] / 4)
+        self.assertAlmostEqual(rows[0].amount, before[0])
+        self.assertEqual(self.cell(2, FACTOR), "4")
+        # Untick a line: it is not counted.
+        table.item(2, LINE).setCheckState(Qt.CheckState.Unchecked)
+        self.app.processEvents()
+        rows = self.window.quantification.rows
+        self.assertIsNone(rows[2].percent)
+        self.assertEqual(self.cell(2, PERCENT), "—")
+        self.assertAlmostEqual(sum(row.percent for row in rows if row.percent is not None), 100.0)
+        self.assertEqual(table.item(2, LINE).checkState(), Qt.CheckState.Unchecked)
+        # A fit that goes takes its typed values with it.
+        self.fits = self.fits[:1] + self.fits[2:]
+        self.window.refresh_fits()
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual(self.window._factors, {})
+        self.assertEqual(self.window._left_out, set())
+
+    def test_al_ka_factors(self) -> None:
+        self.window.set_source("al_ka")
+        self.assertFalse(self.window.spin_hv.isEnabled())
+        self.assertEqual(self.window.table.horizontalHeaderItem(SIGMA).text(), "σ (C 1s = 1)")
+        self.assertEqual(
+            self.window.quantification.elements,
+            expected(self.fits, photon_energy=1000.0, source="al_ka").elements,
+        )
+        self.assertEqual(app_settings().value("quantify/source"), "al_ka")
+
+    def test_a_line_without_sigma_is_pointed_out(self) -> None:
+        self.fits.append(FitEntry("s", "satellite", model_of(component("satellite", 715.0, 5.0))))
+        self.window.refresh_fits()
+        self.assertEqual(self.cell(4, SIGMA), "—")
+        self.assertEqual(self.cell(4, AMOUNT), "—")
+        self.assertFalse(self.window.lbl_warnings.isHidden())
+        self.assertIn("satellite", self.window.lbl_warnings.text())
+
+    def test_copy_and_export(self) -> None:
+        self.window.copy_table()
+        lines = QApplication.clipboard().text().splitlines()
+        self.assertEqual(lines[0].split("\t"), ["Fit", "Line", "Area", "σ (Mb)", "÷ I₀", "Area / σ", "At %"])
+        self.assertEqual(lines[1].split("\t")[:2], ["Fe 2p", "Fe 2p3/2 + 2p1/2"])
+        self.assertIn("Element\tAt %", lines)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atomic.csv"
+            self.window.export_csv(path)
+            text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Atomic % from the peak areas; cross sections: Yeh–Lindau"))
+        rows = list(csv.reader(text.splitlines()[1:]))
+        self.assertAlmostEqual(float(rows[1][6]), self.window.quantification.rows[0].percent, places=10)
+        elements = {row[0]: float(row[1]) for row in rows[rows.index(["Element", "At %"]) + 1:]}
+        for element, percent in self.window.quantification.elements.items():
+            self.assertAlmostEqual(elements[element], percent, places=10)
+
+    def test_no_fits(self) -> None:
+        window = QuantifyWindow(lambda: [])
+        self.addCleanup(window.deleteLater)
+        window.refresh_fits()
+        self.assertEqual(window.table.rowCount(), 0)
+        self.assertEqual(window.lbl_totals.text(), NO_FITS)
+
+
+class AppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        app_settings().remove("quantify")
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+
+    def tearDown(self) -> None:
+        if self.window.quantify_window is not None:
+            self.window.quantify_window.close()
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        app_settings().remove("quantify")
+
+    def au4f_profile(self):
+        x = np.linspace(80.0, 92.0, 241)
+        truth = pf.FitModel(background="shirley", binding_energy=True, fit_range=(80.0, 92.0))
+        truth.components.append(
+            pf.Component(
+                name="Au 4f7/2", shape="voigt",
+                position=pf.Parameter(84.0), height=pf.Parameter(1000.0),
+                fwhm_g=pf.Parameter(0.6), fwhm_l=pf.Parameter(0.3),
+                doublet=True, partner="Au 4f5/2",
+                splitting=pf.Parameter(3.67, True), ratio=pf.Parameter(0.75, True),
+            )
+        )
+        truth.offset.value = 100.0
+        truth.shirley.value = 0.08
+        y = pf.evaluate(truth, x).total
+        energy = xr.DataArray(x, dims=("energy",), attrs={"units": "eV", "long_name": "Binding energy"})
+        wave = xr.DataArray(
+            y, dims=("energy",), coords={"energy": energy}, name="Au4f",
+            attrs={"Photon Energy": 900.0},
+        )
+        return self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
+
+    def test_open_and_saved_fits_are_listed_once(self) -> None:
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        self.assertEqual(fit_window.photon_energy, 900.0)  # from the profile's metadata
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        fit_window.btn_quantify.click()
+        quantify = self.window.quantify_window
+        self.assertTrue(quantify.isVisible())
+        self.assertEqual(quantify.table.rowCount(), 0)  # not fitted yet
+        self.assertEqual(quantify.lbl_totals.text(), NO_FITS)
+        fit_window.run_fit()  # the window follows the fit
+        self.assertEqual(quantify.table.rowCount(), 1)
+        self.assertEqual(quantify.table.item(0, FIT).text(), fit_window.source_name)
+        self.assertEqual(quantify.table.item(0, LINE).text(), "Au 4f7/2 + 4f5/2")
+        self.assertEqual(quantify.fits[0].photon_energy, 900.0)
+        self.assertEqual(quantify.quantification.elements, {"Au": 100.0})
+        area = quantify.quantification.rows[0].population.area
+        # Saved: still one fit, the open window's.
+        fit_window.save_fit()
+        self.assertEqual(len(quantify.fits), 1)
+        self.assertEqual(quantify.fits[0].key, f"window:{fit_window.fit_id}")
+        saved = [i for i in self.window.experiment.items() if saved_fit_record(i) is not None]
+        self.assertEqual([i.name for i in saved], ["Au4f_fit"])  # not its background or lines
+        self.assertEqual(saved_fit_record(saved[0])["photon_energy"], 900.0)
+        # Closed: the saved fit takes its place.
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual([entry.name for entry in quantify.fits], ["Au4f_fit"])
+        self.assertEqual(quantify.fits[0].photon_energy, 900.0)
+        self.assertAlmostEqual(quantify.quantification.rows[0].population.area, area)
+        # Removing the saved fit empties the list.
+        self.window._remove_items_now([saved[0]])
+        self.window._refresh_browser()
+        self.assertEqual(quantify.fits, [])
+
+    def test_photon_energy_from_the_xps_scale_or_the_source_image(self) -> None:
+        self.assertEqual(
+            self.window._photon_energy_in({"parameters": {"xps_scale": {"photon_energy": 650.0}}}),
+            650.0,
+        )
+        stack = ImageStack(np.zeros((1, 4, 4), dtype=np.float32), name="image")
+        stack.data_array.attrs["hv"] = 400.0
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.assertEqual(self.window._photon_energy_in({"source": {"item_id": item_id}}), 400.0)
+        self.assertIsNone(self.window._photon_energy_in({"source": {"item_id": "gone"}}))
+        self.assertEqual(self.window._photon_energy_in(None, {"photon_energy": 120.0}), 120.0)
+        self.assertIsNone(self.window._photon_energy_in(None, {"photon_energy": 0.0}))
+
+    def test_the_command(self) -> None:
+        command = self.window._commands["quantify"]
+        self.assertTrue(command.is_enabled())
+        command.callback()
+        self.assertTrue(self.window.quantify_window.isVisible())
+        self.assertEqual(self.window.quantify_window.lbl_totals.text(), NO_FITS)
+
+
+if __name__ == "__main__":
+    unittest.main()
