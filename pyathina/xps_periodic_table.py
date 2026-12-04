@@ -578,7 +578,7 @@ class XPSPeriodicTableWindow(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("XPS reference data")
+        self.setWindowTitle("Photoemission database")
         self.resize(1500, 700)
         self._elements = {element.symbol: element for element in load_xps_elements()}
         self._selected: set[str] = set()

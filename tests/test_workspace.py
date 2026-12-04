@@ -2050,7 +2050,7 @@ class WorkspaceTests(unittest.TestCase):
             if action.text()
         ]
         self.assertIn("Utilities", top_level)
-        for title in ("Notebooks", "References", "Scripting", "Commands"):
+        for title in ("Notebooks", "Scripting", "Commands"):
             self.assertNotIn(title, top_level)
 
         utilities_menu = next(
@@ -2058,15 +2058,17 @@ class WorkspaceTests(unittest.TestCase):
             for action in self.window.menuBar().actions()
             if action.text() == "Utilities"
         )
+        # The photoemission database comes first, not in a submenu.
+        first = utilities_menu.actions()[0]
+        self.assertIs(first, self.window.action_xps_reference)
+        self.assertEqual(first.text(), "Photoemission database...")
+        self.assertIsNone(first.menu())
         utility_titles = [
             action.text()
             for action in utilities_menu.actions()
             if action.menu() is not None
         ]
-        self.assertEqual(
-            utility_titles,
-            ["Notebooks", "References", "Scripting", "Commands"],
-        )
+        self.assertEqual(utility_titles, ["Notebooks", "Scripting", "Commands"])
         self.assertIs(self.window.notebooks_menu.parent(), utilities_menu)
         self.assertIs(self.window.scripting_menu.parent(), utilities_menu)
         self.assertIs(self.window.commands_menu.parent(), utilities_menu)

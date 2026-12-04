@@ -866,6 +866,11 @@ class MainWindow(
         self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
         self._create_plot_menu()
         self.utilities_menu = self.menuBar().addMenu("Utilities")
+        # First, on its own: the XPS reference data of the elements.
+        self.action_xps_reference = self.utilities_menu.addAction(
+            "Photoemission database..."
+        )
+        self.action_xps_reference.triggered.connect(self.show_xps_reference)
         self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
             "New notebook..."
@@ -874,11 +879,6 @@ class MainWindow(
         self.notebooks_menu.aboutToShow.connect(
             self._rebuild_notebooks_menu
         )
-        references_menu = self.utilities_menu.addMenu("References")
-        self.action_xps_reference = references_menu.addAction(
-            "XPS periodic table..."
-        )
-        self.action_xps_reference.triggered.connect(self.show_xps_reference)
         self.scripting_menu = self.utilities_menu.addMenu("Scripting")
         self.action_python_console = self.scripting_menu.addAction(
             "Python console"
@@ -3477,7 +3477,7 @@ class MainWindow(
             ),
             UserCommand(
                 "xps_reference",
-                "XPS periodic table",
+                "Photoemission database (XPS reference data)",
                 self.show_xps_reference,
                 "References",
             ),

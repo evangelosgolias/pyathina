@@ -96,6 +96,9 @@ Changed
 
 * **Operations > Operations** is now **Operations window (all tabs)**;
   **Spaces** and **Background Tasks** moved to the **Window** menu.
+* **Utilities > References > XPS periodic table...** is now **Photoemission
+  database...**, first in the **Utilities** menu; its window has that name
+  too.
 * **Edit > Undo** and **Redo** (⌘Z, ⇧⌘Z) act on the window in front — the
   typing, the drawing, Peak fitting, the sum rules, the view of an image or
   graph, or the Data Browser's last move — and say what they would undo.

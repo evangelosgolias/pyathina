@@ -231,8 +231,8 @@ Notes and notebooks: :doc:`basics/metadata`. Window groups:
 (on macOS, the application Preferences menu) sets display, plot
 (:ref:`plot-defaults`), processing, workspace and saving defaults. Use **Window > Background Tasks** to inspect running work.
 
-For spectroscopy references, open **Utilities > References > XPS periodic
-table...**, select elements, and set BE/KE, photon energy, and work function.
+For spectroscopy references, open **Utilities > Photoemission database...**,
+select elements, and set BE/KE, photon energy, and work function.
 For automation, **Utilities > Scripting** provides a console (Python, or Igor
 Pro emulation) and an optional Jupyter kernel connected to the experiment. See
 :doc:`xps_reference` and :doc:`scripting` for details.
