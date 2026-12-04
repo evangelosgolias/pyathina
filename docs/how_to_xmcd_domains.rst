@@ -67,8 +67,8 @@ positions. To start over from scratch, turn ``Warp`` off and on again.
 Domain polar plots
 ------------------
 
-Use ``Magnetism/Domains > Make domain polar plot`` when you have two
-same-shaped maps:
+Use ``Magnetism/Domains > Make domain polar plot`` (or **Plot > Domain
+polar plot…**) when you have two same-shaped maps:
 
 ``Polar-angle dataset``
    A map where each pixel stores an angle.
@@ -103,8 +103,9 @@ Angle histogram
 ---------------
 
 How many pixels point each way. **Operations > Magnetism > Domains > Angle
-histogram** (or **⌘K**, "angle") opens a rose plot of the active image
-window, an angle map such as an XMLD phase map. Each wedge is one angular
+histogram** (or **Plot > Angle histogram**, or **⌘K**, "angle") opens a
+rose plot of the active image window, an angle map such as an XMLD phase
+map. Each wedge is one angular
 bin, as long as its share of the pixels, in the color its direction has on
 the image. Angles count anticlockwise from the right, as on the color wheel;
 when the image has a color wheel, the wedges take the wheel's colors.

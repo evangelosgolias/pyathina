@@ -99,7 +99,8 @@ chunks**.
 
 **t profile**
    The mean (or sum) of the selected region on the layer shown, for every
-   chunk (below).
+   chunk (below). **Plot > t profile (4D)** and **Plot > t–z map (4D)** do
+   the same.
 
 **t–z map**
    The mean (or sum) of the selected region for every layer and chunk, as one

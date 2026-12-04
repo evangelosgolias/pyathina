@@ -19,6 +19,16 @@ the curve tools, and **Operations > 4D data processing** the tools for 4D data.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
+The **Plot** menu lists every plot in one place, in sections: **Profiles**
+(Z-profile, Line profile, Plane profile, XPS profile, Saved profiles of this
+image), **Time series** (t profile (4D), t–z map (4D)), **Spectra** (OD spectrum
+(STXM)), **Angles** (Angle histogram, Domain polar plot…) and **Images** (RGB
+composite…, Linked view, checked while the front image is linked). Entries
+show their key and act on the front image window; an entry that does not
+apply is greyed out (the 4D entries need a 4D stack, Domain polar plot two
+images, Saved profiles a saved profile of the front image). The panels keep
+their buttons.
+
 Compare and measure images
 --------------------------
 

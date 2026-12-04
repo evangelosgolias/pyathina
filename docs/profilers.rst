@@ -40,7 +40,8 @@ Choose what you want to measure
 
    **Operations > Profilers**: (1) target image, (2) drawing tools,
    (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
-   profile**.
+   profile**. The **Plot** menu has the same plots (**Plot > Z-profile**,
+   **Line profile**, **Plane profile**, **XPS profile**).
 
 Place and adjust the selection
 ------------------------------

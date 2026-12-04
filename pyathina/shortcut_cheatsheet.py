@@ -33,6 +33,7 @@ CATEGORY_ORDER = (
     "View",
     "Image processing",
     "Drift correction",
+    "Plot",
     "Profilers",
     "Measurements",
     "Magnetism/FE",

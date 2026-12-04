@@ -2677,7 +2677,9 @@ class WorkspaceTests(unittest.TestCase):
             for action in self.window.menuBar().actions()
             if action.menu() is not None
         ]
-        self.assertEqual(menu_names[:4], ["File", "Edit", "Operations", "Utilities"])
+        self.assertEqual(
+            menu_names[:5], ["File", "Edit", "Operations", "Plot", "Utilities"]
+        )
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(
             [action.text() for action in file_menu.actions() if action.text()],

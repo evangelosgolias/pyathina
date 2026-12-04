@@ -20,8 +20,9 @@ Find anything: ⌘K
 -----------------
 
 **⌘K** opens the **command palette**: type part of a name (“drift”,
-“xmcd”) and press ↵. **Utilities > Commands** also holds **Keyboard
-shortcuts...**, **Favorites** and **Recent**.
+“xmcd”) and press ↵; “plot” lists every plot of the **Plot** menu.
+**Utilities > Commands** also holds **Keyboard shortcuts...**,
+**Favorites** and **Recent**.
 
 Default keys
 ------------

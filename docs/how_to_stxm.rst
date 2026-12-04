@@ -82,6 +82,7 @@ Spectra and composites
 ``OD spectrum``
    The spectrum of the ROI on the target (the Z-profile): on an OD stack,
    the OD spectrum of that area. Save it to compare areas or use it as I₀.
+   **Plot > OD spectrum (STXM)** does the same.
 ``RGB composite``
    Up to three element maps, selected in the Data Browser, in one image and
    their overlap classes: :doc:`how_to_rgb_composite`.

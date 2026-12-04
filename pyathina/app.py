@@ -352,6 +352,34 @@ OPERATIONS_MENU_TITLES = {
     "xmcd": "Magnetism",
     "stxm": "STXM",
 }
+# The Plot menu: (section title, ((command id, menu text), ...)). Each entry
+# runs that command, shows its current shortcut and greys out when the
+# command does not apply. The native macOS menu bar draws sections as plain
+# lines without their titles, so each entry must make sense on its own.
+PLOT_MENU = (
+    ("Profiles", (
+        ("z_profile", "Z-profile"),
+        ("line_profile", "Line profile"),
+        ("line_slice", "Plane profile"),
+        ("xps_profile", "XPS profile"),
+        ("saved_profiles_overview", "Saved profiles of this image"),
+    )),
+    ("Time series", (
+        ("chunks_t_profile", "t profile (4D)"),
+        ("chunks_tz_map", "t–z map (4D)"),
+    )),
+    ("Spectra", (("stxm_spectrum", "OD spectrum (STXM)"),)),
+    ("Angles", (
+        ("angle_histogram", "Angle histogram"),
+        ("domain_polar", "Domain polar plot…"),
+    )),
+    ("Images", (
+        ("rgb_composite", "RGB composite…"),
+        ("linked_view", "Linked view"),
+    )),
+)
+# Plot menu entries that are on or off rather than run once.
+PLOT_MENU_CHECKABLE = frozenset({"linked_view"})
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 # How a 1D operation (baseline, background, peak fit, …) made a profile
 # from one without an analysis record (a loaded Igor wave, say).
@@ -808,6 +836,7 @@ class MainWindow(QMainWindow):
             "Cleanup experiment..."
         )
         self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
+        self._create_plot_menu()
         self.utilities_menu = self.menuBar().addMenu("Utilities")
         self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
         self.action_new_notebook = self.notebooks_menu.addAction(
@@ -3106,6 +3135,9 @@ class MainWindow(QMainWindow):
             context = self._active_context(show_message=False)
             return context is not None and context[0].is_4d
 
+        def image_count() -> int:
+            return sum(1 for item in self.experiment.items() if item.is_image)
+
         # Interactive XMCD needs exactly two datasets selected in the browser.
         two_selected = lambda: len(self.workspace.selected_item_ids()) == 2
         # Data Browser shortcuts act only while the browser has focus, so
@@ -3165,8 +3197,13 @@ class MainWindow(QMainWindow):
                     ("chunks_swap", "Swap layers and chunks (z ↔ t)", self.swap_active_layers_and_chunks),
                     ("chunks_average", "Average chunks", lambda: self.reduce_active_chunks("mean")),
                     ("chunks_sum", "Sum chunks", lambda: self.reduce_active_chunks("sum")),
-                    ("chunks_t_profile", "t profile", self.plot_t_profile),
-                    ("chunks_tz_map", "t–z map", self.make_active_tz_map),
+                )
+            ),
+            *(
+                UserCommand(command_id, label, callback, "Plot", has_active_4d)
+                for command_id, label, callback in (
+                    ("chunks_t_profile", "t profile (4D)", self.plot_t_profile),
+                    ("chunks_tz_map", "t–z map (4D)", self.make_active_tz_map),
                 )
             ),
             UserCommand(
@@ -3224,7 +3261,7 @@ class MainWindow(QMainWindow):
                 "z_profile",
                 "Plot z-profile",
                 self.plot_z_profile,
-                "Profilers",
+                "Plot",
                 has_active,
                 "Z",
             ),
@@ -3232,7 +3269,7 @@ class MainWindow(QMainWindow):
                 "line_profile",
                 "Plot line profile",
                 self.launch_line_profile_shortcut,
-                "Profilers",
+                "Plot",
                 has_active,
                 "L",
             ),
@@ -3240,7 +3277,7 @@ class MainWindow(QMainWindow):
                 "xps_profile",
                 "Plot XPS profile",
                 self.launch_xps_profile,
-                "Profilers",
+                "Plot",
                 has_active,
             ),
             UserCommand(
@@ -3254,7 +3291,7 @@ class MainWindow(QMainWindow):
                 "line_slice",
                 "Plot plane profile",
                 self.plot_line_slice,
-                "Profilers",
+                "Plot",
                 has_active,
                 "P",
             ),
@@ -3291,19 +3328,36 @@ class MainWindow(QMainWindow):
                 "domain_polar",
                 "Make domain polar plot",
                 self.make_domain_polar_plot,
-                "Magnetism/FE",
+                "Plot",
+                lambda: image_count() >= 2,  # an angle map and a radius map
             ),
             UserCommand(
                 "angle_histogram",
                 "Angle histogram",
                 self.show_angle_histogram,
-                "Magnetism/FE",
+                "Plot",
+                lambda: image_count() >= 1,
             ),
             UserCommand(
                 "rgb_composite",
                 "RGB composite of three maps",
                 self.show_rgb_composite,
-                "Image processing",
+                "Plot",
+                lambda: image_count() >= 1,
+            ),
+            UserCommand(
+                "saved_profiles_overview",
+                "Saved profiles of the active image",
+                self.show_active_saved_profiles,
+                "Plot",
+                self._active_has_saved_profiles,
+            ),
+            UserCommand(
+                "stxm_spectrum",
+                "OD spectrum of the ROI (STXM)",
+                self.stxm_spectrum,
+                "Plot",
+                has_active,
             ),
             UserCommand(
                 "stxm_od",
@@ -3844,7 +3898,63 @@ class MainWindow(QMainWindow):
         )
         self._rebuild_command_menus()
 
+    def _create_plot_menu(self) -> None:
+        """The Plot menu, between Operations and Utilities: every plot in
+        one list, in sections. Entries run their command, so the palette,
+        the keys and the menu do the same thing."""
+        self.plot_menu = self.menuBar().addMenu("Plot")
+        self.plot_actions: dict[str, QAction] = {}
+        self._plot_menu_texts: dict[str, str] = {}
+        for title, entries in PLOT_MENU:
+            self.plot_menu.addSection(title)
+            for command_id, text in entries:
+                action = self.plot_menu.addAction(text)
+                action.setCheckable(command_id in PLOT_MENU_CHECKABLE)
+                action.triggered.connect(
+                    lambda _checked=False, value=command_id: self.run_command(value)
+                )
+                self.plot_actions[command_id] = action
+                self._plot_menu_texts[command_id] = text
+        self.plot_menu.aboutToShow.connect(self._refresh_plot_menu)
+
+    def _refresh_plot_menu(self) -> None:
+        """Shortcuts as they are now, entries that do not apply greyed out,
+        and Linked view checked while the active image is linked."""
+        actions = getattr(self, "plot_actions", None)
+        if not actions:
+            return
+        shortcuts = self._effective_command_shortcuts()
+        for command_id, action in actions.items():
+            command = self._commands.get(command_id)
+            text = self._plot_menu_texts[command_id]
+            shortcut = shortcuts.get(command_id, "")
+            action.setText(f"{text}\t{shortcut}" if shortcut else text)
+            action.setEnabled(command is not None and command.is_enabled())
+        actions["linked_view"].setChecked(self._active_view_is_linked())
+
+    def _active_view_is_linked(self) -> bool:
+        if self._active_stack_display_window is None:
+            return False
+        return (
+            self._display_key_for_window(self._active_stack_display_window)
+            in self._linked_views
+        )
+
+    def _active_has_saved_profiles(self) -> bool:
+        context = self._active_context(show_message=False)
+        return context is not None and bool(
+            self._saved_analyses_for_source(context[0].item_id)
+        )
+
+    def show_active_saved_profiles(self) -> None:
+        """The saved profiles of the active image, drawn over it (as Show
+        saved profiles in its window)."""
+        context = self._active_context()
+        if context is not None:
+            self.show_saved_profiles_overview(context[0].item_id)
+
     def _rebuild_command_menus(self) -> None:
+        self._refresh_plot_menu()
         shortcuts = self._effective_command_shortcuts()
         for menu, ids in (
             (self.favorites_menu, sorted(self._favorite_commands)),

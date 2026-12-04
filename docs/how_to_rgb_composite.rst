@@ -11,8 +11,9 @@ Open it
 
 * Select one to three maps in the Data Browser, right-click and choose
   **RGB composite…**;
-* or press **RGB composite** in the Explore tab (Compare / transform), which
-  starts from the Data Browser selection;
+* or press **RGB composite** in the Explore tab (Compare / transform), or
+  choose **Plot > RGB composite…**; both start from the Data Browser
+  selection;
 * or press **⌘K** and type "rgb".
 
 A stack of two or three layers gives its layers as the maps. The maps must
