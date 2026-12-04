@@ -182,6 +182,25 @@ Profile graph windows
 ``Compare``
    Allows another compatible 1D dataset to be overlaid for comparison.
 
+1D data processing
+------------------
+
+Opened with **Operations > 1D data processing**; it acts on the active line,
+Z, XPS or saved profile (its **Target** line).
+
+``Expression``, ``Mean = 1``, ``Mean = 0``, ``Region mean``, ``Region max``
+   Arithmetic and normalisation of the curve; **Apply** saves the result.
+
+``Smooth``
+   The chosen smoothing algorithm with its parameters.
+
+``Baseline...`` and ``Background...``
+   Baseline controls, and linear, Shirley or Tougaard background subtraction.
+
+``Peak fitting...``
+   Fits the curve with peaks, doublets, edge steps and a background
+   (:doc:`how_to_peak_fitting`).
+
 Drift correction
 ----------------
 

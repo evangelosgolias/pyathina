@@ -1,0 +1,415 @@
+"""Peak fitting: line shapes, doublets, linked widths, backgrounds, XAS
+normalization, the fit window and saving a fit."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtWidgets import QApplication
+
+from pyathina import peak_fit as pf
+from pyathina.analysis import get_analysis_metadata
+from pyathina.app import MainWindow
+from pyathina.models import ImageStack
+from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
+
+
+def au4f(noise: bool = True) -> tuple[np.ndarray, np.ndarray, pf.FitModel]:
+    """Au 4f7/2 and 4f5/2 (3.67 eV, 4:3) on an active Shirley background."""
+    x = np.linspace(80.0, 92.0, 241)
+    truth = pf.FitModel(background="shirley", binding_energy=True, fit_range=(80.0, 92.0))
+    truth.components.append(
+        pf.Component(
+            name="Au 4f7/2", shape="voigt",
+            position=pf.Parameter(84.0), height=pf.Parameter(1000.0),
+            fwhm_g=pf.Parameter(0.6), fwhm_l=pf.Parameter(0.3),
+            doublet=True, partner="Au 4f5/2",
+            splitting=pf.Parameter(3.67, True), ratio=pf.Parameter(0.75, True),
+        )
+    )
+    truth.offset.value = 100.0
+    truth.shirley.value = 0.08
+    y = pf.evaluate(truth, x).total
+    if noise:
+        y = np.random.default_rng(1).poisson(y).astype(float)
+    return x, y, truth
+
+
+def fe_l23() -> tuple[np.ndarray, np.ndarray]:
+    """An Fe L₃,₂ spectrum: two arctan steps 2:1 and two white lines on a
+    sloping pre-edge."""
+    e = np.linspace(700.0, 730.0, 301)
+    steps = pf.step_arctan(e, 708.5, 0.4, 1.0) + pf.step_arctan(e, 721.5, 0.2, 1.0)
+    lines = pf.gaussian(e, 708.5, 1.6, 1.6) + pf.gaussian(e, 721.4, 0.7, 2.0)
+    noise = np.random.default_rng(2).normal(0.0, 0.005, e.size)
+    return e, 2.0 + 0.004 * (e - 700.0) + 0.8 * (steps + lines) + noise
+
+
+class LineShapeTests(unittest.TestCase):
+    def test_heights_and_widths(self) -> None:
+        x = np.linspace(-5, 5, 20001)
+        for curve, width in (
+            (pf.gaussian(x, 0.0, 2.0, 1.2), 1.2),
+            (pf.lorentzian(x, 0.0, 2.0, 0.8), 0.8),
+        ):
+            self.assertAlmostEqual(float(curve.max()), 2.0, places=6)
+            self.assertAlmostEqual(pf.fwhm_of(x, curve), width, places=3)
+        voigt = pf.voigt(x, 0.0, 3.0, 0.6, 0.3)
+        self.assertAlmostEqual(float(voigt.max()), 3.0, places=6)
+        # The Olivero–Longbothum width of a Voigt.
+        expected = 0.5346 * 0.3 + np.sqrt(0.2166 * 0.3**2 + 0.6**2)
+        self.assertAlmostEqual(pf.fwhm_of(x, voigt), expected, places=3)
+        # Without a Lorentzian part a Voigt is a Gaussian, and the other way.
+        np.testing.assert_allclose(pf.voigt(x, 0, 1, 0.5, 0.0), pf.gaussian(x, 0, 1, 0.5))
+        np.testing.assert_allclose(pf.voigt(x, 0, 1, 0.0, 0.5), pf.lorentzian(x, 0, 1, 0.5))
+
+    def test_doniach_sunjic(self) -> None:
+        x = np.linspace(80, 90, 2001)
+        symmetric = pf.doniach_sunjic(x, 85.0, 1.0, 0.0, 0.4, 0.0)
+        np.testing.assert_allclose(symmetric, pf.lorentzian(x, 85.0, 1.0, 0.4), atol=2e-3)
+        tailed = pf.doniach_sunjic(x, 85.0, 1.0, 0.3, 0.2, 0.2, tail_to_high_x=True)
+        self.assertAlmostEqual(float(tailed.max()), 1.0, places=3)
+        above, below = np.interp([86.5, 83.5], x, tailed)
+        self.assertGreater(above, 3 * below)  # the tail toward high binding energy
+        flipped = pf.doniach_sunjic(x, 85.0, 1.0, 0.3, 0.2, 0.2, tail_to_high_x=False)
+        above, below = np.interp([86.5, 83.5], x, flipped)
+        self.assertGreater(below, 3 * above)
+
+    def test_steps(self) -> None:
+        x = np.array([-100.0, 0.0, 100.0])
+        for step in (pf.step_arctan(x, 0.0, 2.0, 1.0), pf.step_erf(x, 0.0, 2.0, 1.0)):
+            self.assertAlmostEqual(float(step[1]), 1.0)
+            self.assertAlmostEqual(float(step[0]), 0.0, places=2)
+            self.assertAlmostEqual(float(step[2]), 2.0, places=2)
+
+
+class FitTests(unittest.TestCase):
+    def test_fit_recovers_a_doublet_on_a_shirley_background(self) -> None:
+        x, y, _truth = au4f()
+        model = pf.FitModel(background="shirley", binding_energy=True, fit_range=(80, 92))
+        start = pf.suggest_component(model, x, y)
+        self.assertAlmostEqual(start.position.value, 84.0, delta=0.15)
+        line = pf.element_line("Au", "4f")
+        start.name = line["name"]
+        start.doublet = True
+        start.partner = line["partner"]
+        start.splitting = pf.Parameter(3.67, True)
+        start.ratio = pf.Parameter(line["ratio"], True)
+        model.components.append(start)
+        pf.initialize_background(model, x, y)
+        result = pf.fit_model(model, x, y)
+        fitted = result.model.components[0]
+        self.assertTrue(result.success)
+        self.assertAlmostEqual(fitted.position.value, 84.0, delta=0.01)
+        self.assertIsNotNone(fitted.position.error)
+        self.assertLess(fitted.position.error, 0.01)
+        self.assertIsNone(fitted.splitting.error)  # fixed
+        self.assertAlmostEqual(fitted.splitting.value, 3.67)
+        self.assertGreater(result.r_squared, 0.99)
+        self.assertAlmostEqual(result.model.shirley.value, 0.08, delta=0.01)
+        rows = pf.component_table(result.model)
+        self.assertEqual([row["name"] for row in rows], ["Au 4f7/2", "Au 4f5/2"])
+        self.assertAlmostEqual(rows[1]["area"] / rows[0]["area"], 0.75, places=2)
+        self.assertAlmostEqual(rows[0]["area_percent"] + rows[1]["area_percent"], 100.0)
+        self.assertAlmostEqual(rows[1]["position"], fitted.position.value + 3.67)
+        # The model handed in is unchanged: the fit returns a copy.
+        self.assertIsNone(model.components[0].position.error)
+
+    def test_linked_widths_and_fixed_values(self) -> None:
+        x = np.linspace(0, 20, 401)
+        y = (
+            pf.gaussian(x, 8.0, 5.0, 1.5)
+            + pf.gaussian(x, 12.0, 3.0, 1.5)
+            + 0.2 * x
+            + 1.0
+        )
+        model = pf.FitModel(background="linear", binding_energy=False, fit_range=(0, 20),
+                            x_reference=0.0)
+        first = pf.Component(name="A", shape="gaussian", position=pf.Parameter(7.8),
+                             height=pf.Parameter(4.0), fwhm_g=pf.Parameter(1.0))
+        second = pf.Component(name="B", shape="gaussian", position=pf.Parameter(12.0, True),
+                              height=pf.Parameter(2.0), fwhm_g=pf.Parameter(3.0),
+                              widths_from=first.uid)
+        model.components += [first, second]
+        pf.initialize_background(model, x, y)
+        result = pf.fit_model(model, x, y)
+        a, b = result.model.components
+        self.assertEqual(b.position.value, 12.0)
+        self.assertAlmostEqual(a.fwhm_g.value, 1.5, places=4)
+        self.assertEqual(pf.value(result.model, b, "fwhm_g"), a.fwhm_g.value)
+        self.assertAlmostEqual(result.model.slope.value, 0.2, places=4)
+        self.assertAlmostEqual(result.model.offset.value, 1.0, places=3)
+        # Height, position of A, its width, and two background values.
+        self.assertEqual(result.free_parameters, 6)
+        # A loop of links ends at the first component met again.
+        first.widths_from = second.uid
+        self.assertIs(pf.width_source(model, second), first)
+
+    def test_backgrounds_from_the_data(self) -> None:
+        x, y, _truth = au4f(noise=False)
+        for kind in ("shirley_data", "tougaard_data"):
+            model = pf.FitModel(background=kind, binding_energy=True, fit_range=(80, 92))
+            model.components.append(pf.suggest_component(model, x, y))
+            result = pf.fit_model(model, x, y)
+            self.assertEqual(result.data_background.shape, result.x.shape)
+            self.assertEqual(result.free_parameters, 4)
+            self.assertTrue(np.all(np.isfinite(result.evaluation.total)))
+
+    def test_nothing_free_and_too_few_points(self) -> None:
+        x, y, truth = au4f(noise=False)
+        for name in ("position", "height", "fwhm_g", "fwhm_l"):
+            getattr(truth.components[0], name).fixed = True
+        truth.offset.fixed = True
+        truth.shirley.fixed = True
+        result = pf.fit_model(truth, x, y)
+        self.assertEqual(result.free_parameters, 0)
+        self.assertAlmostEqual(result.rse, 0.0, places=6)
+        truth.fit_range = (80.0, 80.06)
+        with self.assertRaises(ValueError):
+            pf.fit_model(truth, x, y)
+
+    def test_normalize_xas(self) -> None:
+        e, mu = fe_l23()
+        regions = pf.default_normalization_regions(e)
+        normalized, details = pf.normalize_xas(e, mu, pre=regions["pre"], post=(726.0, 730.0))
+        self.assertAlmostEqual(details["e0"], 708.0, delta=1.0)
+        self.assertAlmostEqual(float(np.mean(normalized[e < 704])), 0.0, delta=0.01)
+        self.assertAlmostEqual(float(np.mean(normalized[e > 727])), 1.0, delta=0.05)
+        with self.assertRaises(ValueError):
+            pf.normalize_xas(e, mu, pre=(600.0, 601.0), post=(726.0, 730.0))
+
+    def test_element_lines(self) -> None:
+        line = pf.element_line("fe", "2p")
+        self.assertEqual(line["name"], "Fe 2p3/2")
+        self.assertEqual(line["partner"], "Fe 2p1/2")
+        self.assertAlmostEqual(line["splitting"], 13.1, places=3)
+        self.assertEqual(line["ratio"], 0.5)
+        self.assertEqual(pf.element_line("Au", "4f")["ratio"], 0.75)
+        self.assertFalse(pf.element_line("C", "1s")["doublet"])
+        self.assertIn("2p", pf.element_orbitals("Fe"))
+        with self.assertRaises(ValueError):
+            pf.element_line("Xx", "1s")
+
+    def test_records_round_trip(self) -> None:
+        x, y, truth = au4f()
+        truth.components.append(
+            pf.Component(name="S", shape="step_erf", widths_from=truth.components[0].uid)
+        )
+        result = pf.fit_model(truth, x, y)
+        record = json.loads(json.dumps(pf.fit_record(result, source="Au4f")))
+        self.assertEqual(record["kind"], pf.FIT_KIND)
+        self.assertEqual(record["statistics"]["points"], 241)
+        restored = pf.model_from_record(record["model"])
+        self.assertEqual(
+            [c.uid for c in restored.components], [c.uid for c in result.model.components]
+        )
+        first = restored.components[0]
+        self.assertAlmostEqual(first.position.value, result.model.components[0].position.value)
+        self.assertEqual(first.position.error, result.model.components[0].position.error)
+        self.assertTrue(first.splitting.fixed)
+        self.assertEqual(restored.components[1].widths_from, first.uid)
+        self.assertEqual(restored.background, "shirley")
+
+
+class PeakFitWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def tearDown(self) -> None:
+        for window in self.app.topLevelWidgets():
+            if isinstance(window, PeakFitWindow):
+                window.close()
+                window.deleteLater()
+        self.app.processEvents()
+
+    def test_axis_modes_from_labels(self) -> None:
+        self.assertEqual(guess_axis_mode("Binding energy (eV)"), "binding")
+        self.assertEqual(guess_axis_mode("Kinetic energy"), "kinetic")
+        self.assertEqual(guess_axis_mode("Photon energy (eV)"), "xas")
+
+    def test_xps_fit_undo_export_and_save(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(
+            x[::-1], y[::-1], source_name="Au4f", x_label="Binding energy (eV)",
+            y_label="Counts",
+        )
+        self.assertEqual(window.axis_mode(), "binding")
+        self.assertTrue(window.plot.getViewBox().xInverted())
+        self.assertTrue(window.residual_plot.getViewBox().xInverted())
+        self.assertEqual(window.model.background, "shirley")
+        component = window.add_element_line("Au", "4f")
+        self.assertEqual(component.name, "Au 4f7/2")
+        self.assertAlmostEqual(component.position.value, 84.0)
+        self.assertTrue(component.doublet)
+        self.assertEqual(len(window.cards), 1)
+        # The XPS table gives 3.6 eV; 3.67 eV is the measured splitting.
+        window.cards[component.uid].rows["splitting"].spin.setValue(3.67)
+        self.assertEqual(component.splitting.value, 3.67)
+        result = window.run_fit()
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(window.model.components[0].position.value, 84.0, delta=0.01)
+        self.assertIn("± ", window.table.item(0, 1).text())
+        self.assertIn("R²", window.lbl_stats.text())
+        self.assertEqual(window.table.rowCount(), 2)
+
+        # Undo goes back to the starting values, Redo to the fit.
+        window.undo()
+        self.assertFalse(window._fitted)
+        self.assertAlmostEqual(window.model.components[0].position.value, 84.0)
+        window.redo()
+        self.assertTrue(window._fitted)
+
+        # An edit by hand drops the errors of the fit.
+        card = window.cards[window.model.components[0].uid]
+        card.rows["height"].spin.setValue(900.0)
+        self.assertEqual(window.model.components[0].height.value, 900.0)
+        self.assertFalse(window._fitted)
+        self.assertIsNone(window.model.components[0].position.error)
+        window.undo()
+        self.assertTrue(window._fitted)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fit.csv"
+            window.export_csv(path)
+            text = path.read_text(encoding="utf-8")
+        self.assertIn("# Component\tPosition", text)
+        self.assertIn("Binding energy (eV),data,fit,background,Au 4f7/2,Au 4f5/2", text)
+
+        payloads = []
+        window.result_ready.connect(payloads.append)
+        window.save_fit()
+        names = [name for _x, _y, name, _details in payloads[0]]
+        self.assertEqual(names, ["fit", "fit_background", "fit_Au 4f7/2", "fit_Au 4f5/2"])
+        record = payloads[0][0][3][pf.PEAK_FIT_METADATA_KEY]
+        self.assertEqual(record["source"], "Au4f")
+        self.assertEqual(len(record["components"]), 2)
+
+    def test_dragging_a_handle_moves_the_component(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        component = window.add_component("voigt")
+        handle = window._handles[component.uid]
+        base = float(np.interp(85.0, window._evaluation.x, window._evaluation.background))
+        handle.setPos(85.0, base + 300.0)
+        window._handle_moved(component.uid, handle)
+        self.assertAlmostEqual(component.position.value, 85.0)
+        self.assertAlmostEqual(component.height.value, 300.0, places=6)
+        card = window.cards[component.uid]
+        self.assertAlmostEqual(card.rows["position"].spin.value(), 85.0)
+        # A fixed value stays.
+        component.position.fixed = True
+        handle.setPos(86.0, base + 200.0)
+        window._handle_moved(component.uid, handle)
+        self.assertAlmostEqual(component.position.value, 85.0)
+
+    def test_xas_normalization_and_l23_template(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe_L23", x_label="Photon energy (eV)")
+        self.assertEqual(window.axis_mode(), "xas")
+        self.assertFalse(window.plot.getViewBox().xInverted())
+        self.assertTrue(window.btn_add_step.isVisibleTo(window))
+        window.set_normalized(True)
+        self.assertIsNotNone(window._normalization)
+        self.assertAlmostEqual(window._normalization["e0"], 708.0, delta=1.0)
+        window.apply_template("l23_edge")
+        names = [c.name for c in window.model.components]
+        self.assertEqual(names, ["L₃ step", "L₃", "L₂"])
+        step = window.model.components[0]
+        self.assertTrue(step.position.fixed)
+        self.assertAlmostEqual(step.splitting.value, 13.0, delta=0.3)
+        self.assertEqual(window.model.background, "constant")
+        result = window.run_fit()
+        self.assertGreater(result.r_squared, 0.99)
+        l3 = window.model.components[1]
+        self.assertAlmostEqual(l3.position.value, 708.5, delta=0.05)
+        window.set_normalized(False)
+        self.assertIsNone(window._normalization)
+
+    def test_templates_are_saved_and_applied(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.add_element_line("Au", "4f")
+        window.save_template("Au 4f metal")
+        other = PeakFitWindow(x, y, source_name="Au4f b", x_label="Binding energy (eV)")
+        other.apply_template("Au 4f metal")
+        self.assertEqual([c.name for c in other.model.components], ["Au 4f7/2"])
+        self.assertTrue(other.model.components[0].doublet)
+        other.delete_template("Au 4f metal")
+        self.assertNotIn("Au 4f metal", other._saved_templates())
+
+
+class PeakFitAppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+        self.window._suppress_close_save_prompt = True
+
+    def tearDown(self) -> None:
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def test_fit_a_z_profile_and_save_the_curves(self) -> None:
+        x, y, _truth = au4f()
+        # Every pixel holds the spectrum, so the z-profile of any area is it.
+        data = np.broadcast_to(y[:, None, None], (x.size, 4, 5)).astype(np.float32)
+        stack = xr.DataArray(
+            data, dims=("z", "y", "x"),
+            coords={"z": x, "y": np.arange(4.0), "x": np.arange(5.0)},
+        )
+        stack.coords["z"].attrs.update(long_name="Binding energy", units="eV")
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(stack, name="Au4f"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        self.window._set_active_window(item_id, display)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
+        self.window.plot_z_profile()
+        z_window = self.window.z_profile_window
+        self.window._maybe_set_1d_operations_target(z_window)
+        self.assertTrue(self.window.one_d_operations.btn_peak_fit.isEnabled())
+        self.window.one_d_operations.btn_peak_fit.click()
+        self.assertEqual(len(self.window.peak_fit_windows), 1)
+        fit_window = self.window.peak_fit_windows[0]
+        self.assertEqual(fit_window.axis_mode(), "binding")
+        fit_window.add_element_line("Au", "4f")
+        before = {i.item_id for i in self.window.experiment.items()}
+        shown_before = set(self.window.saved_profile_windows)
+        fit_window.save_fit()
+        added = [i for i in self.window.experiment.items() if i.item_id not in before]
+        self.assertEqual(len(added), 4)
+        self.assertTrue(added[0].name.startswith("Au4f_fit"), added[0].name)
+        details = get_analysis_metadata(added[0])["parameters"]["profile_operation"]
+        record = details[pf.PEAK_FIT_METADATA_KEY]
+        self.assertEqual(record["kind"], pf.FIT_KIND)
+        self.assertEqual(details["curve"], "fit")
+        # Only the fit opens; the other curves wait in the Data Browser.
+        self.assertEqual(len(set(self.window.saved_profile_windows) - shown_before), 1)
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual(self.window.peak_fit_windows, [])
+
+    def test_palette_command(self) -> None:
+        command = self.window._commands["peak_fit"]
+        self.assertFalse(command.is_enabled())
+
+
+if __name__ == "__main__":
+    unittest.main()

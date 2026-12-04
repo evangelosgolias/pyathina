@@ -59,6 +59,14 @@ backgrounds. Inspect the chosen range and background before accepting a
 subtraction; save the profile you intend to keep. These operations change the
 curve values, unlike **Style**.
 
+Fit peaks
+---------
+
+**Peak fitting...** in **1D data processing** fits the active curve with
+peaks (Voigt, Gaussian, Lorentzian, Doniach–Šunjić), doublets, XAS edge steps
+and a fitted Shirley, linear or constant background, with an error for each
+value and the area of each component. More: :doc:`how_to_peak_fitting`.
+
 Align a stack
 --------------
 

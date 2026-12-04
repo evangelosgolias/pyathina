@@ -1,0 +1,1511 @@
+"""The peak-fitting window: XPS core levels and XAS edges.
+
+The window fits the spectrum of a 1D profile with the model of
+:mod:`pyathina.peak_fit`. On the left: the energy axis (and, for XAS, the
+edge-step normalization), the background and one card per component, whose
+values can be typed, fixed (Fix) or dragged on the graph by the component's
+handle. On the right: the data, the fit, the background and each component,
+the fit range (drag its edges), the residuals and the table of positions,
+widths and areas. Run fit (⌘↩) fits; ⌘Z and ⇧⌘Z step through the changes.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import QSettings, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina import peak_fit as pf
+from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.settings import app_settings
+from pyathina.theme import apply_plot_theme, set_label_role, tokens
+from pyathina.toolbar import Toolbar, ToolButton
+from pyathina.ui_features import CompactDoubleSpinBox, FlowLayout
+
+AXIS_MODES = ("binding", "kinetic", "xas")
+AXIS_LABELS = {
+    "binding": "Binding energy (XPS)",
+    "kinetic": "Kinetic energy (XPS)",
+    "xas": "Photon energy (XAS)",
+}
+TEMPLATES_KEY = "peak_fit/templates"
+UNDO_LIMIT = 100
+
+
+def guess_axis_mode(x_label: str) -> str:
+    """Binding energy, kinetic energy or XAS from an axis name."""
+    text = str(x_label).casefold()
+    if "binding" in text:
+        return "binding"
+    if "kinetic" in text:
+        return "kinetic"
+    if "photon" in text or "hv" in text or "hν" in text:
+        return "xas"
+    return "binding"
+
+
+def _fmt(number, digits: int = 6) -> str:
+    if number is None or not np.isfinite(number):
+        return "—"
+    return f"{float(number):.{digits}g}"
+
+
+def _fmt_error(value, error) -> str:
+    if error is None or not np.isfinite(error):
+        return _fmt(value)
+    return f"{_fmt(value)} ± {_fmt(error, 2)}"
+
+
+class _ParameterRow:
+    """A parameter's name, value, Fix box and error in a card."""
+
+    def __init__(self, layout: QGridLayout, row: int, name: str, label: str = "") -> None:
+        self.name = name
+        self.label = QLabel(label or pf.PARAMETER_LABELS.get(name, name))
+        self.spin = CompactDoubleSpinBox(significant_digits=7)
+        self.spin.setRange(-1e15, 1e15)
+        self.spin.setDecimals(9)
+        self.spin.setKeyboardTracking(False)
+        self.spin.setMinimumWidth(96)
+        self.fix = QCheckBox()
+        self.fix.setToolTip("Fix: keep this value in the fit")
+        self.error = QLabel()
+        set_label_role(self.error, "hint")
+        layout.addWidget(self.label, row, 0)
+        layout.addWidget(self.spin, row, 1)
+        layout.addWidget(self.fix, row, 2, Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.error, row, 3)
+
+    def set_visible(self, visible: bool) -> None:
+        for widget in (self.label, self.spin, self.fix, self.error):
+            widget.setVisible(visible)
+
+
+class ComponentCard(QFrame):
+    """The values of one component: shape, parameters, doublet, widths."""
+
+    edited = pyqtSignal(str, str)  # uid, what changed ("value", "structure", "name")
+    remove_requested = pyqtSignal(str)
+    about_to_edit = pyqtSignal()
+
+    def __init__(self, window: PeakFitWindow, component: pf.Component) -> None:
+        super().__init__()
+        self._window = window
+        self.component = component
+        self._loading = False
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setObjectName("peakFitCard")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 5, 6, 6)
+        outer.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setSpacing(5)
+        self.chip = QLabel()
+        self.chip.setFixedSize(12, 12)
+        self.edit_name = QLineEdit()
+        self.edit_name.setMinimumWidth(70)
+        self.cmb_shape = QComboBox()
+        for key in pf.SHAPES:
+            self.cmb_shape.addItem(pf.SHAPE_LABELS[key], key)
+        self.chk_doublet = QCheckBox("Doublet")
+        self.chk_doublet.setToolTip(
+            "A spin–orbit partner: the same line at position + ΔE with Ratio "
+            "times its height"
+        )
+        self.btn_remove = QToolButton()
+        self.btn_remove.setText("✕")
+        self.btn_remove.setAutoRaise(True)
+        self.btn_remove.setToolTip("Remove this component")
+        head.addWidget(self.chip)
+        head.addWidget(self.edit_name, stretch=1)
+        head.addWidget(self.cmb_shape)
+        head.addWidget(self.chk_doublet)
+        head.addWidget(self.btn_remove)
+        outer.addLayout(head)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(2)
+        header_fix = QLabel("Fix")
+        header_error = QLabel("± error")
+        for label in (header_fix, header_error):
+            set_label_role(label, "hint")
+        grid.addWidget(header_fix, 0, 2, Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(header_error, 0, 3)
+        self.rows: dict[str, _ParameterRow] = {}
+        for index, name in enumerate(
+            ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"),
+            start=1,
+        ):
+            self.rows[name] = _ParameterRow(grid, index, name)
+        self.edit_partner = QLineEdit()
+        self.edit_partner.setPlaceholderText("Partner name")
+        self.lbl_partner = QLabel("Partner")
+        grid.addWidget(self.lbl_partner, 8, 0)
+        grid.addWidget(self.edit_partner, 8, 1, 1, 3)
+        self.lbl_widths = QLabel("Widths")
+        self.cmb_widths = QComboBox()
+        self.cmb_widths.setToolTip(
+            "Own widths, or the widths (and asymmetry) of another component"
+        )
+        grid.addWidget(self.lbl_widths, 9, 0)
+        grid.addWidget(self.cmb_widths, 9, 1, 1, 3)
+        grid.setColumnStretch(3, 1)
+        outer.addLayout(grid)
+
+        for name, row in self.rows.items():
+            row.spin.valueChanged.connect(
+                lambda value, key=name: self._value_changed(key, value)
+            )
+            row.fix.toggled.connect(lambda checked, key=name: self._fix_changed(key, checked))
+        self.edit_name.editingFinished.connect(self._name_changed)
+        self.edit_partner.editingFinished.connect(self._partner_changed)
+        self.cmb_shape.currentIndexChanged.connect(self._shape_changed)
+        self.chk_doublet.toggled.connect(self._doublet_changed)
+        self.cmb_widths.currentIndexChanged.connect(self._widths_changed)
+        self.btn_remove.clicked.connect(lambda: self.remove_requested.emit(self.component.uid))
+        self.refresh()
+
+    # -------------------------------------------------------- display
+    def refresh(self) -> None:
+        """Show the component's current values."""
+        self._loading = True
+        try:
+            component = self.component
+            model = self._window.model
+            color = component.color or pf.COMPONENT_COLORS[0]
+            self.chip.setStyleSheet(f"background: {color}; border-radius: 6px;")
+            if self.edit_name.text() != component.name:
+                self.edit_name.setText(component.name)
+            self.cmb_shape.setCurrentIndex(max(0, self.cmb_shape.findData(component.shape)))
+            self.chk_doublet.setChecked(component.doublet)
+            self.edit_partner.setText(component.partner)
+            linked = pf.width_source(model, component) is not component
+            used = set(component.parameter_names())
+            steps = self._window.spin_steps()
+            for name, row in self.rows.items():
+                row.set_visible(name in used)
+                row.label.setText(pf.parameter_label(component.shape, name))
+                holder = pf.owner(model, component, name)
+                parameter = getattr(holder, name)
+                row.spin.setSingleStep(steps.get(name, 0.1))
+                row.spin.setValue(float(parameter.value))
+                shared = linked and name in pf.WIDTH_PARAMETERS
+                row.spin.setEnabled(not shared)
+                row.fix.setEnabled(not shared)
+                row.fix.setChecked(bool(parameter.fixed))
+                if shared:
+                    row.error.setText(f"= {holder.name}")
+                else:
+                    row.error.setText(
+                        "" if parameter.error is None else f"± {_fmt(parameter.error, 2)}"
+                    )
+            for widget in (self.lbl_partner, self.edit_partner):
+                widget.setVisible(component.doublet)
+            self._fill_widths()
+        finally:
+            self._loading = False
+
+    def _fill_widths(self) -> None:
+        component = self.component
+        others = [
+            c for c in self._window.model.components
+            if c.uid != component.uid and not c.is_step
+        ]
+        visible = bool(others) and not component.is_step
+        self.lbl_widths.setVisible(visible)
+        self.cmb_widths.setVisible(visible)
+        self.cmb_widths.blockSignals(True)
+        self.cmb_widths.clear()
+        self.cmb_widths.addItem("Own widths", "")
+        for other in others:
+            self.cmb_widths.addItem(f"As {other.name}", other.uid)
+        index = self.cmb_widths.findData(component.widths_from)
+        self.cmb_widths.setCurrentIndex(index if index >= 0 else 0)
+        self.cmb_widths.blockSignals(False)
+
+    # -------------------------------------------------------- edits
+    def _value_changed(self, name: str, number: float) -> None:
+        if self._loading:
+            return
+        holder = pf.owner(self._window.model, self.component, name)
+        parameter = getattr(holder, name)
+        if float(parameter.value) == float(number):
+            return
+        self.about_to_edit.emit()
+        parameter.value = float(number)
+        self.edited.emit(self.component.uid, "value")
+
+    def _fix_changed(self, name: str, checked: bool) -> None:
+        if self._loading:
+            return
+        self.about_to_edit.emit()
+        getattr(pf.owner(self._window.model, self.component, name), name).fixed = bool(checked)
+        self.edited.emit(self.component.uid, "fix")
+
+    def _name_changed(self) -> None:
+        text = self.edit_name.text().strip()
+        if self._loading or not text or text == self.component.name:
+            return
+        self.about_to_edit.emit()
+        self.component.name = text
+        self.edited.emit(self.component.uid, "name")
+
+    def _partner_changed(self) -> None:
+        text = self.edit_partner.text().strip()
+        if self._loading or text == self.component.partner:
+            return
+        self.about_to_edit.emit()
+        self.component.partner = text
+        self.edited.emit(self.component.uid, "name")
+
+    def _shape_changed(self) -> None:
+        shape = str(self.cmb_shape.currentData())
+        if self._loading or shape == self.component.shape:
+            return
+        self.about_to_edit.emit()
+        was_step = self.component.is_step
+        self.component.shape = shape
+        if self.component.is_step != was_step:
+            self.component.widths_from = ""
+        self.edited.emit(self.component.uid, "structure")
+
+    def _doublet_changed(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self.about_to_edit.emit()
+        self.component.doublet = bool(checked)
+        if checked and not self.component.partner:
+            self.component.partner = f"{self.component.name} (2)"
+        self.edited.emit(self.component.uid, "structure")
+
+    def _widths_changed(self) -> None:
+        if self._loading:
+            return
+        uid = str(self.cmb_widths.currentData() or "")
+        if uid == self.component.widths_from:
+            return
+        self.about_to_edit.emit()
+        self.component.widths_from = uid
+        if uid and pf.width_source(self._window.model, self.component) is self.component:
+            self.component.widths_from = ""  # a loop
+        self.edited.emit(self.component.uid, "structure")
+
+
+class ElementLineDialog(QDialog):
+    """Pick an element and a core level: a component (a doublet for p, d
+    and f levels) at its binding energy from the XPS table."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add an element line")
+        layout = QFormLayout(self)
+        self.edit_element = QLineEdit()
+        self.edit_element.setPlaceholderText("Fe, Au, C…")
+        self.cmb_orbital = QComboBox()
+        self.lbl_line = QLabel()
+        set_label_role(self.lbl_line, "hint")
+        self.lbl_line.setWordWrap(True)
+        layout.addRow("Element", self.edit_element)
+        layout.addRow("Level", self.cmb_orbital)
+        layout.addRow(self.lbl_line)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+        self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.edit_element.textChanged.connect(self._element_changed)
+        self.cmb_orbital.currentIndexChanged.connect(self._describe)
+        self._element_changed()
+
+    def _element_changed(self) -> None:
+        self.cmb_orbital.blockSignals(True)
+        self.cmb_orbital.clear()
+        for orbital in pf.element_orbitals(self.edit_element.text()):
+            self.cmb_orbital.addItem(orbital)
+        # The usual analysis level first: the strongest p, d or f doublet.
+        for preferred in ("4f", "3d", "2p", "1s"):
+            index = self.cmb_orbital.findText(preferred)
+            if index >= 0:
+                self.cmb_orbital.setCurrentIndex(index)
+                break
+        self.cmb_orbital.blockSignals(False)
+        self._describe()
+
+    def _describe(self) -> None:
+        line = self.line()
+        self.ok_button.setEnabled(line is not None)
+        if line is None:
+            self.lbl_line.setText("Type an element symbol.")
+            return
+        text = f"{line['name']} at {line['position']:.6g} eV"
+        if line["doublet"]:
+            text += (
+                f", with {line['partner']} {line['splitting']:.4g} eV higher "
+                f"at {line['ratio']:.3g} × the height"
+            )
+        self.lbl_line.setText(text + ". Starting values from the XPS table.")
+
+    def line(self) -> dict | None:
+        orbital = self.cmb_orbital.currentText()
+        if not orbital:
+            return None
+        try:
+            return pf.element_line(self.edit_element.text(), orbital)
+        except ValueError:
+            return None
+
+
+class PeakFitWindow(QMainWindow):
+    """Fit a spectrum with peaks, steps and a background."""
+
+    # [(x, y, name, details), …]: the fit, the background and each line.
+    result_ready = pyqtSignal(object)
+    closed = pyqtSignal(object)
+
+    def __init__(
+        self,
+        x_values,
+        y_values,
+        *,
+        source_name: str,
+        x_label: str = "Energy",
+        y_label: str = "Signal",
+        parent=None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle(f"Peak fitting — {source_name}")
+        self.resize(1240, 780)
+        x = np.asarray(x_values, dtype=np.float64).reshape(-1)
+        y = np.asarray(y_values, dtype=np.float64).reshape(-1)
+        keep = np.isfinite(x) & np.isfinite(y)
+        order = np.argsort(x[keep], kind="stable")
+        self._x_raw = x[keep][order]
+        self._y_raw = y[keep][order]
+        if self._x_raw.size < 3:
+            raise ValueError("The spectrum needs at least three points to fit.")
+        self._x = self._x_raw
+        self._y = self._y_raw
+        self.source_name = str(source_name)
+        self._x_label = str(x_label)
+        self._y_label = str(y_label)
+        self.model = pf.FitModel(
+            fit_range=(float(self._x_raw[0]), float(self._x_raw[-1])),
+            x_reference=float(self._x_raw[0]),
+        )
+        self.result: pf.FitResult | None = None
+        self._fitted = False
+        self._normalization: dict | None = None
+        self._norm_regions = pf.default_normalization_regions(self._x_raw)
+        self._undo: list[tuple[pf.FitModel, bool]] = []
+        self._redo: list[tuple[pf.FitModel, bool]] = []
+        self.cards: dict[str, ComponentCard] = {}
+        self._line_items: list[tuple] = []
+        self._handles: dict[str, pg.TargetItem] = {}
+        self._moving_handles = False
+        self._handle_drag_saved = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(30)
+        self._refresh_timer.timeout.connect(self.refresh)
+
+        central = QWidget(self)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(6)
+        outer.addWidget(self._build_toolbar())
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        body.addWidget(self._build_controls())
+        body.addWidget(self._build_plots(), stretch=1)
+        outer.addLayout(body, stretch=1)
+        self.lbl_readout = QLabel(" ")
+        set_label_role(self.lbl_readout, "hint")
+        outer.addWidget(self.lbl_readout)
+        self.setCentralWidget(central)
+
+        QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.run_fit)
+        QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
+        QShortcut(QKeySequence.StandardKey.Redo, self, activated=self.redo)
+
+        mode = guess_axis_mode(self._x_label)
+        self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
+        self._apply_axis_mode(mode, initial=True)
+        self._rebuild_cards()
+        self._update_history_buttons()
+        self.refresh()
+        self.plot.autoRange()
+
+    # ------------------------------------------------------------ building
+    def _build_toolbar(self) -> QWidget:
+        self.btn_fit = ToolButton(
+            "Run fit", "run", primary=True,
+            tooltip="Fit the free parameters to the data in the fit range  (⌘↩)",
+        )
+        self.btn_undo = ToolButton("Undo", "undo", tooltip="Undo the last change  (⌘Z)")
+        self.btn_redo = ToolButton("Redo", "redo", tooltip="Redo  (⇧⌘Z)")
+        self.btn_components = ToolButton(
+            "Components", "curves", checkable=True,
+            tooltip="Show each component under the fit",
+        )
+        self.btn_components.setChecked(True)
+        self.btn_components.set_state("on")
+        self.btn_residuals = ToolButton(
+            "Residuals", "stats", checkable=True,
+            tooltip="Show the residuals (data − fit) under the graph",
+        )
+        self.btn_residuals.setChecked(True)
+        self.btn_residuals.set_state("on")
+        self.btn_copy_table = ToolButton(
+            "Copy table", "copy", tooltip="Copy the table of components, tab separated",
+        )
+        self.btn_export = ToolButton(
+            "Export", "export",
+            tooltip="Save the curves and the table of components as CSV",
+        )
+        self.btn_save = ToolButton(
+            "Save fit", "save",
+            tooltip="Save the fit, the background and each component to the "
+            "Data Browser, with how they were made",
+        )
+        bar = Toolbar()
+        bar.add_group(self.btn_fit, self.btn_undo, self.btn_redo)
+        bar.add_group(self.btn_components, self.btn_residuals)
+        bar.add_end(self.btn_copy_table, self.btn_export, self.btn_save)
+        self.btn_fit.clicked.connect(self.run_fit)
+        self.btn_undo.clicked.connect(self.undo)
+        self.btn_redo.clicked.connect(self.redo)
+        self.btn_components.toggled.connect(self._components_toggled)
+        self.btn_residuals.toggled.connect(self._residuals_toggled)
+        self.btn_copy_table.clicked.connect(self.copy_table)
+        self.btn_export.clicked.connect(self._export_clicked)
+        self.btn_save.clicked.connect(self.save_fit)
+        return bar
+
+    def _build_controls(self) -> QWidget:
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(8)
+        source = QLabel(self.source_name)
+        source.setWordWrap(True)
+        set_label_role(source, "heading")
+        layout.addWidget(source)
+
+        spectrum = QGroupBox("Spectrum")
+        spectrum_layout = QGridLayout(spectrum)
+        spectrum_layout.setContentsMargins(8, 6, 8, 8)
+        self.cmb_axis = QComboBox()
+        for mode in AXIS_MODES:
+            self.cmb_axis.addItem(AXIS_LABELS[mode], mode)
+        self.cmb_axis.setToolTip(
+            "Binding energy: the axis runs from high to low, the background "
+            "and the metal tails grow toward high energy. XAS: edge steps "
+            "and normalization."
+        )
+        self.chk_normalize = QCheckBox("Normalize: edge step = 1")
+        self.chk_normalize.setToolTip(
+            "Subtract a line through the pre-edge region (blue) and divide by "
+            "the edge step at E0, from a line through the post-edge region "
+            "(green). Drag the regions on the graph."
+        )
+        self.lbl_norm = QLabel()
+        set_label_role(self.lbl_norm, "hint")
+        self.lbl_norm.setWordWrap(True)
+        spectrum_layout.addWidget(QLabel("Axis"), 0, 0)
+        spectrum_layout.addWidget(self.cmb_axis, 0, 1)
+        spectrum_layout.addWidget(self.chk_normalize, 1, 0, 1, 2)
+        spectrum_layout.addWidget(self.lbl_norm, 2, 0, 1, 2)
+        layout.addWidget(spectrum)
+
+        background = QGroupBox("Background")
+        background_layout = QGridLayout(background)
+        background_layout.setContentsMargins(8, 6, 8, 8)
+        background_layout.setHorizontalSpacing(6)
+        background_layout.setVerticalSpacing(2)
+        self.cmb_background = QComboBox()
+        for key in pf.BACKGROUNDS:
+            self.cmb_background.addItem(pf.BACKGROUND_LABELS[key], key)
+        self.cmb_background.setToolTip(
+            "Shirley, Linear and Constant are fitted with the peaks; Shirley "
+            "(data) and Tougaard (data) come from the data and stay fixed"
+        )
+        background_layout.addWidget(self.cmb_background, 0, 0, 1, 4)
+        self.background_rows: dict[str, _ParameterRow] = {}
+        for index, name in enumerate(("offset", "slope", "shirley"), start=1):
+            label = {"offset": "Offset", "slope": "Slope", "shirley": "Shirley k"}[name]
+            row = _ParameterRow(background_layout, index, name, label)
+            row.spin.valueChanged.connect(
+                lambda number, key=name: self._background_value_changed(key, number)
+            )
+            row.fix.toggled.connect(
+                lambda checked, key=name: self._background_fix_changed(key, checked)
+            )
+            self.background_rows[name] = row
+        background_layout.setColumnStretch(3, 1)
+        layout.addWidget(background)
+
+        components = QGroupBox("Components")
+        components_layout = QVBoxLayout(components)
+        components_layout.setContentsMargins(6, 6, 6, 6)
+        components_layout.setSpacing(6)
+        buttons = FlowLayout(spacing=4)
+        self.btn_add_peak = QPushButton("+ Peak")
+        peak_menu = QMenu(self.btn_add_peak)
+        for shape in pf.PEAK_SHAPES:
+            peak_menu.addAction(
+                pf.SHAPE_LABELS[shape], lambda checked=False, s=shape: self.add_component(s)
+            )
+        self.btn_add_peak.setMenu(peak_menu)
+        self.btn_add_peak.setToolTip("A peak where the data rise most above the model")
+        self.btn_add_line = QPushButton("+ Element…")
+        self.btn_add_line.setToolTip(
+            "A core level from the XPS table: p, d and f levels as doublets"
+        )
+        self.btn_add_step = QPushButton("+ Step")
+        step_menu = QMenu(self.btn_add_step)
+        for shape in pf.STEP_SHAPES:
+            step_menu.addAction(
+                pf.SHAPE_LABELS[shape], lambda checked=False, s=shape: self.add_component(s)
+            )
+        self.btn_add_step.setMenu(step_menu)
+        self.btn_add_step.setToolTip("An edge step (XAS) at the steepest rise")
+        self.btn_templates = QPushButton("Templates")
+        self.templates_menu = QMenu(self.btn_templates)
+        self.templates_menu.aboutToShow.connect(self._fill_templates_menu)
+        self.btn_templates.setMenu(self.templates_menu)
+        for button in (self.btn_add_peak, self.btn_add_line, self.btn_add_step, self.btn_templates):
+            buttons.addWidget(button)
+        components_layout.addLayout(buttons)
+        self.cards_layout = QVBoxLayout()
+        self.cards_layout.setSpacing(6)
+        components_layout.addLayout(self.cards_layout)
+        self.lbl_no_components = QLabel(
+            "No components yet: + Peak puts one where the data rise most."
+        )
+        self.lbl_no_components.setWordWrap(True)
+        set_label_role(self.lbl_no_components, "hint")
+        components_layout.addWidget(self.lbl_no_components)
+        layout.addWidget(components)
+        layout.addStretch()
+
+        self.cmb_axis.currentIndexChanged.connect(
+            lambda: self.set_axis_mode(str(self.cmb_axis.currentData()))
+        )
+        self.chk_normalize.toggled.connect(self.set_normalized)
+        self.cmb_background.currentIndexChanged.connect(
+            lambda: self.set_background(str(self.cmb_background.currentData()))
+        )
+        self.btn_add_line.clicked.connect(self._add_element_line_clicked)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        scroll.setMinimumWidth(390)
+        scroll.setMaximumWidth(470)
+        return scroll
+
+    def _build_plots(self) -> QWidget:
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.plot = pg.PlotWidget()
+        apply_plot_theme(self.plot)
+        add_corner_copy_button(self.plot)
+        self.plot.showGrid(x=True, y=True, alpha=0.2)
+        self.plot.setLabel("bottom", self._x_label)
+        self.plot.setLabel("left", self._y_label)
+        foreground = tokens().plot_fg
+        self.data_item = self.plot.plot(
+            [], [], pen=None, symbol="o", symbolSize=5,
+            symbolBrush=pg.mkBrush(foreground), symbolPen=None, name="Data",
+        )
+        self.background_item = self.plot.plot(
+            [], [], pen=pg.mkPen("#8a8a8a", width=1.6, style=Qt.PenStyle.DashLine),
+        )
+        self.background_item.setZValue(5)
+        self.fit_item = self.plot.plot([], [], pen=pg.mkPen("#d62728", width=2.2))
+        self.fit_item.setZValue(10)
+        self.range_region = pg.LinearRegionItem(
+            values=self.model.fit_range,
+            brush=pg.mkBrush(0, 0, 0, 0),
+            pen=pg.mkPen("#5f6b7a", width=1.4, style=Qt.PenStyle.DashLine),
+            hoverBrush=pg.mkBrush(95, 107, 122, 20),
+        )
+        self.range_region.setZValue(-5)
+        self.range_region.setToolTip("The fit range: drag its edges")
+        self.plot.addItem(self.range_region)
+        self.range_region.sigRegionChanged.connect(self._range_changed)
+        self.pre_region = pg.LinearRegionItem(
+            values=self._norm_regions["pre"], brush=pg.mkBrush(47, 109, 181, 35),
+            pen=pg.mkPen("#2f6db5", width=1.2),
+        )
+        self.post_region = pg.LinearRegionItem(
+            values=self._norm_regions["post"], brush=pg.mkBrush(0, 158, 115, 35),
+            pen=pg.mkPen("#009e73", width=1.2),
+        )
+        for region in (self.pre_region, self.post_region):
+            region.setZValue(-6)
+            region.setVisible(False)
+            region.sigRegionChangeFinished.connect(self._normalization_regions_changed)
+            self.plot.addItem(region)
+        self.e0_line = pg.InfiniteLine(
+            angle=90, pen=pg.mkPen("#2f6db5", width=1, style=Qt.PenStyle.DotLine),
+            label="E0", labelOpts={"position": 0.95, "color": "#2f6db5"},
+        )
+        self.e0_line.setVisible(False)
+        self.plot.addItem(self.e0_line)
+
+        self.residual_plot = pg.PlotWidget()
+        apply_plot_theme(self.residual_plot)
+        add_corner_copy_button(self.residual_plot)
+        self.residual_plot.showGrid(x=True, y=True, alpha=0.2)
+        self.residual_plot.setLabel("left", "Residual")
+        self.residual_plot.setXLink(self.plot)
+        self.residual_plot.addItem(
+            pg.InfiniteLine(0.0, angle=0, pen=pg.mkPen("#8a8a8a", width=1))
+        )
+        self.residual_item = self.residual_plot.plot(
+            [], [], pen=None, symbol="o", symbolSize=4,
+            symbolBrush=pg.mkBrush(foreground), symbolPen=None,
+        )
+        self.residual_plot.setMaximumHeight(200)
+        for view in (self.plot, self.residual_plot):
+            view.getAxis("left").enableAutoSIPrefix(False)
+
+        table_box = QWidget()
+        table_layout = QVBoxLayout(table_box)
+        table_layout.setContentsMargins(0, 0, 0, 0)
+        table_layout.setSpacing(3)
+        self.lbl_stats = QLabel()
+        self.lbl_stats.setWordWrap(True)
+        set_label_role(self.lbl_stats, "hint")
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["Component", "Position", "Height", "FWHM", "Area", "Area %"]
+        )
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table_layout.addWidget(self.lbl_stats)
+        table_layout.addWidget(self.table)
+
+        splitter.addWidget(self.plot)
+        splitter.addWidget(self.residual_plot)
+        splitter.addWidget(table_box)
+        splitter.setSizes([430, 140, 170])
+        self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
+        return splitter
+
+    # -------------------------------------------------------------- state
+    def spin_steps(self) -> dict[str, float]:
+        span = float(self._x[-1] - self._x[0]) or 1.0
+        height = float(np.ptp(self._y)) or 1.0
+        return {
+            "position": span / 400.0,
+            "height": height / 100.0,
+            "fwhm_g": span / 800.0,
+            "fwhm_l": span / 800.0,
+            "asymmetry": 0.01,
+            "splitting": span / 400.0,
+            "ratio": 0.01,
+            "offset": height / 100.0,
+            "slope": height / span / 100.0,
+            "shirley": 0.001,
+        }
+
+    def axis_mode(self) -> str:
+        return str(self.cmb_axis.currentData() or "binding")
+
+    def _snapshot(self) -> None:
+        """Keep the model before a change, for Undo."""
+        self._undo.append((self.model.copy(), self._fitted))
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+        self._update_history_buttons()
+
+    def _update_history_buttons(self) -> None:
+        self.btn_undo.setEnabled(bool(self._undo))
+        self.btn_redo.setEnabled(bool(self._redo))
+
+    def undo(self) -> None:
+        if not self._undo:
+            return
+        self._redo.append((self.model.copy(), self._fitted))
+        model, fitted = self._undo.pop()
+        self._restore(model, fitted)
+
+    def redo(self) -> None:
+        if not self._redo:
+            return
+        self._undo.append((self.model.copy(), self._fitted))
+        model, fitted = self._redo.pop()
+        self._restore(model, fitted)
+
+    def _restore(self, model: pf.FitModel, fitted: bool) -> None:
+        self.model = model
+        self._fitted = fitted
+        self._sync_model_widgets()
+        self._rebuild_cards()
+        self._update_history_buttons()
+        self.refresh()
+
+    def _sync_model_widgets(self) -> None:
+        """Show the model's background and fit range."""
+        for widget in (self.cmb_background, self.range_region):
+            widget.blockSignals(True)
+        self.cmb_background.setCurrentIndex(
+            max(0, self.cmb_background.findData(self.model.background))
+        )
+        if self.model.fit_range is not None:
+            self.range_region.setRegion(self.model.fit_range)
+        for widget in (self.cmb_background, self.range_region):
+            widget.blockSignals(False)
+        self._refresh_background_rows()
+
+    def _model_edited(self) -> None:
+        """A value changed by hand: the errors belong to the last fit."""
+        self._fitted = False
+        self._clear_errors()
+        self._schedule_refresh()
+
+    def _clear_errors(self) -> None:
+        for component in self.model.components:
+            for name in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
+                getattr(component, name).error = None
+        for name in ("offset", "slope", "shirley"):
+            getattr(self.model, name).error = None
+
+    def _schedule_refresh(self) -> None:
+        self._refresh_timer.start()
+
+    # --------------------------------------------------------- axis, data
+    def set_axis_mode(self, mode: str) -> None:
+        if mode not in AXIS_MODES:
+            return
+        if self.cmb_axis.currentData() != mode:
+            self.cmb_axis.blockSignals(True)
+            self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(mode))
+            self.cmb_axis.blockSignals(False)
+        self._snapshot()
+        self._apply_axis_mode(mode)
+        self._model_edited()
+
+    def _apply_axis_mode(self, mode: str, *, initial: bool = False) -> None:
+        self.model.binding_energy = mode == "binding"
+        self._invert_axes(mode == "binding")
+        xas = mode == "xas"
+        self.chk_normalize.setVisible(xas)
+        self.lbl_norm.setVisible(xas)
+        self.btn_add_step.setVisible(xas)
+        if not xas and self.chk_normalize.isChecked():
+            self.chk_normalize.setChecked(False)
+        if initial or not self.model.components:
+            self.model.background = "linear" if xas else "shirley"
+            self._initialize_background()
+            self._sync_model_widgets()
+        self._update_normalization_widgets()
+
+    def _initialize_background(self) -> None:
+        if self.axis_mode() == "xas":
+            pf.initialize_edge_background(self.model, self._x, self._y)
+        else:
+            pf.initialize_background(self.model, self._x, self._y)
+
+    def _invert_axes(self, invert: bool) -> None:
+        for view in (self.plot, self.residual_plot):
+            view.getViewBox().invertX(bool(invert))
+
+    def set_normalized(self, on: bool) -> None:
+        on = bool(on) and self.axis_mode() == "xas"
+        if self.chk_normalize.isChecked() != on:
+            self.chk_normalize.blockSignals(True)
+            self.chk_normalize.setChecked(on)
+            self.chk_normalize.blockSignals(False)
+        self._apply_normalization(on)
+
+    def _apply_normalization(self, on: bool) -> None:
+        old_spread = float(np.ptp(self._y)) or 1.0
+        if on:
+            try:
+                normalized, details = pf.normalize_xas(
+                    self._x_raw, self._y_raw,
+                    pre=self._norm_regions["pre"], post=self._norm_regions["post"],
+                )
+            except ValueError as exc:
+                self._normalization = None
+                self._y = self._y_raw
+                self.chk_normalize.blockSignals(True)
+                self.chk_normalize.setChecked(False)
+                self.chk_normalize.blockSignals(False)
+                self.lbl_norm.setText(str(exc))
+                self._update_normalization_widgets()
+                self.refresh()
+                return
+            self._normalization = details
+            self._y = normalized
+        else:
+            self._normalization = None
+            self._y = self._y_raw
+        scale = (float(np.ptp(self._y)) or 1.0) / old_spread
+        for component in self.model.components:
+            component.height.value *= scale
+        self._initialize_background()
+        self._fitted = False
+        self._clear_errors()
+        self._sync_model_widgets()
+        for card in self.cards.values():
+            card.refresh()
+        self._update_normalization_widgets()
+        self.plot.setLabel("left", "Normalized" if on else self._y_label)
+        self.refresh()
+        self.plot.autoRange()
+
+    def _normalization_regions_changed(self) -> None:
+        self._norm_regions = {
+            "pre": tuple(sorted(self.pre_region.getRegion())),
+            "post": tuple(sorted(self.post_region.getRegion())),
+        }
+        if self._normalization is not None:
+            self._apply_normalization(True)
+
+    def _update_normalization_widgets(self) -> None:
+        on = self._normalization is not None
+        xas = self.axis_mode() == "xas"
+        for region in (self.pre_region, self.post_region):
+            region.setVisible(xas and self.chk_normalize.isChecked())
+        self.e0_line.setVisible(on)
+        if on:
+            self.e0_line.setValue(self._normalization["e0"])
+            self.lbl_norm.setText(
+                f"E0 {self._normalization['e0']:.6g}, edge step "
+                f"{self._normalization['edge_step']:.4g}. Drag the pre-edge "
+                "(blue) and post-edge (green) regions."
+            )
+        elif xas and not self.lbl_norm.text():
+            self.lbl_norm.setText("Off: the fit uses the spectrum as measured.")
+
+    # ---------------------------------------------------------- background
+    def set_background(self, kind: str) -> None:
+        if kind not in pf.BACKGROUNDS or kind == self.model.background:
+            return
+        self._snapshot()
+        self.model.background = kind
+        self._initialize_background()
+        self._sync_model_widgets()
+        self._model_edited()
+
+    def _refresh_background_rows(self) -> None:
+        used = pf.BACKGROUND_PARAMETERS.get(self.model.background, ())
+        steps = self.spin_steps()
+        for name, row in self.background_rows.items():
+            parameter = getattr(self.model, name)
+            row.set_visible(name in used)
+            row.spin.blockSignals(True)
+            row.fix.blockSignals(True)
+            row.spin.setSingleStep(steps[name])
+            row.spin.setValue(float(parameter.value))
+            row.fix.setChecked(bool(parameter.fixed))
+            row.spin.blockSignals(False)
+            row.fix.blockSignals(False)
+            row.error.setText("" if parameter.error is None else f"± {_fmt(parameter.error, 2)}")
+
+    def _background_value_changed(self, name: str, number: float) -> None:
+        parameter = getattr(self.model, name)
+        if float(parameter.value) == float(number):
+            return
+        self._snapshot()
+        parameter.value = float(number)
+        self._model_edited()
+
+    def _background_fix_changed(self, name: str, checked: bool) -> None:
+        self._snapshot()
+        getattr(self.model, name).fixed = bool(checked)
+        self._model_edited()
+
+    # --------------------------------------------------------- components
+    def add_component(self, shape: str = "voigt") -> pf.Component | None:
+        try:
+            component = pf.suggest_component(self.model, self._x, self._y, shape=shape)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return None
+        self._snapshot()
+        first = not self.model.components
+        self.model.components.append(component)
+        if first:
+            self._initialize_background()
+            self._sync_model_widgets()
+        self._rebuild_cards()
+        self._model_edited()
+        return component
+
+    def add_element_line(self, symbol: str, orbital: str) -> pf.Component | None:
+        line = pf.element_line(symbol, orbital)
+        component = self._component_at(line["position"], name=line["name"])
+        if component is None:
+            return None
+        if line["doublet"]:
+            direction = 1.0 if self.model.binding_energy else -1.0
+            component.doublet = True
+            component.partner = line["partner"]
+            component.splitting = pf.Parameter(direction * float(line["splitting"]), True)
+            component.ratio = pf.Parameter(float(line["ratio"]), True)
+        self._rebuild_cards()
+        self._model_edited()
+        return component
+
+    def _component_at(self, position: float, *, name: str) -> pf.Component | None:
+        """A Voigt at ``position`` (when inside the fit range; else where the
+        data rise most), as tall as the data above the model there."""
+        try:
+            component = pf.suggest_component(self.model, self._x, self._y)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return None
+        low, high = sorted(self.model.fit_range or (self._x[0], self._x[-1]))
+        if (
+            self.axis_mode() == "binding"
+            and low <= position <= high
+        ):
+            current = pf.evaluate(self.model, [position]).total[0] if self.model.components else None
+            data = float(np.interp(position, self._x, self._y))
+            base = current if current is not None else float(
+                np.interp(position, self._x, self._baseline_guess())
+            )
+            component.position.value = float(position)
+            component.height.value = max(data - base, float(np.ptp(self._y)) / 20.0)
+        component.name = name
+        self._snapshot()
+        first = not self.model.components
+        self.model.components.append(component)
+        if first:
+            self._initialize_background()
+            self._sync_model_widgets()
+        return component
+
+    def _baseline_guess(self) -> np.ndarray:
+        count = max(1, self._x.size // 20)
+        left, right = float(np.mean(self._y[:count])), float(np.mean(self._y[-count:]))
+        return left + (right - left) * (self._x - self._x[0]) / ((self._x[-1] - self._x[0]) or 1.0)
+
+    def _add_element_line_clicked(self) -> None:
+        dialog = ElementLineDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        line = dialog.line()
+        if line is None:
+            return
+        self.add_element_line(dialog.edit_element.text(), dialog.cmb_orbital.currentText())
+
+    def remove_component(self, uid: str) -> None:
+        component = self.model.find(uid)
+        if component is None:
+            return
+        self._snapshot()
+        self.model.components.remove(component)
+        for other in self.model.components:
+            if other.widths_from == uid:
+                # Keep the widths it had.
+                for name in pf.WIDTH_PARAMETERS:
+                    setattr(other, name, pf.Parameter(
+                        float(getattr(component, name).value), getattr(component, name).fixed
+                    ))
+                other.widths_from = ""
+        self._rebuild_cards()
+        self._model_edited()
+
+    def _rebuild_cards(self) -> None:
+        for card in self.cards.values():
+            self.cards_layout.removeWidget(card)
+            card.deleteLater()
+        self.cards = {}
+        for component in self.model.components:
+            card = ComponentCard(self, component)
+            card.about_to_edit.connect(self._snapshot)
+            card.edited.connect(self._card_edited)
+            card.remove_requested.connect(self.remove_component)
+            self.cards_layout.addWidget(card)
+            self.cards[component.uid] = card
+        self.lbl_no_components.setVisible(not self.model.components)
+        self._rebuild_line_items()
+
+    def _card_edited(self, uid: str, what: str) -> None:
+        if what in ("structure", "name"):
+            for card in self.cards.values():
+                card.refresh()
+            if what == "structure":
+                self._rebuild_line_items()
+        elif what in ("value", "fix"):
+            # Linked widths show in the cards that use them.
+            for card in self.cards.values():
+                if card.component.uid != uid:
+                    card.refresh()
+        self._model_edited()
+
+    # ----------------------------------------------------------- templates
+    def _fill_templates_menu(self) -> None:
+        menu = self.templates_menu
+        menu.clear()
+        xas = self.axis_mode() == "xas"
+        if xas:
+            menu.addAction("K edge: step and peak", lambda: self.apply_template("k_edge"))
+            menu.addAction(
+                "L₂,₃ edge: two steps (2:1) and two peaks",
+                lambda: self.apply_template("l23_edge"),
+            )
+        else:
+            menu.addAction(
+                "Metal: Doniach–Šunjić", lambda: self.add_component("doniach_sunjic")
+            )
+        saved = self._saved_templates()
+        if saved:
+            menu.addSeparator()
+            for name in sorted(saved):
+                menu.addAction(name, lambda checked=False, n=name: self.apply_template(n))
+        menu.addSeparator()
+        save = menu.addAction("Save as template…", self._save_template_clicked)
+        save.setEnabled(bool(self.model.components))
+        if saved:
+            delete_menu = menu.addMenu("Delete template")
+            for name in sorted(saved):
+                delete_menu.addAction(
+                    name, lambda checked=False, n=name: self.delete_template(n)
+                )
+
+    @staticmethod
+    def _saved_templates() -> dict:
+        try:
+            saved = json.loads(str(app_settings().value(TEMPLATES_KEY, "{}") or "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def save_template(self, name: str) -> None:
+        name = str(name).strip()
+        if not name:
+            return
+        saved = self._saved_templates()
+        record = pf.model_to_record(self.model)
+        record["axis"] = self.axis_mode()
+        for component in record["components"]:
+            for key in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
+                component[key].pop("error", None)
+        saved[name] = record
+        settings: QSettings = app_settings()
+        settings.setValue(TEMPLATES_KEY, json.dumps(saved))
+
+    def delete_template(self, name: str) -> None:
+        saved = self._saved_templates()
+        if saved.pop(name, None) is not None:
+            app_settings().setValue(TEMPLATES_KEY, json.dumps(saved))
+
+    def _save_template_clicked(self) -> None:
+        name, ok = QInputDialog.getText(
+            self, "Save as template",
+            "Name (components, shapes, links and the background):",
+        )
+        if ok and name.strip():
+            self.save_template(name.strip())
+
+    def apply_template(self, name: str) -> None:
+        if name == "k_edge":
+            self._xas_template(two_edges=False)
+            return
+        if name == "l23_edge":
+            self._xas_template(two_edges=True)
+            return
+        record = self._saved_templates().get(name)
+        if not isinstance(record, dict):
+            return
+        self._snapshot()
+        template = pf.model_from_record(record)
+        self.model.components = template.components
+        self.model.background = template.background
+        for key in ("offset", "slope", "shirley"):
+            setattr(self.model, key, getattr(template, key))
+        mode = record.get("axis")
+        if mode in AXIS_MODES and mode != self.axis_mode():
+            self.cmb_axis.blockSignals(True)
+            self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(mode))
+            self.cmb_axis.blockSignals(False)
+            self.model.binding_energy = mode == "binding"
+            self._invert_axes(mode == "binding")
+        self._sync_model_widgets()
+        self._rebuild_cards()
+        self._model_edited()
+
+    def _xas_template(self, *, two_edges: bool) -> None:
+        """Arctan steps at the edge (two at 2:1 for L₃ and L₂, 13 eV apart
+        to start) and Gaussian white lines on top."""
+        self._snapshot()
+        self.model.components = []
+        self.model.background = "constant" if self._normalization else "linear"
+        self._initialize_background()
+        step = pf.suggest_component(self.model, self._x, self._y, shape="step_arctan")
+        jump = float(step.height.value)
+        span = float(self._x[-1] - self._x[0]) or 1.0
+        if two_edges:
+            step.name = "L₃ step"
+            step.doublet = True
+            step.partner = "L₂ step"
+            step.splitting = pf.Parameter(min(13.0, span / 3.0), False)
+            step.ratio = pf.Parameter(0.5, True)
+            step.height.value = jump / 1.5
+        else:
+            step.name = "Edge step"
+        step.fwhm_l.value = max(span / 60.0, 3.0 * span / max(self._x.size - 1, 1))
+        self.model.components.append(step)
+        peaks = []
+        for name in (("L₃", "L₂") if two_edges else ("White line",)):
+            peak = pf.suggest_component(self.model, self._x, self._y, shape="gaussian")
+            peak.name = name
+            self.model.components.append(peak)
+            peaks.append(peak)
+        if two_edges:
+            # As in the sum-rule analysis: the steps under the two white
+            # lines, 2:1.
+            l3, l2 = sorted(peaks, key=lambda c: c.position.value)
+            step.position = pf.Parameter(float(l3.position.value), True)
+            step.splitting = pf.Parameter(float(l2.position.value - l3.position.value), True)
+        self._sync_model_widgets()
+        self._rebuild_cards()
+        self._model_edited()
+
+    # ---------------------------------------------------------------- fit
+    def run_fit(self) -> pf.FitResult | None:
+        self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
+        if not self.model.components and self.model.background in ("none",):
+            self.lbl_stats.setText("Add a component first.")
+            return None
+        try:
+            result = pf.fit_model(self.model, self._x, self._y)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return None
+        self._snapshot()
+        self.model = result.model
+        self.result = result
+        self._fitted = True
+        self._sync_model_widgets()
+        for card in self.cards.values():
+            card.component = self.model.find(card.component.uid) or card.component
+            card.refresh()
+        self.refresh()
+        return result
+
+    # ------------------------------------------------------------ drawing
+    def _rebuild_line_items(self) -> None:
+        for curve, fill, label in self._line_items:
+            for item in (curve, fill, label):
+                self.plot.removeItem(item)
+        self._line_items = []
+        for handle in self._handles.values():
+            self.plot.removeItem(handle)
+        self._handles = {}
+        for component in self.model.components:
+            lines = 2 if component.doublet else 1
+            color = QColor(component.color or pf.COMPONENT_COLORS[0])
+            for _ in range(lines):
+                curve = pg.PlotDataItem([], [], pen=pg.mkPen(color, width=1.3))
+                fill_color = QColor(color)
+                fill_color.setAlpha(60)
+                fill = pg.FillBetweenItem(curve, self.background_item, brush=pg.mkBrush(fill_color))
+                label = pg.TextItem("", color=color, anchor=(0.5, 1.5))
+                for item in (fill, curve, label):
+                    self.plot.addItem(item)
+                fill.setZValue(1)
+                curve.setZValue(2)
+                label.setZValue(12)
+                self._line_items.append((curve, fill, label))
+            handle = pg.TargetItem(
+                pos=(0.0, 0.0), size=11, symbol="o",
+                pen=pg.mkPen(color, width=2), brush=pg.mkBrush(255, 255, 255, 200),
+                movable=True,
+            )
+            handle.setZValue(20)
+            handle.setToolTip(f"{component.name}: drag to move it, or to change its height")
+            handle.sigPositionChanged.connect(
+                lambda item, uid=component.uid: self._handle_moved(uid, item)
+            )
+            handle.sigPositionChangeFinished.connect(self._handle_released)
+            self.plot.addItem(handle)
+            self._handles[component.uid] = handle
+        self._components_toggled(self.btn_components.isChecked())
+
+    def refresh(self) -> None:
+        """Draw the model (or the last fit) and fill the table."""
+        self.data_item.setData(self._x, self._y)
+        x_fit, _y_fit = pf.in_range(self.model, self._x, self._y)
+        if x_fit.size < 2:
+            self.fit_item.setData([], [])
+            self.background_item.setData([], [])
+            self.residual_item.setData([], [])
+            return
+        fixed = None
+        if self.model.background in pf.DATA_BACKGROUNDS:
+            try:
+                fixed = pf.data_background(self.model, x_fit, _y_fit)
+            except ValueError:
+                fixed = None
+        evaluation = pf.evaluate(self.model, x_fit, fixed)
+        self._evaluation = evaluation
+        self.fit_item.setData(x_fit, evaluation.total)
+        self.background_item.setData(x_fit, evaluation.background)
+        self.residual_item.setData(x_fit, _y_fit - evaluation.total)
+        if len(self._line_items) != len(evaluation.lines):
+            self._rebuild_line_items()
+        steps = {c.uid: c for c in self.model.components if c.is_step}
+        for (curve_item, _fill, label), (name, _color, curve, uid, partner) in zip(
+            self._line_items, evaluation.lines
+        ):
+            curve_item.setData(x_fit, evaluation.background + curve)
+            label.setText(name)
+            step = steps.get(uid)
+            if step is not None:
+                # A step's name sits on its top, just after its middle.
+                where = float(step.position.value) + (
+                    pf.value(self.model, step, "splitting") if partner else 0.0
+                )
+                top = int(np.clip(np.searchsorted(x_fit, where), 0, x_fit.size - 1))
+                top = min(top + max(1, x_fit.size // 40), x_fit.size - 1)
+            else:
+                top = int(np.argmax(np.abs(curve)))
+            label.setPos(float(x_fit[top]), float(evaluation.background[top] + curve[top]))
+        self._place_handles(x_fit, evaluation)
+        self._fill_table()
+        self._refresh_background_rows()
+
+    def _place_handles(self, x_fit: np.ndarray, evaluation: pf.Evaluation) -> None:
+        self._moving_handles = True
+        try:
+            for component in self.model.components:
+                handle = self._handles.get(component.uid)
+                if handle is None:
+                    continue
+                position = float(component.position.value)
+                base = float(np.interp(position, x_fit, evaluation.background))
+                height = float(pf.value(self.model, component, "height"))
+                y = base + (height / 2.0 if component.is_step else height)
+                handle.setPos(position, y)
+        finally:
+            self._moving_handles = False
+
+    def _handle_moved(self, uid: str, handle) -> None:
+        if self._moving_handles:
+            return
+        component = self.model.find(uid)
+        evaluation = getattr(self, "_evaluation", None)
+        if component is None or evaluation is None or evaluation.x.size < 2:
+            return
+        if not self._handle_drag_saved:
+            self._snapshot()
+            self._handle_drag_saved = True
+        point = handle.pos()
+        if not component.position.fixed:
+            component.position.value = float(point.x())
+        if not component.height.fixed:
+            base = float(np.interp(float(point.x()), evaluation.x, evaluation.background))
+            rise = float(point.y()) - base
+            component.height.value = 2.0 * rise if component.is_step else rise
+        card = self.cards.get(uid)
+        if card is not None:
+            card.refresh()
+        self._model_edited()
+
+    def _handle_released(self, *_args) -> None:
+        self._handle_drag_saved = False
+
+    def _fill_table(self) -> None:
+        rows = pf.component_table(self.model)
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            cells = [
+                row["name"],
+                _fmt_error(row["position"], row["position_error"]),
+                _fmt(row["height"]),
+                _fmt(row["fwhm"], 4),
+                _fmt(row["area"]),
+                "—" if row["area_percent"] is None else f"{row['area_percent']:.1f}",
+            ]
+            for column, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if column:
+                    item.setTextAlignment(
+                        int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    )
+                self.table.setItem(index, column, item)
+        if self._fitted and self.result is not None:
+            result = self.result
+            text = (
+                f"Fit: {result.points} points, {result.free_parameters} free "
+                f"parameters, RSE {_fmt(result.rse, 4)}, R² {result.r_squared:.5f}, "
+                f"{result.evaluations} evaluations."
+            )
+            if not result.success:
+                text += f" Not converged: {result.message}"
+            self.lbl_stats.setText(text)
+        elif self.model.components:
+            self.lbl_stats.setText("Starting values. Run fit (⌘↩) fits the free parameters.")
+        else:
+            self.lbl_stats.setText("")
+
+    def _components_toggled(self, on: bool) -> None:
+        self.btn_components.set_state("on" if on else "plain")
+        for curve, fill, label in self._line_items:
+            for item in (curve, fill, label):
+                item.setVisible(bool(on))
+
+    def _residuals_toggled(self, on: bool) -> None:
+        self.btn_residuals.set_state("on" if on else "plain")
+        self.residual_plot.setVisible(bool(on))
+
+    def _range_changed(self) -> None:
+        self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
+        self._model_edited()
+
+    def _mouse_moved(self, position) -> None:
+        if not self.plot.sceneBoundingRect().contains(position):
+            return
+        x = float(self.plot.getViewBox().mapSceneToView(position).x())
+        parts = [f"x {x:.6g}", f"data {_fmt(np.interp(x, self._x, self._y))}"]
+        evaluation = getattr(self, "_evaluation", None)
+        if evaluation is not None and evaluation.x.size >= 2:
+            low, high = evaluation.x[0], evaluation.x[-1]
+            if low <= x <= high:
+                fit = float(np.interp(x, evaluation.x, evaluation.total))
+                background = float(np.interp(x, evaluation.x, evaluation.background))
+                data = float(np.interp(x, self._x, self._y))
+                parts += [
+                    f"fit {_fmt(fit)}",
+                    f"background {_fmt(background)}",
+                    f"residual {_fmt(data - fit)}",
+                ]
+        self.lbl_readout.setText("   ".join(parts))
+
+    # -------------------------------------------------------------- output
+    def table_rows(self) -> list[list[str]]:
+        header = [
+            self.table.horizontalHeaderItem(c).text() for c in range(self.table.columnCount())
+        ]
+        rows = [header]
+        for r in range(self.table.rowCount()):
+            rows.append([
+                self.table.item(r, c).text() if self.table.item(r, c) else ""
+                for c in range(self.table.columnCount())
+            ])
+        return rows
+
+    def copy_table(self) -> None:
+        QApplication.clipboard().setText(
+            "\n".join("\t".join(row) for row in self.table_rows())
+        )
+
+    def curves(self) -> list[tuple[str, np.ndarray, np.ndarray]]:
+        """(name, x, y): the data, the fit, the background and each line
+        (on its background), at the data points in the fit range."""
+        x_fit, y_fit = pf.in_range(self.model, self._x, self._y)
+        if x_fit.size < 2:
+            return []
+        evaluation = getattr(self, "_evaluation", None)
+        if evaluation is None or evaluation.x.shape != x_fit.shape:
+            self.refresh()
+            evaluation = self._evaluation
+        curves = [
+            ("data", x_fit, y_fit),
+            ("fit", x_fit, evaluation.total),
+            ("background", x_fit, evaluation.background),
+        ]
+        for name, _color, curve, _uid, _partner in evaluation.lines:
+            curves.append((name, x_fit, evaluation.background + curve))
+        return curves
+
+    def export_csv(self, path) -> None:
+        path = Path(path)
+        curves = self.curves()
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            handle.write(f"# Peak fit of {self.source_name}\n")
+            for row in self.table_rows():
+                handle.write("# " + "\t".join(row) + "\n")
+            if curves:
+                writer.writerow([self._x_label] + [name for name, _x, _y in curves])
+                x = curves[0][1]
+                for index in range(x.size):
+                    writer.writerow(
+                        [f"{x[index]:.10g}"] + [f"{y[index]:.10g}" for _n, _x, y in curves]
+                    )
+
+    def _export_clicked(self) -> None:
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export fit", f"{self.source_name}_fit.csv", "CSV (*.csv)"
+        )
+        if path:
+            self.export_csv(path)
+
+    def save_fit(self) -> None:
+        """Send the fit, the background and each line to be saved."""
+        if not self.model.components:
+            self.lbl_stats.setText("Nothing to save: add components and run the fit.")
+            return
+        if self.result is None or not self._fitted:
+            result = self.run_fit()
+            if result is None:
+                return
+        record = pf.fit_record(
+            self.result, source=self.source_name, normalization=self._normalization
+        )
+        details = {
+            "operation": "peak_fit",
+            pf.PEAK_FIT_METADATA_KEY: record,
+        }
+        payload = []
+        for name, x, y in self.curves():
+            if name == "data" and self._normalization is None:
+                continue
+            label = "normalized" if name == "data" else name
+            curve_details = dict(details, curve=label)
+            payload.append((x, y, "fit" if name == "fit" else f"fit_{label}", curve_details))
+        self.result_ready.emit(payload)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self.closed.emit(self)
+        super().closeEvent(event)

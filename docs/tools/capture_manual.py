@@ -803,6 +803,70 @@ capture(
 )
 panel.hide()
 
+# --------------------------------------------------------- 18 peak fitting
+# A synthetic Au 4f doublet with a second, smaller state 1.1 eV higher.
+from pyathina import peak_fit as pf  # noqa: E402
+from pyathina.peak_fit_window import PeakFitWindow  # noqa: E402
+
+binding = np.linspace(80.0, 92.0, 241)
+truth = pf.FitModel(background="shirley", binding_energy=True, fit_range=(80.0, 92.0))
+for name, position, height in (("metal", 84.0, 1000.0), ("oxide", 85.1, 250.0)):
+    truth.components.append(
+        pf.Component(
+            name=name, shape="voigt", position=pf.Parameter(position),
+            height=pf.Parameter(height), fwhm_g=pf.Parameter(0.6), fwhm_l=pf.Parameter(0.3),
+            doublet=True, splitting=pf.Parameter(3.67, True), ratio=pf.Parameter(0.75, True),
+        )
+    )
+truth.offset.value = 100.0
+truth.shirley.value = 0.08
+counts = np.random.default_rng(18).poisson(pf.evaluate(truth, binding).total).astype(float)
+fit = PeakFitWindow(
+    binding, counts, source_name="Au4f_zprof", x_label="Binding energy (eV)",
+    y_label="Counts", parent=window,
+)
+metal = fit.add_element_line("Au", "4f")
+metal.splitting.value = 3.67
+second = fit.add_component("voigt")
+second.name, second.doublet, second.partner = "Au 4f7/2 ox", True, "Au 4f5/2 ox"
+second.splitting = pf.Parameter(3.67, True)
+second.ratio = pf.Parameter(0.75, True)
+second.widths_from = metal.uid
+fit._rebuild_cards()
+fit.range_region.setRegion((80.5, 91.5))
+fit.run_fit()
+fit.resize(1100, 760)
+fit.show()
+settle(400)
+fit.plot.autoRange()
+settle(200)
+
+
+def view_point(plot, x, y):
+    """A point of the graph in the window's coordinates."""
+    scene = plot.getViewBox().mapViewToScene(QPointF(x, y))
+    return plot.mapTo(fit, plot.mapFromScene(scene))
+
+
+first_card = fit.cards[metal.uid]
+handle_y = float(fit._handles[metal.uid].pos().y())
+capture(
+    "peak-fit",
+    fit,
+    "Peak fitting",
+    [
+        (fit.btn_fit, "Run fit", "Fit the free values; Undo and Redo step through changes."),
+        (fit.cmb_axis, "Axis", "Binding or kinetic energy (XPS), or photon energy (XAS)."),
+        (fit.cmb_background, "Background", "Shirley, linear or constant, fitted; or from the data."),
+        (fit.btn_add_peak, "Add", "Peaks, element lines from the XPS table, steps, templates."),
+        ((first_card, QPoint(first_card.width() - 14, 44)), "Component", "Shape, values, Fix, errors, doublet."),
+        (view_point(fit.plot, 84.0, handle_y) + QPoint(14, 0), "Handle", "Drag it to move the component."),
+        (view_point(fit.plot, 80.5, handle_y * 0.6), "Range", "Only the points inside are fitted."),
+        ((fit.residual_plot, QPoint(40, 14)), "Residuals", "Data − fit, and the table of areas."),
+    ],
+)
+fit.close()
+
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()
 os._exit(0)

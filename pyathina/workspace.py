@@ -7857,6 +7857,7 @@ class OneDOperationsPanel(QWidget):
     )
     baseline_requested = pyqtSignal(object, str)
     background_requested = pyqtSignal(object, str)
+    peak_fit_requested = pyqtSignal(object, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -8008,6 +8009,26 @@ class OneDOperationsPanel(QWidget):
         self._style_group_box(baseline_group)
         layout.addWidget(baseline_group)
 
+        fitting_group = QGroupBox("Fitting")
+        fitting_layout = QVBoxLayout(fitting_group)
+        fitting_layout.setContentsMargins(6, 7, 6, 6)
+        fitting_layout.setSpacing(4)
+        self.btn_peak_fit = QPushButton("Peak fitting...")
+        self._style_round_button(self.btn_peak_fit, primary=True)
+        self.btn_peak_fit.setEnabled(False)
+        self.btn_peak_fit.setToolTip(
+            "Fit the active 1D profile with peaks (Voigt, Gaussian, "
+            "Lorentzian, Doniach–Šunjić), edge steps and a background: XPS "
+            "core levels and XAS edges"
+        )
+        fitting_row = QHBoxLayout()
+        fitting_row.setContentsMargins(0, 0, 0, 0)
+        fitting_row.addWidget(self.btn_peak_fit)
+        fitting_row.addStretch()
+        fitting_layout.addLayout(fitting_row)
+        self._style_group_box(fitting_group)
+        layout.addWidget(fitting_group)
+
         note = QLabel(
             "Activate a line, XPS, Z, or saved profile window to make it the "
             "operation target."
@@ -8044,6 +8065,12 @@ class OneDOperationsPanel(QWidget):
         )
         self.btn_background.clicked.connect(
             lambda: self.background_requested.emit(
+                self._target,
+                self._profile_type,
+            )
+        )
+        self.btn_peak_fit.clicked.connect(
+            lambda: self.peak_fit_requested.emit(
                 self._target,
                 self._profile_type,
             )
@@ -8171,6 +8198,7 @@ class OneDOperationsPanel(QWidget):
             self.operations_bar.set_removal_controls_visible(False)
             self.btn_baseline.setEnabled(False)
             self.btn_background.setEnabled(False)
+            self.btn_peak_fit.setEnabled(False)
             self.btn_apply_smoothing.setEnabled(False)
             return
         data_provider = getattr(target, "_operation_profile_data", None)
@@ -8182,6 +8210,7 @@ class OneDOperationsPanel(QWidget):
             self.operations_bar.set_removal_controls_visible(False)
             self.btn_baseline.setEnabled(False)
             self.btn_background.setEnabled(False)
+            self.btn_peak_fit.setEnabled(False)
             self.btn_apply_smoothing.setEnabled(False)
             return
         self._target_label_text = f"Target: {label or target.windowTitle()}"
@@ -8192,6 +8221,7 @@ class OneDOperationsPanel(QWidget):
         )
         self.btn_baseline.setEnabled(True)
         self.btn_background.setEnabled(True)
+        self.btn_peak_fit.setEnabled(True)
         self.btn_apply_smoothing.setEnabled(True)
 
     def refresh_target(self) -> None:
