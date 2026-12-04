@@ -16,6 +16,7 @@ start with :doc:`getting_started` and :doc:`user_guide`.
    how_to_rgb_composite
    how_to_stxm
    how_to_peak_fitting
+   how_to_sum_rules
    data_model
    provenance
    xps_reference

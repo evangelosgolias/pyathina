@@ -8,7 +8,8 @@ opposite polarisation (XMCD) or two linear polarisations (XMLD).
    :alt: The Magnetism panel.
    :width: 560px
 
-   **Operations > Magnetism**: (1) **XMC(L)D**, (2) **iXMC(L)D**.
+   **Operations > Magnetism**: (1) **XMC(L)D**, (2) **iXMC(L)D**,
+   (3) **Sum rules**.
 
 Quick: XMC(L)D
 --------------
@@ -49,5 +50,8 @@ Good to know
 * **Combinations**, **Split stack** and **Random sample** compute XMCD from
   many layers; **Domains** tools segment and fit the result
   (:doc:`../how_to_xmcd_domains`).
+* **Sum rules** turns two helicity spectra — two stacks over an area, or two
+  z-profiles — into orbital and spin moments (:doc:`../how_to_sum_rules`).
 
-See also: :doc:`../how_to_xmcd_domains` · :doc:`image_window`
+See also: :doc:`../how_to_xmcd_domains` · :doc:`../how_to_sum_rules` ·
+:doc:`image_window`

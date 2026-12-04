@@ -315,28 +315,122 @@ class PeakFitWindowTests(unittest.TestCase):
         window._handle_moved(component.uid, handle)
         self.assertAlmostEqual(component.position.value, 85.0)
 
-    def test_xas_normalization_and_l23_template(self) -> None:
+    def test_xas_edge_steps_normalization_and_l23_template(self) -> None:
         e, mu = fe_l23()
         window = PeakFitWindow(e, mu, source_name="Fe_L23", x_label="Photon energy (eV)")
         self.assertEqual(window.axis_mode(), "xas")
         self.assertFalse(window.plot.getViewBox().xInverted())
         self.assertTrue(window.btn_add_step.isVisibleTo(window))
+        # XAS opens with edge steps through four points, the edges on the
+        # inflection points (the steepest rise, before each white line).
+        self.assertEqual(window.model.background, "edge_steps")
+        steps = window.model.edge_steps
+        self.assertEqual(len(steps.edges), 2)
+        self.assertAlmostEqual(steps.edges[0], 707.8, delta=0.3)
+        self.assertAlmostEqual(steps.edges[1], 720.75, delta=0.3)
+        self.assertTrue(window.edge_editor.isVisibleTo(window))
+        self.assertEqual([h.isVisible() for h in window._edge_handles], [True] * 4)
+        # Normalized by the points: 0 at the pre-edge point, 1 at the post-edge point.
         window.set_normalized(True)
-        self.assertIsNotNone(window._normalization)
-        self.assertAlmostEqual(window._normalization["e0"], 708.0, delta=1.0)
+        self.assertEqual(window._normalization["method"], "points")
+        self.assertFalse(window.e0_line.isVisible())
+        self.assertFalse(window.pre_region.isVisible())
+        self.assertAlmostEqual(steps.levels[0], 0.0, places=9)
+        self.assertAlmostEqual(steps.levels[1], 1.0, places=9)
         window.apply_template("l23_edge")
         names = [c.name for c in window.model.components]
-        self.assertEqual(names, ["L₃ step", "L₃", "L₂"])
-        step = window.model.components[0]
-        self.assertTrue(step.position.fixed)
-        self.assertAlmostEqual(step.splitting.value, 13.0, delta=0.3)
-        self.assertEqual(window.model.background, "constant")
+        self.assertEqual(names, ["L₃", "L₂"])
+        self.assertEqual(window.model.background, "edge_steps")
         result = window.run_fit()
         self.assertGreater(result.r_squared, 0.99)
-        l3 = window.model.components[1]
+        l3 = window.model.components[0]
         self.assertAlmostEqual(l3.position.value, 708.5, delta=0.05)
+        rows = [row["name"] for row in pf.component_table(window.model)]
+        self.assertEqual(rows, ["L₃", "L₂", "L₃ step", "L₂ step"])
+        # Another background normalizes by the regions again.
+        window.set_background("linear")
+        self.assertIn("e0", window._normalization)
+        self.assertAlmostEqual(window._normalization["e0"], 708.0, delta=1.0)
+        self.assertTrue(window.e0_line.isVisible())
+        window.undo()
+        self.assertEqual(window.model.background, "edge_steps")
+        self.assertEqual(window._normalization["method"], "points")
         window.set_normalized(False)
         self.assertIsNone(window._normalization)
+
+    def test_edge_step_points_follow_drags_edits_and_undo(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe_L23", x_label="Photon energy (eV)")
+        window.set_normalized(True)
+        window.apply_template("l23_edge")
+        heights = [c.height.value for c in window.model.components]
+        step = window._normalization["edge_step"]
+        post = window._edge_handles[3]
+        post.setPos(725.0, 1.0)
+        window._edge_handle_moved(3, post)
+        window._handle_released()
+        window.refresh()
+        steps = window.model.edge_steps
+        self.assertAlmostEqual(steps.post, 725.0)
+        self.assertAlmostEqual(window._normalization["post_point"], 725.0)
+        # The data were normalized again, the peaks scaled along with them.
+        scale = step / window._normalization["edge_step"]
+        for component, height in zip(window.model.components, heights):
+            self.assertAlmostEqual(component.height.value, height * scale)
+        self.assertAlmostEqual(window._edge_handles[3].pos().y(), 1.0, places=9)
+        # A typed value; a point stays between its neighbours.
+        window.edge_editor.spin_for(1).setValue(708.0)
+        self.assertAlmostEqual(steps.edges[0], 708.0)
+        window.edge_editor.spin_for(2).setValue(800.0)
+        self.assertLess(steps.edges[1], steps.post)
+        window.find_inflection_points()
+        self.assertAlmostEqual(steps.edges[0], 707.8, delta=0.3)
+        window.undo()
+        window.undo()
+        window.undo()
+        self.assertAlmostEqual(window.model.edge_steps.edges[0], 707.8, delta=0.3)
+        self.assertNotAlmostEqual(window.model.edge_steps.edges[1], 800.0)
+        # One edge (K): three points and three handles.
+        index = window.edge_editor.cmb_edge_set.findData("k")
+        window.edge_editor.cmb_edge_set.setCurrentIndex(index)
+        window.refresh()
+        self.assertEqual(len(window.model.edge_steps.edges), 1)
+        self.assertEqual([h.isVisible() for h in window._edge_handles], [True, True, False, True])
+        self.assertFalse(window.edge_editor.spins[2].isVisibleTo(window))
+        self.assertFalse(window.edge_editor.spin_ratio.isVisibleTo(window))
+        window.undo()
+        self.assertEqual(len(window.model.edge_steps.edges), 2)
+
+    def test_edge_steps_background_in_the_model(self) -> None:
+        e, mu = fe_l23()
+        model = pf.FitModel(background="edge_steps", fit_range=(700.0, 730.0), binding_energy=False)
+        with self.assertRaises(ValueError):
+            pf.fit_model(model, e, mu)  # no points yet
+        pf.initialize_edge_steps(model, e, mu)
+        steps = model.edge_steps
+        background = pf.background_curve(model, np.asarray(steps.points()))
+        self.assertAlmostEqual(background[0], steps.levels[0], places=9)
+        self.assertAlmostEqual(background[-1], steps.levels[-1], places=9)
+        # Fixed in the fit, its levels taken from the data fitted.
+        model.components.append(pf.suggest_component(model, e, mu, shape="gaussian"))
+        result = pf.fit_model(model, e, 2.0 * mu)
+        self.assertAlmostEqual(result.model.edge_steps.levels[1], 2.0 * steps.levels[1], places=9)
+        self.assertEqual(result.model.edge_steps.points(), steps.points())
+        record = pf.model_to_record(result.model)
+        back = pf.model_from_record(json.loads(json.dumps(record)))
+        self.assertEqual(back.edge_steps.points(), steps.points())
+        self.assertEqual(back.background, "edge_steps")
+        # Points out of order are an error, not a silent zero background.
+        model.edge_steps.post = 705.0
+        with self.assertRaises(ValueError):
+            pf.fit_model(model, e, mu)
+        # A spectrum without two white lines gets one edge.
+        k = np.linspace(280.0, 320.0, 201)
+        k_spectrum = 0.2 + pf.step_arctan(k, 290.0, 1.0, 1.5) + pf.gaussian(k, 291.5, 1.2, 1.8)
+        k_model = pf.FitModel(background="edge_steps", fit_range=(280.0, 320.0), binding_energy=False)
+        pf.initialize_edge_steps(k_model, k, k_spectrum)
+        self.assertEqual(len(k_model.edge_steps.edges), 1)
+        self.assertEqual(k_model.edge_steps.edge_set, "k")
 
     def test_undo_restores_the_axis_and_the_fit(self) -> None:
         x, y, _truth = au4f()
@@ -406,7 +500,7 @@ class PeakFitWindowTests(unittest.TestCase):
         window.apply_template("k_edge")
         self.assertEqual([c.uid for c in window.model.components], before)
         self.assertEqual(list(window.cards), before)
-        self.assertIn("fewer than three", window.lbl_stats.text())
+        self.assertIn("fewer than eight", window.lbl_stats.text())
         self.assertEqual(len(window._undo), steps)  # nothing to undo
 
     def test_removing_a_linked_component_keeps_the_link(self) -> None:

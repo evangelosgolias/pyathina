@@ -86,6 +86,7 @@ class PlotMenuTests(unittest.TestCase):
                 "t–z map (4D) (off)",
                 "-- Spectra",
                 "OD spectrum (STXM)",
+                "XMCD sum rules… (off)",  # needs two spectra of 8 energies
                 "-- Angles",
                 "Angle histogram",
                 "Domain polar plot… (off)",  # needs two images
@@ -106,7 +107,7 @@ class PlotMenuTests(unittest.TestCase):
                            "rgb_composite", "linked_view"):
             self.assertTrue(enabled[command_id], command_id)
         for command_id in ("saved_profiles_overview", "chunks_t_profile",
-                           "chunks_tz_map", "domain_polar"):
+                           "chunks_tz_map", "domain_polar", "sum_rules"):
             self.assertFalse(enabled[command_id], command_id)
         self.show_image("hs", shape=(3, 4, 5, 6))  # 4D, now the active one
         enabled = self.enabled()

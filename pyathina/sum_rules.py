@@ -1,0 +1,534 @@
+"""XMCD sum rules: orbital and spin moments from two helicity spectra.
+
+The spectra w1 (μ+) and w2 (μ−) are absorption spectra over an L₂,₃ edge
+(2p → 3d) or an M₄,₅ edge (3d → 4f), taken with the two helicities (or the
+two directions of the magnetization). From them:
+
+* the XAS, (μ+ + μ−)/2, and the edge steps under it, drawn through four
+  points (:mod:`pyathina.xas_edges`);
+* p = ∫ (μ+ − μ−) over the first edge (L₃ or M₅, up to the split);
+* q = ∫ (μ+ − μ−) over both edges;
+* r = ∫ (μ+ + μ− − 2·steps) over both edges.
+
+With n_h holes in the shell (Thole et al. 1992; Carra et al. 1993; Chen et
+al. 1995, whose r is the integral of μ+ + μ−):
+
+* L₂,₃: m_orb = −4q·n_h / 3r and m_spin^eff = −(6p − 4q)·n_h / r;
+* M₄,₅: m_orb = −2q·n_h / r and m_spin^eff = −(5p − 3q)·n_h / r,
+
+in μ_B per atom. The effective spin is m_spin + 7⟨T_z⟩ (L₂,₃) or
+m_spin + 6⟨T_z⟩ (M₄,₅) in these units: the dipole term is not separated.
+p and q are divided by P_c·cos θ, the degree of circular polarization and
+the projection of the magnetization on the beam. m_orb / m_spin^eff needs
+neither n_h nor P_c nor θ.
+
+All integrals are taken on the spectra divided by the edge step of the XAS,
+so their values compare between areas; the moments use only ratios of them.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+
+import numpy as np
+
+from pyathina import xas_edges as xe
+
+SUM_RULES_METADATA_KEY = "pyathina_sum_rules"
+SUM_RULES_KIND = "xmcd sum rules"
+
+EDGES = {
+    "l23": {
+        "label": "L₂,₃ (2p → 3d)",
+        "edge_set": "l23",
+        "orbital": "2p",
+        "shell": "3d",
+        "full": 10,
+        "orbital_factor": 4.0 / 3.0,
+        "spin_factors": (6.0, 4.0),
+        "dipole": "7⟨T_z⟩",
+    },
+    "m45": {
+        "label": "M₄,₅ (3d → 4f)",
+        "edge_set": "m45",
+        "orbital": "3d",
+        "shell": "4f",
+        "full": 14,
+        "orbital_factor": 2.0,
+        "spin_factors": (5.0, 3.0),
+        "dipole": "6⟨T_z⟩",
+    },
+}
+ATOMIC_NUMBERS = {
+    "Ti": 22, "V": 23, "Cr": 24, "Mn": 25, "Fe": 26, "Co": 27, "Ni": 28, "Cu": 29,
+    "Ce": 58, "Pr": 59, "Nd": 60, "Sm": 62, "Eu": 63, "Gd": 64, "Tb": 65,
+    "Dy": 66, "Ho": 67, "Er": 68, "Tm": 69, "Yb": 70,
+}
+ELEMENTS = {
+    "l23": ("Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu"),
+    "m45": ("Ce", "Pr", "Nd", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb"),
+}
+# The usual charges of each element's ions.
+IONS = {
+    "Ti": (3, 4), "V": (3, 4), "Cr": (3,), "Mn": (2, 3, 4), "Fe": (2, 3),
+    "Co": (2, 3), "Ni": (2,), "Cu": (2,),
+    "Ce": (3, 4), "Pr": (3,), "Nd": (3,), "Sm": (2, 3), "Eu": (2, 3), "Gd": (3,),
+    "Tb": (3, 4), "Dy": (3,), "Ho": (3,), "Er": (3,), "Tm": (3,), "Yb": (2, 3),
+}
+# Holes of the metals from band-structure calculations, as used by Chen et
+# al., Phys. Rev. Lett. 75, 152 (1995).
+METAL_HOLES = {"Fe": 3.39, "Co": 2.49}
+# Copies of the spectra with noise added, for the uncertainty of the results.
+NOISE_RUNS = 40
+_SUPERSCRIPT = str.maketrans("0123456789+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺")
+
+
+def superscript(text) -> str:
+    return str(text).translate(_SUPERSCRIPT)
+
+
+def ion_holes(symbol: str, charge: int) -> int | None:
+    """Holes in the 3d (or 4f) shell of an ion: 10 − n (or 14 − n)."""
+    number = ATOMIC_NUMBERS.get(symbol)
+    if number is None:
+        return None
+    if symbol in ELEMENTS["l23"]:
+        electrons = number - 18 - int(charge)
+        return 10 - electrons if 0 <= electrons <= 10 else None
+    electrons = number - 54 - int(charge)
+    return 14 - electrons if 0 <= electrons <= 14 else None
+
+
+def hole_presets(symbol: str) -> list[tuple[str, float]]:
+    """(label, holes) for the menu of n_h: the metal (Fe, Co) and the
+    usual ions of ``symbol``."""
+    presets = []
+    if symbol in METAL_HOLES:
+        presets.append((f"{symbol} metal: {METAL_HOLES[symbol]} (Chen et al. 1995)", METAL_HOLES[symbol]))
+    shell = "3d" if symbol in ELEMENTS["l23"] else "4f"
+    full = 10 if shell == "3d" else 14
+    for charge in IONS.get(symbol, ()):
+        holes = ion_holes(symbol, charge)
+        if holes is None:
+            continue
+        electrons = full - holes
+        presets.append(
+            (f"{symbol}{superscript(f'{charge}+')} ({shell}{superscript(electrons)}): {holes}", float(holes))
+        )
+    return presets
+
+
+def edge_guide(symbol: str, edge: str) -> tuple[float, float] | None:
+    """(first edge, splitting) of ``symbol`` at ``edge`` ("l23" or "m45"),
+    from the XPS table (:func:`xas_edges.edge_lines`)."""
+    if edge not in EDGES:
+        return None
+    return xe.edge_lines(symbol, EDGES[edge]["edge_set"])
+
+
+# ----------------------------------------------------------------- spectra
+def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Both spectra on the x of the first (sorted, finite), the second
+    interpolated where the two overlap."""
+    x1 = np.asarray(x1, dtype=np.float64).reshape(-1)
+    y1 = np.asarray(y1, dtype=np.float64).reshape(-1)
+    x2 = np.asarray(x2, dtype=np.float64).reshape(-1)
+    y2 = np.asarray(y2, dtype=np.float64).reshape(-1)
+    if x1.shape != y1.shape or x2.shape != y2.shape:
+        raise ValueError("Each spectrum needs one value per energy.")
+    same = x1.shape == x2.shape and np.allclose(x1, x2, equal_nan=True)
+    keep1 = np.isfinite(x1) & np.isfinite(y1)
+    if same:
+        keep = keep1 & np.isfinite(y2)
+        order = np.argsort(x1[keep], kind="stable")
+        return x1[keep][order], y1[keep][order], y2[keep][order]
+    keep2 = np.isfinite(x2) & np.isfinite(y2)
+    if np.count_nonzero(keep2) < 2:
+        raise ValueError("w2 has too few points.")
+    order2 = np.argsort(x2[keep2], kind="stable")
+    xs2, ys2 = x2[keep2][order2], y2[keep2][order2]
+    keep = keep1 & (x1 >= xs2[0]) & (x1 <= xs2[-1])
+    order = np.argsort(x1[keep], kind="stable")
+    xs = x1[keep][order]
+    if xs.size < 8:
+        raise ValueError("w1 and w2 overlap on fewer than eight energies.")
+    return xs, y1[keep][order], np.interp(xs, xs2, ys2)
+
+
+def match_to(x, reference, other, steps: xe.EdgeSteps) -> np.ndarray:
+    """``other`` scaled and shifted so that its pre- and post-edge levels
+    equal those of ``reference`` (different I₀ or gain of the helicities)."""
+    ref = xe.levels_from_data(x, reference, steps)
+    own = xe.levels_from_data(x, other, steps)
+    spread = own[1] - own[0]
+    if not np.isfinite(spread) or abs(spread) < 1e-15:
+        raise ValueError("w2 has no edge step between the pre- and post-edge points.")
+    scale = (ref[1] - ref[0]) / spread
+    return ref[0] + scale * (np.asarray(other, dtype=np.float64) - own[0])
+
+
+# ---------------------------------------------------------------- analysis
+@dataclass
+class SumRuleSettings:
+    steps: xe.EdgeSteps
+    edge: str = "l23"
+    element: str = ""
+    split: float | None = None  # None: at the minimum between the white lines
+    holes: float = 1.0
+    polarization: float = 1.0
+    angle: float = 0.0
+    spin_correction: float = 1.0
+    match: bool = True
+    swap: bool = False
+
+    def copy(self) -> SumRuleSettings:
+        return replace(self, steps=self.steps.copy())
+
+
+@dataclass
+class SumRuleResult:
+    x: np.ndarray
+    plus: np.ndarray
+    minus: np.ndarray
+    mean: np.ndarray
+    background: np.ndarray
+    levels: tuple[float, float]
+    jump: float
+    split: float
+    xs: np.ndarray  # the integration grid, pre-edge to post-edge point
+    xas: np.ndarray  # (μ+ + μ− − 2·steps) / edge step, on xs
+    xmcd: np.ndarray  # (μ+ − μ−) / edge step, on xs
+    cumulative_xas: np.ndarray
+    cumulative_xmcd: np.ndarray
+    p: float
+    q: float
+    r: float
+    moments: dict = field(default_factory=dict)
+
+
+def helicity_spectra(x, w1, w2, settings: SumRuleSettings) -> tuple[np.ndarray, np.ndarray]:
+    """μ+ and μ−: w1 and w2 (swapped when asked), μ− matched to μ+ at the
+    pre- and post-edge points when asked."""
+    first = np.asarray(w1, dtype=np.float64)
+    second = np.asarray(w2, dtype=np.float64)
+    plus, minus = (second, first) if settings.swap else (first, second)
+    if settings.match:
+        minus = match_to(x, plus, minus, settings.steps)
+    return plus, minus
+
+
+def _integration_grid(x, values, low: float, high: float) -> tuple[np.ndarray, list[np.ndarray]]:
+    """The samples strictly between ``low`` and ``high``, with the ends
+    added (interpolated), so the integrals run from point to point."""
+    x = np.asarray(x, dtype=np.float64)
+    inside = (x > low) & (x < high)
+    grid = np.concatenate([[low], x[inside], [high]])
+    curves = [
+        np.concatenate([[np.interp(low, x, v)], np.asarray(v)[inside], [np.interp(high, x, v)]])
+        for v in values
+    ]
+    return grid, curves
+
+
+def _running_integral(x, values) -> np.ndarray:
+    steps = 0.5 * (values[1:] + values[:-1]) * np.diff(x)
+    return np.concatenate([[0.0], np.cumsum(steps)])
+
+
+def moments(
+    p: float,
+    q: float,
+    r: float,
+    *,
+    edge: str = "l23",
+    holes: float = 1.0,
+    polarization: float = 1.0,
+    angle: float = 0.0,
+    spin_correction: float = 1.0,
+) -> dict:
+    """m_orb, m_spin^eff (μ_B per atom), their ratio and sum."""
+    if edge not in EDGES:
+        raise ValueError(f"Unknown edge: {edge!r}")
+    projection = float(polarization) * math.cos(math.radians(float(angle)))
+    if not np.isfinite(projection) or projection <= 1e-6:
+        raise ValueError("P_c·cos θ must be above zero.")
+    if not np.isfinite(r) or abs(r) < 1e-15:
+        raise ValueError("The XAS integral r is zero: check the edge steps.")
+    factors = EDGES[edge]
+    p_corrected = float(p) / projection
+    q_corrected = float(q) / projection
+    orbital = -factors["orbital_factor"] * q_corrected * float(holes) / float(r)
+    a, b = factors["spin_factors"]
+    spin = -(a * p_corrected - b * q_corrected) * float(holes) / float(r) * float(spin_correction)
+    return {
+        "orbital": orbital,
+        "spin": spin,
+        "ratio": orbital / spin if abs(spin) > 1e-15 else float("nan"),
+        "total": orbital + spin,
+        "projection": projection,
+    }
+
+
+def analyse(x, w1, w2, settings: SumRuleSettings) -> SumRuleResult:
+    """The sum rules for w1 and w2 (on the same x) with ``settings``."""
+    x = np.asarray(x, dtype=np.float64)
+    w1 = np.asarray(w1, dtype=np.float64)
+    w2 = np.asarray(w2, dtype=np.float64)
+    if x.size > 1 and not np.all(np.diff(x) > 0):
+        order = np.argsort(x, kind="stable")
+        x, w1, w2 = x[order], w1[order], w2[order]
+    if x.size < 8:
+        raise ValueError("The spectra need at least eight points.")
+    if len(settings.steps.edges) != 2:
+        raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
+    steps = xe.ordered(settings.steps, 0.0)
+    if steps.points() != settings.steps.points():
+        raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
+    if steps.pre < x[0] or steps.post > x[-1]:
+        raise ValueError("The pre- and post-edge points must lie inside the spectrum.")
+    plus, minus = helicity_spectra(x, w1, w2, settings)
+    mean = 0.5 * (plus + minus)
+    levels = xe.levels_from_data(x, mean, steps)
+    background = xe.edge_step_curve(x, steps, levels)
+    jump = float(levels[1] - levels[0])
+    if not np.isfinite(jump) or abs(jump) < 1e-15:
+        raise ValueError("The XAS has no edge step between the pre- and post-edge points.")
+    split = settings.split
+    if split is None:
+        split = xe.white_line_split(x, mean, steps)
+    split = float(np.clip(split, steps.pre, steps.post))
+    xs, (sum_curve, difference) = _integration_grid(
+        x, [plus + minus - 2.0 * background, plus - minus], steps.pre, steps.post
+    )
+    xas = sum_curve / jump
+    xmcd = difference / jump
+    cumulative_xas = _running_integral(xs, xas)
+    cumulative_xmcd = _running_integral(xs, xmcd)
+    r = float(cumulative_xas[-1])
+    q = float(cumulative_xmcd[-1])
+    p = float(np.interp(split, xs, cumulative_xmcd))
+    result = SumRuleResult(
+        x=x, plus=plus, minus=minus, mean=mean, background=background,
+        levels=(float(levels[0]), float(levels[1])), jump=jump, split=split,
+        xs=xs, xas=xas, xmcd=xmcd, cumulative_xas=cumulative_xas,
+        cumulative_xmcd=cumulative_xmcd, p=p, q=q, r=r,
+    )
+    result.moments = moments(
+        p, q, r,
+        edge=settings.edge,
+        holes=settings.holes,
+        polarization=settings.polarization,
+        angle=settings.angle,
+        spin_correction=settings.spin_correction,
+    )
+    return result
+
+
+def stability(x, w1, w2, settings: SumRuleSettings, shift: float) -> dict | None:
+    """How much m_orb and m_spin^eff change when the post-edge point moves
+    by ± ``shift`` (the larger change of the two sides); None when neither
+    side can be computed."""
+    try:
+        base = analyse(x, w1, w2, settings).moments
+    except ValueError:
+        return None
+    changes = []
+    for sign in (-1.0, 1.0):
+        moved = settings.copy()
+        moved.steps.post = float(settings.steps.post) + sign * float(shift)
+        if moved.steps.post <= max(moved.steps.edges) or moved.steps.post > float(np.max(x)):
+            continue
+        try:
+            other = analyse(x, w1, w2, moved).moments
+        except ValueError:
+            continue
+        changes.append(
+            (abs(other["orbital"] - base["orbital"]), abs(other["spin"] - base["spin"]))
+        )
+    if not changes:
+        return None
+    return {
+        "shift": float(shift),
+        "orbital": max(change[0] for change in changes),
+        "spin": max(change[1] for change in changes),
+    }
+
+
+def _robust_deviation(values) -> float:
+    """One standard deviation of normal noise from the median absolute
+    deviation: the few large values (peaks, edges) hardly count."""
+    values = np.asarray(values, dtype=np.float64)
+    return 1.4826 * float(np.median(np.abs(values - np.median(values))))
+
+
+def noise_sigma(y) -> float:
+    """The noise of a spectrum (one standard deviation, the points in order
+    of energy), from what a Savitzky–Golay smoothing (7 points, cubic)
+    leaves, or from the second differences when there are fewer than 21
+    points. The smoothing follows the peaks only so far: with coarse energy
+    steps (a white line over a few points) the noise comes out larger than
+    it is."""
+    values = np.asarray(y, dtype=np.float64).reshape(-1)
+    values = values[np.isfinite(values)]
+    if values.size < 5:
+        return 0.0
+    window, order = 7, 3
+    if values.size < 3 * window:
+        second = values[2:] - 2.0 * values[1:-1] + values[:-2]
+        return _robust_deviation(second) / math.sqrt(6.0)
+    from scipy.signal import savgol_coeffs, savgol_filter
+
+    residual = values - savgol_filter(values, window, order, mode="interp")
+    centre = float(savgol_coeffs(window, order)[window // 2])
+    core = residual[window // 2 : -(window // 2)]
+    return _robust_deviation(core) / math.sqrt(1.0 - centre)
+
+
+def noise_uncertainty(
+    x, w1, w2, settings: SumRuleSettings, *, runs: int = NOISE_RUNS, seed: int = 0
+) -> dict | None:
+    """How much the noise of the spectra moves the results: the standard
+    deviation of the moments and integrals over ``runs`` copies of w1 and
+    w2 with noise as large as their own added (the points and the split
+    kept; the same draws each time, so the numbers stay put while nothing
+    changes). None when the spectra cannot be analysed."""
+    x = np.asarray(x, dtype=np.float64).reshape(-1)
+    first = np.asarray(w1, dtype=np.float64).reshape(-1)
+    second = np.asarray(w2, dtype=np.float64).reshape(-1)
+    order = np.argsort(x, kind="stable")
+    x, first, second = x[order], first[order], second[order]
+    try:
+        base = analyse(x, first, second, settings)
+    except ValueError:
+        return None
+    fixed = settings.copy()
+    fixed.split = base.split
+    sigmas = (noise_sigma(first), noise_sigma(second))
+    generator = np.random.default_rng(seed)
+    names = ("orbital", "spin", "ratio", "total")
+    samples: dict[str, list[float]] = {name: [] for name in (*names, "p", "q", "r")}
+    for _run in range(max(int(runs), 2)):
+        noisy1 = first + generator.normal(0.0, sigmas[0], first.size)
+        noisy2 = second + generator.normal(0.0, sigmas[1], second.size)
+        try:
+            other = analyse(x, noisy1, noisy2, fixed)
+        except ValueError:
+            continue
+        for name in names:
+            samples[name].append(float(other.moments[name]))
+        samples["p"].append(other.p)
+        samples["q"].append(other.q)
+        samples["r"].append(other.r)
+    if len(samples["p"]) < 5:
+        return None
+    spread = {
+        name: float(np.nanstd(np.asarray(values), ddof=1)) for name, values in samples.items()
+    }
+    spread["sigma"] = [float(sigmas[0]), float(sigmas[1])]
+    spread["runs"] = len(samples["p"])
+    return spread
+
+
+# ----------------------------------------------------------------- records
+def settings_record(settings: SumRuleSettings) -> dict:
+    return {
+        "edge": settings.edge,
+        "element": settings.element,
+        "steps": xe.to_record(settings.steps),
+        "split": None if settings.split is None else float(settings.split),
+        "holes": float(settings.holes),
+        "polarization": float(settings.polarization),
+        "angle_deg": float(settings.angle),
+        "spin_correction": float(settings.spin_correction),
+        "match_w2_to_w1": bool(settings.match),
+        "swap_w1_w2": bool(settings.swap),
+    }
+
+
+def settings_from_record(record) -> SumRuleSettings | None:
+    if not isinstance(record, dict):
+        return None
+    steps = xe.from_record(record.get("steps"))
+    if steps is None:
+        return None
+    edge = str(record.get("edge", "l23"))
+    split = record.get("split")
+    try:
+        return SumRuleSettings(
+            steps=steps,
+            edge=edge if edge in EDGES else "l23",
+            element=str(record.get("element", "")),
+            split=None if split is None else float(split),
+            holes=float(record.get("holes", 1.0)),
+            polarization=float(record.get("polarization", 1.0)),
+            angle=float(record.get("angle_deg", 0.0)),
+            spin_correction=float(record.get("spin_correction", 1.0)),
+            match=bool(record.get("match_w2_to_w1", True)),
+            swap=bool(record.get("swap_w1_w2", False)),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def result_record(
+    settings: SumRuleSettings,
+    result: SumRuleResult,
+    *,
+    sources: dict | None = None,
+    stable: dict | None = None,
+    uncertainty: dict | None = None,
+) -> dict:
+    """How the moments were found, for the saved curves."""
+    record = {
+        "kind": SUM_RULES_KIND,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "settings": settings_record(settings),
+        "integrals": {
+            "p": result.p,
+            "q": result.q,
+            "r": result.r,
+            "split": result.split,
+            "edge_step": result.jump,
+            "levels": [float(v) for v in result.levels],
+            "note": "integrals of the spectra divided by the edge step of the XAS",
+        },
+        "moments_mu_b_per_atom": {
+            "orbital": result.moments["orbital"],
+            "spin_effective": result.moments["spin"],
+            "ratio_orbital_to_spin": result.moments["ratio"],
+            "total": result.moments["total"],
+        },
+        "formulas": formulas_text(settings.edge),
+    }
+    if sources:
+        record["sources"] = dict(sources)
+    if stable:
+        record["post_edge_shift_change"] = dict(stable)
+    if uncertainty:
+        record["noise_uncertainty"] = {
+            "orbital": uncertainty["orbital"],
+            "spin_effective": uncertainty["spin"],
+            "ratio_orbital_to_spin": uncertainty["ratio"],
+            "total": uncertainty["total"],
+            "p": uncertainty["p"],
+            "q": uncertainty["q"],
+            "r": uncertainty["r"],
+            "noise_sigma_w1_w2": list(uncertainty["sigma"]),
+            "runs": uncertainty["runs"],
+            "note": "standard deviation over copies of the spectra with their own noise added",
+        }
+    return record
+
+
+def formulas_text(edge: str) -> str:
+    if edge == "m45":
+        return (
+            "m_orb = -2 q n_h / r; m_spin_eff = -(5 p - 3 q) n_h / r; "
+            "p and q divided by P_c cos(theta); spin_eff = m_spin + 6<T_z>"
+        )
+    return (
+        "m_orb = -4 q n_h / (3 r); m_spin_eff = -(6 p - 4 q) n_h / r; "
+        "p and q divided by P_c cos(theta); spin_eff = m_spin + 7<T_z>"
+    )

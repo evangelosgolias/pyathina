@@ -2,7 +2,9 @@
 
 The window fits the spectrum of a 1D profile with the model of
 :mod:`pyathina.peak_fit`. On the left: the energy axis (and, for XAS, the
-edge-step normalization), the background and one card per component, whose
+edge-step normalization), the background (for XAS by default edge steps
+through four points: pre-edge, L₃, L₂ and post-edge, the edge points on the
+inflection points) and one card per component, whose
 values can be typed, fixed (Fix) or dragged on the graph by the component's
 handle. On the right: the data, the fit, the background and each component,
 the fit range (drag its edges), the residuals and the table of positions,
@@ -49,6 +51,14 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import peak_fit as pf
+from pyathina import xas_edges as xe
+from pyathina.edge_steps_editor import (
+    ROWS,
+    EdgeStepsEditor,
+    handle_names,
+    label_options,
+    point_handle,
+)
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
 from pyathina.settings import app_settings
@@ -556,9 +566,10 @@ class PeakFitWindow(QMainWindow):
         )
         self.chk_normalize = QCheckBox("Normalize: edge step = 1")
         self.chk_normalize.setToolTip(
-            "Subtract a line through the pre-edge region (blue) and divide by "
-            "the edge step at E0, from a line through the post-edge region "
-            "(green). Drag the regions on the graph."
+            "With edge steps: 0 at the pre-edge point and 1 at the post-edge "
+            "point. Else: subtract a line through the pre-edge region (blue) "
+            "and divide by the edge step at E0, from a line through the "
+            "post-edge region (green); drag the regions on the graph."
         )
         self.lbl_norm = QLabel()
         set_label_role(self.lbl_norm, "hint")
@@ -579,7 +590,9 @@ class PeakFitWindow(QMainWindow):
             self.cmb_background.addItem(pf.BACKGROUND_LABELS[key], key)
         self.cmb_background.setToolTip(
             "Shirley, Linear and Constant are fitted with the peaks; Shirley "
-            "(data) and Tougaard (data) come from the data and stay fixed"
+            "(data) and Tougaard (data) come from the data and stay fixed. "
+            "Edge steps (points), for XAS: steps through the pre-edge, edge "
+            "and post-edge points, fixed in the fit"
         )
         background_layout.addWidget(self.cmb_background, 0, 0, 1, 4)
         self.background_rows: dict[str, _ParameterRow] = {}
@@ -593,6 +606,13 @@ class PeakFitWindow(QMainWindow):
                 lambda checked, key=name: self._background_fix_changed(key, checked)
             )
             self.background_rows[name] = row
+        self.edge_editor = EdgeStepsEditor(edge_set_choice=True)
+        self.edge_editor.set_hint("Drag the points on the graph; the steps stay fixed in the fit.")
+        self.edge_editor.setVisible(False)
+        background_layout.addWidget(self.edge_editor, 4, 0, 1, 4)
+        self.edge_editor.point_edited.connect(self.set_edge_point)
+        self.edge_editor.setting_edited.connect(self._edge_setting_edited)
+        self.edge_editor.find_requested.connect(self.find_inflection_points)
         background_layout.setColumnStretch(3, 1)
         layout.addWidget(background)
 
@@ -706,6 +726,17 @@ class PeakFitWindow(QMainWindow):
         )
         self.e0_line.setVisible(False)
         self.plot.addItem(self.e0_line)
+        # The points of the edge-steps background.
+        self._edge_handles: list[pg.TargetItem] = []
+        for row, (kind, _edge) in enumerate(ROWS):
+            handle = point_handle(kind, ("Pre-edge", "L₃", "L₂", "Post-edge")[row])
+            handle.setVisible(False)
+            handle.sigPositionChanged.connect(
+                lambda item, r=row: self._edge_handle_moved(r, item)
+            )
+            handle.sigPositionChangeFinished.connect(self._handle_released)
+            self.plot.addItem(handle)
+            self._edge_handles.append(handle)
 
         self.residual_plot = pg.PlotWidget()
         apply_plot_theme(self.residual_plot)
@@ -894,7 +925,7 @@ class PeakFitWindow(QMainWindow):
             self.chk_normalize.blockSignals(False)
             self._apply_normalization(False)
         if initial or not self.model.components:
-            self.model.background = "linear" if xas else "shirley"
+            self.model.background = "edge_steps" if xas else "shirley"
             self._initialize_background()
             self._sync_model_widgets()
         self._update_normalization_widgets()
@@ -927,6 +958,17 @@ class PeakFitWindow(QMainWindow):
         self._normalization = None
         self._y = self._y_raw
         if not on:
+            return None
+        if self.model.background == "edge_steps":
+            steps = self.model.edge_steps
+            if steps is None:
+                return "Place the edge-step points first."
+            try:
+                normalized, details = xe.normalize_by_points(self._x_raw, self._y_raw, steps)
+            except ValueError as exc:
+                return str(exc)
+            self._normalization = details
+            self._y = normalized
             return None
         try:
             normalized, details = pf.normalize_xas(
@@ -978,10 +1020,16 @@ class PeakFitWindow(QMainWindow):
     def _update_normalization_widgets(self) -> None:
         on = self._normalization is not None
         xas = self.axis_mode() == "xas"
+        points = self.model.background == "edge_steps"
         for region in (self.pre_region, self.post_region):
-            region.setVisible(xas and self.chk_normalize.isChecked())
-        self.e0_line.setVisible(on)
-        if on:
+            region.setVisible(xas and self.chk_normalize.isChecked() and not points)
+        self.e0_line.setVisible(on and self._normalization.get("method") != "points")
+        if on and self._normalization.get("method") == "points":
+            self.lbl_norm.setText(
+                f"Edge step {self._normalization['edge_step']:.4g}: 0 at the "
+                "pre-edge point, 1 at the post-edge point."
+            )
+        elif on:
             self.e0_line.setValue(self._normalization["e0"])
             self.lbl_norm.setText(
                 f"E0 {self._normalization['e0']:.6g}, edge step "
@@ -998,7 +1046,11 @@ class PeakFitWindow(QMainWindow):
         self._snapshot()
         self.model.background = kind
         self._initialize_background()
+        if self._normalization is not None:
+            # By the points with edge steps, else by the regions.
+            self._apply_normalization(True)
         self._sync_model_widgets()
+        self._update_normalization_widgets()
         self._model_edited()
 
     def _refresh_background_rows(self) -> None:
@@ -1015,6 +1067,140 @@ class PeakFitWindow(QMainWindow):
             row.spin.blockSignals(False)
             row.fix.blockSignals(False)
             row.error.setText("" if parameter.error is None else f"± {_fmt(parameter.error, 2)}")
+        self._refresh_edge_editor()
+
+    def _refresh_edge_editor(self) -> None:
+        shown = self.model.background == "edge_steps"
+        self.edge_editor.setVisible(shown)
+        steps = self.model.edge_steps
+        if not shown:
+            return
+        if steps is None:
+            self.edge_editor.set_notes([])
+            self.edge_editor.set_hint(
+                "No edges found: choose the edges above, or widen the fit range."
+            )
+            return
+        self.edge_editor.set_steps(steps, x_step=xe.median_step(self._x))
+        levels = steps.levels
+        level_notes = ["", ""]
+        if levels is not None:
+            # Rounding left over from the normalization shows as 0.
+            tiny = 1e-9 * abs(float(levels[1]) - float(levels[0]))
+            level_notes = [
+                f"level {_fmt(0.0 if abs(level) <= tiny else level, 5)}" for level in levels
+            ]
+        self.edge_editor.set_notes(
+            [level_notes[0], *(["step centre"] * len(steps.edges)), level_notes[1]]
+        )
+        self.edge_editor.set_hint("Drag the points on the graph; the steps stay fixed in the fit.")
+
+    # --------------------------------------------------------- edge steps
+    def _edge_rows(self) -> list[int]:
+        steps = self.model.edge_steps
+        if steps is None:
+            return []
+        return [0, 1, 3] if len(steps.edges) == 1 else [0, 1, 2, 3]
+
+    def set_edge_point(self, index: int, value: float) -> None:
+        """Move point ``index`` of the edge steps (0 the pre-edge point, then
+        the edges, last the post-edge point), kept between its neighbours."""
+        if self.model.edge_steps is None:
+            return
+        if not self._handle_drag_saved:
+            self._snapshot()
+        self._move_edge_point(index, value)
+
+    def _move_edge_point(self, index: int, value: float) -> None:
+        steps = self.model.edge_steps
+        points = steps.points()
+        if not 0 <= index < len(points):
+            return
+        gap = xe.median_step(self._x) / 2.0
+        low = float(self._x[0]) if index == 0 else points[index - 1] + gap
+        high = float(self._x[-1]) if index == len(points) - 1 else points[index + 1] - gap
+        value = float(min(max(float(value), low), high))
+        if value == points[index]:
+            return
+        points[index] = value
+        steps.pre, steps.post = points[0], points[-1]
+        steps.edges = tuple(points[1:-1])
+        if index in (0, len(points) - 1):
+            self._renormalize_by_points()
+        self._model_edited()
+
+    def _edge_handle_moved(self, row: int, handle) -> None:
+        if self._moving_handles:
+            return
+        rows = self._edge_rows()
+        if row not in rows:
+            return
+        if not self._handle_drag_saved:
+            self._snapshot()
+            self._handle_drag_saved = True
+        self._move_edge_point(rows.index(row), float(handle.pos().x()))
+
+    def _edge_setting_edited(self, name: str, value) -> None:
+        steps = self.model.edge_steps
+        if name == "edge_set":
+            if steps is not None and steps.edge_set == value:
+                return
+            work = self.model.copy()
+            try:
+                pf.initialize_edge_steps(work, self._x, self._y, edge_set=str(value))
+            except ValueError as exc:
+                self.lbl_stats.setText(str(exc))
+                self._refresh_edge_editor()
+                return
+            self._snapshot()
+            self.model.edge_steps = work.edge_steps
+            self._renormalize_by_points()
+            self._model_edited()
+            self._refresh_edge_editor()
+            return
+        if steps is None or getattr(steps, name) == value:
+            return
+        self._snapshot()
+        setattr(steps, name, value)
+        if name == "average":
+            self._renormalize_by_points()
+        self._model_edited()
+
+    def find_inflection_points(self) -> None:
+        """The edge points on the inflection points of the rising edges
+        between the pre- and post-edge points (found anew when there are
+        none yet)."""
+        steps = self.model.edge_steps
+        if steps is None:
+            self._edge_setting_edited("edge_set", str(self.edge_editor.cmb_edge_set.currentData()))
+            return
+        try:
+            edges = xe.inflection_edges(self._x, self._y, steps)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return
+        self._snapshot()
+        steps.edges = edges
+        self._model_edited()
+
+    def _renormalize_by_points(self) -> None:
+        """Normalize again after the pre- or post-edge point (or the
+        averaging) moved; the components keep their place on the data."""
+        old = self._normalization
+        if old is None or old.get("method") != "points":
+            return
+        error = self._normalize_data(True)
+        if error or self._normalization is None:
+            self._normalization = old
+            self._y = (self._y_raw - old["pre_level"]) / old["edge_step"]
+            self.lbl_norm.setText(error or "")
+            return
+        scale = float(old["edge_step"]) / float(self._normalization["edge_step"])
+        for component in self.model.components:
+            component.height.value *= scale
+        for card in self.cards.values():
+            card.refresh()
+        self._update_normalization_widgets()
 
     def _background_value_changed(self, name: str, number: float) -> None:
         parameter = getattr(self.model, name)
@@ -1161,10 +1347,17 @@ class PeakFitWindow(QMainWindow):
         menu.clear()
         xas = self.axis_mode() == "xas"
         if xas:
-            menu.addAction("K edge: step and peak", lambda: self.apply_template("k_edge"))
             menu.addAction(
-                "L₂,₃ edge: two steps (2:1) and two peaks",
+                "L₂,₃ edge: steps 2 : 1 through four points, two peaks",
                 lambda: self.apply_template("l23_edge"),
+            )
+            menu.addAction(
+                "M₄,₅ edge: steps 3 : 2 through four points, two peaks",
+                lambda: self.apply_template("m45_edge"),
+            )
+            menu.addAction(
+                "K edge: a step through three points, one peak",
+                lambda: self.apply_template("k_edge"),
             )
         else:
             menu.addAction(
@@ -1221,11 +1414,9 @@ class PeakFitWindow(QMainWindow):
             self.save_template(name.strip())
 
     def apply_template(self, name: str) -> None:
-        if name == "k_edge":
-            self._xas_template(two_edges=False)
-            return
-        if name == "l23_edge":
-            self._xas_template(two_edges=True)
+        edge_set = {"l23_edge": "l23", "m45_edge": "m45", "k_edge": "k"}.get(name)
+        if edge_set is not None:
+            self._xas_template(edge_set)
             return
         record = self._saved_templates().get(name)
         if not isinstance(record, dict):
@@ -1250,57 +1441,52 @@ class PeakFitWindow(QMainWindow):
         self._rebuild_cards()
         self._model_edited()
 
-    def _xas_template(self, *, two_edges: bool) -> None:
-        """Arctan steps at the edge (two at 2:1 for L₃ and L₂, 13 eV apart
-        to start) and Gaussian white lines on top. Built on a copy: the
-        model stays as it is when the fit range is too short."""
+    def _xas_template(self, edge_set: str) -> None:
+        """Edge steps through points (the edge points on the inflection
+        points: L₃ and L₂, M₅ and M₄, or one edge) and Gaussian white lines
+        on them. Built on a copy: the model stays as it is when the edges
+        cannot be found."""
         model = self.model.copy()
         model.components = []
-        model.background = "constant" if self._normalization else "linear"
-        self._initialize_background(model)
+        model.background = "edge_steps"
+        model.edge_steps = None
+        xs, _ys = pf.in_range(model, self._x, self._y)
+        if xs.size < 8:
+            self.lbl_stats.setText(
+                "The fit range holds fewer than eight points: widen it to find the edges."
+            )
+            return
         try:
-            step, peaks = self._xas_template_components(model, two_edges=two_edges)
+            pf.initialize_edge_steps(model, self._x, self._y, edge_set=edge_set)
         except ValueError as exc:
             self.lbl_stats.setText(str(exc))
             return
-        if two_edges:
-            # As in the sum-rule analysis: the steps under the two white
-            # lines, 2:1.
-            l3, l2 = sorted(peaks, key=lambda c: c.position.value)
-            step.position = pf.Parameter(float(l3.position.value), True)
-            step.splitting = pf.Parameter(float(l2.position.value - l3.position.value), True)
         self._snapshot()
         self.model = model
+        if self._normalization is not None:
+            # Normalized by the new points (no components to scale yet).
+            self._normalize_data(True)
+            xe.update_levels(model.edge_steps, self._x, self._y)
+            self._update_normalization_widgets()
+            self.plot.setLabel(
+                "left", "Normalized" if self._normalization is not None else self._y_label
+            )
+        names = model.edge_steps.names()
+        peaks = []
+        for _name in names:
+            try:
+                peak = pf.suggest_component(model, self._x, self._y, shape="gaussian")
+            except ValueError:
+                break
+            model.components.append(peak)
+            peaks.append(peak)
+        peaks.sort(key=lambda c: c.position.value)
+        labels = names if len(names) == 2 else ("White line",)
+        for peak, label in zip(peaks, labels):
+            peak.name = label
         self._sync_model_widgets()
         self._rebuild_cards()
         self._model_edited()
-
-    def _xas_template_components(
-        self, model: pf.FitModel, *, two_edges: bool
-    ) -> tuple[pf.Component, list[pf.Component]]:
-        """The step and the white lines of an XAS template, added to
-        ``model``; ValueError when its fit range is too short."""
-        step = pf.suggest_component(model, self._x, self._y, shape="step_arctan")
-        jump = float(step.height.value)
-        span = float(self._x[-1] - self._x[0]) or 1.0
-        if two_edges:
-            step.name = "L₃ step"
-            step.doublet = True
-            step.partner = "L₂ step"
-            step.splitting = pf.Parameter(min(13.0, span / 3.0), False)
-            step.ratio = pf.Parameter(0.5, True)
-            step.height.value = jump / 1.5
-        else:
-            step.name = "Edge step"
-        step.fwhm_l.value = max(span / 60.0, 3.0 * span / max(self._x.size - 1, 1))
-        model.components.append(step)
-        peaks = []
-        for name in (("L₃", "L₂") if two_edges else ("White line",)):
-            peak = pf.suggest_component(model, self._x, self._y, shape="gaussian")
-            peak.name = name
-            model.components.append(peak)
-            peaks.append(peak)
-        return step, peaks
 
     # ---------------------------------------------------------------- fit
     def run_fit(self) -> pf.FitResult | None:
@@ -1366,6 +1552,12 @@ class PeakFitWindow(QMainWindow):
     def refresh(self) -> None:
         """Draw the model (or the last fit) and fill the table."""
         self.data_item.setData(self._x, self._y)
+        if self.model.background == "edge_steps" and self.model.edge_steps is not None:
+            try:
+                xe.update_levels(self.model.edge_steps, self._x, self._y)
+            except ValueError:
+                self.model.edge_steps.levels = None
+        self._place_edge_handles()
         x_fit, _y_fit = pf.in_range(self.model, self._x, self._y)
         if x_fit.size < 2:
             self.fit_item.setData([], [])
@@ -1405,6 +1597,25 @@ class PeakFitWindow(QMainWindow):
         self._place_handles(x_fit, evaluation)
         self._fill_table()
         self._refresh_background_rows()
+
+    def _place_edge_handles(self) -> None:
+        """The handles of the edge-steps points, on the steps."""
+        rows = self._edge_rows() if pf.edge_steps_ready(self.model) else []
+        steps = self.model.edge_steps
+        self._moving_handles = True
+        try:
+            if rows:
+                names = handle_names(steps)
+                heights = pf.background_curve(self.model, np.asarray(steps.points()))
+                for row, x, y in zip(rows, steps.points(), heights):
+                    handle = self._edge_handles[row]
+                    handle.setPos(float(x), float(y))
+                    if ROWS[row][0] == "edge":
+                        handle.setLabel(names[row], label_options("edge"))
+            for row, handle in enumerate(self._edge_handles):
+                handle.setVisible(row in rows)
+        finally:
+            self._moving_handles = False
 
     def _place_handles(self, x_fit: np.ndarray, evaluation: pf.Evaluation) -> None:
         self._moving_handles = True

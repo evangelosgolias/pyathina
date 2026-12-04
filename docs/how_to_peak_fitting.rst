@@ -86,23 +86,49 @@ Background
 ``Shirley (data)``, ``Tougaard (data)``
    From the data in the fit range, as **Background...** calculates them; they
    stay fixed during the fit.
+``Edge steps (points)``
+   For XAS: steps through the pre-edge, edge and post-edge points, fixed in
+   the fit (below).
 
-XAS: steps and normalization
-----------------------------
+XAS: edge steps and normalization
+---------------------------------
 
-With **Photon energy (XAS)**:
+.. figure:: _static/manual/peak-fit-xas.png
+   :alt: Peak fitting of an Fe L₂,₃ spectrum on edge steps through four points.
+   :width: 720px
 
+   (1) the **Edge steps (points)** background, (2) its points, (3) a point
+   on the graph, (4) the edge points on the rises, (5) Find inflection
+   points, (6) the normalization.
+
+With **Photon energy (XAS)** the background is **Edge steps (points)**: the
+absorption edge as arctan (or erf) steps through points you place, as in
+the XMCD sum rules (:doc:`how_to_sum_rules`).
+
+``Points``
+   **Pre-edge**, the edges (**L₃** and **L₂**, **M₅** and **M₄**, or one
+   **Edge** for a K spectrum) and **Post-edge**. The steps pass through the
+   level of the data at the pre- and post-edge points (the mean within ±
+   **Average**); the edge points are the centres of the steps, best on the
+   inflection points of the rises: **Find inflection points** puts them
+   there. Drag the points on the graph or type them. The steps stay fixed
+   in the fit: the peaks are fitted on them.
+``Edges``
+   **L₃, L₂ (2 : 1)**, **M₅, M₄ (3 : 2)** or **One edge (K)**, guessed from
+   the energy range; **Step**, **Width** and the height ratio shape the
+   steps.
 ``Normalize: edge step = 1``
-   A line through the pre-edge region (blue) is subtracted and the result
-   divided by the edge step at E0 (the steepest rise), taken from a line
-   through the post-edge region (green): 0 before the edge, 1 after it, so
-   spectra from different areas compare. Drag the regions.
+   With edge steps: 0 at the pre-edge point and 1 at the post-edge point, so
+   spectra from different areas compare. With another background: a line
+   through the pre-edge region (blue) is subtracted and the result divided
+   by the edge step at E0 (the steepest rise), from a line through the
+   post-edge region (green); drag the regions.
 ``+ Step``
-   An arctan or erf step at the steepest rise.
+   An arctan or erf step as a fitted component, at the steepest rise.
 ``Templates``
-   **K edge**: one step and a white line. **L₂,₃ edge**: the L₃ and L₂ white
-   lines and two steps, 2:1, under them (fixed at the two white lines, as in
-   the XMCD sum-rule analysis); unfix them to fit their positions.
+   **L₂,₃ edge** (steps 2 : 1 through four points and a peak on each white
+   line), **M₄,₅ edge** (3 : 2) and **K edge** (a step through three points
+   and one peak). The table lists the steps with their heights.
 
 Your own templates: build a model, then **Templates > Save as template…**.
 A template keeps the components, their shapes, links and fixed values, and

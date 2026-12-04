@@ -527,6 +527,7 @@ capture(
     [
         (p.btn_calculate_xmcd, "XMC(L)D", "(w1 − w2)/(w1 + w2) for two selected images, or a 2-layer stack.  Key: X"),
         (p.btn_interactive_xmcd, "iXMC(L)D", "Align, scale and inspect before saving.  Key: Shift+X"),
+        (p.btn_sum_rules, "Sum rules", "Orbital and spin moments from two helicity spectra."),
     ],
 )
 panel.hide()
@@ -904,6 +905,105 @@ capture(
     ],
 )
 fit.close()
+
+# ------------------------------------------------- 19 XAS edge steps, sum rules
+# Synthetic Fe L₂,₃ spectra: steps 2 : 1 under two white lines, and an XMCD
+# of a domain pattern (μ+ and μ− swap their white lines in the other domain).
+import math  # noqa: E402
+
+from pyathina import xas_edges as xe  # noqa: E402
+
+
+def gaussian(x, centre, fwhm, area=1.0):
+    sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+    return area * np.exp(-0.5 * ((x - centre) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
+
+
+fe_energy = np.round(np.arange(698.0, 736.01, 0.25), 3)
+fe_steps = xe.EdgeSteps(pre=700.0, edges=(707.2, 720.1), post=734.0, width=1.0)
+fe_mean = (
+    0.2 + xe.step_sum(fe_energy, fe_steps)
+    + gaussian(fe_energy, 708.0, 2.1, 2.6) + gaussian(fe_energy, 721.0, 2.6, 1.3)
+)
+fe_xmcd = -0.55 * gaussian(fe_energy, 707.8, 1.9) + 0.28 * gaussian(fe_energy, 720.7, 2.3)
+noise = np.random.default_rng(19)
+
+xas_fit = PeakFitWindow(
+    fe_energy, 1200.0 + 300.0 * fe_mean + noise.normal(0.0, 1.2, fe_energy.size),
+    source_name="Fe_L23_zprof", x_label="Photon energy (eV)", y_label="Mean", parent=window,
+)
+xas_fit.apply_template("l23_edge")
+xas_fit.chk_normalize.setChecked(True)
+xas_fit.run_fit()
+xas_fit.resize(1100, 780)
+xas_fit.show()
+settle(400)
+xas_fit.plot.autoRange()
+settle(200)
+fit = xas_fit  # view_point maps into this window
+edge_steps = xas_fit.model.edge_steps
+editor = xas_fit.edge_editor
+capture(
+    "peak-fit-xas",
+    xas_fit,
+    "Peak fitting: XAS edge steps",
+    [
+        (xas_fit.cmb_background, "Edge steps", "Steps through four points, fixed in the fit."),
+        ((editor, QPoint(editor.width() - 30, 80)), "Points", "Pre-edge, L₃, L₂, post-edge: values and levels."),
+        (view_point(xas_fit.plot, edge_steps.pre, 0.0) + QPoint(0, -16), "Pre-edge", "Drag the points on the graph."),
+        (view_point(xas_fit.plot, edge_steps.edges[0], 0.45) + QPoint(14, 0), "Edges", "On the inflection points of the rises."),
+        (editor.btn_find, "Find", "Find inflection points between the outer points."),
+        (xas_fit.chk_normalize, "Normalize", "0 at the pre-edge point, 1 at the post-edge point."),
+    ],
+)
+xas_fit.close()
+
+
+def fe_stack(sign, name):
+    yy_, xx_ = np.mgrid[0:60, 0:80].astype(float)
+    pattern = np.tanh(3.0 * np.sin(xx_ / 9.0 + np.sin(yy_ / 11.0)))
+    data = np.asarray(
+        [
+            1500.0 + 400.0 * fe_mean[k] + sign * 200.0 * pattern * fe_xmcd[k]
+            + noise.normal(0.0, 6.0, pattern.shape)
+            for k in range(fe_energy.size)
+        ],
+        dtype=np.float32,
+    )
+    return calibrated(data, name, z=fe_energy)
+
+
+plus_id = window.add_stack_to_experiment(fe_stack(1.0, "Fe_cplus"))
+minus_id = window.add_stack_to_experiment(fe_stack(-1.0, "Fe_cminus"))
+window.display_experiment_item(plus_id)
+settle(300)
+fe_display = window.stack_display_windows[plus_id]
+window._set_active_window(plus_id, fe_display)
+fe_display.viewer.set_rectangle_roi(QRectF(0.5, 0.5, 3.0, 3.0))
+settle(200)
+window.open_sum_rules()
+sums = window.sum_rules_window
+settle(300)  # placed on the (small, offscreen) screen first
+sums.resize(1280, 990)  # every group of the left side in view
+settle(600)
+sums.plot_xas.autoRange()
+sums.plot_xmcd.autoRange()
+settle(200)
+capture(
+    "sum-rules",
+    sums,
+    "XMCD sum rules",
+    [
+        (sums.cmb_w1, "Spectra", "w1 (μ+) and w2 (μ−): stacks or saved profiles, and the area."),
+        (sums.cmb_element, "Edge", "Edge, element and holes n_h (▾ for the metal and the ions)."),
+        ((sums.steps_editor, QPoint(sums.steps_editor.width() - 30, 50)), "Points", "Pre-edge, L₃, L₂, post-edge; the step shape."),
+        ((sums.plot_xas, QPoint(60, 40)), "XAS", "μ+, μ−, their mean, the steps and the points to drag."),
+        ((sums.plot_xmcd, QPoint(60, 40)), "XMCD", "The XMCD and its integrals p and q; the split line."),
+        ((sums.tile_orbital, QPoint(sums.tile_orbital.width() - 16, 46)), "Moments", "m_orb, m_spin^eff, their ratio and sum, ± from the noise."),
+        (sums.btn_save, "Save", "Copy, Export (CSV) and Save the curves with the record."),
+    ],
+)
+sums.close()
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

@@ -1,0 +1,1426 @@
+"""The XMCD sum-rules window: one window, everything visible and live.
+
+On the left, from top to bottom: the two spectra (w1 = μ+, w2 = μ−, from two
+energy stacks and the ROI of the image window, or from two saved
+z-profiles), the edge and the holes n_h, the four points of the edge steps,
+the L₃ | L₂ split of the integrals and the corrections (P_c, the angle θ
+between the beam and the magnetization, a spin correction factor). On the
+right: the XAS with the edge steps and their points (drag them), the XMCD
+with the two integrals and the split (drag it), and the moments. Every
+change updates the graphs and the moments; ⌘Z and ⇧⌘Z step through the
+changes. The maths is in :mod:`pyathina.sum_rules`.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QScrollArea,
+    QSplitter,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina import sum_rules as sr
+from pyathina import xas_edges as xe
+from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
+from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.plot_defaults import show_grid
+from pyathina.settings import app_settings
+from pyathina.theme import apply_plot_theme, set_label_role, tokens
+from pyathina.toolbar import Toolbar, ToolButton
+from pyathina.ui_features import CompactDoubleSpinBox
+
+PLUS_COLOR = "#d62728"
+MINUS_COLOR = "#1f77b4"
+INTEGRAL_COLOR = "#7b3fa0"
+SPLIT_COLOR = "#5f6b7a"
+FIRST_FILL = (230, 126, 34, 70)
+SECOND_FILL = (0, 158, 115, 60)
+STEPS_FILL = (120, 120, 120, 45)
+UNDO_LIMIT = 100
+SETTINGS_PREFIX = "sum_rules/"
+REGION_TIP = (
+    "Where the spectra of stacks come from: the area drawn in the image window "
+    "of w1 (of w2 when w1 is a profile), the same pixels in the other stack, "
+    "or the whole image"
+)
+# How far the post-edge point moves for the stability line (x units: eV).
+STABILITY_SHIFT = 2.0
+
+
+def _fmt(number, digits: int = 4) -> str:
+    if number is None or not np.isfinite(number):
+        return "—"
+    return f"{float(number):.{digits}g}"
+
+
+def _with_error(value, error) -> str:
+    """``value ± error``, the error to two significant digits and the value
+    to the same decimal place."""
+    if value is None or not np.isfinite(value):
+        return "—"
+    if error is None or not np.isfinite(error) or error <= 0:
+        return f"{float(value):.3f}"
+    decimals = int(min(max(1 - math.floor(math.log10(float(error))), 1), 6))
+    return f"{float(value):.{decimals}f} ± {float(error):.{decimals}f}"
+
+
+def _spin(
+    value: float,
+    *,
+    low: float,
+    high: float,
+    step: float,
+    suffix: str = "",
+    digits: int = 6,
+    width: int = 96,
+) -> CompactDoubleSpinBox:
+    box = CompactDoubleSpinBox(significant_digits=digits)
+    box.setRange(low, high)
+    box.setDecimals(6)
+    box.setSingleStep(step)
+    box.setValue(value)
+    box.setSuffix(suffix)
+    box.setKeyboardTracking(False)
+    box.setFixedWidth(width)
+    return box
+
+
+def _glyph(text: str, color: str) -> QLabel:
+    label = QLabel(text)
+    label.setStyleSheet(f"color: {color}; font-size: 15px;")
+    label.setFixedWidth(16)
+    return label
+
+
+def _hint(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    set_label_role(label, "hint")
+    return label
+
+
+class _Tile(QFrame):
+    """One result: its name, its value, a note."""
+
+    def __init__(self, title: str, note: str) -> None:
+        super().__init__()
+        self.setObjectName("sumRulesTile")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 8)
+        layout.setSpacing(1)
+        heading = QLabel(title)
+        set_label_role(heading, "hint")
+        self.value = QLabel("—")
+        self.value.setStyleSheet("font-size: 20px; font-weight: 600;")
+        self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.note = _hint(note)
+        layout.addWidget(heading)
+        layout.addWidget(self.value)
+        layout.addWidget(self.note)
+
+
+class SumRulesWindow(QMainWindow):
+    """Orbital and spin moments from two helicity spectra (XMCD sum rules)."""
+
+    # The choice of w1, w2 or the region changed: send the spectra again.
+    sources_changed = pyqtSignal()
+    # [(x, y, name, details)] and the record: save these curves.
+    save_requested = pyqtSignal(object)
+    closed = pyqtSignal(object)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("XMCD sum rules")
+        self.resize(1280, 860)
+        self._x = np.zeros(0)
+        self._w1 = np.zeros(0)
+        self._w2 = np.zeros(0)
+        self._x_label = "Photon energy (eV)"
+        self._names = ("w1", "w2")
+        self._sources: dict = {}
+        self.settings: sr.SumRuleSettings | None = None
+        self.result: sr.SumRuleResult | None = None
+        self.stable: dict | None = None
+        self.uncertainty: dict | None = None
+        self.error = ""
+        self._undo: list[sr.SumRuleSettings] = []
+        self._redo: list[sr.SumRuleSettings] = []
+        self._dragging = False
+        self._placing = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(30)
+        self._refresh_timer.timeout.connect(self.refresh)
+
+        central = QWidget(self)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(6)
+        outer.addWidget(self._build_toolbar())
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        body.addWidget(self._build_controls())
+        body.addLayout(self._build_results_side(), stretch=1)
+        outer.addLayout(body, stretch=1)
+        self.setCentralWidget(central)
+
+        QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
+        QShortcut(QKeySequence.StandardKey.Redo, self, activated=self.redo)
+        self._load_preferences()
+        self._update_history_buttons()
+        self._set_enabled(False)
+        self._show_message("Choose w1 (μ+) and w2 (μ−): two energy stacks or two saved z-profiles.")
+
+    # ------------------------------------------------------------ building
+    def _build_toolbar(self) -> QWidget:
+        self.btn_find_points = ToolButton(
+            "Find points", "search", primary=True,
+            tooltip="Place the pre-edge, edge and post-edge points from the XAS: "
+            "the edges on the inflection points of the rising edges",
+        )
+        self.btn_undo = ToolButton("Undo", "undo", tooltip="Undo the last change  (⌘Z)")
+        self.btn_redo = ToolButton("Redo", "redo", tooltip="Redo  (⇧⌘Z)")
+        self.btn_formulas = ToolButton(
+            "Formulas", "help", tooltip="The sum rules used here, and what limits them"
+        )
+        self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the results, tab separated")
+        self.btn_export = ToolButton(
+            "Export", "export", tooltip="Save the spectra, the steps, the integrals and the results as CSV"
+        )
+        self.btn_save = ToolButton(
+            "Save", "save",
+            tooltip="Save the XMCD, the XAS and the edge steps to the Data Browser, "
+            "with the points, the integrals and the moments",
+        )
+        bar = Toolbar()
+        bar.add_group(self.btn_find_points, self.btn_undo, self.btn_redo)
+        bar.add_group(self.btn_formulas)
+        bar.add_end(self.btn_copy, self.btn_export, self.btn_save)
+        self.btn_find_points.clicked.connect(self.find_points)
+        self.btn_undo.clicked.connect(self.undo)
+        self.btn_redo.clicked.connect(self.redo)
+        self.btn_formulas.clicked.connect(self.show_formulas)
+        self.btn_copy.clicked.connect(self.copy_results)
+        self.btn_export.clicked.connect(self._export_clicked)
+        self.btn_save.clicked.connect(self.save)
+        return bar
+
+    def _build_controls(self) -> QWidget:
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(8)
+        self.lbl_heading = QLabel("No spectra")
+        self.lbl_heading.setWordWrap(True)
+        set_label_role(self.lbl_heading, "heading")
+        layout.addWidget(self.lbl_heading)
+
+        # Spectra
+        spectra = QGroupBox("Spectra")
+        grid = QGridLayout(spectra)
+        grid.setContentsMargins(8, 6, 8, 8)
+        grid.setVerticalSpacing(4)
+        self.cmb_w1 = QComboBox()
+        self.cmb_w2 = QComboBox()
+        self.cmb_region = QComboBox()
+        for combo in (self.cmb_w1, self.cmb_w2, self.cmb_region):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(12)
+        self.cmb_w1.setToolTip("μ+: an energy stack or a saved z-profile")
+        self.cmb_w2.setToolTip("μ−: the other helicity (or magnetization direction)")
+        self.cmb_region.setToolTip(REGION_TIP)
+        grid.addWidget(_glyph("—", PLUS_COLOR), 0, 0)
+        grid.addWidget(QLabel("w1 (μ+)"), 0, 1)
+        grid.addWidget(self.cmb_w1, 0, 2)
+        grid.addWidget(_glyph("—", MINUS_COLOR), 1, 0)
+        grid.addWidget(QLabel("w2 (μ−)"), 1, 1)
+        grid.addWidget(self.cmb_w2, 1, 2)
+        grid.addWidget(QLabel("Region"), 2, 1)
+        grid.addWidget(self.cmb_region, 2, 2)
+        self.lbl_region = _hint()
+        grid.addWidget(self.lbl_region, 3, 1, 1, 2)
+        self.chk_match = QCheckBox("Match w2 to w1 at the pre- and post-edge points")
+        self.chk_match.setToolTip(
+            "Scale and shift w2 so its levels at the two outer points are those "
+            "of w1: removes a different I₀ or gain of the two helicities"
+        )
+        self.chk_swap = QCheckBox("Swap w1 and w2 (sign of the XMCD)")
+        grid.addWidget(self.chk_match, 4, 1, 1, 2)
+        grid.addWidget(self.chk_swap, 5, 1, 1, 2)
+        grid.setColumnStretch(2, 1)
+        layout.addWidget(spectra)
+
+        # Edge
+        edge = QGroupBox("Edge")
+        grid = QGridLayout(edge)
+        grid.setContentsMargins(8, 6, 8, 8)
+        grid.setVerticalSpacing(4)
+        self.cmb_edge = QComboBox()
+        for key, entry in sr.EDGES.items():
+            self.cmb_edge.addItem(entry["label"], key)
+        self.cmb_element = QComboBox()
+        self.cmb_element.setToolTip(
+            "Sets n_h (the metal or an ion, from the menu ▾) and helps Find "
+            "points tell the two white lines apart"
+        )
+        self.spin_holes = _spin(1.0, low=0.0, high=14.0, step=0.01, width=80)
+        self.spin_holes.setToolTip("n_h: the holes in the 3d (L₂,₃) or 4f (M₄,₅) shell")
+        self.btn_holes = QToolButton()
+        self.btn_holes.setText("▾")
+        self.btn_holes.setToolTip("n_h of the metal or of an ion of the element")
+        self.btn_holes.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.holes_menu = QMenu(self.btn_holes)
+        self.holes_menu.aboutToShow.connect(self._fill_holes_menu)
+        self.btn_holes.setMenu(self.holes_menu)
+        self.lbl_holes = _hint()
+        holes_row = QHBoxLayout()
+        holes_row.setSpacing(4)
+        holes_row.addWidget(self.spin_holes)
+        holes_row.addWidget(self.btn_holes)
+        holes_row.addStretch()
+        grid.addWidget(QLabel("Edge"), 0, 0)
+        grid.addWidget(self.cmb_edge, 0, 1)
+        grid.addWidget(QLabel("Element"), 0, 2)
+        grid.addWidget(self.cmb_element, 0, 3)
+        grid.addWidget(QLabel("Holes n<sub>h</sub>"), 1, 0)
+        grid.addLayout(holes_row, 1, 1)
+        grid.addWidget(self.lbl_holes, 1, 2, 1, 2)
+        grid.setColumnStretch(3, 1)
+        layout.addWidget(edge)
+
+        # Edge steps
+        steps = QGroupBox("Edge step: 4 points")
+        steps_layout = QVBoxLayout(steps)
+        steps_layout.setContentsMargins(8, 6, 8, 8)
+        self.steps_editor = EdgeStepsEditor()
+        self.steps_editor.set_hint("Drag the points on the XAS graph.")
+        steps_layout.addWidget(self.steps_editor)
+        layout.addWidget(steps)
+
+        # Integrals
+        integrals = QGroupBox("Integrals")
+        grid = QGridLayout(integrals)
+        grid.setContentsMargins(8, 6, 8, 8)
+        self.lbl_split = QLabel("L₃ | L₂ split")
+        self.spin_split = _spin(0.0, low=-1e9, high=1e9, step=0.1, width=104)
+        self.chk_split_auto = QCheckBox("Auto")
+        self.chk_split_auto.setToolTip("At the XAS minimum between the two white lines")
+        grid.addWidget(self.lbl_split, 0, 0)
+        grid.addWidget(self.spin_split, 0, 1)
+        grid.addWidget(self.chk_split_auto, 0, 2)
+        grid.addWidget(
+            _hint("From the pre- to the post-edge point; the dashed integrals should end flat."),
+            1, 0, 1, 3,
+        )
+        grid.setColumnStretch(2, 1)
+        layout.addWidget(integrals)
+
+        # Corrections
+        corrections = QGroupBox("Corrections")
+        grid = QGridLayout(corrections)
+        grid.setContentsMargins(8, 6, 8, 8)
+        grid.setVerticalSpacing(4)
+        self.spin_polarization = _spin(1.0, low=0.01, high=1.0, step=0.01, width=80)
+        self.spin_polarization.setToolTip("P_c: the degree of circular polarization")
+        self.spin_angle = _spin(0.0, low=0.0, high=89.0, step=1.0, suffix="°", width=80)
+        self.spin_angle.setToolTip(
+            "θ: the angle between the beam and the magnetization of the area "
+            "(in PEEM, of the domain under the ROI)"
+        )
+        self.lbl_cos = _hint()
+        self.spin_spin_correction = _spin(1.0, low=0.1, high=10.0, step=0.01, width=80)
+        self.spin_spin_correction.setToolTip(
+            "Multiplies the spin moment: the jj-mixing correction of the ion, "
+            "from multiplet calculations (Piamonteze et al., Phys. Rev. B 80, "
+            "184410 (2009)); 1 for metals"
+        )
+        grid.addWidget(QLabel("Circular polarization P<sub>c</sub>"), 0, 0)
+        grid.addWidget(self.spin_polarization, 0, 1)
+        grid.addWidget(QLabel("Beam to magnetization θ"), 1, 0)
+        grid.addWidget(self.spin_angle, 1, 1)
+        grid.addWidget(self.lbl_cos, 1, 2)
+        grid.addWidget(QLabel("Spin correction"), 2, 0)
+        grid.addWidget(self.spin_spin_correction, 2, 1)
+        grid.addWidget(_hint("jj mixing of ions"), 2, 2)
+        grid.addWidget(_hint("p and q are divided by P<sub>c</sub>·cos θ."), 3, 0, 1, 3)
+        grid.setColumnStretch(2, 1)
+        layout.addWidget(corrections)
+        layout.addStretch()
+
+        self.cmb_w1.activated.connect(lambda _index: self.sources_changed.emit())
+        self.cmb_w2.activated.connect(lambda _index: self.sources_changed.emit())
+        self.cmb_region.activated.connect(lambda _index: self.sources_changed.emit())
+        self.chk_match.toggled.connect(lambda on: self._set_flag("match", on))
+        self.chk_swap.toggled.connect(lambda on: self._set_flag("swap", on))
+        self.cmb_edge.currentIndexChanged.connect(
+            lambda _index: self.set_edge(str(self.cmb_edge.currentData()))
+        )
+        self.cmb_element.currentIndexChanged.connect(
+            lambda _index: self.set_element(str(self.cmb_element.currentData() or ""))
+        )
+        self.spin_holes.valueChanged.connect(lambda value: self._set_number("holes", value))
+        self.steps_editor.point_edited.connect(self.set_point)
+        self.steps_editor.setting_edited.connect(self._set_step_value)
+        self.steps_editor.find_requested.connect(self.find_inflection_points)
+        self.spin_split.valueChanged.connect(self.set_split)
+        self.chk_split_auto.toggled.connect(self._split_auto_toggled)
+        self.spin_polarization.valueChanged.connect(
+            lambda value: self._set_number("polarization", value)
+        )
+        self.spin_angle.valueChanged.connect(lambda value: self._set_number("angle", value))
+        self.spin_spin_correction.valueChanged.connect(
+            lambda value: self._set_number("spin_correction", value)
+        )
+
+        self._groups = (spectra, edge, steps, integrals, corrections)
+        self._fill_elements()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        scroll.setMinimumWidth(410)
+        scroll.setMaximumWidth(460)
+        return scroll
+
+    def _plot(self, left: str) -> pg.PlotWidget:
+        plot = pg.PlotWidget()
+        apply_plot_theme(plot)
+        add_corner_copy_button(plot)
+        show_grid(plot, alpha=0.2)
+        plot.setLabel("left", left)
+        plot.getAxis("left").enableAutoSIPrefix(False)
+        return plot
+
+    @staticmethod
+    def _right_axis(plot: pg.PlotWidget, label: str) -> pg.ViewBox:
+        item = plot.getPlotItem()
+        box = pg.ViewBox()
+        item.showAxis("right")
+        item.scene().addItem(box)
+        axis = item.getAxis("right")
+        axis.linkToView(box)
+        axis.setLabel(label, color=INTEGRAL_COLOR)
+        axis.setPen(pg.mkPen(INTEGRAL_COLOR))
+        axis.setTextPen(pg.mkPen(INTEGRAL_COLOR))
+        axis.enableAutoSIPrefix(False)
+        box.setXLink(item)
+        box.setMouseEnabled(x=False, y=False)
+
+        def sync() -> None:
+            box.setGeometry(item.vb.sceneBoundingRect())
+            box.linkedViewChanged(item.vb, box.XAxis)
+
+        item.vb.sigResized.connect(sync)
+        sync()
+        return box
+
+    def _build_results_side(self) -> QVBoxLayout:
+        side = QVBoxLayout()
+        side.setSpacing(6)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        foreground = tokens().plot_fg
+
+        self.plot_xas = self._plot("XAS (edge step = 1)")
+        background = QColor(tokens().plot_bg)
+        background.setAlpha(225)
+        self.plot_xas.addLegend(offset=(-12, 8), brush=pg.mkBrush(background))
+        self.curve_w1 = self.plot_xas.plot([], [], pen=pg.mkPen(PLUS_COLOR, width=1.2), name="w1 (μ+)")
+        self.curve_w2 = self.plot_xas.plot([], [], pen=pg.mkPen(MINUS_COLOR, width=1.2), name="w2 (μ−)")
+        self.curve_mean = self.plot_xas.plot(
+            [], [], pen=pg.mkPen(foreground, width=2), name="XAS (w1 + w2)/2"
+        )
+        self.curve_steps = self.plot_xas.plot(
+            [], [], pen=pg.mkPen("#7a7a7a", width=1.6, style=Qt.PenStyle.DashLine),
+            name="Edge steps",
+        )
+        self._fill_top = pg.PlotCurveItem([], [], pen=pg.mkPen(None))
+        self._fill_bottom = pg.PlotCurveItem([], [], pen=pg.mkPen(None))
+        self.plot_xas.addItem(self._fill_top)
+        self.plot_xas.addItem(self._fill_bottom)
+        fill = pg.FillBetweenItem(self._fill_top, self._fill_bottom, brush=pg.mkBrush(*STEPS_FILL))
+        fill.setZValue(-2)
+        self.plot_xas.addItem(fill)
+        self.handles: list[pg.TargetItem] = []
+        for index, (kind, _edge) in enumerate(ROWS):
+            handle = point_handle(kind, ("Pre-edge", "L₃", "L₂", "Post-edge")[index])
+            handle.sigPositionChanged.connect(
+                lambda item, i=index: self._handle_moved(i, item)
+            )
+            handle.sigPositionChangeFinished.connect(self._drag_finished)
+            self.plot_xas.addItem(handle)
+            self.handles.append(handle)
+        self.box_r = self._right_axis(self.plot_xas, "∫ (μ+ + μ− − steps) dE")
+        self.curve_cum_r = pg.PlotCurveItem(
+            [], [], pen=pg.mkPen(INTEGRAL_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
+        )
+        self.box_r.addItem(self.curve_cum_r)
+        self.mark_r = pg.ScatterPlotItem([], [], symbol="o", size=8, brush=pg.mkBrush(INTEGRAL_COLOR), pen=None)
+        self.box_r.addItem(self.mark_r)
+        self.label_r = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.05, 1.1))
+        self.box_r.addItem(self.label_r)
+
+        self.plot_xmcd = self._plot("XMCD w1 − w2 (edge step = 1)")
+        self.plot_xmcd.setXLink(self.plot_xas)
+        self.plot_xmcd.addItem(pg.InfiniteLine(0.0, angle=0, pen=pg.mkPen("#8a8a8a", width=1)))
+        self._fill_items = []
+        for color in (FIRST_FILL, SECOND_FILL):
+            top = pg.PlotCurveItem([], [], pen=pg.mkPen(None))
+            zero = pg.PlotCurveItem([], [], pen=pg.mkPen(None))
+            self.plot_xmcd.addItem(top)
+            self.plot_xmcd.addItem(zero)
+            area = pg.FillBetweenItem(top, zero, brush=pg.mkBrush(*color))
+            area.setZValue(-2)
+            self.plot_xmcd.addItem(area)
+            self._fill_items.append((top, zero))
+        self.curve_xmcd = self.plot_xmcd.plot([], [], pen=pg.mkPen(foreground, width=2))
+        self.split_line = pg.InfiniteLine(
+            0.0, angle=90, movable=True,
+            pen=pg.mkPen(SPLIT_COLOR, width=1.6, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen(SPLIT_COLOR, width=3),
+            label="L₃ | L₂", labelOpts={"position": 0.08, "color": SPLIT_COLOR},
+        )
+        self.split_line.setToolTip("Where the L₃ integral (p) ends: drag it")
+        self.split_line.sigPositionChanged.connect(self._split_dragged)
+        self.split_line.sigPositionChangeFinished.connect(self._drag_finished)
+        self.plot_xmcd.addItem(self.split_line)
+        self.box_xmcd = self._right_axis(self.plot_xmcd, "∫ XMCD dE")
+        self.curve_cum_xmcd = pg.PlotCurveItem(
+            [], [], pen=pg.mkPen(INTEGRAL_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
+        )
+        self.box_xmcd.addItem(self.curve_cum_xmcd)
+        self.mark_pq = pg.ScatterPlotItem([], [], symbol="o", size=8, brush=pg.mkBrush(INTEGRAL_COLOR), pen=None)
+        self.box_xmcd.addItem(self.mark_pq)
+        self.label_p = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.08, -0.15))
+        self.label_q = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.0, -0.25))
+        self.box_xmcd.addItem(self.label_p)
+        self.box_xmcd.addItem(self.label_q)
+        self.edge_labels = []
+        for color in ("#b85c00", "#00795a"):
+            label = pg.TextItem("", color=color, anchor=(0.5, 0.5))
+            font = label.textItem.font()
+            font.setBold(True)
+            font.setPixelSize(15)
+            label.setFont(font)
+            self.plot_xmcd.addItem(label)
+            self.edge_labels.append(label)
+        splitter.addWidget(self.plot_xas)
+        splitter.addWidget(self.plot_xmcd)
+        splitter.setSizes([380, 320])
+        side.addWidget(splitter, stretch=1)
+
+        tiles = QHBoxLayout()
+        tiles.setSpacing(8)
+        unit = " (μ<sub>B</sub>/atom)"
+        self.tile_orbital = _Tile("Orbital m<sub>orb</sub>" + unit, "from q and r")
+        self.tile_spin = _Tile(
+            "Spin m<sub>spin</sub><sup>eff</sup>" + unit,
+            "m<sub>s</sub> + 7⟨T<sub>z</sub>⟩: T<sub>z</sub> not separated",
+        )
+        self.tile_ratio = _Tile(
+            "m<sub>orb</sub> / m<sub>spin</sub><sup>eff</sup>",
+            "needs no n<sub>h</sub>, P<sub>c</sub> or angle",
+        )
+        self.tile_total = _Tile(
+            "Total" + unit, "m<sub>orb</sub> + m<sub>spin</sub><sup>eff</sup>"
+        )
+        for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
+            tile.value.setToolTip(
+                "± one standard deviation from the noise of the spectra: the "
+                "spread over copies of w1 and w2 with as much noise again"
+            )
+        for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
+            tiles.addWidget(tile, stretch=1)
+        side.addLayout(tiles)
+        self.lbl_summary = _hint()
+        self.lbl_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        side.addWidget(self.lbl_summary)
+        return side
+
+    # ---------------------------------------------------------- preferences
+    def _load_preferences(self) -> None:
+        settings = app_settings()
+
+        def number(key: str, default: float) -> float:
+            try:
+                return float(settings.value(SETTINGS_PREFIX + key, default))
+            except (TypeError, ValueError):
+                return default
+
+        edge = str(settings.value(SETTINGS_PREFIX + "edge", "l23") or "l23")
+        self._preferences = {
+            "edge": edge if edge in sr.EDGES else "l23",
+            "element": str(settings.value(SETTINGS_PREFIX + "element", "") or ""),
+            "holes": number("holes", 1.0),
+            "polarization": min(max(number("polarization", 1.0), 0.01), 1.0),
+            "angle": min(max(number("angle", 0.0), 0.0), 89.0),
+            "shape": str(settings.value(SETTINGS_PREFIX + "shape", "arctan") or "arctan"),
+        }
+
+    def _store_preferences(self) -> None:
+        if self.settings is None:
+            return
+        settings = app_settings()
+        for key, value in (
+            ("edge", self.settings.edge),
+            ("element", self.settings.element),
+            ("holes", self.settings.holes),
+            ("polarization", self.settings.polarization),
+            ("angle", self.settings.angle),
+            ("shape", self.settings.steps.shape),
+        ):
+            settings.setValue(SETTINGS_PREFIX + key, value)
+
+    # --------------------------------------------------------------- sources
+    def set_sources(
+        self,
+        entries: list[tuple[str, str]],
+        w1: str | None,
+        w2: str | None,
+        regions: list[tuple[str, str]],
+        region: str | None = None,
+    ) -> None:
+        """The datasets to choose from ((id, label)), the chosen w1 and w2,
+        and the regions ((key, label)) with the chosen one."""
+        for combo, chosen in ((self.cmb_w1, w1), (self.cmb_w2, w2)):
+            combo.blockSignals(True)
+            combo.clear()
+            for item_id, label in entries:
+                combo.addItem(label, item_id)
+            index = combo.findData(chosen) if chosen is not None else -1
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        self.cmb_region.blockSignals(True)
+        self.cmb_region.clear()
+        for key, label in regions:
+            self.cmb_region.addItem(label, key)
+        if region is not None:
+            self.cmb_region.setCurrentIndex(max(0, self.cmb_region.findData(region)))
+        self.cmb_region.setEnabled(bool(regions))
+        self.cmb_region.blockSignals(False)
+
+    def source_entries(self) -> list[tuple[str, str]]:
+        """The datasets listed for w1 and w2: (id, label)."""
+        return [
+            (str(self.cmb_w1.itemData(index)), self.cmb_w1.itemText(index))
+            for index in range(self.cmb_w1.count())
+        ]
+
+    def source_ids(self) -> tuple[str | None, str | None]:
+        first = self.cmb_w1.currentData()
+        second = self.cmb_w2.currentData()
+        return (
+            None if first is None else str(first),
+            None if second is None else str(second),
+        )
+
+    def region(self) -> str:
+        return str(self.cmb_region.currentData() or "roi")
+
+    def set_region_enabled(self, on: bool) -> None:
+        """The region is for stacks: off when w1 and w2 are profiles."""
+        self.cmb_region.setEnabled(bool(on) and self.cmb_region.count() > 0)
+        self.cmb_region.setToolTip(
+            REGION_TIP if on else "Saved profiles are used as they are: no region"
+        )
+
+    def set_spectra(
+        self,
+        x,
+        w1,
+        w2,
+        *,
+        x_label: str = "Photon energy (eV)",
+        names: tuple[str, str] = ("w1", "w2"),
+        region_text: str = "",
+        sources: dict | None = None,
+        w2_x=None,
+    ) -> None:
+        """Show two spectra (w2 on the x of w1 when it has its own,
+        ``w2_x``). The points stay where they are while they fit the new
+        spectra; else they are found again."""
+        try:
+            xs, first, second = sr.common_grid(x, w1, x if w2_x is None else w2_x, w2)
+        except ValueError as exc:
+            self.clear_spectra(str(exc))
+            return
+        if xs.size < 8:
+            self.clear_spectra("The spectra need at least eight energies.")
+            return
+        self._x, self._w1, self._w2 = xs, first, second
+        self._x_label = str(x_label or "Photon energy (eV)")
+        self._names = (str(names[0]), str(names[1]))
+        self._sources = dict(sources or {})
+        self.lbl_heading.setText(f"{self._names[0]} − {self._names[1]}")
+        self.lbl_region.setText(region_text)
+        self.plot_xmcd.setLabel("bottom", self._x_label)
+        self._set_enabled(True)
+        if self.settings is None:
+            self.settings = self._initial_settings()
+            if self.settings is None:
+                return
+            self._show_settings()
+        elif not self._points_fit_spectra():
+            self._find_points_into(self.settings, keep_shape=True)
+            self._show_settings()
+        self.refresh()
+        self.plot_xas.enableAutoRange()
+        self.plot_xmcd.enableAutoRange()
+
+    def clear_spectra(self, message: str) -> None:
+        self._x = np.zeros(0)
+        self._w1 = np.zeros(0)
+        self._w2 = np.zeros(0)
+        self.result = None
+        self.lbl_heading.setText("No spectra")
+        self.lbl_region.setText("")
+        self._set_enabled(False)
+        self._clear_graphs()
+        self._show_message(message)
+
+    def has_spectra(self) -> bool:
+        return self._x.size >= 8
+
+    def _points_fit_spectra(self) -> bool:
+        if self.settings is None or not self.has_spectra():
+            return False
+        points = self.settings.steps.points()
+        return float(self._x[0]) <= points[0] and points[-1] <= float(self._x[-1])
+
+    def _set_enabled(self, on: bool) -> None:
+        for group in self._groups[1:]:
+            group.setEnabled(on)
+        for button in (self.btn_find_points, self.btn_copy, self.btn_export, self.btn_save):
+            button.setEnabled(on)
+        for handle in self.handles:
+            handle.setVisible(on)
+        self.split_line.setVisible(on)
+
+    # ------------------------------------------------------------- settings
+    def _initial_settings(self) -> sr.SumRuleSettings | None:
+        """The settings for the first spectra: the edge and element the
+        energy range shows (else the last ones used), n_h of the element
+        (the last value when it is the same element), P_c and θ as last
+        time, the points found in the XAS."""
+        prefs = self._preferences
+        edge = prefs["edge"]
+        element = prefs["element"] if prefs["element"] in sr.ELEMENTS[edge] else ""
+        holes = prefs["holes"]
+        guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        if guess.edge_set in sr.EDGES and guess.symbol in sr.ELEMENTS[guess.edge_set]:
+            if guess.symbol != element:
+                presets = sr.hole_presets(guess.symbol)
+                holes = presets[0][1] if presets else holes
+            edge, element = guess.edge_set, guess.symbol
+        settings = sr.SumRuleSettings(
+            steps=xe.EdgeSteps(
+                pre=float(self._x[0]), edges=(float(self._x[0]), float(self._x[-1])),
+                post=float(self._x[-1]), edge_set=sr.EDGES[edge]["edge_set"],
+                ratio=xe.EDGE_SETS[sr.EDGES[edge]["edge_set"]]["ratio"],
+                shape=prefs["shape"] if prefs["shape"] in xe.STEP_SHAPES else "arctan",
+            ),
+            edge=edge,
+            element=element,
+            holes=holes,
+            polarization=prefs["polarization"],
+            angle=prefs["angle"],
+        )
+        self._find_points_into(settings, keep_shape=False)
+        return settings
+
+    def _find_points_into(self, settings: sr.SumRuleSettings, *, keep_shape: bool) -> bool:
+        """Place the points of ``settings`` from the XAS; False (and the
+        reason shown) when they cannot be found."""
+        if not self.has_spectra():
+            return False
+        mean = 0.5 * (self._w1 + self._w2)
+        guide = sr.edge_guide(settings.element, settings.edge)
+        steps = settings.steps
+        try:
+            found = xe.find_edge_points(
+                self._x, mean,
+                edge_set=sr.EDGES[settings.edge]["edge_set"],
+                splitting=None if guide is None else guide[1],
+                shape=steps.shape,
+                width=steps.width if keep_shape else None,
+                average=steps.average if keep_shape else None,
+                ratio=steps.ratio if keep_shape else None,
+            )
+        except ValueError as exc:
+            self.error = str(exc)
+            self._show_message(str(exc))
+            return False
+        settings.steps = found.steps
+        settings.split = None
+        return True
+
+    def _show_settings(self) -> None:
+        """Put the settings into the widgets (without signals)."""
+        settings = self.settings
+        if settings is None:
+            return
+        widgets = (
+            self.cmb_edge, self.cmb_element, self.spin_holes, self.chk_match,
+            self.chk_swap, self.spin_split, self.chk_split_auto,
+            self.spin_polarization, self.spin_angle, self.spin_spin_correction,
+        )
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            self.cmb_edge.setCurrentIndex(max(0, self.cmb_edge.findData(settings.edge)))
+            self._fill_elements()
+            self.cmb_element.setCurrentIndex(max(0, self.cmb_element.findData(settings.element)))
+            self.spin_holes.setValue(settings.holes)
+            self.chk_match.setChecked(settings.match)
+            self.chk_swap.setChecked(settings.swap)
+            step = xe.median_step(self._x) if self.has_spectra() else 0.1
+            self.steps_editor.set_steps(settings.steps, x_step=step)
+            self.spin_split.setSingleStep(step)
+            self.chk_split_auto.setChecked(settings.split is None)
+            self.spin_split.setEnabled(settings.split is not None)
+            if settings.split is not None:
+                self.spin_split.setValue(settings.split)
+            self.spin_polarization.setValue(settings.polarization)
+            self.spin_angle.setValue(settings.angle)
+            self.spin_spin_correction.setValue(settings.spin_correction)
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+        names = xe.EDGE_SETS[sr.EDGES[settings.edge]["edge_set"]]["names"]
+        self.lbl_split.setText(f"{names[0]} | {names[1]} split")
+        for index, name in ((1, names[0]), (2, names[1])):
+            self.handles[index].setLabel(name, label_options("edge"))
+        self.split_line.label.setFormat(f"{names[0]} | {names[1]}")
+        self.tile_spin.note.setText(
+            f"m<sub>s</sub> + {sr.EDGES[settings.edge]['dipole'].replace('T_z', 'T<sub>z</sub>')}"
+            ": T<sub>z</sub> not separated"
+        )
+        self.lbl_cos.setText(f"cos θ = {math.cos(math.radians(settings.angle)):.3f}")
+        self._update_holes_hint()
+
+    def _fill_elements(self) -> None:
+        edge = str(self.cmb_edge.currentData() or "l23")
+        current = self.cmb_element.currentData()
+        self.cmb_element.blockSignals(True)
+        self.cmb_element.clear()
+        self.cmb_element.addItem("—", "")
+        for symbol in sr.ELEMENTS[edge]:
+            self.cmb_element.addItem(symbol, symbol)
+        self.cmb_element.setCurrentIndex(max(0, self.cmb_element.findData(current)))
+        self.cmb_element.blockSignals(False)
+
+    def _fill_holes_menu(self) -> None:
+        self.holes_menu.clear()
+        symbol = self.settings.element if self.settings is not None else ""
+        presets = sr.hole_presets(symbol) if symbol else []
+        if not presets:
+            action = self.holes_menu.addAction("Choose an element for its presets")
+            action.setEnabled(False)
+            return
+        for label, holes in presets:
+            self.holes_menu.addAction(
+                label, lambda checked=False, v=holes: self.set_holes(v)
+            )
+
+    def _update_holes_hint(self) -> None:
+        if self.settings is None:
+            self.lbl_holes.setText("")
+            return
+        symbol = self.settings.element
+        preset = next(
+            (
+                label for label, holes in (sr.hole_presets(symbol) if symbol else [])
+                if abs(holes - float(self.settings.holes)) < 1e-9
+            ),
+            "",
+        )
+        if preset:
+            # "Fe metal: 3.39 (Chen et al. 1995)" -> "Fe metal", in full as the tooltip
+            self.lbl_holes.setText(preset.split(":")[0])
+            self.lbl_holes.setToolTip(preset)
+            return
+        shell = sr.EDGES[self.settings.edge]["shell"]
+        full = sr.EDGES[self.settings.edge]["full"]
+        self.lbl_holes.setText(f"{shell}ⁿ ions: {full} − n (▾)")
+        self.lbl_holes.setToolTip(
+            f"The holes in the {shell} shell: {full} − n for a {shell}ⁿ ion; "
+            "the menu ▾ has the metal and the usual ions of the element"
+        )
+
+    def _snapshot(self) -> None:
+        if self.settings is None:
+            return
+        self._undo.append(self.settings.copy())
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+        self._update_history_buttons()
+
+    def _update_history_buttons(self) -> None:
+        self.btn_undo.setEnabled(bool(self._undo))
+        self.btn_redo.setEnabled(bool(self._redo))
+
+    def undo(self) -> None:
+        if not self._undo or self.settings is None:
+            return
+        self._redo.append(self.settings.copy())
+        self.settings = self._undo.pop()
+        self._after_history()
+
+    def redo(self) -> None:
+        if not self._redo or self.settings is None:
+            return
+        self._undo.append(self.settings.copy())
+        self.settings = self._redo.pop()
+        self._after_history()
+
+    def _after_history(self) -> None:
+        self._show_settings()
+        self._update_history_buttons()
+        self.refresh()
+
+    def _changed(self, *, show: bool = False) -> None:
+        if show:
+            self._show_settings()
+        self._store_preferences()
+        self._refresh_timer.start()
+
+    def _set_flag(self, name: str, on: bool) -> None:
+        if self.settings is None or getattr(self.settings, name) == bool(on):
+            return
+        self._snapshot()
+        setattr(self.settings, name, bool(on))
+        self._changed()
+
+    def _set_number(self, name: str, value: float) -> None:
+        if self.settings is None or float(getattr(self.settings, name)) == float(value):
+            return
+        self._snapshot()
+        setattr(self.settings, name, float(value))
+        if name == "holes":
+            self._update_holes_hint()
+        if name == "angle":
+            self.lbl_cos.setText(f"cos θ = {math.cos(math.radians(float(value))):.3f}")
+        self._changed()
+
+    def _set_step_value(self, name: str, value) -> None:
+        # The edge set follows the Edge box (L₂,₃ or M₄,₅).
+        if name == "edge_set" or self.settings is None or getattr(self.settings.steps, name) == value:
+            return
+        self._snapshot()
+        setattr(self.settings.steps, name, value)
+        self._changed()
+
+    def set_holes(self, holes: float) -> None:
+        if self.settings is None:
+            return
+        if float(self.settings.holes) != float(holes):
+            self._snapshot()
+            self.settings.holes = float(holes)
+        self.spin_holes.blockSignals(True)
+        self.spin_holes.setValue(float(holes))
+        self.spin_holes.blockSignals(False)
+        self._update_holes_hint()
+        self._changed()
+
+    def set_edge(self, edge: str) -> None:
+        if self.settings is None or edge not in sr.EDGES or edge == self.settings.edge:
+            return
+        self._snapshot()
+        self.settings.edge = edge
+        edge_set = sr.EDGES[edge]["edge_set"]
+        self.settings.steps.edge_set = edge_set
+        self.settings.steps.ratio = xe.EDGE_SETS[edge_set]["ratio"]
+        if self.settings.element not in sr.ELEMENTS[edge]:
+            self.settings.element = ""
+        self._changed(show=True)
+
+    def set_element(self, symbol: str) -> None:
+        if self.settings is None or symbol == self.settings.element:
+            return
+        self._snapshot()
+        self.settings.element = symbol
+        presets = sr.hole_presets(symbol) if symbol else []
+        if presets:
+            self.settings.holes = presets[0][1]
+        self._changed(show=True)
+
+    def set_point(self, index: int, value: float) -> None:
+        """Move point ``index`` (0 pre-edge, 1 and 2 the edges, 3 post-edge)
+        to ``value``, kept between its neighbours."""
+        if self.settings is None or not self.has_spectra():
+            return
+        steps = self.settings.steps
+        points = steps.points()
+        if not 0 <= index < len(points):
+            return
+        gap = xe.median_step(self._x) / 2.0
+        low = float(self._x[0]) if index == 0 else points[index - 1] + gap
+        high = float(self._x[-1]) if index == len(points) - 1 else points[index + 1] - gap
+        value = float(min(max(float(value), low), high))
+        if value == points[index]:
+            self._place_handles()
+            return
+        if not self._dragging:
+            self._snapshot()
+        points[index] = value
+        steps.pre, steps.post = points[0], points[-1]
+        steps.edges = tuple(points[1:-1])
+        spin = self.steps_editor.spin_for(index)
+        if spin.value() != value:
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self._changed()
+
+    def set_split(self, value: float | None) -> None:
+        if self.settings is None:
+            return
+        value = None if value is None else float(value)
+        if value == self.settings.split:
+            return
+        if not self._dragging:
+            self._snapshot()
+        self.settings.split = value
+        for widget, state in ((self.chk_split_auto, value is None),):
+            widget.blockSignals(True)
+            widget.setChecked(state)
+            widget.blockSignals(False)
+        self.spin_split.setEnabled(value is not None)
+        if value is not None and self.spin_split.value() != value:
+            self.spin_split.blockSignals(True)
+            self.spin_split.setValue(value)
+            self.spin_split.blockSignals(False)
+        self._changed()
+
+    def _split_auto_toggled(self, on: bool) -> None:
+        if on:
+            self.set_split(None)
+        else:
+            current = self.result.split if self.result is not None else self.spin_split.value()
+            self.set_split(current)
+
+    def find_points(self) -> None:
+        """Place all four points from the XAS again (keeping the shape,
+        width, ratio and averaging of the steps)."""
+        if self.settings is None or not self.has_spectra():
+            return
+        work = self.settings.copy()
+        if not self._find_points_into(work, keep_shape=True):
+            return
+        self._snapshot()
+        self.settings = work
+        self._changed(show=True)
+
+    def find_inflection_points(self) -> None:
+        """The edge points on the inflection points of the rising edges,
+        between the pre- and post-edge points as they are."""
+        if self.settings is None or not self.has_spectra():
+            return
+        steps = self.settings.steps
+        guide = sr.edge_guide(self.settings.element, self.settings.edge)
+        try:
+            edges = xe.inflection_edges(
+                self._x, 0.5 * (self._w1 + self._w2), steps,
+                splitting=None if guide is None else guide[1],
+            )
+        except ValueError as exc:
+            self._show_message(str(exc))
+            return
+        self._snapshot()
+        steps.edges = edges
+        self._changed(show=True)
+
+    # -------------------------------------------------------------- drawing
+    def refresh(self) -> None:
+        """Compute the sum rules and draw them."""
+        self._refresh_timer.stop()
+        if self.settings is None or not self.has_spectra():
+            return
+        try:
+            self.result = sr.analyse(self._x, self._w1, self._w2, self.settings)
+            self.error = ""
+        except ValueError as exc:
+            self.result = None
+            self.error = str(exc)
+        if self.result is None:
+            self._draw_raw()
+            self._show_message(self.error)
+            return
+        self.stable = sr.stability(self._x, self._w1, self._w2, self.settings, STABILITY_SHIFT)
+        self.uncertainty = sr.noise_uncertainty(self._x, self._w1, self._w2, self.settings)
+        self._draw()
+        self._show_results()
+
+    def _normalized(self, values) -> np.ndarray:
+        result = self.result
+        return (np.asarray(values, dtype=np.float64) - result.levels[0]) / result.jump
+
+    def _draw_raw(self) -> None:
+        """The spectra as they are, when the sum rules cannot be computed."""
+        self.curve_w1.setData(self._x, self._w1)
+        self.curve_w2.setData(self._x, self._w2)
+        self.curve_mean.setData(self._x, 0.5 * (self._w1 + self._w2))
+        for item in (
+            self.curve_steps, self._fill_top, self._fill_bottom, self.curve_xmcd,
+            self.curve_cum_r, self.curve_cum_xmcd,
+        ):
+            item.setData([], [])
+        for top, zero in self._fill_items:
+            top.setData([], [])
+            zero.setData([], [])
+        for item in (self.mark_r, self.mark_pq):
+            item.setData([], [])
+        for label in (self.label_r, self.label_p, self.label_q, *self.edge_labels):
+            label.setText("")
+        self.plot_xas.setLabel("left", "XAS")
+        self._place_handles()
+
+    def _clear_graphs(self) -> None:
+        for item in (
+            self.curve_w1, self.curve_w2, self.curve_mean, self.curve_steps,
+            self._fill_top, self._fill_bottom, self.curve_xmcd, self.curve_cum_r,
+            self.curve_cum_xmcd,
+        ):
+            item.setData([], [])
+        for top, zero in self._fill_items:
+            top.setData([], [])
+            zero.setData([], [])
+        for item in (self.mark_r, self.mark_pq):
+            item.setData([], [])
+        for label in (self.label_r, self.label_p, self.label_q, *self.edge_labels):
+            label.setText("")
+        for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
+            tile.value.setText("—")
+
+    def _draw(self) -> None:
+        result = self.result
+        settings = self.settings
+        x = result.x
+        self.plot_xas.setLabel("left", "XAS (edge step = 1)")
+        self.curve_w1.setData(x, self._normalized(result.plus))
+        self.curve_w2.setData(x, self._normalized(result.minus))
+        mean = self._normalized(result.mean)
+        steps = self._normalized(result.background)
+        self.curve_mean.setData(x, mean)
+        self.curve_steps.setData(x, steps)
+        inside = (x >= settings.steps.pre) & (x <= settings.steps.post)
+        self._fill_top.setData(x[inside], mean[inside])
+        self._fill_bottom.setData(x[inside], steps[inside])
+        self.curve_cum_r.setData(result.xs, result.cumulative_xas)
+        self.mark_r.setData([result.xs[-1]], [result.r])
+        self.label_r.setText(f"r = {_fmt(result.r)}")
+        self.label_r.setPos(float(result.xs[-1]), result.r)
+        self._fit_right_box(self.box_r, result.cumulative_xas, low_margin=0.03, high_margin=0.6)
+
+        xmcd_full = (result.plus - result.minus) / result.jump
+        self.curve_xmcd.setData(x, xmcd_full)
+        xs = result.xs
+        for (top, zero), (low, high) in zip(
+            self._fill_items,
+            ((settings.steps.pre, result.split), (result.split, settings.steps.post)),
+        ):
+            keep = (xs >= low) & (xs <= high)
+            top.setData(xs[keep], result.xmcd[keep])
+            zero.setData(xs[keep], np.zeros(int(np.count_nonzero(keep))))
+        self.curve_cum_xmcd.setData(xs, result.cumulative_xmcd)
+        self.mark_pq.setData([result.split, float(xs[-1])], [result.p, result.q])
+        self.label_p.setText(f"p = {_fmt(result.p)}")
+        self.label_p.setPos(result.split, result.p)
+        self.label_q.setText(f"q = {_fmt(result.q)}")
+        self.label_q.setPos(float(xs[-1]), result.q)
+        self._fit_right_box(self.box_xmcd, result.cumulative_xmcd, low_margin=0.35, high_margin=0.35)
+        names = xe.EDGE_SETS[sr.EDGES[settings.edge]["edge_set"]]["names"]
+        for label, name, (low, high) in zip(
+            self.edge_labels, names,
+            ((settings.steps.pre, result.split), (result.split, settings.steps.post)),
+        ):
+            keep = (xs >= low) & (xs <= high)
+            if not np.any(keep):
+                label.setText("")
+                continue
+            values = result.xmcd[keep]
+            index = int(np.argmax(np.abs(values)))
+            label.setText(name)
+            label.setPos(float(xs[keep][index]), 0.45 * float(values[index]))
+        self._placing = True
+        try:
+            self.split_line.setValue(result.split)
+        finally:
+            self._placing = False
+        if settings.split is None:
+            self.spin_split.blockSignals(True)
+            self.spin_split.setValue(result.split)
+            self.spin_split.blockSignals(False)
+        self._place_handles()
+
+    @staticmethod
+    def _fit_right_box(box: pg.ViewBox, values, *, low_margin: float, high_margin: float) -> None:
+        values = np.asarray(values, dtype=np.float64)
+        finite = values[np.isfinite(values)]
+        if finite.size == 0:
+            return
+        low = min(float(finite.min()), 0.0)
+        high = max(float(finite.max()), 0.0)
+        span = (high - low) or 1.0
+        box.setYRange(low - low_margin * span, high + high_margin * span, padding=0)
+
+    def _place_handles(self) -> None:
+        if self.settings is None or not self.has_spectra():
+            return
+        points = self.settings.steps.points()
+        if self.result is not None:
+            ys = [0.0]
+            steps = self._normalized(self.result.background)
+            ys += [float(np.interp(e, self.result.x, steps)) for e in points[1:-1]]
+            ys.append(1.0)
+        else:
+            mean = 0.5 * (self._w1 + self._w2)
+            ys = [float(np.interp(p, self._x, mean)) for p in points]
+        self._placing = True
+        try:
+            for handle, x, y in zip(self.handles, points, ys):
+                handle.setPos(x, y)
+        finally:
+            self._placing = False
+
+    def _handle_moved(self, index: int, handle) -> None:
+        if self._placing:
+            return
+        if not self._dragging:
+            self._snapshot()
+            self._dragging = True
+        self.set_point(index, float(handle.pos().x()))
+
+    def _split_dragged(self) -> None:
+        if self._placing:
+            return
+        if not self._dragging:
+            self._snapshot()
+            self._dragging = True
+        self.set_split(float(self.split_line.value()))
+
+    def _drag_finished(self, *_args) -> None:
+        self._dragging = False
+        self.refresh()
+
+    def _show_results(self) -> None:
+        result = self.result
+        moments = result.moments
+        errors = self.uncertainty or {}
+        for tile, name in (
+            (self.tile_orbital, "orbital"), (self.tile_spin, "spin"),
+            (self.tile_ratio, "ratio"), (self.tile_total, "total"),
+        ):
+            tile.value.setText(_with_error(moments[name], errors.get(name)))
+        parts = [
+            f"p = {_fmt(result.p)}, q = {_fmt(result.q)}, r = {_fmt(result.r)} "
+            "(edge step = 1)"
+        ]
+        if self.uncertainty is not None:
+            sigma = self.uncertainty["sigma"]
+            parts.append(f"± from the noise (σ ≈ {_fmt(sigma[0], 2)}, {_fmt(sigma[1], 2)})")
+        if self.stable is not None:
+            parts.append(
+                f"post-edge point ± {_fmt(self.stable['shift'], 3)} {self._x_unit()}: "
+                f"m<sub>orb</sub> ± {_fmt(self.stable['orbital'], 2)}, "
+                f"m<sub>spin</sub> ± {_fmt(self.stable['spin'], 2)}"
+            )
+        if moments["spin"] < 0:
+            parts.append("a negative spin moment: are w1 and w2 the other way round (Swap)?")
+        self.lbl_summary.setText(" · ".join(parts))
+        self.steps_editor.set_notes(
+            [f"level {_fmt(result.levels[0])}", "step centre", "step centre",
+             f"level {_fmt(result.levels[1])}"]
+        )
+
+    def _show_message(self, text: str) -> None:
+        for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
+            tile.value.setText("—")
+        self.lbl_summary.setText(text)
+
+    # --------------------------------------------------------------- output
+    def results_rows(self) -> list[list[str]]:
+        """[name, value, ± from the noise, unit]: the moments, the integrals
+        and the settings."""
+        if self.result is None or self.settings is None:
+            return []
+        result, settings = self.result, self.settings
+        moments = result.moments
+        errors = self.uncertainty or {}
+        names = xe.EDGE_SETS[sr.EDGES[settings.edge]["edge_set"]]["names"]
+        unit = self._x_unit()
+
+        def error(name: str) -> str:
+            return _fmt(errors[name], 3) if name in errors else ""
+
+        rows = [
+            ["Quantity", "Value", "± (noise)", "Unit"],
+            ["m_orb", _fmt(moments["orbital"], 6), error("orbital"), "μB/atom"],
+            ["m_spin_eff", _fmt(moments["spin"], 6), error("spin"), "μB/atom"],
+            ["m_orb / m_spin_eff", _fmt(moments["ratio"], 6), error("ratio"), ""],
+            ["m_total", _fmt(moments["total"], 6), error("total"), "μB/atom"],
+            ["p", _fmt(result.p, 6), error("p"), f"{unit} (edge step = 1)"],
+            ["q", _fmt(result.q, 6), error("q"), f"{unit} (edge step = 1)"],
+            ["r", _fmt(result.r, 6), error("r"), f"{unit} (edge step = 1)"],
+        ]
+        settings_rows = [
+            ["edge", sr.EDGES[settings.edge]["label"], ""],
+            ["element", settings.element or "—", ""],
+            ["n_h", _fmt(settings.holes, 6), ""],
+            ["P_c", _fmt(settings.polarization, 6), ""],
+            ["angle", _fmt(settings.angle, 6), "deg"],
+            ["spin correction", _fmt(settings.spin_correction, 6), ""],
+            ["pre-edge", _fmt(settings.steps.pre, 8), unit],
+            [names[0], _fmt(settings.steps.edges[0], 8), unit],
+            [names[1], _fmt(settings.steps.edges[1], 8), unit],
+            ["post-edge", _fmt(settings.steps.post, 8), unit],
+            [f"{names[0]} | {names[1]} split", _fmt(result.split, 8), unit],
+            ["step shape", settings.steps.shape, ""],
+            ["step width", _fmt(settings.steps.width, 6), unit],
+            [f"{names[0]} : {names[1]}", _fmt(settings.steps.ratio, 6), ""],
+            ["average ±", _fmt(settings.steps.average, 6), unit],
+            ["match w2 to w1", "yes" if settings.match else "no", ""],
+            ["swap w1 and w2", "yes" if settings.swap else "no", ""],
+            ["w1", self._names[0], ""],
+            ["w2", self._names[1], ""],
+        ]
+        if self.uncertainty is not None:
+            sigma = self.uncertainty["sigma"]
+            settings_rows.append(["noise σ of w1, w2", f"{_fmt(sigma[0])}, {_fmt(sigma[1])}", ""])
+        if self.stable is not None:
+            settings_rows.append(
+                [f"post-edge ± {_fmt(self.stable['shift'], 3)}: m_orb, m_spin_eff change",
+                 f"{_fmt(self.stable['orbital'], 3)}, {_fmt(self.stable['spin'], 3)}", "μB/atom"]
+            )
+        rows += [[name, value, "", row_unit] for name, value, row_unit in settings_rows]
+        return rows
+
+    def _x_unit(self) -> str:
+        label = self._x_label
+        if "(" in label and label.endswith(")"):
+            return label[label.rfind("(") + 1 : -1]
+        return "eV"
+
+    def copy_results(self) -> None:
+        rows = self.results_rows()
+        if rows:
+            QApplication.clipboard().setText("\n".join("\t".join(row) for row in rows))
+
+    def _export_clicked(self) -> None:
+        if self.result is None:
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export sum rules", f"{self._names[0]}_sum_rules.csv", "CSV (*.csv)"
+        )
+        if path:
+            self.export_csv(path)
+
+    def export_csv(self, path: str) -> None:
+        """The results as # lines, then the spectra (edge step = 1), the
+        steps, the XMCD and the two integrals (empty outside the points)."""
+        if self.result is None:
+            return
+        result = self.result
+        x = result.x
+        inside = (x >= result.xs[0]) & (x <= result.xs[-1])
+        cumulative_r = np.where(inside, np.interp(x, result.xs, result.cumulative_xas), np.nan)
+        cumulative_xmcd = np.where(inside, np.interp(x, result.xs, result.cumulative_xmcd), np.nan)
+        columns = (
+            ("energy", x),
+            ("mu_plus", self._normalized(result.plus)),
+            ("mu_minus", self._normalized(result.minus)),
+            ("xas", self._normalized(result.mean)),
+            ("edge_steps", self._normalized(result.background)),
+            ("xmcd", (result.plus - result.minus) / result.jump),
+            ("integral_xas_minus_steps", cumulative_r),
+            ("integral_xmcd", cumulative_xmcd),
+        )
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            for row in self.results_rows()[1:]:
+                handle.write("# " + "\t".join(row) + "\n")
+            writer = csv.writer(handle)
+            writer.writerow([name for name, _values in columns])
+            for index in range(x.size):
+                writer.writerow(
+                    ["" if not np.isfinite(values[index]) else f"{values[index]:.10g}" for _name, values in columns]
+                )
+
+    def record(self) -> dict | None:
+        if self.result is None or self.settings is None:
+            return None
+        sources = dict(self._sources)
+        sources.setdefault("w1", {"name": self._names[0]})
+        sources.setdefault("w2", {"name": self._names[1]})
+        return sr.result_record(
+            self.settings, self.result, sources=sources, stable=self.stable,
+            uncertainty=self.uncertainty,
+        )
+
+    def save(self) -> None:
+        """Send the XMCD, the XAS and the edge steps (edge step = 1) with the
+        record of the analysis, to be saved."""
+        record = self.record()
+        if record is None:
+            return
+        result = self.result
+        details = {"operation": "xmcd_sum_rules", sr.SUM_RULES_METADATA_KEY: record}
+        payload = [
+            (result.x, (result.plus - result.minus) / result.jump, "sr_xmcd", dict(details, curve="xmcd")),
+            (result.x, self._normalized(result.mean), "sr_xas", dict(details, curve="xas")),
+            (result.x, self._normalized(result.background), "sr_steps", dict(details, curve="edge steps")),
+        ]
+        self.save_requested.emit(payload)
+
+    def show_formulas(self) -> None:
+        QMessageBox.information(self, "XMCD sum rules", FORMULAS_HTML)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self.closed.emit(self)
+        super().closeEvent(event)
+
+
+FORMULAS_HTML = """
+<p><b>Integrals</b> (spectra divided by the edge step of the XAS):<br>
+p = ∫ (μ+ − μ−) dE over the first edge (L₃ or M₅), from the pre-edge point to the split<br>
+q = ∫ (μ+ − μ−) dE over both edges, to the post-edge point<br>
+r = ∫ (μ+ + μ− − 2·steps) dE over both edges</p>
+<p><b>L₂,₃</b> (Chen et al., Phys. Rev. Lett. 75, 152 (1995)):<br>
+m<sub>orb</sub> = −4 q n<sub>h</sub> / 3r &nbsp;&nbsp;
+m<sub>spin</sub><sup>eff</sup> = −(6p − 4q) n<sub>h</sub> / r = m<sub>spin</sub> + 7⟨T<sub>z</sub>⟩<br>
+<b>M₄,₅</b> (Carra et al., Phys. Rev. Lett. 70, 694 (1993)):<br>
+m<sub>orb</sub> = −2 q n<sub>h</sub> / r &nbsp;&nbsp;
+m<sub>spin</sub><sup>eff</sup> = −(5p − 3q) n<sub>h</sub> / r = m<sub>spin</sub> + 6⟨T<sub>z</sub>⟩<br>
+in μ<sub>B</sub> per atom; p and q are divided by P<sub>c</sub>·cos θ.
+m<sub>orb</sub> / m<sub>spin</sub><sup>eff</sup> needs neither n<sub>h</sub> nor P<sub>c</sub> nor θ.</p>
+<p><b>Edge steps:</b> arctan (or erf) steps at the two edge points, 2 : 1 (L₃ : L₂) or 3 : 2
+(M₅ : M₄), through the levels at the pre- and post-edge points.</p>
+<p><b>Limits.</b> The spin sum rule is approximate for ions: about 5–10 % for Ni²⁺ and 5–20 %
+for Fe²⁺, and of no use for Mn³⁺ (Piamonteze et al., Phys. Rev. B 80, 184410 (2009)); the
+spin correction factor takes such a correction. Electron-yield saturation at grazing incidence
+can make m<sub>orb</sub> wrong for films thicker than a few nm (Nakajima et al., Phys. Rev. B 59,
+6421 (1999)). A negative spin moment usually means w1 and w2 are the other way round: Swap.</p>
+"""

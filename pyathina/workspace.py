@@ -5281,6 +5281,7 @@ class ProcessingPanel(QWidget):
     global_reference_drift_requested = pyqtSignal()
     calculate_xmcd_requested = pyqtSignal()
     interactive_xmcd_requested = pyqtSignal()
+    sum_rules_requested = pyqtSignal()
     xmcd_combinations_requested = pyqtSignal()
     split_stack_xmcd_requested = pyqtSignal()
     random_sample_xmcd_requested = pyqtSignal()
@@ -6752,6 +6753,15 @@ class ProcessingPanel(QWidget):
             text="Combinations",
             tooltip="XMC(L)D of all layer pairs (3D result)",
         )
+        self.btn_sum_rules = QPushButton("XMCD sum rules")
+        self._compact_action_button(
+            self.btn_sum_rules,
+            text="Sum rules",
+            tooltip=(
+                "XMCD sum rules: orbital and spin moments from two helicity "
+                "spectra (stacks or saved z-profiles)"
+            ),
+        )
         self.btn_split_stack_xmcd = QPushButton("Split stack XMCD")
         self._compact_action_button(
             self.btn_split_stack_xmcd,
@@ -6822,6 +6832,7 @@ class ProcessingPanel(QWidget):
             (
                 (self.btn_calculate_xmcd, self.btn_interactive_xmcd),
                 (self.btn_xmcd_combinations, self.btn_toggle_comb_metadata),
+                (self.btn_sum_rules,),
             ),
         )
         stack_group = compact_button_grid(
@@ -6851,6 +6862,7 @@ class ProcessingPanel(QWidget):
         self.btn_interactive_xmcd.clicked.connect(
             self.interactive_xmcd_requested
         )
+        self.btn_sum_rules.clicked.connect(self.sum_rules_requested)
         self.btn_xmcd_combinations.clicked.connect(
             self.xmcd_combinations_requested
         )

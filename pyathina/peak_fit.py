@@ -21,7 +21,12 @@ Backgrounds:
   the integral of the peaks from the side where the background is low
   (low binding energy, or high kinetic energy);
 * ``shirley_data`` and ``tougaard_data``: from the data
-  (:mod:`pyathina.xps_background`), fixed during the fit.
+  (:mod:`pyathina.xps_background`), fixed during the fit;
+* ``edge_steps``: the edge steps of an absorption spectrum through points
+  (:mod:`pyathina.xas_edges`): the pre-edge point, one point per edge (L₃
+  and L₂, M₅ and M₄, or one for a K edge, on the inflection points) and the
+  post-edge point. The steps pass through the levels of the data at the
+  pre- and post-edge points and stay fixed during the fit.
 
 On a binding-energy axis the Shirley background and the Doniach–Šunjić tail
 grow toward high x; on a kinetic or photon-energy axis toward low x.
@@ -43,6 +48,8 @@ from datetime import datetime, timezone
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import erf, voigt_profile
+
+from pyathina import xas_edges as xe
 
 PEAK_FIT_METADATA_KEY = "pyathina_peak_fit"
 FIT_KIND = "peak fit"
@@ -77,7 +84,9 @@ PARAMETER_LABELS = {
     "splitting": "ΔE",
     "ratio": "Ratio",
 }
-BACKGROUNDS = ("shirley", "linear", "constant", "none", "shirley_data", "tougaard_data")
+BACKGROUNDS = (
+    "shirley", "linear", "constant", "none", "shirley_data", "tougaard_data", "edge_steps",
+)
 BACKGROUND_LABELS = {
     "shirley": "Shirley",
     "linear": "Linear",
@@ -85,6 +94,7 @@ BACKGROUND_LABELS = {
     "none": "None",
     "shirley_data": "Shirley (data)",
     "tougaard_data": "Tougaard (data)",
+    "edge_steps": "Edge steps (points)",
 }
 BACKGROUND_PARAMETERS = {
     "shirley": ("offset", "shirley"),
@@ -93,6 +103,7 @@ BACKGROUND_PARAMETERS = {
     "none": (),
     "shirley_data": (),
     "tougaard_data": (),
+    "edge_steps": (),
 }
 DATA_BACKGROUNDS = {"shirley_data": "shirley", "tougaard_data": "tougaard"}
 # Okabe–Ito first: they stay apart for color-blind eyes.
@@ -278,6 +289,9 @@ class FitModel:
     # Where a linear background has its offset (the low end of the data);
     # None: the low end of the fit range.
     x_reference: float | None = None
+    # The points of the edge-steps background (with the levels of the data
+    # at the pre- and post-edge points); None until they are placed.
+    edge_steps: xe.EdgeSteps | None = None
 
     def find(self, uid: str) -> Component | None:
         return next((c for c in self.components if c.uid == uid), None)
@@ -415,6 +429,14 @@ def background_curve(model: FitModel, x, peaks=None, data_background=None) -> np
             return np.zeros(x.shape)
         values = np.asarray(data_background, dtype=np.float64)
         return values if values.shape == x.shape else np.zeros(x.shape)
+    if kind == "edge_steps":
+        steps = model.edge_steps
+        if steps is None or steps.levels is None:
+            return np.zeros(x.shape)
+        try:
+            return xe.edge_step_curve(x, steps)
+        except ValueError:
+            return np.zeros(x.shape)
     return np.zeros(x.shape)
 
 
@@ -509,6 +531,11 @@ def fit_model(model: FitModel, x, y, *, max_evaluations: int = 4000) -> FitResul
     xs, ys = in_range(work, x, y)
     if xs.size < 3:
         raise ValueError("The fit range holds fewer than three points.")
+    if work.background == "edge_steps":
+        if work.edge_steps is None:
+            raise ValueError("Place the edge-step points first (Find inflection points).")
+        xe.update_levels(work.edge_steps, x, y)
+        xe.edge_step_curve(xs[:1], work.edge_steps)  # raises when the points are out of order
     if work.fit_range is None:
         work.fit_range = (float(xs.min()), float(xs.max()))
     low, high = float(xs.min()), float(xs.max())
@@ -631,6 +658,23 @@ def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
                     "area": None if component.is_step else trapezoid(grid, curve),
                 }
             )
+    if edge_steps_ready(model):
+        # The steps of the background: where they are and how high (no area).
+        steps = model.edge_steps
+        for name, centre, height in zip(steps.names(), steps.edges, xe.step_heights(steps)):
+            rows.append(
+                {
+                    "name": f"{name} step",
+                    "component": "",
+                    "partner": False,
+                    "shape": "edge_steps",
+                    "position": float(centre),
+                    "position_error": None,
+                    "height": float(height),
+                    "fwhm": float(steps.width),
+                    "area": None,
+                }
+            )
     total = sum(row["area"] for row in rows if row["area"] is not None)
     for row in rows:
         row["area_percent"] = (
@@ -656,6 +700,9 @@ def _edge_mean(ys: np.ndarray, count: int, *, start: bool) -> float:
 
 def initialize_background(model: FitModel, x, y) -> None:
     """Starting values of the background from the ends of the fit range."""
+    if model.background == "edge_steps":
+        initialize_edge_background(model, x, y)
+        return
     xs, ys = in_range(model, x, y)
     if xs.size < 2:
         return
@@ -682,10 +729,69 @@ def initialize_background(model: FitModel, x, y) -> None:
         model.shirley.value = max(0.0, (high_side - low_side) / area) if area > 0 else 0.0
 
 
+def edge_steps_ready(model: FitModel) -> bool:
+    """True when the model has an edge-steps background that can be drawn."""
+    if model.background != "edge_steps" or model.edge_steps is None:
+        return False
+    if model.edge_steps.levels is None:
+        return False
+    try:
+        xe.edge_step_curve([model.edge_steps.pre], model.edge_steps)
+    except ValueError:
+        return False
+    return True
+
+
+def initialize_edge_steps(model: FitModel, x, y, *, edge_set: str | None = None) -> None:
+    """The points of the edge-steps background: kept (their levels taken
+    from the data) while they lie in the fit range, else found in it (the
+    edges on the inflection points). ``edge_set`` finds them again for that
+    set ("l23", "m45" or "k"). The first time, without ``edge_set``, the
+    edges are guessed from the energy range (:func:`xas_edges.guess_edges`:
+    two white lines of an element there, else one edge). ValueError when
+    nothing can be found."""
+    xs, ys = in_range(model, x, y)
+    current = model.edge_steps
+    if edge_set is None and current is not None and xs.size:
+        points = current.points()
+        if float(xs.min()) <= points[0] and points[-1] <= float(xs.max()):
+            xe.update_levels(current, x, y)
+            return
+    chosen = edge_set or (current.edge_set if current is not None else "l23")
+    options = {}
+    if current is not None:
+        options = {"shape": current.shape}
+        if edge_set is None or edge_set == current.edge_set:
+            options.update(width=current.width, average=current.average)
+    guessing = edge_set is None and current is None
+    splitting = None
+    if guessing:
+        guess = xe.guess_edges(xs, ys)
+        chosen, splitting = guess.edge_set, guess.splitting
+    elif chosen != "k":
+        guess = xe.guess_edges(xs, ys)
+        if guess.edge_set == chosen:
+            splitting = guess.splitting
+    try:
+        found = xe.find_edge_points(xs, ys, edge_set=chosen, splitting=splitting, **options)
+    except ValueError:
+        if chosen == "k" or not guessing:
+            raise
+        found = xe.find_edge_points(xs, ys, edge_set="k", **options)
+    xe.update_levels(found.steps, x, y)
+    model.edge_steps = found.steps
+
+
 def initialize_edge_background(model: FitModel, x, y) -> None:
     """Starting values of the background of an absorption edge: from the
     pre-edge (the low-energy end of the fit range), so the edge step stays
-    for the steps."""
+    for the steps; the points of edge steps (:func:`initialize_edge_steps`)."""
+    if model.background == "edge_steps":
+        try:
+            initialize_edge_steps(model, x, y)
+        except ValueError:
+            pass
+        return
     xs, ys = in_range(model, x, y)
     if xs.size < 2:
         return
@@ -720,7 +826,7 @@ def next_color(model: FitModel) -> str:
 
 
 def _baseline(model: FitModel, xs: np.ndarray, ys: np.ndarray, fixed) -> np.ndarray:
-    if model.components:
+    if model.components or edge_steps_ready(model):
         return evaluate(model, xs, fixed).total
     # No peaks yet: a line between the ends of the range.
     order = np.argsort(xs)
@@ -946,6 +1052,7 @@ def model_to_record(model: FitModel) -> dict:
         "offset": _parameter_record(model.offset),
         "slope": _parameter_record(model.slope),
         "shirley": _parameter_record(model.shirley),
+        "edge_steps": None if model.edge_steps is None else xe.to_record(model.edge_steps),
         "components": [
             {
                 "uid": c.uid,
@@ -983,6 +1090,7 @@ def model_from_record(record: dict) -> FitModel:
             else None
         ),
         x_reference=float(reference) if reference is not None else None,
+        edge_steps=xe.from_record(record.get("edge_steps")),
     )
     defaults = Component()
     for entry in record.get("components", []) or []:

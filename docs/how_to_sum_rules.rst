@@ -1,0 +1,129 @@
+.. _sum_rules:
+
+XMCD sum rules: orbital and spin moments
+========================================
+
+**XMCD sum rules** gives the orbital and spin magnetic moments of an element
+from two absorption spectra taken with opposite helicity (or opposite
+magnetization): an L₂,₃ edge (2p → 3d: Fe, Co, Ni, Mn…) or an M₄,₅ edge
+(3d → 4f: Gd, Tb, Dy…). Open it from **Operations > Magnetism > Sum rules**,
+**Plot > XMCD sum rules…** or ⌘K, "sum rules".
+
+.. figure:: _static/manual/sum-rules.png
+   :alt: The XMCD sum rules window with Fe L₂,₃ spectra of one domain.
+   :width: 100%
+
+   (1) w1, w2 and where their spectra come from, (2) the edge, the element
+   and its holes, (3) the four points of the edge step, (4) the XAS with
+   the steps and the points to drag, (5) the XMCD with its integrals p and
+   q, (6) the moments with their error bars from the noise, (7) Copy,
+   Export and Save.
+
+Work through it in this order:
+
+1. **Spectra.** w1 is μ+, w2 is μ−: two energy stacks of one size, or two
+   saved z-profiles. For stacks, **Region** takes the mean over the area
+   drawn in w1's image window (the same pixels in w2), or over the whole
+   image; drag or redraw the area and the results follow. Select the two
+   datasets in the Data Browser before opening the window to start with
+   them. **Match w2 to w1** scales and shifts w2 so its levels at the pre-
+   and post-edge points are those of w1: it removes a different I₀ or gain
+   of the two helicities.
+2. **Edge.** The edge and the element are guessed from the energy range,
+   and n\ :sub:`h` from the element: ▾ lists the metal (Fe 3.39, Co 2.49
+   holes, from band-structure calculations) and the usual ions
+   (10 − n for a 3dⁿ ion, 14 − n for 4fⁿ). Type another value if you know
+   better: the moments scale with it.
+3. **The four points.** The edge step (the absorption that is not into the
+   3d or 4f shell) is drawn as two arctan steps, 2 : 1 for L₃ : L₂ (3 : 2
+   for M₅ : M₄), through the level of the XAS at the **pre-edge** point and
+   at the **post-edge** point (each the mean within ± **Average**). The two
+   **edge** points are the centres of the steps: **Find inflection points**
+   puts them on the steepest rise before each white line. Drag any point on
+   the XAS graph, or type its value; **Find points** places all four again.
+4. **Integrals.** p is the XMCD integral over the first edge, up to the
+   **L₃ | L₂ split** (**Auto**: the minimum of the XAS between the white
+   lines; drag the dashed line to set it), q over both edges, r the
+   integral of the XAS minus the steps. The dashed running integrals on the
+   right axes should end flat: if they still climb at the post-edge point,
+   move the point out or check the steps.
+5. **Corrections.** p and q are divided by P\ :sub:`c`·cos θ: the degree of
+   circular polarization, and the angle between the beam and the
+   magnetization of the area (in PEEM, of the domain under the area).
+   **Spin correction** multiplies the spin moment, for an ion whose spin
+   sum rule is known to be off (see below); 1 for metals.
+
+**Undo** and **Redo** (⌘Z, ⇧⌘Z) step through every change.
+
+The formulas
+------------
+
+All integrals are taken on the spectra divided by the edge step of the XAS
+(**Formulas** shows them):
+
+``L₂,₃``
+   m\ :sub:`orb` = −4q n\ :sub:`h` / 3r and
+   m\ :sub:`spin`\ :sup:`eff` = −(6p − 4q) n\ :sub:`h` / r
+   (Thole et al., Phys. Rev. Lett. 68, 1943 (1992); Carra et al., Phys.
+   Rev. Lett. 70, 694 (1993); Chen et al., Phys. Rev. Lett. 75, 152
+   (1995)).
+``M₄,₅``
+   m\ :sub:`orb` = −2q n\ :sub:`h` / r and
+   m\ :sub:`spin`\ :sup:`eff` = −(5p − 3q) n\ :sub:`h` / r.
+
+The moments are in μ\ :sub:`B` per atom. The spin moment is the *effective*
+one, m\ :sub:`spin` + 7⟨T\ :sub:`z`⟩ (L₂,₃) or + 6⟨T\ :sub:`z`⟩ (M₄,₅): the
+magnetic dipole term is not separated. m\ :sub:`orb` / m\ :sub:`spin`\ :sup:`eff`
+needs neither n\ :sub:`h` nor P\ :sub:`c` nor θ, which makes it the most
+robust number.
+
+Error bars and checks
+---------------------
+
+``± (noise)``
+   One standard deviation from the noise of the spectra: the noise of w1
+   and w2 is estimated from what a smoothing leaves, and the analysis is
+   repeated on 40 copies of the spectra with as much noise again added
+   (the points kept). It does not hold the systematic errors: the points,
+   n\ :sub:`h`, P\ :sub:`c` and θ.
+``Post-edge point ± 2 eV``
+   The summary line under the moments says how much they change when the
+   post-edge point moves by 2 eV either way: a large change means the
+   steps or the range need care.
+
+A negative spin moment usually means w1 and w2 are the other way round:
+**Swap** them.
+
+Limits
+------
+
+* The spin sum rule is approximate for ions, where the 2p₃/₂ and 2p₁/₂
+  edges mix: about 5–10 % off for Ni²⁺ and 5–20 % for Fe²⁺, worse for
+  Mn²⁺ and of no use for Mn³⁺ (Piamonteze et al., Phys. Rev. B 80, 184410
+  (2009)); for Ti, V and Cr the two edges overlap too much for it.
+  **Spin correction** takes a factor from such calculations.
+* Electron yield (as in PEEM) saturates at grazing incidence: for films
+  thicker than a few nm the white lines are damped and m\ :sub:`orb` comes
+  out wrong (Nakajima et al., Phys. Rev. B 59, 6421 (1999)).
+* The sample must be saturated (or the magnetization along the beam known
+  through θ), and the two spectra must come from the same area.
+
+Results
+-------
+
+``Copy``
+   The moments, their errors, the integrals and the settings, tab
+   separated, for a spreadsheet.
+``Export``
+   A CSV file: the results as comment lines, then the energy, μ+, μ−, the
+   XAS and the steps (edge step = 1), the XMCD and the two running
+   integrals.
+``Save``
+   The XMCD, the XAS and the edge steps (edge step = 1) as z-profiles in
+   the Data Browser (the XMCD opens), named after w1. Each holds the whole
+   analysis under ``pyathina_profile_operation`` > ``pyathina_sum_rules``:
+   the sources and the area, the points, the integrals, the moments and
+   their errors. With an area, the saved XMCD marks it on w1's image.
+
+See also: :doc:`basics/xmcd` · :doc:`how_to_peak_fitting` (the same four
+points as a fit background)
