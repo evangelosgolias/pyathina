@@ -17,7 +17,10 @@ appears here, and is saved with **File > Save Experiment**.
 3. **Datasets and folders** — select to inspect, double-click to display,
    drag to reorganise. Drag files from Finder here to import them
    (:doc:`importing`). **Size** is each dataset's size (13 MB, 300 MB,
-   1.2 GB); hover it to see the memory including the original copy.
+   1.2 GB); hover it to see the memory including the original copy. A
+   folder's **Size** is the memory of all it holds, original copies
+   included (the top folder's: the whole experiment); hover it to see how
+   much of it is original copies and backups.
 4. **Column titles** — click to sort; right-click to choose the columns
    and the sort order.
 5. **Details** — **Preview**, **Inspector** (axes, units, metadata) and

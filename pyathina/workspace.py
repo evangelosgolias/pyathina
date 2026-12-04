@@ -404,18 +404,63 @@ def _item_size_text(item: ExperimentItem) -> str:
     return format_size(data_nbytes(item))
 
 
+# On a dataset row's Size cell: (its data, its memory, whether a backup).
+_SIZE_ROLE = Qt.ItemDataRole.UserRole + 3
+
+
 def _set_size_cell(tree_item: QTreeWidgetItem, item: ExperimentItem) -> None:
-    tree_item.setText(_SIZE_COLUMN, _item_size_text(item))
+    data = data_nbytes(item)
+    memory = dataset_nbytes(item)
+    tree_item.setText(_SIZE_COLUMN, format_size(data))
     tree_item.setTextAlignment(
         _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
     )
-    memory = dataset_nbytes(item)
     tree_item.setToolTip(
         _SIZE_COLUMN,
         f"In memory with its original copy: {format_size(memory)}"
-        if memory > data_nbytes(item)
+        if memory > data
         else "",
     )
+    tree_item.setData(_SIZE_COLUMN, _SIZE_ROLE, (data, memory, item.kind == "backup"))
+
+
+def _folder_size_tooltip(data: int, memory: int, backups: int, count: int) -> str:
+    lines = [f"{count} dataset{'s' if count != 1 else ''}, {format_size(memory)} in memory"]
+    if memory > data:
+        lines.append(
+            f"data {format_size(data)}, original copies kept for Restore "
+            f"{format_size(memory - data)}"
+        )
+    if backups:
+        lines.append(f"{format_size(backups)} of it backups")
+    return "\n".join(lines)
+
+
+def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> tuple[int, int, int, int]:
+    """Show in a folder row, and the folders in it, the memory of all it
+    holds (with the original copies kept for Restore, as Finder's folder
+    sizes); returns (data, memory, backups, datasets)."""
+    totals = (0, 0, 0, 0)
+    for index in range(tree_item.childCount()):
+        child = tree_item.child(index)
+        if child.data(0, Qt.ItemDataRole.UserRole + 1) == "folder":
+            values = _fill_folder_sizes(child)
+        else:
+            sizes = child.data(_SIZE_COLUMN, _SIZE_ROLE)
+            if not sizes:
+                continue
+            data, memory, backup = sizes
+            values = (data, memory, memory if backup else 0, 1)
+        totals = tuple(a + b for a, b in zip(totals, values))
+    data, memory, backups, count = totals
+    tree_item.setText(_SIZE_COLUMN, format_size(memory) if count else "")
+    tree_item.setTextAlignment(
+        _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    )
+    tree_item.setToolTip(
+        _SIZE_COLUMN, _folder_size_tooltip(data, memory, backups, count) if count else ""
+    )
+    return totals
 
 
 def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
@@ -3466,6 +3511,7 @@ class WorkspaceDock(QWidget):
             finally:
                 self.data_tree.blockSignals(False)
             self._selected_dataset_order = retained_ids
+        self._show_folder_sizes()
         self._apply_tree_filter()
         self._update_current_folder_status()
         self._update_preview()
@@ -3888,11 +3934,17 @@ class WorkspaceDock(QWidget):
             _item_source_path(item) or "In-memory dataset",
         )
 
+        self._show_folder_sizes()
         target_folder.setExpanded(True)
         self.reveal_item(tree_item)
         self._update_preview()
         self.data_tree.viewport().update()
         return True
+
+    def _show_folder_sizes(self) -> None:
+        """Every folder row: the memory of all it holds."""
+        for index in range(self.data_tree.topLevelItemCount()):
+            _fill_folder_sizes(self.data_tree.topLevelItem(index))
 
     def reveal_item(self, tree_item: QTreeWidgetItem) -> None:
         parent = tree_item.parent()

@@ -70,6 +70,8 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
     Experiment,
+    dataset_nbytes,
+    format_size,
 )
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
@@ -7430,6 +7432,36 @@ class WorkspaceTests(unittest.TestCase):
         workspace._header_clicked(0)  # back to Name, ascending
         self.assertFalse(workspace._sort_descending)
         self.assertEqual(header.sortIndicatorSection(), 0)
+
+    def test_folder_rows_add_up_what_they_hold(self) -> None:
+        workspace = self.window.workspace
+        root = workspace._browser_nodes[("folder", "root")]
+        self.assertEqual(root.text(2), "")  # nothing in it yet
+        folder = self.window.experiment.create_folder("scans")
+        big = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((25, 250, 260), dtype=np.float64), name="big")
+        )
+        small = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 10, 10), dtype=np.float32), name="small")
+        )
+        self.window.experiment.move_item(big, folder.folder_id)
+        self.window._refresh_browser()
+        root = workspace._browser_nodes[("folder", "root")]
+        scans = workspace._browser_nodes[("folder", folder.folder_id)]
+        # 13 MB of data and its original copy kept for Restore: 26 MB in memory.
+        self.assertEqual(scans.text(2), "26 MB")
+        self.assertEqual(scans.toolTip(2).splitlines()[0], "1 dataset, 26 MB in memory")
+        self.assertIn("original copies kept for Restore 13 MB", scans.toolTip(2))
+        self.assertEqual(root.text(2), "26 MB")  # the whole experiment
+        self.assertTrue(root.toolTip(2).startswith("2 datasets"))
+        # A move changes both folders at once.
+        self.window.move_experiment_item(big, "root")
+        self.assertEqual(scans.text(2), "")
+        self.assertEqual(root.text(2), "26 MB")
+        backup = self.window.experiment.create_backup(small)
+        self.window._refresh_browser()
+        root = workspace._browser_nodes[("folder", "root")]
+        self.assertIn(f"{format_size(dataset_nbytes(backup))} of it backups", root.toolTip(2))
 
     def test_data_browser_columns_can_be_chosen_from_the_header(self) -> None:
         from pyathina.workspace import DATA_BROWSER_COLUMNS
