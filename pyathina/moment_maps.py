@@ -224,8 +224,10 @@ def pixel_moments(
     layers1 = layers1[used]
     if resample is None:
         layers2 = layers2[used]
-    else:
+    else:  # and the layers of w2 they are interpolated from
         resample = resample[used]
+        needed = np.any(resample != 0, axis=0)
+        resample, layers2 = resample[:, needed], layers2[needed]
     widths = np.diff(grid)
     trapezoid = np.zeros(grid.size)  # weights of the whole integral
     trapezoid[:-1] += 0.5 * widths

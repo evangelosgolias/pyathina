@@ -312,16 +312,8 @@ def normalize_record(value) -> dict | None:
     kind = str(value.get("kind", ""))
     if kind not in KINDS:
         return None
-    points = []
-    for point in value.get("points") or []:
-        try:
-            x, y = float(point[0]), float(point[1])
-        except (TypeError, ValueError, IndexError, KeyError):
-            return None
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return None
-        points.append([x, y])
-    if len(points) < _MIN_POINTS[kind]:
+    points = _finite_points(value.get("points") or [])
+    if points is None or len(points) < _MIN_POINTS[kind]:
         return None
     if kind in ("line", "rectangle", "ellipse", "distance"):
         points = points[:2]

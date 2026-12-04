@@ -267,13 +267,13 @@ from pyathina.xmcd import (
 from pyathina.xps_periodic_table import XPSPeriodicTableWindow
 from pyathina.zprofile import ZProfileWindow
 from pyathina.qt_signals import signals_blocked
-from pyathina.app_spaces import (
+from pyathina.app_spaces import (  # noqa: F401 (the two keys: re-exported)
     SpacesMixin,
     WORKPLACE_SPACES_METADATA_KEY,
     SPACE_UTILITY_WINDOW_KEYS,
     PINNED_SPACE_TAG,
 )
-from pyathina.app_alignment import (
+from pyathina.app_alignment import (  # noqa: F401 (the two keys: re-exported)
     AlignmentMixin,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
     ALIGNMENT_SETTINGS_KEY,
@@ -281,7 +281,10 @@ from pyathina.app_alignment import (
 )
 from pyathina.app_profiles import LiveProfilesMixin
 from pyathina.app_saved_profiles import SavedProfilesMixin
-from pyathina.app_commands import CommandsMixin, COMMAND_SHORTCUTS_SETTINGS_KEY
+from pyathina.app_commands import (  # noqa: F401 (the key: re-exported)
+    CommandsMixin,
+    COMMAND_SHORTCUTS_SETTINGS_KEY,
+)
 
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"

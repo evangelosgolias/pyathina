@@ -30,7 +30,6 @@ from pyathina.profile_operations import (
 )
 from pyathina.live_profile import LiveProfileHideMixin
 from pyathina.profile_graph import ProfileGraphMixin
-from pyathina.profile_measurement import style_measurement_state
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.qt_signals import signals_blocked
 

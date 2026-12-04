@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
 from pyathina.app_peak_fit import fit_map_kind, fit_map_name
+from pyathina.calibrate_dialog import Calibration
 from pyathina.fit_maps_dialog import (
     FitMapsChoice,
     FitMapsDialog,
@@ -288,8 +289,13 @@ class AppTests(MainWindowTestCase):
         self.fit.shift_energies(0.5)  # this spectrum only
         np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X + 0.5)
         self.fit.undo()
-        self.fit.shift_energies(0.5, in_dataset=True)  # the stack moved too
-        np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X)
+        # Every spectrum of its dataset: the stack moved too.
+        self.window.apply_calibration(
+            self.fit, Calibration(0.5, "C1", 10.5, "C1", 10.0, "dataset", True)
+        )
+        item = self.window.experiment.get(self.item_id)
+        np.testing.assert_allclose(item.stack.z_coords, X + 0.5)
+        np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X + 0.5)
 
 
 if __name__ == "__main__":

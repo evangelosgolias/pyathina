@@ -142,6 +142,7 @@ class RecordTests(unittest.TestCase):
             {"kind": "line", "points": [[0, 0]]},
             {"kind": "line", "points": [[0, 0], [float("nan"), 1]]},
             {"kind": "line", "points": [[0, 0], ["a", 1]]},
+            {"kind": "line", "points": 5},  # not a list (it raised)
             {"kind": "polygon", "points": [[0, 0], [1, 1]]},
             {"kind": "text", "points": [[0, 0]], "text": "   "},
         ):

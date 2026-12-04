@@ -180,6 +180,7 @@ class PeakFitMixin:
             )
         )
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
+        window.follow_dataset_axis(self._dataset_axis_shift)
         window.spectrum_source = self._set_spectrum
         window.set_sets(self._spectrum_sets())
         window.closed.connect(self._remove_peak_fit_window)
@@ -468,11 +469,7 @@ class PeakFitMixin:
         }
         self._step_calibration(number, undo=False)
         for other in windows:
-            other.shift_energies(
-                delta,
-                calibration=number if other is window else None,
-                in_dataset=apply_to == "dataset",
-            )
+            other.shift_energies(delta, calibration=number if other is window else None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
         self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(delta)} eV.")
@@ -484,6 +481,15 @@ class PeakFitMixin:
             self._step_calibration(before, undo=True)
         elif after > before:
             self._step_calibration(after, undo=False)
+
+    def _dataset_axis_shift(self, dataset_id: str) -> float:
+        """How far the calibrations made (and not taken back) have moved
+        the energy axis of a dataset (eV)."""
+        return sum(
+            entry["delta"]
+            for entry in self._calibrations.values()
+            if entry["applied"] and ("axis", dataset_id) in entry["actions"]
+        )
 
     def _step_calibration(self, number: int, *, undo: bool) -> None:
         entry = self._calibrations.get(number)
@@ -669,7 +675,7 @@ class PeakFitMixin:
         self._step_calibration(number, undo=False)
         for window in self.peak_fit_windows:
             if getattr(window, "dataset_id", None) == dataset_id:
-                window.shift_energies(delta, in_dataset=True)
+                window.shift_energies(delta)
         self._profile_calibration_steps(target).add(number)
         self.statusBar().showMessage(
             f"Shifted the energies of every spectrum of {dataset.name} by "

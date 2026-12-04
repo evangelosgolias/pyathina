@@ -55,13 +55,15 @@ def _nothing() -> None:
 
 @dataclass(frozen=True)
 class UndoTarget:
-    """What Undo and Redo act on; ``name`` completes the entries' text."""
+    """What Undo and Redo act on; ``name`` completes the entries' text
+    (``redo_name`` Redo's, when it makes another kind of step)."""
 
     name: str
     can_undo: Callable[[], bool]
     undo: Callable[[], object]
     can_redo: Callable[[], bool] = _never
     redo: Callable[[], object] = _nothing
+    redo_name: str = ""
 
 
 def text_target(widget) -> UndoTarget | None:
@@ -102,11 +104,19 @@ class EditUndoMixin:
         """While the menu is open: what Undo and Redo would do, greyed out
         when nothing."""
         target = self._undo_target()
-        for action, verb, available in (
-            (self.action_undo, "Undo", target is not None and target.can_undo()),
-            (self.action_redo, "Redo", target is not None and target.can_redo()),
+        for action, verb, available, name in (
+            (
+                self.action_undo, "Undo",
+                target is not None and target.can_undo(),
+                target.name if target is not None else "",
+            ),
+            (
+                self.action_redo, "Redo",
+                target is not None and target.can_redo(),
+                (target.redo_name or target.name) if target is not None else "",
+            ),
         ):
-            action.setText(f"{verb} {target.name}" if available else verb)
+            action.setText(f"{verb} {name}" if available else verb)
             action.setEnabled(bool(available))
 
     def _free_undo_keys(self) -> None:
@@ -147,11 +157,22 @@ class EditUndoMixin:
             if layer.is_active():
                 return self._drawing_undo_target(layer)
         steps = getattr(front, "calibration_steps", None)
-        if steps is not None and (steps.can_undo() or steps.can_redo()):
+        controller = controller_for_window(front)
+        if steps is not None and steps.can_undo():
             return UndoTarget(
                 "Energy Calibration", steps.can_undo, steps.undo, steps.can_redo, steps.redo
             )
-        controller = controller_for_window(front)
+        if steps is not None and steps.can_redo():
+            # Taken back: Undo goes on through the views (as ⌘Z does), Redo
+            # makes the calibration again.
+            views = (
+                (controller.has_history, controller.previous_view)
+                if controller is not None else (_never, _nothing)
+            )
+            return UndoTarget(
+                "View Change", *views, steps.can_redo, steps.redo,
+                redo_name="Energy Calibration",
+            )
         if controller is not None:
             return UndoTarget("View Change", controller.has_history, controller.previous_view)
         return None

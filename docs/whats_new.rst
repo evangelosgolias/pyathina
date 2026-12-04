@@ -133,6 +133,15 @@ Fixed
 * **Fit maps** of a stack whose signal is negative everywhere fitted no
   pixel; they now fit every pixel with data, and **Try 20 pixels** says when
   there is none.
+* **Fit maps** after a calibration of a whole dataset was taken back: the
+  other Peak fitting windows of the dataset (each keeps its shift until its
+  own Undo) put the stack's energies off by the shift. Each window now maps
+  the stack on its own energies, whatever the order of the Undos.
+* **Edit > Undo** in a Z or saved profile window whose energy calibration
+  was taken back goes on through the views, as ⌘Z does; it was greyed out.
+* **Moment maps** of a w2 on other energies than w1: a pixel without data in
+  a layer of w2 that the sums do not use (a border left by drift
+  correction) is no longer left empty.
 * While **Fit all** or **Sum rules of all** runs, a change in the Data
   Browser no longer switches the spectrum shown in the middle of the run.
 * **Moment maps** stop when another experiment opens, and are not saved when

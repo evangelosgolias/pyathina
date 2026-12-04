@@ -14,7 +14,6 @@ from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.profile_graph import ProfileGraphMixin
-from pyathina.profile_measurement import style_measurement_state
 from pyathina.profile_operations import ProfileDropPlotWidget
 from pyathina.toolbar import Toolbar, ToolButton
 

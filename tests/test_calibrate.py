@@ -324,6 +324,41 @@ class AppTests(MainWindowTestCase):
         fit.undo()  # the fit, not a calibration: the dataset stays
         np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z)
 
+    def test_the_other_fits_of_the_dataset_after_undo(self) -> None:
+        # Each window takes its shift back with its own Undo; the dataset's
+        # axis goes with the window it was moved from. Fit maps put the
+        # stack's energies on each window's spectrum whatever the order.
+        item_id, fit = self.stack_fit()
+        self.window.open_peak_fit()  # a second fit of the same Z profile
+        second = self.window.peak_fit_windows[-1]
+        self.assertEqual(second.dataset_id, item_id)
+        z = self.window.experiment.get(item_id).stack.z_coords.copy()
+
+        def map_energies(window: PeakFitWindow) -> np.ndarray:
+            item = self.window.experiment.get(item_id)
+            return self.window._fit_map_energies(window, item)
+
+        self.calibrate(fit, calibration(0.3, "dataset"))
+        self.assertAlmostEqual(second.energy_shift(), 0.3)
+        np.testing.assert_allclose(map_energies(second), z + 0.3)
+        fit.undo()  # the stack goes back, the second window keeps its shift
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z)
+        self.assertAlmostEqual(second.energy_shift(), 0.3)
+        self.assertAlmostEqual(second.spectrum_offset(), 0.3)
+        np.testing.assert_allclose(map_energies(second), z + 0.3)
+        np.testing.assert_allclose(map_energies(fit), z)
+        second.undo()
+        self.assertAlmostEqual(second.spectrum_offset(), 0.0)
+        np.testing.assert_allclose(map_energies(second), z)
+        # Undo in the other window first: the stack keeps the shift.
+        fit.redo()
+        second.redo()
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z + 0.3)
+        second.undo()
+        self.assertAlmostEqual(second.spectrum_offset(), -0.3)
+        np.testing.assert_allclose(map_energies(second), z)
+        np.testing.assert_allclose(map_energies(fit), z + 0.3)
+
     def test_this_spectrum_or_every_open_fit(self) -> None:
         item_id, fit = self.stack_fit()
         second = self.stack_fit()[1]
@@ -531,6 +566,12 @@ class ProfileAppTests(MainWindowTestCase):
             np.testing.assert_allclose(self.energies(item_id), energies)
             self.window.edit_redo()
         np.testing.assert_allclose(self.energies(item_id), energies + shift)
+        # The open fit keeps its own step: with the stack taken back, Fit
+        # maps still put the stack's energies on the fit's spectrum.
+        self.assertTrue(keys("back", True))
+        self.assertAlmostEqual(fit.energy_shift(), shift)
+        item = self.window.experiment.get(item_id)
+        np.testing.assert_allclose(self.window._fit_map_energies(fit, item), energies + shift)
 
     def test_a_view_change_comes_first(self) -> None:
         item_id, z = self.z_profile()
@@ -545,6 +586,33 @@ class ProfileAppTests(MainWindowTestCase):
         self.assertTrue(marquee.previous_view())
         self.assertTrue(marquee.shortcut_handler("back", True))  # then the calibration
         np.testing.assert_allclose(self.energies(item_id), energies)
+
+    def test_edit_undo_goes_on_through_the_views(self) -> None:
+        # Taken back, the calibration is Redo's; Undo goes on through the
+        # views, as ⌘Z does (it was greyed out).
+        item_id, z = self.z_profile()
+        energies = self.energies(item_id).copy()
+        marquee = z.plot_widget.marquee
+        marquee.push_history()  # a zoom before the calibration
+        z.plot_widget.getViewBox().setXRange(83.0, 86.0)
+        self.calibrate(z)
+        shifted = self.energies(item_id).copy()
+        self.assertTrue(marquee.shortcut_handler("back", True))  # the calibration
+        np.testing.assert_allclose(self.energies(item_id), energies)
+        with self.front(z):
+            self.window._show_undo_entries()
+            self.assertEqual(self.window.action_undo.text(), "Undo View Change")
+            self.assertTrue(self.window.action_undo.isEnabled())
+            self.assertEqual(self.window.action_redo.text(), "Redo Energy Calibration")
+            self.window.edit_redo()
+            np.testing.assert_allclose(self.energies(item_id), shifted)
+            self.window.edit_undo()  # the calibration again
+            np.testing.assert_allclose(self.energies(item_id), energies)
+            self.window.edit_undo()  # then the view
+            self.assertFalse(marquee.has_history())
+            self.window._show_undo_entries()
+            self.assertEqual(self.window.action_undo.text(), "Undo")
+            self.assertFalse(self.window.action_undo.isEnabled())
 
     def test_a_saved_profile_moves_its_axis(self) -> None:
         x, y = au4f()

@@ -109,6 +109,12 @@ class MomentMapTests(unittest.TestCase):
             local.split = self.split
             expected = sr.analyse(X[inside], w1[inside, 0, index], back[inside], local)
             self.assertAlmostEqual(maps.orbital[0, index], expected.moments["orbital"], places=6)
+        # A layer of w2 the sums do not use: a NaN there (a border left by
+        # drift correction) leaves the pixel as it is, as in w1 (it was NaN).
+        shifted[-1, 0, 1] = np.nan
+        again = mm.pixel_moments(X, w1, shifted, self.settings, split=self.split, x2=x2, leave_out=0.0)
+        np.testing.assert_allclose(again.orbital, maps.orbital)
+        np.testing.assert_allclose(again.spin, maps.spin)
 
     def test_falling_energies_and_whole_numbers(self) -> None:
         w1, w2 = stacks([{"scale": 1000.0, "offset": 200.0}, {"scale": 800.0, "noise": 0.01, "seed": 2}])

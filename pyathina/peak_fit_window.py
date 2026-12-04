@@ -106,7 +106,6 @@ class _State:
     normalized: bool
     regions: dict = field(default_factory=dict)
     energy_shift: float = 0.0  # added to the measured energies
-    dataset_shift: float = 0.0  # the part of it the dataset's axis took too
     calibration: int = 0  # the last calibration made from this window
 
 
@@ -511,7 +510,6 @@ class PeakFitWindow(QMainWindow):
         self._x_raw = self._x_measured  # + the energy shift
         self._y_raw = y[keep][order]
         self._energy_shift = 0.0
-        self._dataset_shift = 0.0
         self._calibration = 0
         if self._x_raw.size < 4:
             raise ValueError("The spectrum needs at least four points to fit.")
@@ -544,6 +542,11 @@ class PeakFitWindow(QMainWindow):
         # sets it), the dataset of the spectrum a set shows, the last fit
         # of each spectrum, and the table of those fits.
         self.spectrum_source: Callable[[str], SetSpectrum] | None = None
+        # How far calibrations have moved a dataset's energy axis (the main
+        # window sets it: follow_dataset_axis), and that of the spectrum's
+        # dataset when the spectrum was taken from it.
+        self.dataset_axis_shift: Callable[[str], float] | None = None
+        self._dataset_base = 0.0
         self.member_id: str | None = None
         self._set_fits: dict[str, _SetFit] = {}
         self._set_results_window: SetResultsWindow | None = None
@@ -929,7 +932,6 @@ class PeakFitWindow(QMainWindow):
             normalized=self._normalization is not None,
             regions=dict(self._norm_regions),
             energy_shift=self._energy_shift,
-            dataset_shift=self._dataset_shift,
             calibration=self._calibration,
         )
 
@@ -953,22 +955,22 @@ class PeakFitWindow(QMainWindow):
     def undo(self) -> None:
         if not self._undo:
             return
-        before = self._calibration
         self._redo.append(self._state())
-        self._restore(self._undo.pop())
-        self._calibration_moved(before)
+        self._step_to(self._undo.pop())
 
     def redo(self) -> None:
         if not self._redo:
             return
-        before = self._calibration
         self._undo.append(self._state())
-        self._restore(self._redo.pop())
-        self._calibration_moved(before)
+        self._step_to(self._redo.pop())
 
-    def _calibration_moved(self, before: int) -> None:
-        if self._calibration != before:
-            self.calibration_stepped.emit(before, self._calibration)
+    def _step_to(self, state: _State) -> None:
+        """Undo or Redo to ``state``. A calibration made from this window
+        steps its datasets first (calibration_stepped), so the spectrum
+        comes back on its dataset's axis as it is then."""
+        if state.calibration != self._calibration:
+            self.calibration_stepped.emit(self._calibration, state.calibration)
+        self._restore(state)
 
     def _restore(self, state: _State) -> None:
         """Show a kept state: the model as it was, on the axis and the
@@ -977,7 +979,6 @@ class PeakFitWindow(QMainWindow):
             self._energy_shift = float(state.energy_shift)
             self._x_raw = self._x_measured + self._energy_shift
             self._x = self._x_raw
-        self._dataset_shift = float(state.dataset_shift)
         self._calibration = state.calibration
         self.model = state.model.copy()
         self._fitted = state.fitted
@@ -1009,19 +1010,31 @@ class PeakFitWindow(QMainWindow):
         return self._energy_shift
 
     def spectrum_offset(self) -> float:
-        """The part of the shift that its dataset's energy axis has not
-        taken: what to add to the dataset's energies to be on this
-        spectrum's."""
-        return self._energy_shift - self._dataset_shift
+        """What to add to the energies of the spectrum's dataset, its axis
+        as it is now, to be on this spectrum's: the shift less what
+        calibrations have moved the dataset's axis since the spectrum was
+        taken from it. (Each window takes its shift back with its own
+        Undo; the dataset's axis goes back with the window or the profile
+        it was moved from, in any order.)"""
+        return self._energy_shift - (self._dataset_axis_now() - self._dataset_base)
 
-    def shift_energies(
-        self, delta: float, *, calibration: int | None = None, in_dataset: bool = False
-    ) -> None:
+    def follow_dataset_axis(self, axis_shift: Callable[[str], float]) -> None:
+        """``axis_shift(dataset_id)``: how far calibrations have moved the
+        energy axis of a dataset (eV). The spectrum shown was taken from
+        its dataset's axis as it is now."""
+        self.dataset_axis_shift = axis_shift
+        self._dataset_base = self._dataset_axis_now()
+
+    def _dataset_axis_now(self) -> float:
+        if self.dataset_axis_shift is None or not self.dataset_id:
+            return 0.0
+        return float(self.dataset_axis_shift(self.dataset_id))
+
+    def shift_energies(self, delta: float, *, calibration: int | None = None) -> None:
         """Move the spectrum's energies by ``delta`` (eV), the model, the
         last fit and the regions with them: one step, which Undo takes
         back. ``calibration`` numbers the calibration made from this
-        window (Undo and Redo then report it: calibration_stepped);
-        ``in_dataset``: the dataset's energy axis moved along."""
+        window (Undo and Redo then report it: calibration_stepped)."""
         delta = float(delta)
         if not np.isfinite(delta) or delta == 0.0:
             return
@@ -1043,8 +1056,6 @@ class PeakFitWindow(QMainWindow):
             for key, region in state.regions.items()
         }
         state.energy_shift = self._energy_shift + delta
-        if in_dataset:
-            state.dataset_shift = self._dataset_shift + delta
         if calibration is not None:
             state.calibration = int(calibration)
         self._restore(state)
@@ -1817,7 +1828,6 @@ class PeakFitWindow(QMainWindow):
         offset = stored.offset if stored is not None else 0.0
         self._x_measured = x
         self._energy_shift = offset
-        self._dataset_shift = 0.0
         self._calibration = 0
         self._x_raw = x + offset
         self._y_raw = y
@@ -1834,6 +1844,7 @@ class PeakFitWindow(QMainWindow):
         )
         self.dataset_id = str(spectrum.item_id)
         self.dataset_note = ""
+        self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
         self._undo.clear()
         self._redo.clear()

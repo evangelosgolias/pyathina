@@ -22,7 +22,6 @@ from pyathina.analysis import (
 )
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
-from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
