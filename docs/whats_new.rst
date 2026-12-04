@@ -63,6 +63,10 @@ New
   with the first dataset.
 * **Keys for the experiment**: ⌘N new, ⌘O open, ⌘S save and ⇧⌘I
   **Import**, from every window.
+* **Moment maps** (**Maps** in the XMCD sum rules): m_orb, m_spin^eff and
+  their ratio in every pixel of two energy stacks, with the sum rules of the
+  window; binning, pixels with a small edge step left out, saved in a new
+  folder (:ref:`moment-maps`).
 
 Changed
 ~~~~~~~

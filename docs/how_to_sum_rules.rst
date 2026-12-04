@@ -128,5 +128,36 @@ Results
    the sources and the area, the points, the integrals, the moments and
    their errors. With an area, the saved XMCD marks it on w1's image.
 
+.. _moment-maps:
+
+Moment maps
+-----------
+
+**Maps** (in the toolbar, for two energy stacks) works the sum rules out in
+every pixel of w1 and w2: maps of m\ :sub:`orb`, m\ :sub:`spin`\ :sup:`eff`
+and their ratio, and on request the edge step and p, q and r. Every pixel
+gets the settings of the window: the four points, the same L₃ | L₂ split
+(the one of the area's spectra), n\ :sub:`h`, P\ :sub:`c`, θ and the spin
+correction; w2 is matched to w1 in each pixel when **Match** is ticked. So
+set the window up on the spectra of the whole image or of an area first,
+then make the maps.
+
+In the dialog:
+
+``Binning``
+   The mean of b × b pixels before the sum rules: less noise, fewer
+   pixels (the size the maps will have is shown).
+``Leave out``
+   Pixels whose edge step is below this share of the median edge step (no
+   sample, a shadow, a dead corner) come out empty (NaN) instead of as
+   huge noise.
+``Maps`` and ``Save in``
+   Which maps, and the name of the new folder (in the current data folder)
+   they go to. Each map keeps how it was made: w1 and w2, the settings,
+   the split, the binning and how many pixels were kept.
+
+The maps are made in the background (**Window > Background Tasks** shows
+the progress); a 512 × 512 pair of 450 energies takes about a second.
+
 See also: :doc:`basics/xmcd` · :doc:`how_to_peak_fitting` (the same four
 points as a fit background)

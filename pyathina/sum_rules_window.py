@@ -161,6 +161,8 @@ class SumRulesWindow(QMainWindow):
     sources_changed = pyqtSignal()
     # [(x, y, name, details)] and the record: save these curves.
     save_requested = pyqtSignal(object)
+    # Maps of the moments in every pixel of w1 and w2 (two stacks).
+    maps_requested = pyqtSignal()
     closed = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
@@ -222,6 +224,11 @@ class SumRulesWindow(QMainWindow):
         self.btn_formulas = ToolButton(
             "Formulas", "help", tooltip="The sum rules used here, and what limits them"
         )
+        self.btn_maps = ToolButton(
+            "Maps", "grid",
+            tooltip="Maps of m_orb and m_spin^eff: the sum rules of this window in "
+            "every pixel of w1 and w2 (two energy stacks)",
+        )
         self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the results, tab separated")
         self.btn_export = ToolButton(
             "Export", "export", tooltip="Save the spectra, the steps, the integrals and the results as CSV"
@@ -233,12 +240,13 @@ class SumRulesWindow(QMainWindow):
         )
         bar = Toolbar()
         bar.add_group(self.btn_find_points, self.btn_undo, self.btn_redo)
-        bar.add_group(self.btn_formulas)
+        bar.add_group(self.btn_formulas, self.btn_maps)
         bar.add_end(self.btn_copy, self.btn_export, self.btn_save)
         self.btn_find_points.clicked.connect(self.find_points)
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo.clicked.connect(self.redo)
         self.btn_formulas.clicked.connect(self.show_formulas)
+        self.btn_maps.clicked.connect(self.maps_requested)
         self.btn_copy.clicked.connect(self.copy_results)
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save)
@@ -713,6 +721,22 @@ class SumRulesWindow(QMainWindow):
             self.plot_xas.enableAutoRange()
             self.plot_xmcd.enableAutoRange()
 
+    def can_make_maps(self) -> bool:
+        """Maps need the sum rules' result and two energy stacks as w1 and
+        w2 (not saved profiles)."""
+        return (
+            self.result is not None
+            and self.settings is not None
+            and all(
+                isinstance(self._sources.get(variable), dict)
+                and self._sources[variable].get("kind") == "stack"
+                for variable in ("w1", "w2")
+            )
+        )
+
+    def _update_maps_button(self) -> None:
+        self.btn_maps.setEnabled(self.can_make_maps())
+
     def clear_spectra(self, message: str) -> None:
         self._x = np.zeros(0)
         self._w1 = np.zeros(0)
@@ -738,6 +762,7 @@ class SumRulesWindow(QMainWindow):
             group.setEnabled(on)
         for button in (self.btn_find_points, self.btn_copy, self.btn_export, self.btn_save):
             button.setEnabled(on)
+        self._update_maps_button()
         for handle in self.handles:
             handle.setVisible(on)
         self.split_line.setVisible(on)
@@ -1125,6 +1150,7 @@ class SumRulesWindow(QMainWindow):
         except ValueError as exc:
             self.result = None
             self.error = str(exc)
+        self._update_maps_button()
         if self.result is None:
             self._draw_raw()
             self._show_message(self.error)

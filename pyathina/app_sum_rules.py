@@ -1,9 +1,10 @@
 """The Data Browser's side of the XMCD sum rules: the datasets offered as
 w1 and w2, their spectra (a stack's mean over the area drawn in its image
 window or over the whole image, or a saved z-profile as it is), following
-them as they change, and saving the curves. MainWindow takes these methods
-from :class:`SumRulesMixin`; the window itself is
-:mod:`pyathina.sum_rules_window`."""
+them as they change, saving the curves, and the moment maps (the sum rules
+in every pixel, made in the background and saved in a new folder).
+MainWindow takes these methods from :class:`SumRulesMixin`; the window
+itself is :mod:`pyathina.sum_rules_window`."""
 
 from __future__ import annotations
 
@@ -12,18 +13,53 @@ import warnings
 from copy import deepcopy
 
 import numpy as np
-from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QMessageBox
+import xarray as xr
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina import moment_maps as mm
+from pyathina import sum_rules as sr
+from pyathina import xas_edges as xe
 from pyathina.analysis import (
     analysis_metadata,
     get_analysis_metadata,
+    source_metadata,
     z_profile_data_array,
 )
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
+from pyathina.models import ImageStack
+from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.window_placement import place_beside
+from pyathina.workers import BackgroundCall
+
+# The units of each moment map (p, q and r: integrals over the energy,
+# divided by the edge step).
+MAP_UNITS = {
+    "orbital": "μB/atom",
+    "spin": "μB/atom",
+    "ratio": "",
+    "jump": "",
+    "p": "eV",
+    "q": "eV",
+    "r": "eV",
+}
+
+
+class Progress(QObject):
+    """Progress a worker thread reports, shown in the GUI thread."""
+
+    changed = pyqtSignal(int, int)
+
+    def __init__(self, show, parent: QObject) -> None:
+        super().__init__(parent)
+        self._show = show
+        self.changed.connect(self._relay, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot(int, int)
+    def _relay(self, done: int, total: int) -> None:
+        self._show(done, total)
 
 
 class SumRulesMixin:
@@ -39,6 +75,7 @@ class SumRulesMixin:
         self._sum_rules_timer.setSingleShot(True)
         self._sum_rules_timer.setInterval(80)
         self._sum_rules_timer.timeout.connect(self._update_sum_rules_spectra)
+        self._moment_map_runs = 0
 
     SUM_RULE_REGIONS = (
         ("roi", "Area in the image window"),
@@ -111,6 +148,7 @@ class SumRulesMixin:
             window = SumRulesWindow(parent=self)
             window.sources_changed.connect(self._update_sum_rules_spectra)
             window.save_requested.connect(self._save_sum_rule_curves)
+            window.maps_requested.connect(self.make_moment_maps)
             window.closed.connect(lambda _window: self._sum_rules_timer.stop())
             self.sum_rules_window = window
         entries = self._sum_rule_sources()
@@ -318,6 +356,187 @@ class SumRulesMixin:
                 "x_label": labels[0],
             },
         }
+
+    # ---------------------------------------------------------------- maps
+    def make_moment_maps(self) -> None:
+        """Maps of the moments in every pixel of w1 and w2 with the sum
+        rules of the window: ask how (the dialog), then make them in the
+        background and save them in a new folder."""
+        window = self.sum_rules_window
+        if window is None or not window.can_make_maps():
+            return
+        title = "Moment maps"
+        items = [self.experiment.get(str(item_id)) for item_id in window.source_ids()]
+        if not all(self._sum_rule_stack(item) for item in items):
+            QMessageBox.information(
+                window, title, "Moment maps need two energy stacks as w1 and w2."
+            )
+            return
+        first, second = items
+        shape = tuple(int(n) for n in first.stack.data.shape[1:])
+        if tuple(int(n) for n in second.stack.data.shape[1:]) != shape:
+            QMessageBox.information(
+                window,
+                title,
+                f"{first.name} and {second.name} have images of different sizes: "
+                "moment maps need aligned stacks of one size.",
+            )
+            return
+        names = xe.EDGE_SETS[sr.EDGES[window.settings.edge]["edge_set"]]["names"]
+        split_text = f"{names[0]} | {names[1]} split ({window.result.split:.1f} eV)"
+        dialog = MomentMapsDialog(
+            (first.name, second.name),
+            shape,
+            split_text,
+            folder=f"{first.name} moment maps",
+            parent=window,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        options = dialog.options()
+        dialog.deleteLater()
+        if accepted:
+            self._run_moment_maps(first, second, deepcopy(window.settings), float(window.result.split), options)
+
+    def _run_moment_maps(
+        self,
+        first: ExperimentItem,
+        second: ExperimentItem,
+        settings: sr.SumRuleSettings,
+        split: float,
+        options: MomentMapOptions,
+    ) -> None:
+        self._moment_map_runs += 1
+        task_id = f"moment_maps_{self._moment_map_runs}"
+        label = f"Moment maps of {first.name} / {second.name}"
+        experiment = self.experiment
+        x1 = np.asarray(first.stack.z_coords, dtype=np.float64)
+        x2 = np.asarray(second.stack.z_coords, dtype=np.float64)
+        same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9)
+        data1, data2 = first.stack.data, second.stack.data
+        self.task_center.update_task(task_id, label, 0, 1)
+        self.statusBar().showMessage(f"{label}…")
+        progress = Progress(
+            lambda done, total: self.task_center.update_task(task_id, label, done, total),
+            self,
+        )
+
+        def work() -> mm.MomentMaps:
+            return mm.pixel_moments(
+                x1, data1, data2, settings,
+                split=split,
+                x2=None if same else x2,
+                binning=options.binning,
+                leave_out=options.leave_out,
+                progress=lambda done, total: progress.changed.emit(int(done), int(total)),
+            )
+
+        def done(maps, error) -> None:
+            if self._saving:  # change nothing while the experiment is written
+                QTimer.singleShot(250, lambda: done(maps, error))
+                return
+            if job in self._background_calls:
+                self._background_calls.remove(job)
+            job.deleteLater()
+            progress.deleteLater()
+            if error is not None:
+                self.task_center.update_task(task_id, label, 0, 1, state="failed")
+                self.statusBar().showMessage(f"{label}: failed.")
+                QMessageBox.warning(self, "Moment maps", f"No maps were made:\n{error}")
+                return
+            if self.experiment is not experiment:
+                self.task_center.update_task(
+                    task_id, f"{label}: not saved, another experiment is open", 1, 1,
+                    state="cancelled",
+                )
+                return
+            folder = self._save_moment_maps(maps, first, second, settings, options)
+            self.task_center.update_task(task_id, label, 1, 1, state="finished")
+            kept = int(np.count_nonzero(maps.kept))
+            self.statusBar().showMessage(
+                f"Saved {len(options.maps)} moment maps in "
+                f"{self.experiment.folder_path(folder.folder_id)} "
+                f"({kept} of {maps.kept.size} pixels kept)"
+            )
+
+        job = BackgroundCall(work, on_done=done, parent=self)
+        self._background_calls.append(job)
+        job.start()
+
+    def _save_moment_maps(
+        self,
+        maps: mm.MomentMaps,
+        first: ExperimentItem,
+        second: ExperimentItem,
+        settings: sr.SumRuleSettings,
+        options: MomentMapOptions,
+    ):
+        """The maps as images in a new folder (in the current one), each
+        with how it was made."""
+        parent_id = self.experiment.current_folder_id
+        taken = {
+            folder.name.casefold() for folder in self.experiment.folders(parent_id)
+        }
+        name, number = options.folder, 2
+        while name.casefold() in taken:
+            name = f"{options.folder} {number}"
+            number += 1
+        folder = self.experiment.create_folder(name, parent_id=parent_id)
+        rows, columns = maps.orbital.shape
+        binning = maps.binning
+        coords = first.stack.data_array.coords
+
+        def binned(axis: str, count: int) -> xr.DataArray:
+            values = np.asarray(coords[axis].values, dtype=np.float64)
+            values = values[: count * binning].reshape(count, binning).mean(axis=1)
+            return xr.DataArray(values, dims=(axis,), attrs=dict(coords[axis].attrs))
+
+        y, x = binned("y", rows), binned("x", columns)
+        record = mm.maps_record(
+            maps,
+            settings,
+            {
+                "w1": first.name,
+                "w2": second.name,
+                "w1_data_browser_path": self.experiment.item_path(first.item_id),
+                "w2_data_browser_path": self.experiment.item_path(second.item_id),
+            },
+        )
+        w2_source = source_metadata(
+            second, data_browser_path=self.experiment.item_path(second.item_id)
+        )
+        for key in options.maps:
+            quantity = mm.MAP_NAMES[key]
+            data_array = xr.DataArray(
+                np.asarray(maps.get(key), dtype=np.float64)[np.newaxis],
+                dims=("z", "y", "x"),
+                coords={
+                    "z": xr.DataArray(
+                        [0.0], dims=("z",), attrs={"long_name": "layer", "units": "index"}
+                    ),
+                    "y": y,
+                    "x": x,
+                },
+                attrs={"quantity": mm.MAP_LABELS[key], "units": MAP_UNITS[key]},
+                name=quantity,
+            )
+            stack = ImageStack.from_xarray(
+                data_array, name=quantity, source_path=first.stack.source_path
+            )
+            self._record_image_operation(
+                stack,
+                first,
+                "xmcd_moment_maps",
+                function_name="pixel_moments",
+                map=key,
+                w2_source=w2_source,
+                **record,
+            )
+            self.experiment.add_stack(
+                stack, name=quantity, kind="moment map", derived=True,
+                parent_id=folder.folder_id,
+            )
+        self._refresh_browser(select_id=folder.folder_id)
+        return folder
 
     def _sum_rules_display(self, item_id: str):
         """The image window of ``item_id`` whose area the sum rules take:
