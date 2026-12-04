@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -12348,6 +12349,67 @@ class WorkspaceTests(unittest.TestCase):
         profile.close()
         self.app.processEvents()
         self.assertFalse(display.viewer.has_line_profile_roi())
+
+    def test_line_shared_by_line_and_plane_profiles_stays_until_both_close(
+        self,
+    ) -> None:
+        # The line and plane profiles of an image draw from one line:
+        # closing one of them removed it under the other.
+        for first in ("line", "plane"):
+            with self.subTest(closing_first=first):
+                item_id = self.window.add_stack_to_experiment(
+                    ImageStack(np.zeros((3, 12, 14)), name=f"shared-{first}")
+                )
+                self.window.display_experiment_item(item_id)
+                display = self.window.stack_display_windows[item_id]
+                self.window._set_active_window(item_id)
+                display.viewer._set_line_roi_points(
+                    QPointF(2.0, 3.0),
+                    QPointF(10.0, 3.0),
+                )
+                display.viewer.set_line_profile_defined(True)
+                display.viewer.line_roi.show()
+                display.viewer._update_line_profile_band()
+                self.window.plot_line_profile()
+                self.window.plot_line_slice()
+                windows = {
+                    "line": self.window.line_profile_window,
+                    "plane": self.window.line_slice_window,
+                }
+                other = windows["plane" if first == "line" else "line"]
+
+                windows[first].close()
+                self.app.processEvents()
+                self.assertTrue(other.isVisible())
+                self.assertTrue(display.viewer.has_line_profile_roi())
+                self.assertTrue(self.window.processing.chk_line_roi.isChecked())
+
+                other.close()
+                self.app.processEvents()
+                self.assertFalse(display.viewer.has_line_profile_roi())
+                self.assertFalse(self.window.processing.chk_line_roi.isChecked())
+
+    def test_closing_xps_profile_of_a_closed_image_keeps_other_markers(
+        self,
+    ) -> None:
+        # Its image closed, an XPS profile window cleared the XPS markers
+        # of the image in front instead.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 12, 14)), name="xps-front")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer.show_xps_scale_markers()
+        self.assertEqual(len(display.viewer._xps_marker_targets), 2)
+        orphan = SimpleNamespace(
+            _source_display_item_id="closed-image",
+            _source_display_id="closed-image",
+        )
+
+        self.window._clear_xps_profile_overlay(orphan)
+
+        self.assertEqual(len(display.viewer._xps_marker_targets), 2)
 
     def test_line_roi_checkbox_starts_and_hides_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

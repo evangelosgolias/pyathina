@@ -142,6 +142,10 @@ Fixed
 * Minimizing a line, plane or Z profile window (⌘M or the yellow button) no
   longer removes its line or area from the image; they stayed gone when the
   window came back.
+* Closing the line, plane or XPS profile of a line no longer removes the
+  line while another of them is still open on it.
+* Closing an XPS profile whose image was closed no longer clears the XPS
+  markers of the image in front.
 
 1.10.0 — 1 December 2026
 ------------------------

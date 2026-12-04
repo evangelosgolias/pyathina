@@ -13087,12 +13087,36 @@ class MainWindow(
         close_window("live_profile:line", self.line_profile_window)
         close_window("live_profile:plane", self.line_slice_window)
 
+    def _line_used_by_another_profile(self, display, window) -> bool:
+        """Whether a profile window other than ``window`` is still open
+        (on screen, minimized or hidden by Spaces) on the line of
+        ``display``: the line, plane and XPS profiles share an image's
+        line."""
+        others = [self.line_profile_window, self.line_slice_window]
+        others.extend(self._iter_xps_profile_windows())
+        for other in others:
+            if other is None or other is window:
+                continue
+            try:
+                still_open = bool(
+                    other.isVisible()
+                    or getattr(other, "_hidden_by_workplace_space", False)
+                )
+            except RuntimeError:  # deleted
+                continue
+            if still_open and self._display_for_profile_window(other) is display:
+                return True
+        return False
+
     def _clear_line_profile_overlay(self, window=None) -> None:
         profile_window = window or self.line_profile_window
         if profile_window is None:
             return
         display = self._display_for_profile_window(profile_window)
         if display is None:
+            return
+        if self._line_used_by_another_profile(display, profile_window):
+            # Another profile of this line is still open: the line stays.
             return
         display.viewer.clear_line_profile_roi()
         if display.item_id == self.active_window_id:
@@ -13107,7 +13131,17 @@ class MainWindow(
             if profile_window is not None
             else None
         )
-        if display is None and self._active_stack_display_window is not None:
+        has_source = profile_window is not None and bool(
+            getattr(profile_window, "_source_display_id", "")
+            or self._profile_window_source_id(profile_window)
+        )
+        if (
+            display is None
+            and not has_source
+            and self._active_stack_display_window is not None
+        ):
+            # Only a window that never named its image: one whose image
+            # was closed must not clear the markers of the image in front.
             display = self._active_stack_display_window
         if display is not None:
             display.viewer.clear_xps_scale_overlay()
