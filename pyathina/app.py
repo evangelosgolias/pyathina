@@ -1849,6 +1849,10 @@ class MainWindow(
                     self._spaces_last_window = watched
                     self.spaces_panel.set_top_window(watched.windowTitle())
         elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
+            if getattr(watched, "_hidden_by_spaces_view", False):
+                # On screen again, whoever showed it: closed now, it is
+                # closed by the user and a view must not bring it back.
+                watched._hidden_by_spaces_view = False
             defer_call(watched, lambda target=watched: self._register_space_window(target), 0)
             self._mark_window_layout_dirty(watched)
         elif event.type() == QEvent.Type.Hide:
@@ -2312,6 +2316,15 @@ class MainWindow(
                     and not getattr(window, "_hidden_by_workplace_space", False)
                 ):
                     setattr(window, "_hidden_by_spaces_view", False)
+                    continue
+                if (
+                    visible
+                    and not window.isVisible()
+                    and not getattr(window, "_hidden_by_spaces_view", False)
+                ):
+                    # Closed by the user (the Python console, an operations
+                    # panel, a note…): a view shows again only what a view
+                    # hid, so opening Spaces does not reopen it.
                     continue
                 # Remember what this view hides, as opposed to windows the
                 # user closed (for the Orphans count).

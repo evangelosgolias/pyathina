@@ -2572,6 +2572,38 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.stack_display_windows[item_id].isVisible())
         self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
 
+    def test_opening_spaces_does_not_reopen_a_closed_console(self) -> None:
+        # The console joins the selected space when it opens. Closed, it
+        # stays there (hidden), and opening Spaces used to show it again.
+        workspace = self.window.workspace
+        workspace.btn_console.click()
+        QTest.qWait(20)
+        console = self.window.python_console_window
+        state = self.window._workplace_spaces_state()
+        self.assertEqual(state["assignments"]["python_console"], "Main")
+        workspace.btn_console.click()  # closed by the user
+        workspace.btn_spaces.click()
+        self.assertTrue(self.window.spaces_panel.isVisible())
+        self.assertFalse(console.isVisible())
+        self.window.set_workplace_space_mode("all")  # every open window
+        self.assertFalse(console.isVisible())
+
+    def test_a_window_a_space_hid_then_closed_by_the_user_stays_closed(self) -> None:
+        state = self._two_spaces(active=1)
+        self.window.show_workplace_spaces()
+        self.window.workspace.btn_console.click()  # opens in "Review"
+        QTest.qWait(20)
+        console = self.window.python_console_window
+        self.assertEqual(state["assignments"]["python_console"], "Review")
+        no_keys = Qt.KeyboardModifier.NoModifier
+        self.window._workplace_space_row_clicked(0, no_keys)  # "Main" hides it
+        self.assertFalse(console.isVisible())
+        self.window.workspace.btn_console.click()  # opened here by the user
+        self.assertTrue(console.isVisible())
+        self.window.workspace.btn_console.click()  # and closed
+        self.window._workplace_space_row_clicked(1, no_keys)  # back to "Review"
+        self.assertFalse(console.isVisible())
+
     def test_orphans_button_counts_and_stands_out_while_hidden(self) -> None:
         from pyathina.theme import ROLE_PROPERTY
 
