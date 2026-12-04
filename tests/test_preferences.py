@@ -20,6 +20,7 @@ from pyathina.models import ImageStack
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.ui_features import defer_call
+from tests.qt_cleanup import dispose
 
 
 class PreferencesTests(unittest.TestCase):
@@ -38,10 +39,7 @@ class PreferencesTests(unittest.TestCase):
     def tearDown(self):
         if self.window is not None:
             self.window._suppress_close_save_prompt = True
-            self.window.close()
-            self.window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.app.processEvents()
+        dispose(self.window)
         for key, value in self.saved.items():
             if value is None:
                 self.settings.remove(key)
@@ -73,7 +71,7 @@ class PreferencesTests(unittest.TestCase):
         self.assertEqual(Preferences.load(self.settings).colormap, "thermal")
         dialog.accept()
         self.assertEqual(Preferences.load(self.settings), Preferences())
-        dialog.deleteLater()
+        dispose(dialog)
 
     def test_new_windows_use_preferences_and_existing_windows_keep_their_appearance(self):
         self.window = MainWindow()

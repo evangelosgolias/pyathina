@@ -12,7 +12,7 @@ from pyathina.settings import app_settings, use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QUrl
+from PyQt6.QtCore import QUrl
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.experiment import Experiment
@@ -29,6 +29,7 @@ from pyathina.models import ImageStack
 from pyathina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
 from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
 from pyathina.wave_console import Wave, WaveConsole, wave_alias
+from tests.qt_cleanup import dispose
 
 
 class _ConsoleCase(unittest.TestCase):
@@ -177,7 +178,7 @@ class PythonConsoleTests(_ConsoleCase):
         app = QApplication.instance() or QApplication([])
         type(self)._app = app
         window = PythonConsoleWindow(self.session)
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(dispose, window)
         window.set_mode("python", announce=False)
         window.input.setText("w5 = w1 + 1")
         window.execute_current()
@@ -195,17 +196,12 @@ class ConsoleWindowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def dispose(self, window) -> None:
-        window.close()
-        window.deleteLater()
-        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
     def test_starts_in_python_and_remembers_the_mode(self) -> None:
         app_settings().remove(CONSOLE_MODE_KEY)
         self.addCleanup(app_settings().remove, CONSOLE_MODE_KEY)
         session = PyAthinaSession(Experiment())
         window = PythonConsoleWindow(session)
-        self.addCleanup(self.dispose, window)
+        self.addCleanup(dispose, window)
         self.assertEqual(window.console.mode, "python")
         self.assertTrue(window.mode_buttons["python"].isChecked())
         self.assertEqual(window.prompt_label.text(), ">>>")
@@ -213,7 +209,7 @@ class ConsoleWindowTests(unittest.TestCase):
         self.assertEqual(window.console.mode, "igor")
         self.assertEqual(window.prompt_label.text(), "•")
         again = PythonConsoleWindow(session)
-        self.addCleanup(self.dispose, again)
+        self.addCleanup(dispose, again)
         self.assertEqual(again.console.mode, "igor")
         again.input.setText("Make/O/N=3 ramp = p^2; Print ramp")
         again.execute_current()
@@ -273,11 +269,6 @@ class ConsoleGuidePanelTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def dispose(self, window) -> None:
-        window.close()
-        window.deleteLater()
-        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
     def test_question_mark_opens_the_guide_beside_the_command_line(self) -> None:
         from pyathina import console_help
 
@@ -286,7 +277,7 @@ class ConsoleGuidePanelTests(unittest.TestCase):
             self.addCleanup(app_settings().remove, key)
         session = PyAthinaSession(Experiment())
         window = PythonConsoleWindow(session)
-        self.addCleanup(self.dispose, window)
+        self.addCleanup(dispose, window)
         window.show()
         width = window.width()
         screen = window.screen().availableGeometry().width()
@@ -309,7 +300,7 @@ class ConsoleGuidePanelTests(unittest.TestCase):
         self.assertEqual(window.input.text(), "Make/O/N=100 ")
         # The guide stays open in the next console window.
         again = PythonConsoleWindow(session)
-        self.addCleanup(self.dispose, again)
+        self.addCleanup(dispose, again)
         self.assertTrue(again.help_button.isChecked())
         window.help_button.click()
         self.assertFalse(window.guide.isVisible())
@@ -323,7 +314,7 @@ class ConsoleGuidePanelTests(unittest.TestCase):
         self.addCleanup(theme.apply_appearance, previous, app=self.app)
         theme.apply_appearance("light", app=self.app)
         window = PythonConsoleWindow(PyAthinaSession(Experiment()))
-        self.addCleanup(self.dispose, window)
+        self.addCleanup(dispose, window)
         window.show()
         window.help_button.click()
         theme.apply_appearance("dark", app=self.app)

@@ -16,8 +16,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
@@ -26,6 +25,7 @@ from pyathina.app import MainWindow
 from pyathina.metadata_view import MetadataView
 from pyathina.models import ImageStack
 from pyathina.ui_features import CommandPaletteDialog, UserCommand
+from tests.qt_cleanup import dispose
 
 
 class _WindowTest(unittest.TestCase):
@@ -45,15 +45,9 @@ class _WindowTest(unittest.TestCase):
         self.addCleanup(unexpected.stop)
         self.window = MainWindow()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(self._dispose)
+        self.addCleanup(dispose, self.window)
         self.window.show()
         QTest.qWait(100)  # let startup windows open (they change the layout)
-
-    def _dispose(self) -> None:
-        if not sip.isdeleted(self.window):
-            self.window.close()
-            self.window.deleteLater()
-            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def add(self, name: str, layers: int = 1) -> str:
         return self.window.add_stack_to_experiment(
@@ -69,7 +63,7 @@ class CommandPaletteTests(_WindowTest):
             lambda: state["browser_focused"],
         )
         dialog = CommandPaletteDialog([command], set(), [])
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         state["browser_focused"] = False  # the palette has the focus now
         dialog.search.setText("rename")
         item = dialog.results.item(0)
@@ -218,7 +212,7 @@ class MetadataViewTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.view = MetadataView()
-        self.addCleanup(self.view.deleteLater)
+        self.addCleanup(dispose, self.view)
         self.view.set_metadata(
             {
                 "name": "Fe_L3",
@@ -279,7 +273,7 @@ class SmallUiTests(unittest.TestCase):
             Path(directory, "a.dat").write_bytes(b"x" * 2_000_000)
             Path(directory, "b.tif").write_bytes(b"x")
             model = ImportFileModel()
-            self.addCleanup(model.deleteLater)
+            self.addCleanup(dispose, model)
             loaded = []
             model.directoryLoaded.connect(loaded.append)
             model.setRootPath(directory)
@@ -310,14 +304,13 @@ class SmallUiTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertLessEqual(holder.width(), 160)
         self.assertGreater(label.heightForWidth(150), label.fontMetrics().height() * 2)
-        holder.close()
-        holder.deleteLater()
+        dispose(holder)
 
     def test_profile_scale_hint_names_the_axis_units(self) -> None:
         from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(dispose, window)
         window.plot_widget.setLabel("bottom", "Photon energy (eV)")
         window._refresh_scale_hint()
         self.assertEqual(

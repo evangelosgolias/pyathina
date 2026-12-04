@@ -22,7 +22,6 @@ import h5py
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import (
-    QCoreApplication,
     QEvent,
     QItemSelectionModel,
     QMimeData,
@@ -116,6 +115,7 @@ from pyathina.workspace import (
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyathina.xmld import fit_xmld_map
 from pyathina.zprofile import ZProfileScaleDialog
+from tests.qt_cleanup import dispose
 
 
 def _profile_marks(display, *, shown_only: bool = True) -> dict:
@@ -199,10 +199,7 @@ class WorkspaceTests(unittest.TestCase):
             self.window._all_saved_profile_entries()
         ):
             viewer.close()
-        self.window.close()
-        self.window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.app.processEvents()
+        dispose(self.window)
         settings = app_settings()
         if self._saved_image_defaults is None:
             settings.remove(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
@@ -12575,7 +12572,7 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertNotEqual(restored.processing.spin_upsample.value(), 17)
         finally:
-            restored.close()
+            dispose(restored)
 
     def test_alignment_options_are_restored_from_experiment(self) -> None:
         self.window.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = {

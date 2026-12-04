@@ -25,6 +25,7 @@ from pyathina.figure_clipboard import (
     install_figure_copy_shortcut,
     render_view,
 )
+from tests.qt_cleanup import dispose
 
 
 class FigureClipboardTests(unittest.TestCase):
@@ -147,8 +148,7 @@ class StackDisplayCopyTests(unittest.TestCase):
         finally:
             for display in list(window.stack_display_windows.values()):
                 display.close()
-            window.close()
-            self.app.processEvents()
+            dispose(window)
 
 
 if __name__ == "__main__":
@@ -167,7 +167,7 @@ class CopyButtonTests(unittest.TestCase):
         from pyathina.figure_clipboard import add_corner_copy_button
 
         plot = pg.PlotWidget()
-        self.addCleanup(plot.deleteLater)
+        self.addCleanup(dispose, plot)
         plot.plot([0, 1, 2], [1, 3, 2])
         button = add_corner_copy_button(plot)
         plot.resize(400, 300)

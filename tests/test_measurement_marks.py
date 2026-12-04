@@ -40,6 +40,7 @@ from pyathina.measurement_marks import (
     split_records,
 )
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 
 def saved_mark(**changes) -> dict:
@@ -200,9 +201,7 @@ class MarkLayerTests(unittest.TestCase):
 
     def _close(self) -> None:
         self.layer.cleanup()
-        self.widget.close()
-        self.widget.deleteLater()
-        self.app.processEvents()
+        dispose(self.widget)
 
     def _ask(self, _parent, *_current):
         return self.answers.pop(0) if self.answers else None
@@ -292,7 +291,7 @@ class MarkLayerTests(unittest.TestCase):
         actions = {a.text(): a for a in menu.actions()}
         self.assertIn("Edit label…", actions)
         self.assertFalse(actions["Pin to window"].isEnabled())
-        menu.deleteLater()
+        dispose(menu)
 
     def test_angle_label_sits_away_from_the_arms(self) -> None:
         self.add_mark(
@@ -341,9 +340,7 @@ class MarkWindowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def attrs(self):
         return self.window.experiment.get(self.item_id).stack.data_array.attrs

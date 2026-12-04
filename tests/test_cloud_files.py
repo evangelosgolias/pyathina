@@ -15,7 +15,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
-from PyQt6.QtCore import QFileInfo
+from PyQt6.QtCore import QCoreApplication, QEvent, QFileInfo
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileIconProvider, QWidget
 
@@ -222,6 +222,8 @@ class ImportListIconTests(unittest.TestCase):
             for index in range(10):
                 (Path(directory) / f"new_{index}.dat").write_text("x")
                 events(0.05)  # no crash
+            # Now delete the window, before its folder goes.
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 if __name__ == "__main__":

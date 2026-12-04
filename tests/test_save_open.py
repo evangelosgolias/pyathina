@@ -18,8 +18,7 @@ use_isolated_settings()
 import cv2
 import h5py
 import numpy as np
-from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QTimer
+from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -30,6 +29,7 @@ from pyathina.app import MainWindow
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.processing import align_stack_multi_roi_translation, align_stack_to_reference
+from tests.qt_cleanup import dispose
 
 
 def _layers(dtype, shape=(3, 1100, 1000), seed=0) -> np.ndarray:
@@ -116,17 +116,11 @@ class SaveFeedbackTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.window = MainWindow()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(self._dispose)
+        self.addCleanup(dispose, self.window)
         self.window.show()
         self.item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 16, 16)), name="a")
         )
-
-    def _dispose(self) -> None:
-        if not sip.isdeleted(self.window):
-            self.window.close()
-            self.window.deleteLater()
-            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def path(self, name="experiment.h5") -> Path:
         return Path(self.directory.name) / name

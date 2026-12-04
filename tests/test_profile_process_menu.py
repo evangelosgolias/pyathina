@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 BACKGROUND = "Background (Shirley, Tougaard)…"
 
@@ -43,9 +44,7 @@ class ProcessMenuTests(unittest.TestCase):
         ):
             tool.close()
         self.window.one_d_operations_window.hide()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def z_profile(self, label: str = "Photon energy"):
         """The z-profile of an energy stack whose every pixel holds one

@@ -25,6 +25,7 @@ from pyathina.analysis import get_analysis_metadata
 from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
+from tests.qt_cleanup import dispose
 
 
 def au4f(noise: bool = True) -> tuple[np.ndarray, np.ndarray, pf.FitModel]:
@@ -230,11 +231,8 @@ class PeakFitWindowTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def tearDown(self) -> None:
-        for window in self.app.topLevelWidgets():
-            if isinstance(window, PeakFitWindow):
-                window.close()
-                window.deleteLater()
-        self.app.processEvents()
+        dispose(*(window for window in self.app.topLevelWidgets()
+                  if isinstance(window, PeakFitWindow)))
 
     def test_axis_modes_from_labels(self) -> None:
         self.assertEqual(guess_axis_mode("Binding energy (eV)"), "binding")
@@ -664,9 +662,7 @@ class PeakFitAppTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def test_fit_a_z_profile_and_save_the_curves(self) -> None:
         x, y, _truth = au4f()

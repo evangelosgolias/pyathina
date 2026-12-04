@@ -52,6 +52,7 @@ from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.plot_marquee import _dispatcher
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from tests.qt_cleanup import dispose
 
 NO_KEYS = Qt.KeyboardModifier.NoModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
@@ -344,9 +345,7 @@ class LayerTests(unittest.TestCase):
 
     def _close(self) -> None:
         self.layer.cleanup()
-        self.widget.close()
-        self.widget.deleteLater()
-        self.app.processEvents()
+        dispose(self.widget)
 
     def _ask(self, _parent, *_current):
         return self.answers.pop(0) if self.answers else None
@@ -594,7 +593,7 @@ class LayerTests(unittest.TestCase):
         )
         pin_image = menu.actions()[5]
         self.assertTrue(pin_image.isChecked())
-        menu.deleteLater()
+        dispose(menu)
 
     # ------------------------------------------------ scale bars, wheels
     def bar_ends(self, object_id) -> tuple[float, float, float]:
@@ -700,13 +699,13 @@ class LayerTests(unittest.TestCase):
         self.layer.select([bar])
         menu = self.layer.build_context_menu()
         self.assertIn("Edit length…", [a.text() for a in menu.actions()])
-        menu.deleteLater()
+        dispose(menu)
         self.layer.select([wheel])
         menu = self.layer.build_context_menu()
         self.assertIn(
             "Edit first and last value…", [a.text() for a in menu.actions()]
         )
-        menu.deleteLater()
+        dispose(menu)
 
     def test_handles_of_filled_shapes_can_be_grabbed(self) -> None:
         rect = self.add(
@@ -785,7 +784,7 @@ class LayerTests(unittest.TestCase):
 
     def test_clear_all_follows_the_shown_layer(self) -> None:
         palette = DrawingPalette()
-        self.addCleanup(palette.deleteLater)
+        self.addCleanup(dispose, palette)
         palette.set_layer(self.layer)
         self.layer.add_record(mark_to_drawing({
             "id": "m", "type": "distance", "points": [[10, 10], [30, 10]],
@@ -822,9 +821,7 @@ class DrawingWindowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def open_tools(self) -> DrawingPalette:
         self.window.run_command("drawing_tools")

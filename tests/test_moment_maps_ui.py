@@ -26,6 +26,7 @@ from pyathina.app import MainWindow
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
+from tests.qt_cleanup import dispose
 
 ENERGIES = np.round(np.arange(698.0, 738.0001, 0.25), 4)
 STEPS = xe.EdgeSteps(pre=700.5, edges=(707.0, 720.0), post=735.0, edge_set="l23")
@@ -73,7 +74,7 @@ class DialogTests(unittest.TestCase):
     def test_choices_and_what_they_give(self) -> None:
         dialog = MomentMapsDialog(("Fe_plus", "Fe_minus"), (512, 512), "L₃ | L₂ split (715.7 eV)",
                                   folder="Fe_plus moment maps")
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         self.assertEqual(dialog.cmb_binning.currentText(), "2 × 2 (256 × 256)")
         self.assertEqual(
             dialog.options(),
@@ -96,12 +97,12 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         # The next dialog starts from these choices (not the folder).
         again = MomentMapsDialog(("a", "b"), (512, 512), "split", folder="a moment maps")
-        self.addCleanup(again.deleteLater)
+        self.addCleanup(dispose, again)
         self.assertEqual(again.options(), MomentMapOptions(4, 0.35, ("jump",), "a moment maps"))
 
     def test_binnings_that_leave_too_few_pixels_are_not_offered(self) -> None:
         dialog = MomentMapsDialog(("a", "b"), (12, 16), "split", folder="f")
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         offered = [dialog.cmb_binning.itemData(i) for i in range(dialog.cmb_binning.count())]
         self.assertEqual(offered, [1, 2, 3, 4])  # 8 × 8 would leave 1 × 2
 
@@ -123,9 +124,7 @@ class AppTests(unittest.TestCase):
     def tearDown(self) -> None:
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("sum_rules")
         app_settings().remove("moment_maps")
 

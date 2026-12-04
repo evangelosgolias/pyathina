@@ -33,6 +33,7 @@ from pyathina.fit_maps_dialog import (
 )
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 X = np.linspace(4.0, 21.0, 140)
 
@@ -83,7 +84,7 @@ class DialogTests(unittest.TestCase):
 
     def dialog(self, stacks, **options) -> FitMapsDialog:
         dialog = FitMapsDialog(two_peaks(), stacks, **options)
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         return dialog
 
     def test_choices_and_what_they_give(self) -> None:
@@ -191,9 +192,7 @@ class AppTests(unittest.TestCase):
         self.fit = self.window.peak_fit_windows[-1]
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("fit_maps")
 
     def run_fit(self) -> None:

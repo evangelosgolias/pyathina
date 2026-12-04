@@ -21,7 +21,6 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import tifffile
-from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtWidgets import QApplication, QInputDialog
 
 from pyathina import chunks, ondemand
@@ -38,6 +37,7 @@ from pyathina.project_io import (
 from pyathina.scripting import PyAthinaSession
 from pyathina.tiff_export import export_image_item_tiff
 from pyathina.wave_console import WaveConsole
+from tests.qt_cleanup import dispose
 
 
 def hyper(nt=3, nz=4, ny=5, nx=6, dtype=np.float32) -> np.ndarray:
@@ -599,10 +599,7 @@ class AppTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
         for _key, display in list(self.window._all_stack_display_entries()):
             display.close()
-        self.window.close()
-        self.window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.app.processEvents()
+        dispose(self.window)
 
     def test_tools_use_the_current_chunk_or_all_chunks(self) -> None:
         reverse = lambda stack: ImageStack(np.asarray(stack.data)[::-1])  # noqa: E731
@@ -790,10 +787,7 @@ class AppUITests(unittest.TestCase):
                 popup.close()
         for _key, display in list(self.window._all_stack_display_entries()):
             display.close()
-        self.window.close()
-        self.window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.app.processEvents()
+        dispose(self.window)
 
     def items_named(self, name):
         return [item for item in self.window.experiment.items() if item.name == name]

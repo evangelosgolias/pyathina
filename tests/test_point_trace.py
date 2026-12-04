@@ -24,6 +24,7 @@ from pyathina.point_trace import (
     point_on_line,
     sample_fraction,
 )
+from tests.qt_cleanup import dispose
 
 
 class HelperTests(unittest.TestCase):
@@ -68,9 +69,7 @@ class PointTraceWindowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def draw_line(self, start, end) -> None:
         viewer = self.display.viewer

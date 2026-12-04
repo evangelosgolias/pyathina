@@ -34,6 +34,7 @@ from pyathina.rgb_composite import (
     otsu_threshold,
     overlap_codes,
 )
+from tests.qt_cleanup import dispose
 
 
 def _hex(color: str) -> list[int]:
@@ -194,9 +195,7 @@ class CompositeWindowTests(unittest.TestCase):
         composite = self.window.rgb_composite_window
         if composite is not None:
             composite.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def open(self, ids=None):
         self.window.show_rgb_composite(self.ids if ids is None else ids)

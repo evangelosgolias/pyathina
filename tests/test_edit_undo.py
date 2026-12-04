@@ -25,6 +25,7 @@ from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.sum_rules_window import SumRulesWindow
+from tests.qt_cleanup import dispose
 from tests.test_peak_fit import au4f
 from tests.test_sum_rules import fe_spectra
 
@@ -40,12 +41,7 @@ class EditUndoTests(unittest.TestCase):
         self.others: list[QWidget] = []
 
     def tearDown(self) -> None:
-        for other in self.others:
-            other.close()
-            other.deleteLater()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(*self.others, self.window)
 
     def front(self, window, focus=None):
         return patch.multiple(

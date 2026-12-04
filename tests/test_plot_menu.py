@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QApplication, QInputDialog
 from pyathina.app import PLOT_MENU, MainWindow
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
+from tests.qt_cleanup import dispose
 
 
 class PlotMenuTests(unittest.TestCase):
@@ -34,9 +35,7 @@ class PlotMenuTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def show_image(self, name: str = "Fe_L", shape=(5, 8, 10)):
         """Display a stack and make its window the active one."""

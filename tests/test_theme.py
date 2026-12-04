@@ -30,6 +30,7 @@ from pyathina.theme import (
     tokens,
     widget_role,
 )
+from tests.qt_cleanup import dispose
 
 OLD_SIGNAL_COLOURS = ("#c62828", "#2e7d32", "#1976d2", "#1565c0", "#fbc02d")
 
@@ -92,7 +93,7 @@ class ThemeAppliedTests(unittest.TestCase):
 
         window = MainWindow()
         window._suppress_close_save_prompt = True
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         item_id = window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 8, 8)), name="theme")
         )
@@ -130,7 +131,7 @@ class AppearanceTests(unittest.TestCase):
         set_label_role(hint, "hint")
         plot = pg.PlotWidget()
         apply_plot_theme(plot)
-        self.addCleanup(plot.deleteLater)
+        self.addCleanup(dispose, plot)
 
         apply_appearance("dark")
 
@@ -161,7 +162,7 @@ class AppearanceTests(unittest.TestCase):
 
         apply_appearance("light")
         palette = DrawingPalette()
-        self.addCleanup(palette.deleteLater)
+        self.addCleanup(dispose, palette)
 
         def dash_color() -> str:
             icon = palette.cmb_dash.itemIcon(0)

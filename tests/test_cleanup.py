@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from pyathina.app import MainWindow
 from pyathina.models import ImageStack
 from pyathina.workspace import CleanupExperimentDialog
+from tests.qt_cleanup import dispose
 
 MB = 1_000_000
 
@@ -31,7 +32,7 @@ class CleanupTests(unittest.TestCase):
     def setUp(self) -> None:
         self.window = MainWindow()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(self.window.close)
+        self.addCleanup(dispose, self.window)
         # float64: 2 x 500 x 500 x 8 B = 4 MB (+ an equal separate original).
         self.shown = self.add("shown big", (2, 500, 500))
         self.hidden = self.add("hidden big", (2, 500, 500))
@@ -120,7 +121,7 @@ class CleanupTests(unittest.TestCase):
               "shape": "1×2×2", "displayed": False}],
             1.0,
         )
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         self.assertTrue(dialog.btn_proceed.isEnabled())
         dialog.btn_untick_all.click()
         self.assertFalse(dialog.btn_proceed.isEnabled())

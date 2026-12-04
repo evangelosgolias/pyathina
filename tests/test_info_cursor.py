@@ -30,6 +30,7 @@ from pyathina.info_cursor import (
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 
 def command_i() -> QKeyEvent:
@@ -117,8 +118,7 @@ class InfoBarTests(unittest.TestCase):
         self.assertTrue(bar.shown_text().endswith("…"))
         bar.copy_line()
         self.assertEqual(QApplication.clipboard().text(), long)
-        bar.close()
-        bar.deleteLater()
+        dispose(bar)
 
 
 class ImageCursorTests(unittest.TestCase):
@@ -142,9 +142,7 @@ class ImageCursorTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def test_command_i_shows_the_cursor_in_the_middle_of_the_view(self) -> None:
         self.assertTrue(
@@ -305,9 +303,7 @@ class GraphCursorTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.cursor.hide()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def test_reads_a_point_of_the_profile(self) -> None:
         values = self.cursor.values()
@@ -430,8 +426,7 @@ class GraphCursorTests(unittest.TestCase):
         (x0, x1), _ = window.plot_widget.getViewBox().viewRange()
         self.assertAlmostEqual(cursor.values()["x"], 0.5 * (x0 + x1), delta=0.05)
         cursor.hide()
-        window.close()
-        window.deleteLater()
+        dispose(window)
 
     def test_long_trace_names_do_not_widen_the_window(self) -> None:
         self.window.resize(420, 560)
@@ -475,9 +470,7 @@ class PlaneProfileCursorTests(unittest.TestCase):
         self.assertEqual(values["value"], 705.0)
         self.assertIn("Photon energy = 704 eV", cursor.bar.text())
         cursor.hide()
-        window.close()
-        window.deleteLater()
-        self.app.processEvents()
+        dispose(window)
 
     def test_uneven_energies_put_the_cursor_on_the_drawn_row(self) -> None:
         # The rows are drawn evenly over the energy range: row 3 (705 eV)
@@ -506,9 +499,7 @@ class PlaneProfileCursorTests(unittest.TestCase):
         self.assertEqual(cursor.row, 3)
         self.assertEqual(cursor.values()["value"], 706.0)
         cursor.hide()
-        window.close()
-        window.deleteLater()
-        self.app.processEvents()
+        dispose(window)
 
 
     def test_falling_energies_fill_the_view(self) -> None:
@@ -529,9 +520,7 @@ class PlaneProfileCursorTests(unittest.TestCase):
         self.assertAlmostEqual(x1, 4.05)
         self.assertAlmostEqual(y0, 699.5)
         self.assertAlmostEqual(y1, 710.5)
-        window.close()
-        window.deleteLater()
-        self.app.processEvents()
+        dispose(window)
 
 
 if __name__ == "__main__":

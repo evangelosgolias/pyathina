@@ -14,7 +14,6 @@ from pyathina.settings import app_settings, use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QTabWidget
 
 from pyathina.app import MainWindow
@@ -26,6 +25,7 @@ from pyathina.profile_style import (
     load_profile_curve_style,
     stored_profile_curve_payload,
 )
+from tests.qt_cleanup import dispose
 
 
 def grid_shown(plot) -> bool:
@@ -49,14 +49,9 @@ class PlotPreferencesTests(unittest.TestCase):
         self.dialog = None
 
     def tearDown(self) -> None:
-        if self.dialog is not None:
-            self.dialog.deleteLater()
         if self.window is not None:
             self.window._suppress_close_save_prompt = True
-            self.window.close()
-            self.window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.app.processEvents()
+        dispose(self.dialog, self.window)
         for key, value in self.saved.items():
             if value is None:
                 self.settings.remove(key)

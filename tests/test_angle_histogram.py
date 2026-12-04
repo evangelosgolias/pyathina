@@ -33,6 +33,7 @@ from pyathina.colormaps import twilight_shifted
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
+from tests.qt_cleanup import dispose
 
 BAR = '<span style="text-decoration: overline">{}</span>'
 
@@ -197,9 +198,7 @@ class WindowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def settle(self) -> None:
         QTest.qWait(60)
@@ -468,8 +467,7 @@ class WindowTests(unittest.TestCase):
             histogram.spin_bin.setValue(5.0)
             histogram.cmb_period.setCurrentIndex(histogram.cmb_period.findData(180))
             histogram.cmb_labels.setCurrentIndex(histogram.cmb_labels.findData("degrees"))
-            again.close()
-            again.deleteLater()
+            dispose(again)
 
     def test_bad_crystal_direction_is_reported(self) -> None:
         histogram = self.open_histogram()

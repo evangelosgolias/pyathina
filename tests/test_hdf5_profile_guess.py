@@ -17,6 +17,7 @@ import numpy as np
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.hdf5_profile_guess import guess_import_profile
+from tests.qt_cleanup import dispose
 
 
 def _write_nexus(path: Path) -> None:
@@ -105,7 +106,7 @@ class DialogTests(unittest.TestCase):
             path = Path(directory) / "plain.h5"
             _write_plain(path)
             dialog = HDF5ImportProfileDialog()
-            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dispose, dialog)
             with patch(
                 "pyathina.hdf5_profile_dialog.QFileDialog.getOpenFileName",
                 return_value=(str(path), ""),
@@ -139,14 +140,14 @@ class DialogTests(unittest.TestCase):
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         first = HDF5ImportProfileDialog()
-        self.addCleanup(first.deleteLater)
+        self.addCleanup(dispose, first)
         first.profile_name.setText("Beamline A")
         first.data_path.setText("/entry/data/counts")
         first._set_current_profile_active()
 
         # Opening the dialog again used to fail with an AttributeError.
         again = HDF5ImportProfileDialog()
-        self.addCleanup(again.deleteLater)
+        self.addCleanup(dispose, again)
         self.assertEqual(again.profile_combo.currentText(), "Beamline A")
         self.assertEqual(again.profile_name.text(), "Beamline A")
         self.assertEqual(again.data_path.text(), "/entry/data/counts")
@@ -159,7 +160,7 @@ class DialogTests(unittest.TestCase):
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
         dialog = HDF5ImportProfileDialog()
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         dialog.profile_name.setText("To delete")
         dialog._set_current_profile_active()
         self.assertEqual(dialog.profile_combo.currentText(), "To delete")
@@ -190,7 +191,7 @@ class DialogTests(unittest.TestCase):
             path = Path(directory) / "plain.h5"
             _write_plain(path)
             dialog = HDF5ImportProfileDialog()
-            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dispose, dialog)
             dialog.load_sample_file(path)
             dialog.profile_name.setText("Live")
             dialog._set_current_profile_active()

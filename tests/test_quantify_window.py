@@ -38,6 +38,7 @@ from pyathina.quantify_window import (
     FitEntry,
     QuantifyWindow,
 )
+from tests.qt_cleanup import dispose
 
 
 def component(name: str, position: float, height: float, *, doublet=None) -> pf.Component:
@@ -83,7 +84,7 @@ class WindowTests(unittest.TestCase):
         app_settings().remove("quantify")
         self.fits = entries()
         self.window = QuantifyWindow(lambda: self.fits)
-        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(dispose, self.window)
         self.window.set_source("yeh_lindau")
         self.window.spin_hv.setValue(1000.0)
         self.window.refresh_fits()
@@ -219,7 +220,7 @@ class WindowTests(unittest.TestCase):
 
     def test_no_fits(self) -> None:
         window = QuantifyWindow(lambda: [])
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(dispose, window)
         window.refresh_fits()
         self.assertEqual(window.table.rowCount(), 0)
         self.assertEqual(window.lbl_totals.text(), NO_FITS)
@@ -238,9 +239,7 @@ class AppTests(unittest.TestCase):
     def tearDown(self) -> None:
         if self.window.quantify_window is not None:
             self.window.quantify_window.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("quantify")
 
     def au4f_profile(self):

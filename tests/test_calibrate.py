@@ -39,6 +39,7 @@ from pyathina.calibrate_dialog import (
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
+from tests.qt_cleanup import dispose
 
 AU = ec.reference_energy("Au", "4f7/2")
 OFFSET = 0.32  # the spectra are measured this much too high
@@ -86,7 +87,7 @@ class DialogTests(unittest.TestCase):
 
     def dialog(self, lines, **options) -> CalibrateDialog:
         dialog = CalibrateDialog("Au4f · ROI 3", lines, **options)
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         return dialog
 
     def test_a_line_of_the_fit_and_its_table_energy(self) -> None:
@@ -207,7 +208,7 @@ class WindowTests(unittest.TestCase):
 
     def test_a_shift_is_a_step_undo_takes_back(self) -> None:
         window = fitted_window()
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(dispose, window)
         x = window._x.copy()
         fitted = window.model.components[0].position.value
         self.assertAlmostEqual(fitted, AU + OFFSET, places=3)
@@ -245,10 +246,10 @@ class WindowTests(unittest.TestCase):
         x = np.linspace(-1.5, 1.5, 241)
         y = 40.0 + 900.0 * 0.5 * erfc(-(x - 0.12) / (math.sqrt(2) * 0.08))
         window = PeakFitWindow(x, y, source_name="Au Fermi edge", x_label="Binding energy (eV)")
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(dispose, window)
         self.assertAlmostEqual(window.fermi_edge().position, 0.12, delta=0.005)
         xas = PeakFitWindow(x + 700.0, y, source_name="XAS", x_label="Photon energy (eV)")
-        self.addCleanup(xas.deleteLater)
+        self.addCleanup(dispose, xas)
         with self.assertRaisesRegex(ValueError, "XPS"):
             xas.fermi_edge()
 
@@ -264,9 +265,7 @@ class AppTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("calibrate")
 
     def stack_fit(self) -> tuple[str, PeakFitWindow]:
@@ -441,9 +440,7 @@ class ProfileAppTests(unittest.TestCase):
     def tearDown(self) -> None:
         for fit in list(self.window.peak_fit_windows):
             fit.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("calibrate")
 
     def z_profile(self):

@@ -23,6 +23,7 @@ from pyathina.tool_windows import (  # noqa: E402
     TOOL_WINDOWS,
     kinds_closing_with_experiment,
 )
+from tests.qt_cleanup import dispose  # noqa: E402
 
 
 class FakeWindow(QWidget):
@@ -53,9 +54,7 @@ class ToolWindowTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        QApplication.processEvents()
+        dispose(self.window)
 
     def test_every_window_attribute_is_listed(self) -> None:
         listed = set(TOOL_WINDOWS) | set(CLOSED_WITH)

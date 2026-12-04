@@ -30,6 +30,7 @@ from pyathina.models import ImageStack
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.ui_features import RefreshingComboBox
 from pyathina.workspace import DataBrowserTree
+from tests.qt_cleanup import dispose
 
 ACTIONS = Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
 
@@ -162,8 +163,7 @@ class ToolDropTests(unittest.TestCase):
     def test_the_rgb_composite_takes_its_maps(self) -> None:
         window = MainWindow()
         window._suppress_close_save_prompt = True
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         ids = [
             window.add_stack_to_experiment(
                 ImageStack(np.full((1, 20, 30), value, np.float32), name=name)

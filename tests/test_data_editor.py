@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 from pyathina.app import MainWindow
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 
 class DataEditorTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class DataEditorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.window = MainWindow()
         self.window._suppress_close_save_prompt = True
-        self.addCleanup(self.window.close)
+        self.addCleanup(dispose, self.window)
         data = np.arange(3 * 4 * 5, dtype=np.float64).reshape(3, 4, 5)
         stack = ImageStack(data, name="cube").with_linear_axis_ranges(
             x_range=(10.0, 14.0), y_range=(0.0, 3.0), z_range=(700.0, 710.0)

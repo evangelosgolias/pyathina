@@ -42,6 +42,7 @@ from pyathina.models import ImageStack
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set
 from pyathina.spectrum_sets import SpectrumSet, find_sets, natural_key
+from tests.qt_cleanup import dispose
 
 X = np.linspace(80.0, 92.0, 160)
 
@@ -374,9 +375,7 @@ class AppTestCase(unittest.TestCase):
             window.close()
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("sum_rules")
 
     def save_areas(self, item_id: str, rectangles) -> list[str]:

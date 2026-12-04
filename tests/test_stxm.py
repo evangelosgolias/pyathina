@@ -33,6 +33,7 @@ from pyathina.stxm import (
     match_i0_spectrum,
     optical_density,
 )
+from tests.qt_cleanup import dispose
 
 ENERGY = np.linspace(700.0, 720.0, 11)
 I0 = 1000.0 * (1 + 0.01 * (ENERGY - 700.0))
@@ -160,9 +161,7 @@ class STXMPanelTests(unittest.TestCase):
         self.panel = self.window.processing
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def activate(self, item_id: str | None = None) -> None:
         self.app.processEvents()

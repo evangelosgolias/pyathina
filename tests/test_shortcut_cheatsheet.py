@@ -18,6 +18,7 @@ from pyathina.shortcut_cheatsheet import (
     ShortcutCheatsheet,
     native_shortcut_text,
 )
+from tests.qt_cleanup import dispose
 
 
 def _entry(sequence: str, description: str) -> CheatsheetEntry:
@@ -36,7 +37,7 @@ class CheatsheetFilterTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.panel = ShortcutCheatsheet()
-        self.addCleanup(self.panel.deleteLater)
+        self.addCleanup(dispose, self.panel)
         self.panel.set_entries(
             [
                 _entry("D", "Auto drift correction"),

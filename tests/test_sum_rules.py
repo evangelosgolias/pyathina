@@ -28,6 +28,7 @@ from pyathina.app import MainWindow
 from pyathina.edge_steps_editor import EdgeStepsEditor, handle_names
 from pyathina.models import ImageStack
 from pyathina.sum_rules_window import SumRulesWindow
+from tests.qt_cleanup import dispose
 
 X = np.round(np.arange(695.0, 740.0001, 0.1), 4)
 # The steps of the synthetic Fe spectra: erf steps 2 : 1 that are flat at
@@ -378,7 +379,7 @@ class EditorTests(unittest.TestCase):
         editor.cmb_shape.setCurrentIndex(editor.cmb_shape.findData("erf"))
         self.assertEqual(settings_edited[-1], ("shape", "erf"))
         self.assertEqual(handle_names(k), ["Pre-edge", "Edge", "", "Post-edge"])
-        editor.deleteLater()
+        dispose(editor)
 
 
 class WindowTests(unittest.TestCase):
@@ -399,9 +400,7 @@ class WindowTests(unittest.TestCase):
         self.window.set_spectra(x, w1, w2, names=("Fe_plus", "Fe_minus"), region_text="Rectangle: 40 px")
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("sum_rules")
 
     def test_the_spectra_get_their_edges_element_and_moments(self) -> None:
@@ -643,9 +642,7 @@ class AppTests(unittest.TestCase):
     def tearDown(self) -> None:
         if self.window.sum_rules_window is not None:
             self.window.sum_rules_window.close()
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
         app_settings().remove("sum_rules")
 
     def wait(self, seconds: float = 0.3) -> None:

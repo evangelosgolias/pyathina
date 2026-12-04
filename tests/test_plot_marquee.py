@@ -18,6 +18,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from pyathina.plot_marquee import _dispatcher, install_marquee
+from tests.qt_cleanup import dispose
 
 
 class FakeDrag:
@@ -240,8 +241,7 @@ class ZProfileRangeTests(unittest.TestCase):
         from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         window.show()
         for step in range(20):  # an ROI drag sends many updates
             window.set_profile(
@@ -258,8 +258,7 @@ class ZProfileRangeTests(unittest.TestCase):
         from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         window.show()
         window.set_profile(
             np.array([0.1, 0.3, 0.2]),
@@ -281,8 +280,7 @@ class PlaneProfileRangeTests(unittest.TestCase):
         from pyathina.lineslice import LineSliceWindow
 
         window = LineSliceWindow()
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         window.show()
         energies = np.linspace(700.0, 720.0, 21)
         window.set_slice(
@@ -309,8 +307,7 @@ class TraceCalcsTests(unittest.TestCase):
         from pyathina.zprofile import ZProfileWindow
 
         window = ZProfileWindow()
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         window.show()
         window.set_profile(
             np.array([1.0, 2.0, 3.0, 4.0, 10.0]),
@@ -360,8 +357,7 @@ class ImageViewerMarqueeTests(unittest.TestCase):
         from pyathina.viewer import PEEMImageView
 
         viewer = PEEMImageView(PEEMSignals())
-        self.addCleanup(viewer.deleteLater)
-        self.addCleanup(viewer.close)
+        self.addCleanup(dispose, viewer)
         viewer.resize(400, 400)
         viewer.show()
         viewer.set_image(np.zeros((20, 30)))

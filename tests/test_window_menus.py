@@ -37,6 +37,7 @@ from pyathina.app_window_menus import (
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
 from pyathina.ui_features import add_menu_entry
+from tests.qt_cleanup import dispose
 
 
 def texts(menu: QMenu) -> list[str]:
@@ -135,9 +136,7 @@ class WindowAndHelpMenuTests(unittest.TestCase):
         self.window._suppress_close_save_prompt = True
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def show_image(self, name: str):
         data = np.random.default_rng(len(name)).random((5, 8, 10)).astype(np.float32)

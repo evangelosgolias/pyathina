@@ -28,6 +28,7 @@ from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
+from tests.qt_cleanup import dispose
 
 RECTANGLE = {"type": "rectangular_roi", "physical": [2.0, 3.0, 5.0, 4.0]}
 ELLIPSE = {"type": "ellipse", "bounds": [1.0, 1.0, 4.0, 2.0]}
@@ -101,9 +102,7 @@ class ProfileMarkTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def save_profile(self, geometry: dict, name: str = "src_zprof", *,
                      show: bool = True):
@@ -476,7 +475,7 @@ class ProfileMarkTests(unittest.TestCase):
         self.assertIn("Hide on image", texts)
         self.assertFalse(texts["Duplicate"].isEnabled())
         self.assertFalse(texts["Pin to window"].isEnabled())
-        menu.deleteLater()
+        dispose(menu)
         text_id = layer.add_record({"kind": "text", "points": [[2, 2]], "text": "x"})
         layer.select([text_id, self.mark_id(item)])
         self.assertEqual(palette.btn_delete.toolTip(), "Delete (⌫)")

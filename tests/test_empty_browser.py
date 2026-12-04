@@ -22,6 +22,7 @@ from pyathina.app import IMPORT_SHORTCUT, MainWindow
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import general_entries
 from pyathina.ui_features import ShortcutEditorDialog, UserCommand
+from tests.qt_cleanup import dispose
 
 
 class EmptyBrowserTests(unittest.TestCase):
@@ -39,9 +40,7 @@ class EmptyBrowserTests(unittest.TestCase):
         self.hint = self.tree.empty_hint
 
     def tearDown(self) -> None:
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def test_an_empty_experiment_shows_the_hint_under_the_top_folder(self) -> None:
         self.assertFalse(self.hint.isHidden())
@@ -75,8 +74,7 @@ class EmptyBrowserTests(unittest.TestCase):
         with patch.object(MainWindow, "open_experiment_dialog") as open_dialog:
             window = MainWindow()  # connections made with the patched method
             window._suppress_close_save_prompt = True
-            self.addCleanup(window.deleteLater)
-            self.addCleanup(window.close)
+            self.addCleanup(dispose, window)
             window.workspace.data_tree.empty_hint.btn_open.click()
         open_dialog.assert_called_once()
         self.hint.btn_import.click()
@@ -102,8 +100,7 @@ class FileKeyTests(unittest.TestCase):
     def test_the_file_menu_and_import_take_their_keys(self) -> None:
         window = MainWindow()
         window._suppress_close_save_prompt = True
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(dispose, window)
         self.assertEqual(
             window.action_new_experiment.shortcut(), QKeySequence(QKeySequence.StandardKey.New)
         )
@@ -126,7 +123,7 @@ class FileKeyTests(unittest.TestCase):
         dialog = ShortcutEditorDialog(
             [command], {}, {}, reserved={"Ctrl+S": "Save the experiment"}
         )
-        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dispose, dialog)
         dialog._editors["zoom"].setKeySequence(QKeySequence("Ctrl+S"))
         with patch.object(QMessageBox, "warning") as warning:
             dialog._accept_if_valid()

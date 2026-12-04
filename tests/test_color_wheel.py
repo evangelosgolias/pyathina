@@ -31,6 +31,7 @@ from pyathina.color_wheel import (
 )
 from pyathina.drawing import DRAWING_METADATA_KEY
 from pyathina.models import ImageStack
+from tests.qt_cleanup import dispose
 
 
 class WheelValueTests(unittest.TestCase):
@@ -121,9 +122,7 @@ class ColorWheelWindowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._suppress_close_save_prompt = True
-        self.window.close()
-        self.window.deleteLater()
-        self.app.processEvents()
+        dispose(self.window)
 
     def _add(self, first: str, last: str) -> None:
         """Add a wheel with the drawing tools' Color wheel… button."""
