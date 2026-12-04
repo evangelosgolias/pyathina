@@ -1,0 +1,496 @@
+"""Saved profiles and their marks on the image they were made from: the
+windows of saved profiles (one per dataset, more on request), the overview
+of all profiles of an image, the marks (line, area) and tags of saved
+analyses on their source image, their On image buttons and colors, and the
+windows' layout kept with the experiment. The live profile windows are in
+:mod:`pyathina.app_profiles`. MainWindow takes these methods from
+:class:`SavedProfilesMixin`.
+"""
+
+from __future__ import annotations
+
+import re
+from copy import deepcopy
+
+import numpy as np
+from PyQt6.QtWidgets import QMessageBox
+
+from pyathina.analysis import (
+    add_analysis_annotation,
+    ANALYSIS_ANNOTATION_KEY,
+    ANALYSIS_METADATA_KEY,
+    analysis_tag,
+    get_analysis_metadata,
+    line_profile_data_array,
+    stored_analysis_metadata,
+    z_profile_data_array,
+)
+from pyathina.experiment import ExperimentItem
+from pyathina.profileoverview import SavedProfilesOverviewWindow
+from pyathina.profileviewer import SavedProfileWindow
+from pyathina.qt_signals import signals_blocked
+from pyathina.window_placement import place_beside
+
+
+class SavedProfilesMixin:
+    """The saved profile methods of MainWindow (``self`` is the main
+    window)."""
+
+    def _all_saved_profile_entries(
+        self,
+    ) -> list[tuple[str, SavedProfileWindow]]:
+        """Return primary and extra saved-profile graph windows."""
+        return self.saved_profile_registry.entries()
+
+    def _saved_profile_viewers_for_item(
+        self,
+        item_id: str,
+    ) -> list[SavedProfileWindow]:
+        return self.saved_profile_registry.viewers_for_item(item_id)
+
+    def _saved_profile_viewer_for_item(
+        self,
+        item_id: str,
+    ) -> SavedProfileWindow | None:
+        return self.saved_profile_registry.first_for_item(item_id)
+
+    def _active_has_saved_profiles(self) -> bool:
+        context = self._active_context(show_message=False)
+        return context is not None and bool(
+            self._saved_analyses_for_source(context[0].item_id)
+        )
+
+    def show_active_saved_profiles(self) -> None:
+        """The saved profiles of the active image, drawn over it (as Show
+        saved profiles in its window)."""
+        context = self._active_context()
+        if context is not None:
+            self.show_saved_profiles_overview(context[0].item_id)
+
+    def _restore_saved_profile_layouts(self, layout: dict) -> None:
+        states = layout.get("profile_windows", {})
+        if isinstance(states, dict):
+            for profile_id, state in states.items():
+                if isinstance(state, dict):
+                    item_id = str(state.get("item_id", profile_id))
+                else:
+                    item_id = str(profile_id)
+                item = self.experiment.get(item_id)
+                if item is None or item.profile is None:
+                    continue
+                display_id = (
+                    str(state.get("profile_display_id", profile_id))
+                    if isinstance(state, dict)
+                    else str(profile_id)
+                )
+                window = self.display_saved_profile(
+                    item,
+                    profile_display_id=display_id,
+                )
+                if window is None or not isinstance(state, dict):
+                    continue
+                self._restore_geometry_text(window, state.get("geometry"))
+                self._restore_plot_range(window.plot_widget, state)
+        overviews = layout.get("profile_overviews", {})
+        if isinstance(overviews, dict):
+            for source_id, state in overviews.items():
+                source = self.experiment.get(source_id)
+                if source is None or source.stack is None:
+                    continue
+                self.show_saved_profiles_overview(source_id)
+                window = self.saved_profile_overview_windows.get(source_id)
+                if window is None or not isinstance(state, dict):
+                    continue
+                self._restore_geometry_text(window, state.get("geometry"))
+                window.spin_layer.setValue(int(state.get("layer", 0)))
+                window.tabs.setCurrentIndex(int(state.get("tab", 0)))
+
+    def _close_saved_profile_windows(self) -> None:
+        for _profile_id, window in list(self._all_saved_profile_entries()):
+            window.close()
+        self.saved_profile_windows.clear()
+        self.additional_saved_profile_windows.clear()
+
+    def _save_overview_profile_operation(
+        self,
+        analysis_type: str,
+        source_profile_id: str,
+        x_values,
+        result_values,
+        result_name: str,
+        details: dict,
+        *,
+        display: bool = True,
+        show_on_source: bool = True,
+    ) -> ExperimentItem | None:
+        source_profile = self.experiment.get(str(source_profile_id))
+        if source_profile is None or source_profile.profile is None:
+            return None
+        metadata = get_analysis_metadata(source_profile)
+        if not isinstance(metadata, dict):
+            return None
+        x = np.asarray(x_values, dtype=np.float64)
+        values = np.asarray(result_values, dtype=np.float64)
+        if x.ndim != 1 or values.shape != x.shape or x.size == 0:
+            QMessageBox.warning(
+                self,
+                "Cannot save profile operation",
+                "The calculated profile has an invalid shape.",
+            )
+            return
+        derived_metadata = deepcopy(metadata)
+        parameters = dict(derived_metadata.get("parameters", {}))
+        parameters["profile_operation"] = deepcopy(dict(details))
+        parameters["operation_source_profile"] = {
+            "item_id": source_profile.item_id,
+            "name": source_profile.name,
+        }
+        derived_metadata["parameters"] = parameters
+        result_metadata = dict(derived_metadata.get("result", {}))
+        result_metadata["derived_profile_name"] = str(result_name)
+        result_metadata["operation_source"] = "saved_profiles_overview"
+        derived_metadata["result"] = result_metadata
+
+        safe_name = re.sub(
+            r"[^A-Za-z0-9_.-]+",
+            "_",
+            str(result_name),
+        ).strip("_") or "operation"
+        if str(analysis_type) in {"line_profile", "xps_profile"}:
+            profile = line_profile_data_array(
+                x,
+                values,
+                metadata=derived_metadata,
+                distance_attrs=result_metadata.get(
+                    "distance_axis_attrs",
+                    {"long_name": "distance"},
+                ),
+            )
+            kind = "line profile"
+        else:
+            profile = z_profile_data_array(
+                x,
+                values,
+                metadata=derived_metadata,
+                z_attrs=result_metadata.get(
+                    "z_axis_attrs",
+                    {"long_name": "z"},
+                ),
+            )
+            kind = "z profile"
+        item = self._save_line_analysis(
+            profile,
+            name=f"{source_profile.name}_{safe_name}",
+            kind=kind,
+        )
+        annotated = self._annotate_saved_analysis(
+            item, show_on_source=show_on_source
+        )
+        self._refresh_profile_overview_for_metadata(annotated)
+        if display:
+            self.display_experiment_item(item.item_id)
+        return item
+
+    def display_saved_profile(
+        self,
+        item: ExperimentItem,
+        *,
+        profile_display_id: str | None = None,
+    ) -> SavedProfileWindow | None:
+        profile = item.profile
+        metadata = get_analysis_metadata(item)
+        if profile is None:
+            return None
+        if metadata is None:
+            metadata = {}
+        axis_name = profile.dims[0]
+        result = metadata.get("result", {})
+        source = metadata.get("source", {})
+        profile_type = str(
+            metadata.get("analysis_type", item.kind)
+        ).replace("_", " ")
+        y_label = str(result.get("y_label", "")).strip()
+        if not y_label:
+            units = str(profile.attrs.get("units", "")).strip()
+            y_label = f"Signal ({units})" if units else "Signal"
+        window = SavedProfileWindow(
+            item.item_id,
+            item.name,
+            profile.coords[axis_name].values,
+            profile.values,
+            x_label=str(result.get("x_label", self._profile_axis_label(profile))),
+            y_label=y_label,
+            profile_type=profile_type,
+            source_name=str(source.get("name", item.name)),
+            annotation_color=str(
+                metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
+                    "color",
+                    "#000000",
+                )
+            ),
+            annotation_visible=self._profile_mark_shown(item),
+            parent=self,
+        )
+        display_id = self.saved_profile_registry.register(
+            window,
+            item.item_id,
+            display_id=profile_display_id,
+        )
+        window.profile_display_id = display_id
+        self._connect_process_menu(window)
+        window.closed.connect(
+            lambda _item_id, target=window: (
+                self._on_saved_profile_instance_closed(target)
+            )
+        )
+        window.closed.connect(
+            lambda _item_id, target=window: (
+                self._clear_1d_operations_target_if(target)
+            )
+        )
+        window.source_geometry_toggled.connect(
+            self.set_analysis_geometry_visible
+        )
+        window.show_all_requested.connect(
+            self.show_saved_profiles_overview
+        )
+        window.profiles_dropped.connect(
+            lambda item_ids, w=window: self._add_dropped_profiles(
+                w,
+                item_ids,
+            )
+        )
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        self._set_1d_operations_target(window)
+        return window
+
+    def _saved_analyses_for_source(
+        self,
+        source_item_id: str,
+    ) -> list[ExperimentItem]:
+        result = []
+        for item in self.experiment.items():
+            # Read only, so no copy (the Plot menu asks after every command).
+            metadata = stored_analysis_metadata(item)
+            if not isinstance(metadata, dict):
+                continue
+            source = metadata.get("source", {})
+            if (
+                isinstance(source, dict)
+                and str(source.get("item_id", ""))
+                == str(source_item_id)
+                and isinstance(
+                    metadata.get(ANALYSIS_ANNOTATION_KEY),
+                    dict,
+                )
+            ):
+                result.append(item)
+        return result
+
+    def show_saved_profiles_overview(self, item_id: str) -> None:
+        item = self.experiment.get(str(item_id))
+        if item is None:
+            return
+        metadata = get_analysis_metadata(item)
+        if isinstance(metadata, dict):
+            source = metadata.get("source", {})
+            source_id = (
+                str(source.get("item_id", ""))
+                if isinstance(source, dict)
+                else ""
+            )
+        else:
+            source_id = item.item_id if item.stack is not None else ""
+        source_item = self.experiment.get(source_id)
+        if source_item is None or source_item.stack is None:
+            QMessageBox.information(
+                self,
+                "Source image unavailable",
+                "The source dataset is no longer present in the experiment.",
+            )
+            return
+        analyses = self._saved_analyses_for_source(source_id)
+        if not analyses:
+            QMessageBox.information(
+                self,
+                "No saved profiles",
+                "No saved profiles are linked to this source image.",
+            )
+            return
+        previous = self.saved_profile_overview_windows.pop(
+            source_id,
+            None,
+        )
+        if previous is not None:
+            previous.close()
+        window = SavedProfilesOverviewWindow(
+            source_item,
+            analyses,
+            parent=self,
+        )
+        window.closed.connect(
+            lambda closed_id: self.saved_profile_overview_windows.pop(
+                closed_id,
+                None,
+            )
+        )
+        window.closed.connect(
+            lambda _closed_id, target=window: (
+                self._clear_1d_operations_target_if(target)
+            )
+        )
+        window.operation_target_changed.connect(
+            lambda target=window: self._refresh_1d_operations_target(target)
+        )
+        self.saved_profile_overview_windows[source_id] = window
+        place_beside(window, self._placement_anchor())
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        self._set_1d_operations_target(window)
+
+    def _analysis_annotation(
+        self,
+        item: ExperimentItem,
+    ) -> tuple[dict, dict] | None:
+        metadata = get_analysis_metadata(item)
+        if not isinstance(metadata, dict):
+            return None
+        annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
+        geometry = metadata.get("geometry")
+        if not isinstance(annotation, dict) or not isinstance(geometry, dict):
+            return None
+        return metadata, annotation
+
+    def _analysis_tag(self, metadata: dict, label: str) -> str:
+        """``label`` without the source dataset's name, for its image."""
+        source = metadata.get("source", {})
+        if not isinstance(source, dict):
+            return label
+        item = self.experiment.get(str(source.get("item_id", "")))
+        names = [item.name] if item is not None else []
+        names.append(str(source.get("name", "")))
+        return analysis_tag(label, names)
+
+    def _refresh_source_annotations(self, source_item_id: str) -> None:
+        """Show the marks of an image's saved profiles as they are now, in
+        every window of the image (on its drawing layer)."""
+        for display in self._stack_displays_for_item(str(source_item_id)):
+            display.load_drawing()
+
+    @staticmethod
+    def _stored_analysis_metadata(item: ExperimentItem) -> dict | None:
+        """An item's analysis metadata as kept, not a copy: only read it
+        (get_analysis_metadata gives a copy to change)."""
+        if item.profile is not None:
+            metadata = item.profile.attrs.get(ANALYSIS_METADATA_KEY)
+        elif item.stack is not None:
+            metadata = item.stack.data_array.attrs.get(ANALYSIS_METADATA_KEY)
+        else:
+            return None
+        return metadata if isinstance(metadata, dict) else None
+
+    def _profile_mark_shown(self, item: ExperimentItem) -> bool:
+        """Whether a saved profile's mark shows on its image (never when
+        the image is gone)."""
+        resolved = self._analysis_annotation(item)
+        if resolved is None or not resolved[1].get("shown", False):
+            return False
+        source = resolved[0].get("source")
+        source_item = (
+            self.experiment.get(str(source.get("item_id", "")))
+            if isinstance(source, dict)
+            else None
+        )
+        return source_item is not None and source_item.stack is not None
+
+    @staticmethod
+    def _store_analysis_metadata(item: ExperimentItem, metadata: dict) -> None:
+        if item.profile is not None:
+            item.profile.attrs[ANALYSIS_METADATA_KEY] = metadata
+        elif item.stack is not None:
+            item.stack.data_array.attrs[ANALYSIS_METADATA_KEY] = metadata
+
+    def _sync_source_buttons(self, item_id: str, shown: bool) -> None:
+        """The On image buttons of a saved profile's windows."""
+        for profile_window in self._saved_profile_viewers_for_item(str(item_id)):
+            if profile_window.chk_show_source.isChecked() != bool(shown):
+                with signals_blocked(profile_window.chk_show_source):
+                    profile_window.chk_show_source.setChecked(bool(shown))
+
+    def _recolor_saved_profile(self, item: ExperimentItem, color: str) -> None:
+        """A saved profile's curve takes the new color of its mark: in its
+        windows and in the saved-profiles overview of its image."""
+        for profile_window in self._saved_profile_viewers_for_item(item.item_id):
+            profile_window._profile_graph_set_target_color("main", color)
+        for display in self._stack_displays_for_item(item.item_id):
+            display.set_analysis_annotation(available=True, color=color)
+        metadata = get_analysis_metadata(item) or {}
+        source = metadata.get("source", {})
+        overview = self.saved_profile_overview_windows.get(
+            str(source.get("item_id", "")) if isinstance(source, dict) else ""
+        )
+        if overview is not None:
+            overview.set_profile_color(item.item_id, color)
+
+    def show_analysis_geometry(self, item_id: str) -> None:
+        self.set_analysis_geometry_visible(item_id, True)
+
+    def _on_saved_profile_instance_closed(
+        self,
+        window: SavedProfileWindow,
+    ) -> None:
+        self.saved_profile_registry.unregister(window)
+
+    def _annotate_saved_analysis(
+        self,
+        item: ExperimentItem,
+        *,
+        show_on_source: bool = True,
+    ) -> dict:
+        metadata = get_analysis_metadata(item)
+        if metadata is None:
+            return {}
+        metadata = add_analysis_annotation(
+            metadata,
+            label=item.name,
+            color_index=self._next_analysis_color_index(),
+        )
+        metadata[ANALYSIS_ANNOTATION_KEY]["shown"] = bool(show_on_source)
+        self._store_analysis_metadata(item, metadata)
+        if show_on_source:
+            self.set_analysis_geometry_visible(item.item_id, True)
+        else:
+            source = metadata.get("source", {})
+            self._refresh_source_annotations(
+                str(source.get("item_id", "")) if isinstance(source, dict) else ""
+            )
+        return metadata
+
+    def _refresh_profile_overview_for_metadata(
+        self,
+        metadata: dict,
+    ) -> None:
+        source = metadata.get("source", {})
+        source_id = (
+            str(source.get("item_id", ""))
+            if isinstance(source, dict)
+            else ""
+        )
+        self._refresh_saved_profiles_for_source(source_id)
+
+    def _refresh_saved_profiles_for_source(self, source_id: str) -> None:
+        source_id = str(source_id)
+        self._refresh_source_annotations(source_id)
+        analyses = self._saved_analyses_for_source(source_id)
+        display = self.stack_display_windows.get(source_id)
+        if display is not None:
+            display.set_saved_profiles_available(bool(analyses))
+        if source_id in self.saved_profile_overview_windows:
+            if analyses and self.experiment.get(source_id) is not None:
+                self.show_saved_profiles_overview(source_id)
+            else:
+                window = self.saved_profile_overview_windows.pop(source_id)
+                window.close()
