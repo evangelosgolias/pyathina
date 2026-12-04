@@ -655,8 +655,8 @@ class AppTests(unittest.TestCase):
         worker = MagicMock()
         thread = MagicMock()
         return (
-            patch("pyathina.app.AlignmentWorker", return_value=worker),
-            patch("pyathina.app.create_alignment_thread", return_value=thread),
+            patch("pyathina.app_alignment.AlignmentWorker", return_value=worker),
+            patch("pyathina.app_alignment.create_alignment_thread", return_value=thread),
         )
 
     def test_drift_correction_returns_to_its_chunk(self) -> None:

@@ -13152,11 +13152,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyathina.app.AlignmentWorker",
+                "pyathina.app_alignment.AlignmentWorker",
                 return_value=fake_worker,
             ),
             patch(
-                "pyathina.app.create_alignment_thread",
+                "pyathina.app_alignment.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -13232,11 +13232,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyathina.app.AlignmentWorker",
+                "pyathina.app_alignment.AlignmentWorker",
                 return_value=fake_worker,
             ) as worker_factory,
             patch(
-                "pyathina.app.create_alignment_thread",
+                "pyathina.app_alignment.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -13278,11 +13278,11 @@ class WorkspaceTests(unittest.TestCase):
         fake_thread = MagicMock()
         with (
             patch(
-                "pyathina.app.AlignmentWorker",
+                "pyathina.app_alignment.AlignmentWorker",
                 return_value=fake_worker,
             ) as worker_factory,
             patch(
-                "pyathina.app.create_alignment_thread",
+                "pyathina.app_alignment.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
@@ -13449,11 +13449,11 @@ class WorkspaceTests(unittest.TestCase):
 
         with (
             patch(
-                "pyathina.app.AlignmentWorker",
+                "pyathina.app_alignment.AlignmentWorker",
                 return_value=fake_worker,
             ),
             patch(
-                "pyathina.app.create_alignment_thread",
+                "pyathina.app_alignment.create_alignment_thread",
                 return_value=fake_thread,
             ),
         ):
