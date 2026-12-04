@@ -1,0 +1,388 @@
+"""The Calibrate dialog of Peak fitting: the shift that puts a fitted line
+(or the Fermi edge of a metal) at its reference energy, and what it moves.
+
+The reference is a line of athina's XPS table (the lines of the fit first,
+then Au 4f7/2, Ag 3d5/2, Cu 2p3/2 and C 1s) at the table's binding energy,
+which can be typed over, or the Fermi edge (0 eV binding energy), fitted in
+the data of the fit range. The shift, reference − fitted, is added to every
+energy of this spectrum, of every spectrum of its dataset (its energy axis
+moves) or of every open fit. The main window applies it
+(:mod:`pyathina.app_peak_fit`); :mod:`pyathina.energy_calibration` has the
+calculations."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Callable
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina import energy_calibration as ec
+from pyathina.quantify import parse_line
+from pyathina.settings import app_settings
+from pyathina.theme import set_label_role
+from pyathina.ui_features import wrap_without_widening
+
+APPLY_TO = (
+    ("spectrum", "This spectrum"),
+    ("dataset", "Every spectrum of its dataset"),
+    ("open_fits", "Every open fit"),
+)
+FERMI = "Fermi edge"
+TYPED = "Typed energy"
+SETTINGS_PREFIX = "calibrate/"
+TABLE_HINT = "From athina's XPS table; type another value if your lab uses one."
+
+
+@dataclass
+class Calibration:
+    """What the dialog asks for: add ``shift`` (eV) to the energies of
+    ``apply_to``; ``keep`` notes it in the datasets' metadata."""
+
+    shift: float
+    reference: str
+    reference_energy: float
+    line: str
+    fitted_energy: float
+    apply_to: str
+    keep: bool
+
+    def record(self) -> dict:
+        return {
+            "shift_ev": self.shift,
+            "reference": self.reference,
+            "reference_ev": self.reference_energy,
+            "line": self.line,
+            "fitted_ev": self.fitted_energy,
+            "applied_to": self.apply_to,
+        }
+
+
+def signed(value: float, digits: int = 3) -> str:
+    """A shift with its sign, a real minus: −0.32, +0.05."""
+    text = f"{abs(value):.{digits}f}".rstrip("0").rstrip(".") or "0"
+    if text == "0":
+        return "0"
+    return ("−" if value < 0 else "+") + text
+
+
+class CalibrateDialog(QDialog):
+    def __init__(
+        self,
+        source_name: str,
+        lines: list[tuple[str, float, float | None]],
+        *,
+        axis: str = "binding",
+        fermi: Callable[[], ec.FermiEdge] | None = None,
+        dataset_name: str | None = None,
+        dataset_note: str = "",
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Calibrate energy")
+        self.setMinimumWidth(460)
+        self._lines = [(str(name), float(position)) for name, position, _error in lines]
+        self._axis = axis
+        self._fermi_source = fermi
+        self._fermi: ec.FermiEdge | None = None
+        self._fermi_error = ""
+        self._has_dataset = dataset_name is not None
+        settings = app_settings()
+
+        heading = wrap_without_widening(QLabel(f"Calibrate the energy: {source_name}"))
+        heading.setToolTip(source_name)
+        set_label_role(heading, "heading")
+
+        # The references: (label, energy or None, kind).
+        self._references: list[tuple[str, float | None, str]] = []
+        if axis == "binding":
+            seen: set[str] = set()
+            pairs = [parse_line(name) for name, _position in self._lines]
+            pairs += list(ec.REFERENCE_LINES)
+            for pair in pairs:
+                if pair is None:
+                    continue
+                label = f"{pair[0]} {pair[1]}"
+                energy = ec.reference_energy(*pair)
+                if energy is not None and label not in seen:
+                    seen.add(label)
+                    self._references.append((label, energy, "line"))
+        else:
+            self._references.append((TYPED, None, "typed"))
+        if fermi is not None:
+            self._references.append((FERMI, 0.0 if axis == "binding" else None, "fermi"))
+        self.cmb_reference = QComboBox()
+        for label, _energy, _kind in self._references:
+            self.cmb_reference.addItem(label)
+        self.spin_reference = QDoubleSpinBox()
+        self.spin_reference.setRange(-1000.0, 100_000.0)
+        self.spin_reference.setDecimals(2)
+        self.spin_reference.setSingleStep(0.01)
+        self.spin_reference.setKeyboardTracking(False)
+        reference = QWidget()
+        reference_row = QHBoxLayout(reference)
+        reference_row.setContentsMargins(0, 0, 0, 0)
+        reference_row.addWidget(self.cmb_reference, stretch=1)
+        reference_row.addWidget(QLabel("at"))
+        reference_row.addWidget(self.spin_reference)
+        reference_row.addWidget(QLabel("eV"))
+        self.lbl_reference_hint = wrap_without_widening(QLabel(TABLE_HINT))
+        set_label_role(self.lbl_reference_hint, "hint")
+
+        self.cmb_line = QComboBox()
+        self.lbl_shift = QLabel()
+        self.lbl_shift.setTextFormat(Qt.TextFormat.RichText)
+
+        self.apply_group = QButtonGroup(self)
+        self.apply_buttons: dict[str, QRadioButton] = {}
+        apply_box = QWidget()
+        apply_layout = QVBoxLayout(apply_box)
+        apply_layout.setContentsMargins(0, 0, 0, 0)
+        apply_layout.setSpacing(2)
+        for key, label in APPLY_TO:
+            if key == "dataset" and dataset_name:
+                label = f"{label} ({dataset_name})"
+            button = QRadioButton(label)
+            self.apply_group.addButton(button)
+            apply_layout.addWidget(button)
+            self.apply_buttons[key] = button
+        dataset_button = self.apply_buttons["dataset"]
+        dataset_button.setEnabled(self._has_dataset)
+        dataset_button.setToolTip(
+            "Its energy axis moves, so every profile and fit made from it agrees"
+            if self._has_dataset
+            else dataset_note or "This spectrum has no dataset with an energy axis to move."
+        )
+        self.apply_buttons["open_fits"].setToolTip(
+            "Every Peak fitting window that is open (spectra measured with one calibration)"
+        )
+        remembered = str(settings.value(SETTINGS_PREFIX + "apply_to", "dataset"))
+        if remembered not in self.apply_buttons or not self.apply_buttons[remembered].isEnabled():
+            remembered = "dataset" if self._has_dataset else "spectrum"
+        self.apply_buttons[remembered].setChecked(True)
+        self.chk_keep = QCheckBox("Keep the shift in the dataset's metadata (undo: Edit > Undo)")
+        self.chk_keep.setChecked(
+            str(settings.value(SETTINGS_PREFIX + "keep", "true")).lower() != "false"
+        )
+        self._keep_wanted = self.chk_keep.isChecked()
+
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(QLabel("Reference"), 0, 0)
+        grid.addWidget(reference, 0, 1)
+        grid.addWidget(self.lbl_reference_hint, 1, 1)
+        grid.addWidget(QLabel("Line in the fit"), 2, 0)
+        grid.addWidget(self.cmb_line, 2, 1)
+        grid.addWidget(QLabel("Shift"), 3, 0)
+        grid.addWidget(self.lbl_shift, 3, 1)
+        apply_label = QLabel("Apply to")
+        grid.addWidget(apply_label, 4, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(apply_box, 4, 1)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.btn_shift = self.buttons.addButton(
+            "Shift", QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        self.btn_shift.setDefault(True)
+        self.buttons.accepted.connect(self._accept)
+        self.buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(heading)
+        layout.addLayout(grid)
+        layout.addWidget(self.chk_keep)
+        layout.addWidget(self.buttons)
+
+        self.cmb_reference.currentIndexChanged.connect(self._reference_changed)
+        self.spin_reference.valueChanged.connect(self._show_shift)
+        self.cmb_line.currentIndexChanged.connect(self._line_changed)
+        self.apply_group.buttonToggled.connect(self._apply_changed)
+        self.chk_keep.toggled.connect(self._keep_toggled)
+        self.cmb_reference.setCurrentIndex(self._first_reference())
+        self._reference_changed()
+        self._apply_changed()
+
+    # ----------------------------------------------------------- choices
+    def _first_reference(self) -> int:
+        """A line of the fit first, else the reference used last time."""
+        own = {
+            f"{pair[0]} {pair[1]}"
+            for pair in (parse_line(name) for name, _position in self._lines)
+            if pair is not None
+        }
+        for index, (label, _energy, _kind) in enumerate(self._references):
+            if label in own:
+                return index
+        last = str(app_settings().value(SETTINGS_PREFIX + "reference", ""))
+        labels = [label for label, _energy, _kind in self._references]
+        if last in labels and (last != FERMI or not self._lines):
+            return labels.index(last)
+        if not self._lines and FERMI in labels:
+            return labels.index(FERMI)
+        return 0
+
+    def _kind(self) -> str:
+        index = self.cmb_reference.currentIndex()
+        return self._references[index][2] if 0 <= index < len(self._references) else "typed"
+
+    def reference_label(self) -> str:
+        return self.cmb_reference.currentText()
+
+    def _reference_changed(self) -> None:
+        index = self.cmb_reference.currentIndex()
+        label, energy, kind = self._references[index]
+        self.cmb_line.blockSignals(True)
+        self.cmb_line.clear()
+        if kind == "fermi":
+            edge = self._fermi_edge()
+            if edge is not None:
+                error = (
+                    f" ± {edge.position_error:.2g}"
+                    if edge.position_error is not None and math.isfinite(edge.position_error)
+                    else ""
+                )
+                self.cmb_line.addItem(
+                    f"Fermi edge of the data (fitted at {edge.position:.3f}{error} eV, "
+                    f"width {edge.fwhm:.2f} eV)",
+                    edge.position,
+                )
+            else:
+                self.cmb_line.addItem(f"Fermi edge: {self._fermi_error}", None)
+            self.cmb_line.setEnabled(False)
+        else:
+            for name, position in self._lines:
+                self.cmb_line.addItem(f"{name} (fitted at {position:.2f} eV)", position)
+            if not self._lines:
+                self.cmb_line.addItem("No peak in the fit: add one and run the fit", None)
+            self.cmb_line.setEnabled(bool(self._lines))
+            matching = self._matching_line(label)
+            if matching is not None:
+                self.cmb_line.setCurrentIndex(matching)
+        self.cmb_line.blockSignals(False)
+        if kind == "line":
+            hint = TABLE_HINT
+        elif kind == "fermi" and self._axis == "binding":
+            hint = "The Fermi level: 0 eV binding energy. The edge is fitted in the fit range."
+        elif kind == "fermi":
+            hint = "Type the kinetic energy of the Fermi level (hν − work function)."
+        else:
+            hint = "Type the energy this line should have."
+        self.lbl_reference_hint.setText(hint)
+        self.spin_reference.blockSignals(True)
+        if energy is not None:
+            self.spin_reference.setValue(energy)
+        else:
+            fitted = self.fitted_energy()
+            self.spin_reference.setValue(fitted if fitted is not None else 0.0)
+        self.spin_reference.blockSignals(False)
+        self._show_shift()
+
+    def _matching_line(self, reference: str) -> int | None:
+        for index, (name, _position) in enumerate(self._lines):
+            pair = parse_line(name)
+            if pair is not None and f"{pair[0]} {pair[1]}" == reference:
+                return index
+        return None
+
+    def _line_changed(self) -> None:
+        if self._kind() != "line" and self._references[self.cmb_reference.currentIndex()][1] is None:
+            fitted = self.fitted_energy()  # typed: start from no shift
+            if fitted is not None:
+                self.spin_reference.setValue(fitted)
+        self._show_shift()
+
+    def _fermi_edge(self) -> ec.FermiEdge | None:
+        if self._fermi is None and not self._fermi_error and self._fermi_source is not None:
+            try:
+                self._fermi = self._fermi_source()
+            except ValueError as exc:
+                self._fermi_error = str(exc)
+        return self._fermi
+
+    def fitted_energy(self) -> float | None:
+        value = self.cmb_line.currentData()
+        return float(value) if value is not None else None
+
+    def shift(self) -> float | None:
+        fitted = self.fitted_energy()
+        if fitted is None:
+            return None
+        return ec.calibration_shift(self.spin_reference.value(), fitted)
+
+    def _show_shift(self) -> None:
+        shift = self.shift()
+        if shift is None:
+            self.lbl_shift.setText("—")
+        else:
+            self.lbl_shift.setText(f"<b>{signed(shift)} eV</b>, added to every energy")
+        self.btn_shift.setEnabled(shift is not None and shift != 0.0)
+
+    def apply_to(self) -> str:
+        for key, button in self.apply_buttons.items():
+            if button.isChecked():
+                return key
+        return "spectrum"
+
+    def _apply_changed(self, *_args) -> None:
+        apply_to = self.apply_to()
+        self.chk_keep.blockSignals(True)
+        if apply_to == "dataset":
+            # The dataset's axis moves: its history keeps the shift.
+            self.chk_keep.setChecked(True)
+            self.chk_keep.setEnabled(False)
+            self.chk_keep.setToolTip("The dataset's energy axis moves: its metadata keeps the shift")
+        elif apply_to == "spectrum" and not self._has_dataset:
+            self.chk_keep.setChecked(False)
+            self.chk_keep.setEnabled(False)
+            self.chk_keep.setToolTip("This spectrum has no dataset to keep it in")
+        else:
+            self.chk_keep.setChecked(self._keep_wanted)
+            self.chk_keep.setEnabled(True)
+            self.chk_keep.setToolTip(
+                "Note the shift in the metadata of the datasets of the spectra "
+                "it moves (their energies stay)"
+            )
+        self.chk_keep.blockSignals(False)
+
+    def _keep_toggled(self, on: bool) -> None:
+        self._keep_wanted = bool(on)
+
+    def _accept(self) -> None:
+        if not self.btn_shift.isEnabled():
+            return
+        settings = app_settings()
+        settings.setValue(SETTINGS_PREFIX + "reference", self.reference_label())
+        settings.setValue(SETTINGS_PREFIX + "apply_to", self.apply_to())
+        settings.setValue(SETTINGS_PREFIX + "keep", "true" if self._keep_wanted else "false")
+        self.accept()
+
+    def calibration(self) -> Calibration:
+        shift = self.shift()
+        fitted = self.fitted_energy()
+        line = FERMI if self._kind() == "fermi" else (
+            self._lines[self.cmb_line.currentIndex()][0] if self._lines else ""
+        )
+        return Calibration(
+            shift=float(shift if shift is not None else 0.0),
+            reference=self.reference_label(),
+            reference_energy=float(self.spin_reference.value()),
+            line=line,
+            fitted_energy=float(fitted if fitted is not None else math.nan),
+            apply_to=self.apply_to(),
+            keep=self.chk_keep.isChecked(),
+        )

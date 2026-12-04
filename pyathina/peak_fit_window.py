@@ -10,14 +10,16 @@ handle. On the right: the data, the fit, the background and each component,
 the fit range (drag its edges), the residuals and the table of positions,
 widths and areas. Run fit (⌘↩) fits; ⌘Z and ⇧⌘Z step through the changes.
 Quantify asks the main window for the atomic % of every open or saved fit
-(:mod:`pyathina.quantify_window`).
+(:mod:`pyathina.quantify_window`); Calibrate for the shift that puts a fitted
+line where it belongs (:mod:`pyathina.calibrate_dialog`), which the window
+then applies as one more step of its history.
 """
 
 from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,6 +55,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import energy_calibration as ec
 from pyathina import peak_fit as pf
 from pyathina import xas_edges as xe
 from pyathina.edge_steps_editor import (
@@ -95,6 +98,8 @@ class _State:
     axis: str
     normalized: bool
     regions: dict = field(default_factory=dict)
+    energy_shift: float = 0.0  # added to the measured energies
+    calibration: int = 0  # the last calibration made from this window
 
 
 def guess_axis_mode(x_label: str) -> str:
@@ -451,6 +456,9 @@ class PeakFitWindow(QMainWindow):
     # A fit was run, or Undo/Redo brought back another one.
     fit_changed = pyqtSignal()
     quantify_requested = pyqtSignal()
+    calibrate_requested = pyqtSignal(object)
+    # Undo or Redo moved from one calibration to another (before, after).
+    calibration_stepped = pyqtSignal(int, int)
 
     def __init__(
         self,
@@ -466,6 +474,10 @@ class PeakFitWindow(QMainWindow):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(f"Peak fitting — {source_name}")
         self.fit_id = uuid4().hex  # names the fit while the window is open
+        # The dataset whose energy axis the spectrum lies on (Calibrate can
+        # move it), or None and why: the main window sets them.
+        self.dataset_id: str | None = None
+        self.dataset_note = ""
         # The photon energy of the spectrum (its metadata), for Quantify.
         self.photon_energy = (
             float(photon_energy)
@@ -477,8 +489,11 @@ class PeakFitWindow(QMainWindow):
         y = np.asarray(y_values, dtype=np.float64).reshape(-1)
         keep = np.isfinite(x) & np.isfinite(y)
         order = np.argsort(x[keep], kind="stable")
-        self._x_raw = x[keep][order]
+        self._x_measured = x[keep][order]
+        self._x_raw = self._x_measured  # + the energy shift
         self._y_raw = y[keep][order]
+        self._energy_shift = 0.0
+        self._calibration = 0
         if self._x_raw.size < 4:
             raise ValueError("The spectrum needs at least four points to fit.")
         self._x = self._x_raw
@@ -558,6 +573,11 @@ class PeakFitWindow(QMainWindow):
             "Quantify", "atom",
             tooltip="Atomic % from the areas of the lines of every open or saved fit",
         )
+        self.btn_calibrate = ToolButton(
+            "Calibrate", "calibrate",
+            tooltip="Shift the energies so that a fitted line (or the Fermi "
+            "edge) sits at its reference energy",
+        )
         self.btn_copy_table = ToolButton(
             "Copy table", "copy", tooltip="Copy the table of components, tab separated",
         )
@@ -573,7 +593,7 @@ class PeakFitWindow(QMainWindow):
         bar = Toolbar()
         bar.add_group(self.btn_fit, self.btn_undo, self.btn_redo)
         bar.add_group(self.btn_components, self.btn_residuals)
-        bar.add_group(self.btn_quantify)
+        bar.add_group(self.btn_quantify, self.btn_calibrate)
         bar.add_end(self.btn_copy_table, self.btn_export, self.btn_save)
         self.btn_fit.clicked.connect(self.run_fit)
         self.btn_undo.clicked.connect(self.undo)
@@ -581,6 +601,7 @@ class PeakFitWindow(QMainWindow):
         self.btn_components.toggled.connect(self._components_toggled)
         self.btn_residuals.toggled.connect(self._residuals_toggled)
         self.btn_quantify.clicked.connect(self.quantify_requested)
+        self.btn_calibrate.clicked.connect(lambda: self.calibrate_requested.emit(self))
         self.btn_copy_table.clicked.connect(self.copy_table)
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save_fit)
@@ -852,6 +873,8 @@ class PeakFitWindow(QMainWindow):
             axis=self.axis_mode(),
             normalized=self._normalization is not None,
             regions=dict(self._norm_regions),
+            energy_shift=self._energy_shift,
+            calibration=self._calibration,
         )
 
     def _snapshot(self) -> None:
@@ -874,18 +897,31 @@ class PeakFitWindow(QMainWindow):
     def undo(self) -> None:
         if not self._undo:
             return
+        before = self._calibration
         self._redo.append(self._state())
         self._restore(self._undo.pop())
+        self._calibration_moved(before)
 
     def redo(self) -> None:
         if not self._redo:
             return
+        before = self._calibration
         self._undo.append(self._state())
         self._restore(self._redo.pop())
+        self._calibration_moved(before)
+
+    def _calibration_moved(self, before: int) -> None:
+        if self._calibration != before:
+            self.calibration_stepped.emit(before, self._calibration)
 
     def _restore(self, state: _State) -> None:
         """Show a kept state: the model as it was, on the axis and the
         (normalized or measured) data it was made for."""
+        if state.energy_shift != self._energy_shift:
+            self._energy_shift = float(state.energy_shift)
+            self._x_raw = self._x_measured + self._energy_shift
+            self._x = self._x_raw
+        self._calibration = state.calibration
         self.model = state.model.copy()
         self._fitted = state.fitted
         self.result = state.result
@@ -910,6 +946,62 @@ class PeakFitWindow(QMainWindow):
         self._update_history_buttons()
         self.refresh()
         self.fit_changed.emit()
+
+    # -------------------------------------------------------- calibration
+    def energy_shift(self) -> float:
+        """What was added to the measured energies (Calibrate)."""
+        return self._energy_shift
+
+    def shift_energies(self, delta: float, *, calibration: int | None = None) -> None:
+        """Move the spectrum's energies by ``delta`` (eV), the model, the
+        last fit and the regions with them: one step, which Undo takes
+        back. ``calibration`` numbers the calibration made from this
+        window (Undo and Redo then report it: calibration_stepped)."""
+        delta = float(delta)
+        if not np.isfinite(delta) or delta == 0.0:
+            return
+        state = self._state()
+        self._snapshot()
+        state.model = ec.shift_model(state.model, delta)
+        if state.result is not None:
+            state.result = replace(
+                state.result,
+                model=ec.shift_model(state.result.model, delta),
+                x=np.asarray(state.result.x) + delta,
+                evaluation=replace(
+                    state.result.evaluation,
+                    x=np.asarray(state.result.evaluation.x) + delta,
+                ),
+            )
+        state.regions = {
+            key: tuple(float(value) + delta for value in region)
+            for key, region in state.regions.items()
+        }
+        state.energy_shift = self._energy_shift + delta
+        if calibration is not None:
+            state.calibration = int(calibration)
+        self._restore(state)
+        self.plot.autoRange()
+        self.fit_changed.emit()
+
+    def fermi_edge(self) -> ec.FermiEdge:
+        """The Fermi edge of the data in the fit range (binding or kinetic
+        energy); ValueError when it cannot be fitted."""
+        if self.axis_mode() == "xas":
+            raise ValueError("The Fermi edge needs an XPS spectrum.")
+        return ec.fermi_edge(
+            self._x, self._y_raw,
+            binding_energy=self.axis_mode() == "binding",
+            fit_range=self.range_region.getRegion(),
+        )
+
+    def line_positions(self) -> list[tuple[str, float, float | None]]:
+        """(name, position, error) of each peak (not the steps)."""
+        return [
+            (component.name, float(component.position.value), component.position.error)
+            for component in self.model.components
+            if not component.is_step
+        ]
 
     def _sync_model_widgets(self) -> None:
         """Show the model's background and fit range."""
@@ -1892,6 +1984,9 @@ class PeakFitWindow(QMainWindow):
         )
         if self.photon_energy is not None:
             record["photon_energy"] = self.photon_energy
+        if self._energy_shift:
+            # Calibrate: the curves are on the measured energies + this.
+            record["energy_shift"] = self._energy_shift
         details = {
             "operation": "peak_fit",
             pf.PEAK_FIT_METADATA_KEY: record,

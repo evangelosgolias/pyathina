@@ -156,6 +156,45 @@ Results
 The statistics line gives the number of points, of free parameters, the
 residual standard error (RSE: the typical size of a residual) and R².
 
+.. _calibrate:
+
+Energy calibration (Calibrate)
+------------------------------
+
+**Calibrate** in the toolbar shifts the energies so that a fitted line sits
+at its reference energy, or the Fermi edge of a metal at 0 eV binding
+energy:
+
+``Reference``
+   A line of athina's XPS table (the lines of the fit first, then Au 4f7/2,
+   Ag 3d5/2, Cu 2p3/2 and C 1s) at the table's binding energy; type the
+   value your lab uses over it. **Fermi edge** fits the edge in the data of
+   the fit range (a step broadened by a Gaussian on a sloping density of
+   states) and puts it at 0 eV. On a kinetic-energy axis, type the energy
+   the line should have.
+``Line in the fit``
+   The fitted line that should sit there (run the fit first).
+``Shift``
+   Reference − fitted, added to every energy.
+``Apply to``
+   **This spectrum**: the energies of this window. **Every spectrum of its
+   dataset**: the energy axis of the dataset the spectrum comes from (the
+   image stack of a Z profile, or a saved profile) moves, so every profile
+   and fit made from it agrees; the open fits of that dataset move along.
+   **Every open fit**: every Peak fitting window, for spectra measured with
+   one calibration. The energies of an XPS profile come from its energy
+   scale: calibrate those with its work function.
+``Keep the shift in the dataset's metadata``
+   Notes the shift, the reference and the fitted line under
+   ``pyathina_energy_calibration`` in the metadata of the datasets of the
+   spectra it moves (always when the dataset's axis moves; its History has
+   the operation too).
+
+The shift is one step of the window's history: **Undo** (⌘Z, or **Edit >
+Undo** with the window in front) takes it back, the dataset's axis and the
+note too; the other windows it moved take theirs back with their own Undo.
+**Save fit** keeps the shift with the fit (``energy_shift``).
+
 .. _quantify:
 
 Atomic % (Quantify)

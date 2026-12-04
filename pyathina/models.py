@@ -713,6 +713,32 @@ class ImageStack:
         )
         return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
 
+    def with_shifted_axis(self, axis: str, shift: float) -> "ImageStack":
+        """A copy of the stack with ``shift`` added to the coordinates of
+        ``axis`` (an energy calibration, say); the values, the other axes
+        and the metadata stay."""
+        da = self.data_array
+        assert da is not None
+        if axis not in da.dims:
+            raise ValueError(f"The stack has no {axis} axis.")
+        coords = {
+            name: xr.DataArray(
+                np.asarray(da.coords[name].values, dtype=np.float64)
+                + (float(shift) if name == axis else 0.0),
+                dims=(name,),
+                attrs=dict(da.coords[name].attrs),
+            )
+            for name in da.dims
+        }
+        new_da = xr.DataArray(
+            np.asarray(da.data),
+            dims=da.dims,
+            coords=coords,
+            attrs=dict(da.attrs),
+            name=da.name,
+        )
+        return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
+
     # Debug-only sample data generator kept as commented reference.
     # Uncomment/adapt if you want a synthetic stack while debugging.
     #

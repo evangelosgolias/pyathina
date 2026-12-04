@@ -72,6 +72,11 @@ New
   sections at each spectrum's photon energy or the Al Kα sensitivity
   factors; type your own σ or ÷ I₀, leave lines out, copy or export the
   table (:ref:`quantify`).
+* **Calibrate** in Peak fitting: shift the energies so that a fitted line
+  sits at its reference energy from the XPS table (or one you type), or the
+  Fermi edge at 0 eV; for this spectrum, every spectrum of its dataset (its
+  energy axis moves) or every open fit; Undo takes it back
+  (:ref:`calibrate`).
 
 Changed
 ~~~~~~~
