@@ -139,6 +139,9 @@ Fixed
   w1 or w2 was removed meanwhile, as fit maps.
 * Opening **Spaces** no longer reopens the Python console, or another window
   you closed: Spaces shows again only the windows its view hid.
+* Minimizing a line, plane or Z profile window (⌘M or the yellow button) no
+  longer removes its line or area from the image; they stayed gone when the
+  window came back.
 
 1.10.0 — 1 December 2026
 ------------------------

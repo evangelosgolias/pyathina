@@ -11321,6 +11321,36 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(display.viewer.line_profile_band.isVisible())
         self.assertFalse(self.window.processing.chk_line_roi.isChecked())
 
+    def test_minimizing_line_profile_keeps_source_line_roi(self) -> None:
+        # Minimized (⌘M, the yellow button), the window is still open. Its
+        # line used to go, and was still gone when the window came back.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 12, 14)), name="line-minimize")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.plot_line_profile()
+        profile = self.window.line_profile_window
+
+        profile.showMinimized()
+        self.app.processEvents()
+        self.assertTrue(display.viewer.has_line_profile_roi())
+        profile.showNormal()
+        self.app.processEvents()
+        self.assertTrue(display.viewer.has_line_profile_roi())
+        self.assertTrue(display.viewer.line_profile_band.isVisible())
+        profile.close()  # closed, it still takes its line along
+        self.app.processEvents()
+        self.assertFalse(display.viewer.has_line_profile_roi())
+
     def test_z_profile_can_compare_dataset_and_restore_parameters(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(
@@ -11377,6 +11407,27 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
         self.assertFalse(self.window.processing.chk_operations_roi.isChecked())
         self.assertFalse(self.window.processing.chk_alignment_roi.isChecked())
+
+    def test_minimizing_z_profile_keeps_source_area_selection(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 9), dtype=np.float64), name="z-minimize")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.0, 2.0, 3.0, 4.0)
+        self.window.plot_z_profile()
+        profile = self.window.z_profile_window
+
+        profile.showMinimized()
+        self.app.processEvents()
+        profile.showNormal()
+        self.app.processEvents()
+        self.assertEqual(display.viewer.active_selection_type(), "rectangle")
+        profile.close()
+        self.app.processEvents()
+        self.assertIsNone(display.viewer.active_selection_type())
 
     def test_z_profile_scale_dialog_calculates_third_value(self) -> None:
         dialog = ZProfileScaleDialog(
@@ -12271,6 +12322,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(display.viewer.has_line_profile_roi())
         self.assertFalse(display.viewer.line_profile_band.isVisible())
         self.assertFalse(self.window.processing.chk_line_roi.isChecked())
+
+    def test_minimizing_plane_profile_keeps_source_line_roi(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 12, 14)), name="plane-minimize")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(
+            QPointF(2.0, 3.0),
+            QPointF(10.0, 3.0),
+        )
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        display.viewer._update_line_profile_band()
+        self.window.plot_line_slice()
+        profile = self.window.line_slice_window
+
+        profile.showMinimized()
+        self.app.processEvents()
+        profile.showNormal()
+        self.app.processEvents()
+        self.assertTrue(display.viewer.has_line_profile_roi())
+        profile.close()
+        self.app.processEvents()
+        self.assertFalse(display.viewer.has_line_profile_roi())
 
     def test_line_roi_checkbox_starts_and_hides_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

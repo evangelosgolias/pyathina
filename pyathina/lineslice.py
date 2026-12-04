@@ -428,6 +428,10 @@ class LineSliceWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        if event.spontaneous():
+            # Minimized (the yellow button, ⌘M) or hidden by the system:
+            # still open, so its line stays on the image.
+            return
         if getattr(self, "_suppress_hidden_signal_once", False):
             self._suppress_hidden_signal_once = False
             return
