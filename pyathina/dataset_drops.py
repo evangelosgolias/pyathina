@@ -6,8 +6,10 @@ JSON list in the order of the tree). A list of datasets in a tool window
 drops picks the dropped dataset as if it were chosen from the list: it
 emits ``currentIndexChanged`` and ``activated``. Several datasets dropped
 together fill that list and the ones after it in its group (w1 then w2;
-red, green, blue). A dataset the list does not offer (another kind or
-shape) is refused, and the cursor says so.
+red, green, blue). While datasets a list takes are over it, the lists they
+would fill light up (a frame drawn on top: the list keeps its look and
+size). A dataset the list does not offer (another kind or shape) is
+refused, and the cursor says so.
 """
 
 from __future__ import annotations
@@ -15,8 +17,11 @@ from __future__ import annotations
 import json
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QMimeData, QObject, Qt
-from PyQt6.QtWidgets import QComboBox
+from PyQt6.QtCore import QEvent, QMimeData, QObject, QRectF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtWidgets import QComboBox, QWidget
+
+from pyathina.theme import tokens
 
 DATASET_MIME_TYPE = "application/x-pyathina-dataset-id"
 
@@ -44,6 +49,46 @@ def dataset_mime(item_ids) -> QMimeData:
     mime = QMimeData()
     mime.setData(DATASET_MIME_TYPE, json.dumps([str(i) for i in item_ids]).encode("utf-8"))
     return mime
+
+
+class _DropLight(QWidget):
+    """The light over a list that datasets being dragged would fill."""
+
+    def __init__(self, combo: QComboBox) -> None:
+        super().__init__(combo)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        accent = QColor(tokens().accent)
+        fill = QColor(accent)
+        fill.setAlpha(40)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(accent, 2))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
+        painter.end()
+
+
+def _set_light(combo: QComboBox, on: bool) -> None:
+    light = combo.findChild(_DropLight, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    if not on:
+        if light is not None:
+            light.hide()
+        return
+    if light is None:
+        light = _DropLight(combo)
+    light.setGeometry(combo.rect())
+    light.raise_()
+    light.show()
+
+
+def is_lit(combo: QComboBox) -> bool:
+    """Whether the list is lit as a drop target now."""
+    light = combo.findChild(_DropLight, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    return light is not None and not light.isHidden()
 
 
 class _DropFilter(QObject):
@@ -77,8 +122,16 @@ class _DropFilter(QObject):
                 break
         return plan
 
+    def _light(self, lit=()) -> None:
+        """Light the lists in ``lit``, and no other list of the group."""
+        for target in self._usable():
+            _set_light(target, target in lit)
+
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
         kind = event.type()
+        if kind == QEvent.Type.DragLeave:
+            self._light()
+            return False
         if kind not in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
             return False
         combo = watched if isinstance(watched, QComboBox) else watched.parent()
@@ -91,10 +144,12 @@ class _DropFilter(QObject):
                     refill()
         plan = self._plan(combo, event.mimeData())
         if not plan:
+            self._light()
             event.ignore()
             return True
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
+        self._light(() if kind == QEvent.Type.Drop else [target for target, _index in plan])
         if kind == QEvent.Type.Drop:
             changed = []
             for target, index in plan:

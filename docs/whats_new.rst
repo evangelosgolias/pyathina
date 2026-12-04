@@ -53,7 +53,8 @@ New
   layers.
 * Drag datasets from the Data Browser onto a tool's list of datasets (w1
   and w2 of the sum rules, the maps of the RGB composite, **Only where**,
-  the profile overview, STXM's I₀) to use them there.
+  the profile overview, STXM's I₀) to use them there; the lists they would
+  fill light up while you drag.
 
 Changed
 ~~~~~~~

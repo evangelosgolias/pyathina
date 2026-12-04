@@ -52,7 +52,8 @@ Everyday actions
      - Drag it onto the tool's list: w1 or w2 of the sum rules, a map of
        the RGB composite, **Only where** of the angle histogram, the
        profile overview, STXM's I₀ dataset. Several datasets fill the
-       lists in order (w1 then w2; red, green, blue)
+       lists in order (w1 then w2; red, green, blue); the lists they would
+       fill light up while you drag
      -
    * - Duplicate
      - Select a dataset

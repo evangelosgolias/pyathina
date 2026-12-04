@@ -15,7 +15,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PyQt6.QtWidgets import QApplication, QComboBox
 
 from pyathina.app import MainWindow
@@ -24,6 +24,7 @@ from pyathina.dataset_drops import (
     accept_dataset_drops,
     dataset_mime,
     decode_dataset_ids,
+    is_lit,
 )
 from pyathina.models import ImageStack
 from pyathina.sum_rules_window import SumRulesWindow
@@ -90,6 +91,24 @@ class DropTests(unittest.TestCase):
         # From the list dropped on, on; one the lists do not offer is skipped.
         self.assertTrue(drop(green, dataset_mime(["b", "x", "c"])))
         self.assertEqual([c.currentData() for c in (red, green, blue)], ["c", "b", "c"])
+
+    def test_the_lists_a_drop_would_fill_light_up(self) -> None:
+        w1, w2 = dataset_list("a", "b"), dataset_list("a", "b")
+        for combo in (w1, w2):
+            combo.resize(160, 26)
+        accept_dataset_drops(w1, w2)
+        size = w1.sizeHint()
+        self.assertTrue(enter(w1, dataset_mime(["b"])))
+        self.assertEqual((is_lit(w1), is_lit(w2)), (True, False))
+        self.assertEqual(w1.sizeHint(), size)  # drawn on top: nothing moves
+        self.assertTrue(enter(w1, dataset_mime(["b", "a"])))  # fills both
+        self.assertEqual((is_lit(w1), is_lit(w2)), (True, True))
+        QApplication.sendEvent(w1, QDragLeaveEvent())
+        self.assertEqual((is_lit(w1), is_lit(w2)), (False, False))
+        self.assertFalse(enter(w1, dataset_mime(["other kind"])))  # refused: no light
+        self.assertFalse(is_lit(w1))
+        self.assertTrue(drop(w1, dataset_mime(["b"])))  # dropped: the light goes
+        self.assertEqual((is_lit(w1), is_lit(w2)), (False, False))
 
     def test_a_list_that_refills_on_opening_refills_first(self) -> None:
         entries = ["a"]
