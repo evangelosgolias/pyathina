@@ -9656,6 +9656,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(display.edit_hist_low.cursorPosition(), 0)
         self.assertEqual(display.edit_hist_high.cursorPosition(), 0)
 
+    def _wait_for_view_contrast(self, display) -> None:
+        # The contrast follows the view 30 ms after it changes. Wait for
+        # that timer, not a fixed time: a slow event due before it (a
+        # collection of the GUI-thread garbage collector) could end a fixed
+        # wait before the timer fired.
+        self.assertTrue(
+            self._wait_until(
+                lambda: not display._contrast_update_timer.isActive()
+            )
+        )
+
     def test_contrast_ignores_the_roi(self) -> None:
         image = np.tile(
             np.array([0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]),
@@ -9682,7 +9693,7 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer.plot.vb.setRange(
             xRange=(3.5, 7.5), yRange=(-0.5, 3.5), padding=0.0
         )
-        QTest.qWait(80)
+        self._wait_for_view_contrast(display)
         np.testing.assert_allclose(display.viewer.hist.getLevels(), [100.0, 103.0])
         self.assertNotIn(
             "Auto contrast",
@@ -9718,7 +9729,7 @@ class WorkspaceTests(unittest.TestCase):
         display.viewer.plot.vb.setRange(
             xRange=(-0.5, 9.5), yRange=(-0.5, 4.5), padding=0.0
         )
-        QTest.qWait(80)
+        self._wait_for_view_contrast(display)
         self.assertFalse(
             np.allclose(display.viewer.hist.getLevels(), [-90, 90])
         )
@@ -10551,7 +10562,7 @@ class WorkspaceTests(unittest.TestCase):
             yRange=(-0.5, 3.5),
             padding=0.0,
         )
-        QTest.qWait(60)
+        self._wait_for_view_contrast(display)
 
         np.testing.assert_allclose(
             display.viewer.hist.getLevels(),
@@ -10588,7 +10599,7 @@ class WorkspaceTests(unittest.TestCase):
             yRange=(-0.5, 3.5),
             padding=0.0,
         )
-        QTest.qWait(60)
+        self._wait_for_view_contrast(display)
 
         np.testing.assert_allclose(
             display.viewer.hist.getLevels(),
