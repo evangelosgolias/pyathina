@@ -1,0 +1,453 @@
+"""Saved-profile marks: where a saved profile was measured, drawn on its
+source image (the region of a z-profile, the line of a line, XPS or plane
+profile)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import QPointF
+from PyQt6.QtWidgets import QApplication
+
+from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
+from pyathina.app import MainWindow
+from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
+from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
+
+RECTANGLE = {"type": "rectangular_roi", "physical": [2.0, 3.0, 5.0, 4.0]}
+ELLIPSE = {"type": "ellipse", "bounds": [1.0, 1.0, 4.0, 2.0]}
+POLYGON = {"type": "polygon", "points": [[1.0, 1.0], [6.0, 1.0], [4.0, 5.0]]}
+POINT = {"type": "point", "point": [3.0, 4.0]}
+LINE = {
+    "type": "line_roi",
+    "start_physical": [2.0, 3.0],
+    "end_physical": [10.0, 3.0],
+    "width_px": 5,
+}
+XPS_LINE = {
+    **LINE,
+    "width_px": 3,
+    "xps_scale": {"low_ke_physical": [3.0, 3.0], "high_ke_physical": [9.0, 3.0]},
+}
+
+
+def _point(x, y) -> tuple[float, float]:
+    return round(float(x), 6), round(float(y), 6)
+
+
+def shown_marks(display) -> dict:
+    """The saved-profile marks shown on an image window, by label: what is
+    drawn where and in which color."""
+    marks = {}
+    for item in display.viewer.drawing_layer.items():
+        if item.kind != PROFILE_KIND or not item.isVisible():
+            continue
+        record = item.record
+        mark = {"color": record["style"]["line_color"]}
+        points = [_point(*point) for point in record["points"]]
+        shape = record["shape"]
+        if shape == "point":
+            mark.update(shape="point", points=points)
+        elif shape == "line":
+            mark.update(
+                shape="line", points=points, ends=list(record["ends"]),
+                band="band" in record,
+                xps=[marker["label"] for marker in record.get("xps", [])],
+            )
+        elif shape == "ellipse":
+            (x0, y0), (x1, y1) = points
+            mark.update(shape="ellipse", extent=(
+                min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+            ))
+        elif shape == "rectangle":
+            (x0, y0), (x1, y1) = points
+            mark.update(shape="outline", points=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        else:
+            mark.update(shape="outline", points=points)
+        marks[record["text"]] = mark
+    return marks
+
+
+class ProfileMarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.window = MainWindow()
+        data = np.random.default_rng(5).random((3, 12, 14))
+        self.source_id = self.window.add_stack_to_experiment(
+            ImageStack(data, name="src")
+        )
+        self.window.display_experiment_item(self.source_id)
+        self.display = self.window.stack_display_windows[self.source_id]
+        self.window._set_active_window(self.source_id, self.display)
+        self.app.processEvents()
+
+    def tearDown(self) -> None:
+        self.window._suppress_close_save_prompt = True
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def save_profile(self, geometry: dict, name: str = "src_zprof", *,
+                     show: bool = True):
+        """A saved profile of the source measured on ``geometry``, saved as
+        athina saves one (with its color and mark)."""
+        profile = xr.DataArray(
+            np.linspace(0.0, 1.0, 5), dims=("energy",),
+            coords={"energy": np.arange(5.0)},
+        )
+        profile.attrs[ANALYSIS_METADATA_KEY] = {
+            "schema_version": 2,
+            "analysis_type": "z_profile",
+            "source": {"item_id": self.source_id, "name": "src"},
+            "geometry": dict(geometry),
+            "result": {"x_label": "Energy", "y_label": "Signal"},
+        }
+        item = self.window.experiment.add_profile(
+            profile, name=name, kind="z profile"
+        )
+        self.window._annotate_saved_analysis(item, show_on_source=show)
+        return self.window.experiment.get(item.item_id)
+
+    @staticmethod
+    def color(item) -> str:
+        return get_analysis_metadata(item)["annotation"]["color"]
+
+    def open_saved(self, item):
+        self.window.display_experiment_item(item.item_id)
+        return self.window.saved_profile_windows[item.item_id]
+
+    # ------------------------------------------------------------ today
+    def test_a_saved_z_profile_marks_its_region(self) -> None:
+        self.display.show_roi(True)
+        self.display.viewer.set_roi(2.0, 3.0, 5.0, 4.0)
+        self.window.plot_z_profile()
+        self.window.z_profile_window.btn_save_profile.click()
+        item = next(
+            i for i in self.window.experiment.items() if i.kind == "z profile"
+        )
+        x, y, width, height = get_analysis_metadata(item)["geometry"]["physical"]
+        self.assertEqual(shown_marks(self.display), {
+            "zprof": {
+                "color": self.color(item),
+                "shape": "outline",
+                "points": [
+                    _point(x, y), _point(x + width, y),
+                    _point(x + width, y + height), _point(x, y + height),
+                ],
+            },
+        })
+        self.assertTrue(self.open_saved(item).chk_show_source.isChecked())
+
+    def test_every_kind_of_region_is_marked(self) -> None:
+        items = {
+            name: self.save_profile(geometry, f"src_{name}")
+            for name, geometry in (
+                ("box", RECTANGLE), ("oval", ELLIPSE), ("tri", POLYGON),
+                ("dot", POINT), ("cut", LINE), ("xps", XPS_LINE),
+            )
+        }
+        marks = shown_marks(self.display)
+        self.assertEqual(marks["box"]["points"], [(2, 3), (7, 3), (7, 7), (2, 7)])
+        self.assertEqual(marks["oval"], {
+            "color": self.color(items["oval"]),
+            "shape": "ellipse", "extent": (1, 1, 5, 3),
+        })
+        self.assertEqual(marks["tri"]["points"], [(1, 1), (6, 1), (4, 5)])
+        self.assertEqual(marks["dot"], {
+            "color": self.color(items["dot"]),
+            "shape": "point", "points": [(3, 4)],
+        })
+        self.assertEqual(marks["cut"], {
+            "color": self.color(items["cut"]),
+            "shape": "line", "points": [(2, 3), (10, 3)],
+            "ends": [LINE_START_COLOR, LINE_END_COLOR],
+            "band": True, "xps": [],
+        })
+        self.assertEqual(marks["xps"]["xps"], ["Low KE", "STV", "High KE"])
+        # Each saved profile has its own color.
+        self.assertEqual(len({mark["color"] for mark in marks.values()}), 6)
+
+    def test_on_image_hides_and_shows_the_mark(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        saved = self.open_saved(item)
+        self.assertTrue(saved.chk_show_source.isChecked())
+        saved.chk_show_source.setChecked(False)
+        self.assertEqual(shown_marks(self.display), {})
+        saved.chk_show_source.setChecked(True)
+        self.assertEqual(list(shown_marks(self.display)), ["zprof"])
+
+    def test_showing_a_mark_brings_its_image_forward(self) -> None:
+        item = self.save_profile(RECTANGLE, show=False)
+        saved = self.open_saved(item)
+        raised = []
+        self.display.raise_ = lambda: raised.append(True)
+        saved.chk_show_source.setChecked(True)
+        self.assertEqual(raised, [True])
+        self.assertIn("src_zprof", self.window.statusBar().currentMessage())
+
+    def test_a_profile_without_its_image_opens_with_on_image_off(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window._remove_items_now([self.window.experiment.get(self.source_id)])
+        saved = self.open_saved(item)
+        self.assertFalse(saved.chk_show_source.isChecked())
+
+    def test_xps_profiles_are_saved_without_their_mark_shown(self) -> None:
+        item = self.save_profile(XPS_LINE, "src_xps", show=False)
+        self.assertEqual(shown_marks(self.display), {})
+        saved = self.open_saved(item)
+        self.assertFalse(saved.chk_show_source.isChecked())
+        saved.chk_show_source.setChecked(True)
+        self.assertEqual(
+            shown_marks(self.display)["xps"]["xps"], ["Low KE", "STV", "High KE"]
+        )
+
+    def test_renaming_a_profile_renames_its_mark(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window.rename_experiment_item(item.item_id, "src_edge")
+        self.assertEqual(list(shown_marks(self.display)), ["edge"])
+
+    def test_deleting_a_profile_removes_its_mark(self) -> None:
+        first = self.save_profile(RECTANGLE)
+        self.save_profile(POINT, "src_dot")
+        self.window._remove_items_now([first])
+        self.assertEqual(list(shown_marks(self.display)), ["dot"])
+
+    def test_the_overview_marks_every_saved_profile(self) -> None:
+        self.save_profile(RECTANGLE)
+        self.save_profile(LINE, "src_cut", show=False)
+        self.window.show_saved_profiles_overview(self.source_id)
+        overview = self.window.saved_profile_overview_windows[self.source_id]
+        viewer = overview.image_viewer
+        self.assertEqual(viewer.analysis_annotation_count(), 2)
+        self.assertTrue(all(
+            item.isVisible()
+            for annotation_id in list(viewer._analysis_annotations)
+            for item in viewer.analysis_annotation_items(annotation_id)
+        ))
+
+    # ------------------------------------------------- on the drawing layer
+    def mark_id(self, item) -> str:
+        return f"{PROFILE_KIND}-{item.item_id}"
+
+    def annotation(self, item) -> dict:
+        item = self.window.experiment.get(item.item_id)
+        return get_analysis_metadata(item)["annotation"]
+
+    @property
+    def layer(self):
+        return self.display.viewer.drawing_layer
+
+    def test_closing_the_image_keeps_its_marks(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        saved = self.open_saved(item)
+        self.display.close()
+        self.app.processEvents()
+        self.assertTrue(saved.chk_show_source.isChecked())
+        self.window.display_experiment_item(self.source_id)
+        reopened = self.window.stack_display_windows[self.source_id]
+        self.assertEqual(list(shown_marks(reopened)), ["zprof"])
+
+    def test_marks_stay_where_they_were_measured(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        layer = self.layer
+        mark = layer.item(self.mark_id(item))
+        self.assertIsNotNone(mark)
+        points = [list(p) for p in mark.record["points"]]
+        layer.set_active(True)
+        layer.select([mark.object_id])
+        self.assertEqual(layer.selected_ids(), [mark.object_id])
+        self.assertEqual(mark.handle_points(), [])
+        self.assertTrue(layer.nudge(5.0, 5.0))
+        layer.begin_drag(mark.object_id, None)
+        layer.drag_to(QPointF(30.0, 20.0))
+        layer.end_drag()
+        layer.set_pin("window")
+        self.assertEqual(layer.duplicate_selected(), [])
+        self.assertEqual(mark.record["points"], points)
+        self.assertEqual(mark.record["pin"], "image")
+        self.assertFalse(layer.can_undo())  # nothing changed
+        # On every layer of the stack.
+        self.display.set_frame(2)
+        self.assertTrue(mark.isVisible())
+        # It is not saved with the image: the saved profile keeps it.
+        layer.add_record({"id": "t", "kind": "text", "points": [[5, 5]], "text": "x"})
+        attrs = self.window.experiment.get(self.source_id).stack.data_array.attrs
+        self.assertEqual([r["kind"] for r in attrs[DRAWING_METADATA_KEY]], ["text"])
+        self.assertEqual(
+            saved_records({DRAWING_METADATA_KEY: [mark.record]}), []
+        )
+
+    def test_delete_and_clear_all_hide_marks_and_undo_brings_them_back(self) -> None:
+        box = self.save_profile(RECTANGLE)
+        dot = self.save_profile(POINT, "src_dot")
+        saved = self.open_saved(box)
+        layer = self.layer
+        layer.add_record({"id": "t", "kind": "text", "points": [[5, 5]], "text": "x"})
+        layer.select([self.mark_id(box)])
+        self.assertTrue(layer.delete_selected())
+        self.assertEqual(list(shown_marks(self.display)), ["dot"])
+        self.assertFalse(self.annotation(box)["shown"])
+        self.assertFalse(saved.chk_show_source.isChecked())
+        self.assertIsNotNone(self.window.experiment.get(box.item_id))
+        self.assertTrue(layer.undo())
+        self.assertEqual(set(shown_marks(self.display)), {"zprof", "dot"})
+        self.assertTrue(self.annotation(box)["shown"])
+        self.assertTrue(saved.chk_show_source.isChecked())
+        # Clear all: the drawing goes, the marks hide; one step back.
+        self.assertTrue(layer.clear_all())
+        self.assertEqual(shown_marks(self.display), {})
+        self.assertIsNone(layer.item("t"))
+        self.assertFalse(self.annotation(box)["shown"])
+        self.assertFalse(self.annotation(dot)["shown"])
+        self.assertTrue(layer.undo())
+        self.assertEqual(set(shown_marks(self.display)), {"zprof", "dot"})
+        self.assertIsNotNone(layer.item("t"))
+        # On image brings a hidden mark back too.
+        layer.select([self.mark_id(box)])
+        layer.delete_selected()
+        saved.chk_show_source.setChecked(True)
+        self.assertEqual(set(shown_marks(self.display)), {"zprof", "dot"})
+
+    def test_restyling_a_mark_restyles_its_profile(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        saved = self.open_saved(item)
+        self.window.show_saved_profiles_overview(self.source_id)
+        overview = self.window.saved_profile_overview_windows[self.source_id]
+        layer = self.layer
+        layer.select([self.mark_id(item)])
+        layer.apply_style({"line_color": "#123456", "line_width": 5.0, "font_size": 20.0})
+        annotation = self.annotation(item)
+        self.assertEqual(annotation["color"], "#123456")
+        self.assertEqual(annotation["style"], {"line_width": 5.0, "font_size": 20.0})
+        self.assertEqual(saved.curve.opts["pen"].color().name(), "#123456")
+        curve = overview.curve_items["z_profile"][item.item_id]
+        self.assertEqual(curve.opts["pen"].color().name(), "#123456")
+        self.assertEqual(layer.default_style["line_color"], "#ff3b30")
+        # Undo gives the profile its color back.
+        self.assertTrue(layer.undo())
+        self.assertEqual(self.annotation(item)["color"], self.color(item))
+        self.assertNotIn("style", self.annotation(item))
+        self.assertEqual(saved.curve.opts["pen"].color().name(), self.color(item))
+
+    def test_a_mark_takes_its_own_label(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        layer = self.layer
+        answers = iter(["Fe edge", "  "])
+        layer._ask_profile_label = lambda _parent, _text, _default: next(answers)
+        layer.edit_object(self.mark_id(item))
+        self.assertEqual(list(shown_marks(self.display)), ["Fe edge"])
+        self.assertEqual(self.annotation(item)["text"], "Fe edge")
+        # Renaming the profile keeps your label; clearing it gives the name.
+        self.window.rename_experiment_item(item.item_id, "src_edge")
+        self.assertEqual(list(shown_marks(self.display)), ["Fe edge"])
+        layer.edit_object(self.mark_id(item))
+        self.assertEqual(list(shown_marks(self.display)), ["edge"])
+        self.assertNotIn("text", self.annotation(item))
+
+    def test_renaming_keeps_a_hidden_mark_hidden(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window.set_analysis_geometry_visible(item.item_id, False)
+        self.window.rename_experiment_item(item.item_id, "src_edge")
+        self.assertEqual(shown_marks(self.display), {})
+        self.window.set_analysis_geometry_visible(item.item_id, True)
+        self.assertEqual(list(shown_marks(self.display)), ["edge"])
+
+    def test_every_window_of_the_image_shows_the_marks(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window.display_experiment_item(self.source_id)
+        second = next(
+            window
+            for window in self.window._stack_displays_for_item(self.source_id)
+            if window is not self.display
+        )
+        self.assertEqual(list(shown_marks(second)), ["zprof"])
+        self.layer.select([self.mark_id(item)])
+        self.layer.delete_selected()
+        self.assertEqual(shown_marks(second), {})
+
+    def test_a_window_without_a_new_mark_does_not_hide_it(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        records = [
+            record for record in self.layer.records()
+            if record["kind"] != PROFILE_KIND
+        ]
+        self.window._save_drawing_state(self.source_id, records)
+        self.assertTrue(self.annotation(item)["shown"])
+        self.assertEqual(list(shown_marks(self.display)), ["zprof"])
+
+    def test_profiles_saved_before_show_no_mark_until_asked(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        metadata = get_analysis_metadata(item)
+        del metadata["annotation"]["shown"]  # as athina saved them before
+        item.profile.attrs[ANALYSIS_METADATA_KEY] = metadata
+        self.window._refresh_source_annotations(self.source_id)
+        self.assertEqual(shown_marks(self.display), {})
+        self.assertTrue(self.layer.item(self.mark_id(item)).record["hidden"])
+        self.assertFalse(self.open_saved(item).chk_show_source.isChecked())
+
+    def test_marks_are_saved_with_the_experiment(self) -> None:
+        box = self.save_profile(RECTANGLE)
+        cut = self.save_profile(LINE, "src_cut", show=False)
+        layer = self.layer
+        layer.select([self.mark_id(box)])
+        layer.apply_style({"line_color": "#00aa00", "dash": "dash"})
+        layer._ask_profile_label = lambda *_args: "A"
+        layer.edit_object(self.mark_id(box))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "marks.h5"
+            save_experiment_hdf5(self.window.experiment, path)
+            restored = load_experiment_hdf5(path)
+        annotations = {
+            item.name: get_analysis_metadata(item)["annotation"]
+            for item in restored.items()
+            if item.profile is not None
+        }
+        self.assertEqual(annotations["src_zprof"]["color"], "#00aa00")
+        self.assertEqual(annotations["src_zprof"]["style"], {"dash": "dash"})
+        self.assertEqual(annotations["src_zprof"]["text"], "A")
+        self.assertTrue(annotations["src_zprof"]["shown"])
+        self.assertFalse(annotations["src_cut"]["shown"])
+        self.assertEqual(annotations["src_cut"]["color"], self.color(cut))
+
+    def test_the_drawing_tools_treat_marks_as_marks(self) -> None:
+        item = self.save_profile(RECTANGLE)
+        self.window.toggle_drawing_tools(self.display)
+        palette = self.window.drawing_palette
+        layer = self.layer
+        layer.select([self.mark_id(item)])
+        self.assertTrue(palette.btn_delete.isEnabled())
+        self.assertEqual(palette.btn_delete.toolTip(), "Hide on image (⌫)")
+        self.assertFalse(palette.btn_duplicate.isEnabled())
+        self.assertTrue(palette.spin_font.isEnabled())
+        self.assertTrue(palette.btn_clear_all.isEnabled())
+        menu = layer.build_context_menu()
+        texts = {action.text(): action for action in menu.actions() if action.text()}
+        self.assertIn("Edit label…", texts)
+        self.assertIn("Hide on image", texts)
+        self.assertFalse(texts["Duplicate"].isEnabled())
+        self.assertFalse(texts["Pin to window"].isEnabled())
+        menu.deleteLater()
+        text_id = layer.add_record({"kind": "text", "points": [[2, 2]], "text": "x"})
+        layer.select([text_id, self.mark_id(item)])
+        self.assertEqual(palette.btn_delete.toolTip(), "Delete (⌫)")
+        palette.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

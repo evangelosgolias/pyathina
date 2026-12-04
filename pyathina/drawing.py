@@ -40,6 +40,23 @@ pinned to the image, with the fields of pyathina.measurement_marks. Their
 label follows their points. A mark belongs to one layer of a stack
 (``"layer"``) and shows only there; the other objects show on every layer.
 They are saved under their own metadata key (see measurement_marks).
+
+The mark of a saved profile (where it was measured: a z-profile's region,
+the line of a line, XPS or plane profile) is a drawing object of kind
+``"profile"``, pinned to the image, on every layer. It is not saved with the
+image: the saved profile keeps it (its color, label, style and whether it
+shows), and the image window makes the record from that. Its place cannot
+change, as it shows where the profile was measured; Delete and Clear all
+hide it (``"hidden"``) instead of removing it. Its record adds::
+
+    "shape": "rectangle" | "ellipse" | "polygon" | "point" | "line",
+    "source": "…",           # the saved profile's item id
+    "text": "…",             # its label; "default_text" when cleared
+    "default_text": "…",     # the profile's name, without the image's
+    "hidden": False,
+    "band": [[x, y]] * 4,    # a line: the width it was averaged over
+    "ends": ["#…", "#…"],    # a line: the colors of its start and end
+    "xps": [{"label", "color", "point", "segment"}, …],  # XPS energies
 """
 
 from __future__ import annotations
@@ -102,19 +119,32 @@ DRAWING_METADATA_KEY = "pyathina_drawing"
 LEGACY_SCALE_BAR_KEY = "pyathina_scale_bar"
 LEGACY_COLOR_WHEEL_KEY = "pyathina_color_wheel"
 
+PROFILE_KIND = "profile"
+PROFILE_SHAPES = {  # shape: how many points (a polygon: at least)
+    "rectangle": 2, "ellipse": 2, "polygon": 3, "point": 1, "line": 2,
+}
 KINDS = (
     "text", "line", "rectangle", "ellipse", "polygon", "scalebar", "colorwheel",
-    *MARK_KINDS,
+    *MARK_KINDS, PROFILE_KIND,
 )
 # Keys to the image: they stay true on images made from it.
 KEY_KINDS = ("scalebar", "colorwheel")
+# Objects that measure the image: they stay on it (pinned to the image).
+MEASURE_KINDS = (*MARK_KINDS, PROFILE_KIND)
+# Where a saved profile's label may hang from its point, in order of
+# preference: the fraction of its width and height left of and above it.
+TAG_ANCHORS = (
+    (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0),  # beside the point
+    (0.0, 2.0), (1.0, 2.0), (0.0, -1.0), (1.0, -1.0),  # one line further
+    (0.0, 3.0), (1.0, 3.0), (0.0, -2.0), (1.0, -2.0),
+)
 # Tools: "arrow" draws a line with a head at its end.
 TOOLS = ("select", "text", "line", "arrow", "rectangle", "ellipse", "polygon")
 PINS = ("image", "window")
 DASHES = ("solid", "dash", "dot")
 _MIN_POINTS = {
     "text": 1, "line": 2, "rectangle": 2, "ellipse": 2, "polygon": 3,
-    "scalebar": 1, "colorwheel": 1, "distance": 2, "angle": 3,
+    "scalebar": 1, "colorwheel": 1, "distance": 2, "angle": 3, PROFILE_KIND: 1,
 }
 
 DEFAULT_STYLE: dict = {
@@ -147,6 +177,18 @@ KIND_STYLES: dict[str, dict] = {
         for kind in MARK_KINDS
     },
 }
+# A saved profile's mark: line = its outline, its label's text and frame
+# (the color of the saved profile), fill = the box behind the label.
+PROFILE_STYLE = {
+    **DEFAULT_STYLE,
+    "line_color": "#e53935",
+    "line_width": 3.0,
+    "fill_color": "#ffffff",
+    "fill_opacity": 0.82,
+    "font_size": 13.0,
+}
+KIND_STYLES[PROFILE_KIND] = PROFILE_STYLE
+LINE_END_COLORS = ("#1976d2", "#d32f2f")  # a line's start and end
 
 _ARROWS = {  # arrow key: (dx, dy) in screen pixels
     Qt.Key.Key_Left: (-1.0, 0.0),
@@ -171,6 +213,11 @@ _MARK_DOT = 4.0  # radius of a mark's end points, pixels
 _MARK_ARC = 18.0  # radius of an angle mark's arc, pixels
 _MARK_GAP = 3.0  # between a mark and its label
 _MARK_PADDING = (4.0, 1.0)  # around a mark's label (x, y)
+_PROFILE_POINT = 6.0  # half the arms of a point's ×, pixels
+_PROFILE_END = 4.5  # half a line's end squares, pixels
+_PROFILE_BAND_ALPHA = 55  # the width a line was averaged over
+_PROFILE_XPS_WIDTH = 4.0  # an XPS energy's line across, pixels
+_TAG_PADDING = (4.0, 2.0)  # around a saved profile's label (x, y)
 
 
 # ------------------------------------------------------------------ records
@@ -277,6 +324,12 @@ def normalize_record(value) -> dict | None:
         points = points[:1]
     elif kind == "angle":
         points = points[:3]
+    elif kind == PROFILE_KIND:
+        shape = str(value.get("shape", ""))
+        if shape not in PROFILE_SHAPES or len(points) < PROFILE_SHAPES[shape]:
+            return None
+        if shape != "polygon":
+            points = points[:PROFILE_SHAPES[shape]]
     record = {
         "id": str(value.get("id") or uuid.uuid4().hex),
         "kind": kind,
@@ -287,6 +340,8 @@ def normalize_record(value) -> dict | None:
     if kind in MARK_KINDS:  # on a feature of the image
         record["pin"] = "image"
         record.update(mark_fields(value))
+    elif kind == PROFILE_KIND:  # where a profile was measured
+        record.update(_profile_fields(value))
     if kind == "text":
         text = str(value.get("text", ""))
         if not text.strip():
@@ -314,6 +369,68 @@ def normalize_record(value) -> dict | None:
     return record
 
 
+def _finite_points(values, count: int | None = None) -> list[list[float]] | None:
+    """[[x, y], …] from saved points; None when one is not a pair of finite
+    numbers, or there are not ``count`` of them."""
+    if not isinstance(values, (list, tuple)):
+        return None
+    points = []
+    for point in values:
+        try:
+            x, y = float(point[0]), float(point[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            return None
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        points.append([x, y])
+    if count is not None and len(points) != count:
+        return None
+    return points
+
+
+def _profile_fields(value: dict) -> dict:
+    """A saved profile's mark: the fields next to id, kind, pin, points and
+    style (see the module's notes)."""
+    shape = str(value["shape"])
+    default_text = str(value.get("default_text") or "")
+    fields = {
+        "pin": "image",
+        "shape": shape,
+        "source": str(value.get("source") or ""),
+        "text": str(value.get("text") or "").strip() or default_text,
+        "default_text": default_text,
+        "hidden": bool(value.get("hidden", False)),
+    }
+    if shape != "line":
+        return fields
+    band = _finite_points(value.get("band"), 4)
+    if band is not None:
+        fields["band"] = band
+    ends = value.get("ends")
+    if not (isinstance(ends, (list, tuple)) and len(ends) == 2):
+        ends = LINE_END_COLORS
+    fields["ends"] = [
+        _color_or(color, default) for color, default in zip(ends, LINE_END_COLORS)
+    ]
+    markers = []
+    for marker in value.get("xps") or []:
+        if not isinstance(marker, dict):
+            continue
+        point = _finite_points([marker.get("point")], 1)
+        segment = _finite_points(marker.get("segment"), 2)
+        if point is None or segment is None:
+            continue
+        markers.append({
+            "label": str(marker.get("label", "")),
+            "color": _color_or(marker.get("color"), "#000000"),
+            "point": point[0],
+            "segment": segment,
+        })
+    if markers:
+        fields["xps"] = markers
+    return fields
+
+
 def normalize_records(values) -> list[dict]:
     """The drawable records among saved ones, ids made unique."""
     records: list[dict] = []
@@ -335,7 +452,12 @@ def saved_records(attrs) -> list[dict]:
     the measurement marks."""
     attrs = attrs if hasattr(attrs, "get") else {}
     drawing = attrs.get(DRAWING_METADATA_KEY, [])
-    values = list(drawing) if isinstance(drawing, (list, tuple)) else []
+    values = [
+        value
+        for value in (drawing if isinstance(drawing, (list, tuple)) else [])
+        # Saved profiles keep their marks; none is saved with the image.
+        if not (isinstance(value, dict) and value.get("kind") == PROFILE_KIND)
+    ]
     ids = {str(value.get("id")) for value in values if isinstance(value, dict)}
     values += [
         record for record in legacy_key_records(attrs) if record["id"] not in ids
@@ -383,6 +505,20 @@ def legacy_key_records(attrs) -> list[dict]:
 # ---------------------------------------------------------------- geometry
 def _rect(points: list[QPointF]) -> QRectF:
     return QRectF(points[0], points[1]).normalized()
+
+
+def rect_area(rect: QRectF) -> float:
+    return max(0.0, rect.width()) * max(0.0, rect.height())
+
+
+def _tag_rect(point: QPointF, size: tuple[float, float], anchor) -> QRectF:
+    """A label of ``size`` hanging from ``point`` by ``anchor`` (one of
+    TAG_ANCHORS)."""
+    width, height = size
+    return QRectF(
+        point.x() - anchor[0] * width, point.y() - anchor[1] * height,
+        width, height,
+    )
 
 
 def _rect_handles(rect: QRectF) -> list[QPointF]:
@@ -523,6 +659,9 @@ class DrawingItem(pg.GraphicsObject):
         self._label_center = QPointF()
         self._label_angle = 0.0  # degrees, clockwise on screen
         self._label_size = (0.0, 0.0)
+        self._band: list[QPointF] = []  # a saved profile's line: its width
+        self._markers: list[tuple[str, list[QPointF]]] = []  # XPS energies
+        self._tags: list[dict] = []  # a saved profile's labels
         self._bounds = QRectF()
         self.setAcceptHoverEvents(True)
         self.relayout()
@@ -571,10 +710,78 @@ class DrawingItem(pg.GraphicsObject):
             self._layout_color_wheel()
         elif self.kind in MARK_KINDS:
             self._layout_mark()
+        elif self.kind == PROFILE_KIND:
+            self._layout_profile()
+        self._update_bounds()
+
+    def _update_bounds(self) -> None:
+        self.prepareGeometryChange()
         self._bounds = self._outline_rect().adjusted(
             *(-self._margin(),) * 2, *(self._margin(),) * 2
         )
         self.update()
+
+    def _layout_profile(self) -> None:
+        """A saved profile's band and XPS energies on screen, and its labels
+        where they hung before: the layer places them (place_tags)."""
+        record = self.record
+        to_screen = self.layer.to_screen
+        self._band = [to_screen(point, "image") for point in record.get("band", [])]
+        markers = record.get("xps", [])
+        self._markers = [
+            (marker["color"], [to_screen(p, "image") for p in marker["segment"]])
+            for marker in markers
+        ]
+        labels = [(record["text"], self.style["line_color"], self._points[0])]
+        labels += [
+            (marker["label"], marker["color"], to_screen(marker["point"], "image"))
+            for marker in markers
+        ]
+        metrics = QFontMetricsF(text_font(self.style))
+        pad_x, pad_y = _TAG_PADDING
+        anchors = [tag["anchor"] for tag in self._tags]
+        self._tags = []
+        for index, (text, color, point) in enumerate(labels):
+            size = (
+                metrics.horizontalAdvance(text) + 2.0 * pad_x,
+                metrics.height() + 2.0 * pad_y,
+            )
+            anchor = anchors[index] if index < len(anchors) else TAG_ANCHORS[0]
+            self._tags.append({
+                "text": text, "color": color, "point": point, "size": size,
+                "anchor": anchor, "rect": _tag_rect(point, size, anchor),
+            })
+
+    def place_tags(self, area: QRectF, taken: list[QRectF]) -> None:
+        """Hang each of a saved profile's labels on the side of its point
+        where it shows whole and clear of the labels in ``taken`` (screen
+        rectangles), and add them there."""
+        for tag in self._tags:
+            boxes = [
+                (anchor, _tag_rect(tag["point"], tag["size"], anchor))
+                for anchor in TAG_ANCHORS
+            ]
+            reach = QRectF(boxes[0][1])
+            for _anchor, box in boxes[1:]:
+                reach = reach.united(box)
+            # Only the labels where this one may hang can cover it.
+            nearby = [other for other in taken if other.intersects(reach)]
+            best = None
+            for anchor, box in boxes:
+                hidden = rect_area(box) - rect_area(box.intersected(area)) + sum(
+                    rect_area(box.intersected(other)) for other in nearby
+                )
+                if best is None or hidden < best[0] - 0.5:
+                    best = (hidden, anchor, box)
+                if hidden < 0.5:
+                    break
+            tag["anchor"], tag["rect"] = best[1], best[2]
+            taken.append(best[2])
+        self._update_bounds()
+
+    def tags(self) -> list[tuple[str, QRectF]]:
+        """A saved profile's labels and where they are on screen."""
+        return [(tag["text"], QRectF(tag["rect"])) for tag in self._tags]
 
     def label(self) -> str:
         """A scale bar's label: its length and the X-axis units."""
@@ -724,6 +931,19 @@ class DrawingItem(pg.GraphicsObject):
             return QPolygonF(self._points).boundingRect().united(
                 self.label_polygon().boundingRect()
             )
+        if self.kind == PROFILE_KIND:
+            reach = {"point": _PROFILE_POINT, "line": _PROFILE_END}.get(
+                self.record["shape"], 0.0
+            )
+            rect = QPolygonF(self._points).boundingRect().adjusted(
+                -reach, -reach, reach, reach
+            )
+            for points in (self._band, *(line for _c, line in self._markers)):
+                if points:
+                    rect = rect.united(QPolygonF(points).boundingRect())
+            for tag in self._tags:
+                rect = rect.united(tag["rect"])
+            return rect
         polygon = QPolygonF(self._points)
         return polygon.boundingRect()
 
@@ -754,6 +974,31 @@ class DrawingItem(pg.GraphicsObject):
             path.closeSubpath()
         elif self.kind in MARK_KINDS:
             path = self._mark_path()
+        elif self.kind == PROFILE_KIND:
+            path = self._profile_path()
+        return path
+
+    def _profile_path(self) -> QPainterPath:
+        """A saved profile's region, line or point (an ×) on screen."""
+        path = QPainterPath()
+        points = self._points
+        shape = self.record["shape"]
+        if shape == "rectangle":
+            path.addRect(_rect(points))
+        elif shape == "ellipse":
+            path.addEllipse(_rect(points))
+        elif shape == "polygon":
+            path.addPolygon(QPolygonF(points))
+            path.closeSubpath()
+        elif shape == "line":
+            path.moveTo(points[0])
+            path.lineTo(points[1])
+        else:
+            center, arm = points[0], _PROFILE_POINT
+            path.moveTo(center + QPointF(-arm, -arm))
+            path.lineTo(center + QPointF(arm, arm))
+            path.moveTo(center + QPointF(-arm, arm))
+            path.lineTo(center + QPointF(arm, -arm))
         return path
 
     def shape(self) -> QPainterPath:  # noqa: N802 (Qt API)
@@ -766,6 +1011,12 @@ class DrawingItem(pg.GraphicsObject):
             label = QPainterPath()
             label.addPolygon(self.label_polygon())
             path = path.united(label)
+        elif self.kind == PROFILE_KIND:
+            # The outline and the labels; not the inside of a region.
+            for _text, rect in self.tags():
+                label = QPainterPath()
+                label.addRect(rect)
+                path = path.united(label)
         elif self.kind in ("text", "scalebar", "colorwheel") or (
             self.style["fill_color"] is not None
         ):
@@ -828,6 +1079,8 @@ class DrawingItem(pg.GraphicsObject):
             self._paint_color_wheel(painter)
         elif self.kind in MARK_KINDS:
             self._paint_mark(painter)
+        elif self.kind == PROFILE_KIND:
+            self._paint_profile(painter)
         elif self.kind == "line":
             painter.setPen(_pen(style))
             start, end = self._line_ends()
@@ -920,6 +1173,47 @@ class DrawingItem(pg.GraphicsObject):
         painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), self._label_text)
         painter.restore()
 
+    def _paint_profile(self, painter: QPainter) -> None:
+        style = self.style
+        color = QColor(style["line_color"])
+        if len(self._band) == 4:
+            band = QColor(color)
+            band.setAlpha(_PROFILE_BAND_ALPHA)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(band)
+            painter.drawPolygon(QPolygonF(self._band))
+        painter.setPen(_pen(style))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(self._profile_path())
+        for marker_color, segment in self._markers:
+            pen = QPen(QColor(marker_color))
+            pen.setWidthF(_PROFILE_XPS_WIDTH)
+            painter.setPen(pen)
+            painter.drawLine(segment[0], segment[1])
+        if self.record["shape"] == "line":
+            painter.setPen(QPen(QColor("#ffffff"), 1.0))
+            size = 2.0 * _PROFILE_END
+            for point, end_color in zip(self._points, self.record["ends"]):
+                painter.setBrush(QColor(end_color))
+                painter.drawRect(QRectF(
+                    point.x() - _PROFILE_END, point.y() - _PROFILE_END, size, size
+                ))
+        painter.setFont(text_font(style))
+        for index, tag in enumerate(self._tags):
+            tag_color = QColor(tag["color"])
+            # The label in the mark's fill; the XPS energies' as before.
+            boxed = index > 0 or style["fill_color"] is not None
+            if boxed:
+                painter.setPen(QPen(tag_color, 1.0))
+                painter.setBrush(
+                    _fill(style) if index == 0 else QColor(255, 255, 255, 210)
+                )
+                painter.drawRect(tag["rect"])
+            painter.setPen(tag_color)
+            painter.drawText(
+                tag["rect"], int(Qt.AlignmentFlag.AlignCenter), tag["text"]
+            )
+
     def _paint_color_wheel(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(self._wheel_rect, self.layer.wheel_image(self.record))
@@ -962,7 +1256,9 @@ class DrawingItem(pg.GraphicsObject):
         outline.setWidthF(1.0)
         outline.setStyle(Qt.PenStyle.DashLine)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if self.kind in ("text", "rectangle", "ellipse", "scalebar", "colorwheel"):
+        if self.kind in (
+            "text", "rectangle", "ellipse", "scalebar", "colorwheel", PROFILE_KIND
+        ):
             painter.setPen(outline)
             painter.drawRect(self._outline_rect())
         painter.setPen(QPen(QColor("#1e88e5"), 1.2))
@@ -985,11 +1281,13 @@ class DrawingItem(pg.GraphicsObject):
         event.acceptClicks(Qt.MouseButton.LeftButton)
         event.acceptClicks(Qt.MouseButton.RightButton)
         handle = self.handle_at(event.pos())
-        self.setCursor(
-            Qt.CursorShape.CrossCursor
-            if handle is not None
-            else Qt.CursorShape.SizeAllCursor
-        )
+        if self.kind == PROFILE_KIND:  # stays where it was measured
+            cursor = Qt.CursorShape.ArrowCursor
+        elif handle is not None:
+            cursor = Qt.CursorShape.CrossCursor
+        else:
+            cursor = Qt.CursorShape.SizeAllCursor
+        self.setCursor(cursor)
 
     def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
         if not self.layer.accepts_object_mouse() or not self._hit(event.pos()):
@@ -1117,6 +1415,18 @@ def ask_mark_label(parent, prefix: str, kind: str) -> str | None:
     return str(value) if accepted else None
 
 
+def ask_profile_label(parent, text: str, default: str) -> str | None:
+    """Ask for a saved profile's label on the image; empty gives back
+    ``default`` (its name). None when cancelled."""
+    value, accepted = QInputDialog.getText(
+        parent,
+        "Edit label",
+        f"Label (empty: {default}):" if default else "Label:",
+        text=text,
+    )
+    return str(value) if accepted else None
+
+
 def ask_scale_bar_length(parent, current: float, units: str) -> float | None:
     """Ask for a scale bar's length in X-axis units; None when cancelled."""
     unit_text = f" ({units})" if units else " (X-axis units)"
@@ -1204,6 +1514,7 @@ class DrawingLayer(QObject):
         self._ask_length = length_editor or ask_scale_bar_length
         self._ask_range = range_editor or ask_wheel_range
         self._ask_mark_label = mark_editor or ask_mark_label
+        self._ask_profile_label = ask_profile_label
         self.x_units = ""  # for scale bar labels
         self.mark_units = ""  # for measurement marks: the axes' common unit
         # The stack layer shown; a mark shows only on its own layer.
@@ -1315,7 +1626,10 @@ class DrawingLayer(QObject):
     # ------------------------------------------------------------- layers
     def shown(self, record: dict) -> bool:
         """Whether an object shows on the current layer: a mark only on its
-        own layer, everything else on all."""
+        own layer, a hidden saved profile's mark on none, everything else
+        on all."""
+        if record.get("hidden"):
+            return False
         layer = record.get("layer")
         return (
             layer is None
@@ -1482,6 +1796,7 @@ class DrawingLayer(QObject):
         for record in normalize_records(records):
             self._items.append(self._make_item(record))
         self._restack()
+        self.place_profile_labels()
         self.selection_changed.emit()
 
     def _make_item(self, record: dict) -> DrawingItem:
@@ -1515,19 +1830,33 @@ class DrawingLayer(QObject):
         for item in (self._creating, self._polygon):
             if item is not None:
                 item.relayout()
+        self.place_profile_labels()
         self.canvas.refresh()
+
+    def place_profile_labels(self) -> None:
+        """Hang the labels of the saved profiles' marks shown where each
+        shows whole and clear of the others."""
+        area = QRectF(self.view_box.boundingRect())
+        if area.isEmpty():
+            return
+        taken: list[QRectF] = []
+        for item in self._items:
+            if item.kind == PROFILE_KIND and item.isVisible():
+                item.place_tags(area, taken)
 
     # --------------------------------------------------------------- undo
     def _snapshot(self) -> list[dict]:
         return self.records()
 
     def _commit(self, before: list[dict]) -> None:
-        if before == self.records():
+        after = self.records()
+        if before == after:
             return
+        self.place_profile_labels()
         self._undo.append(before)
         del self._undo[:-_UNDO_DEPTH]
         self._redo.clear()
-        self.changed.emit(self.records())
+        self.changed.emit(after)
 
     def can_undo(self) -> bool:
         return bool(self._undo)
@@ -1676,30 +2005,32 @@ class DrawingLayer(QObject):
     def delete_selected(self) -> bool:
         if not self._selected:
             return False
-        before = self._snapshot()
-        for item in [i for i in self._items if i.object_id in self._selected]:
-            self._items.remove(item)
-            self._discard_item(item)
-        self._selected = []
-        self._restack()
-        self._update_selection_marks()
-        self._commit(before)
-        return True
+        return self.remove_objects(self._selected)
 
     def clear_all(self) -> bool:
         """Remove every object shown, the scale bars, wheels and this
-        layer's marks too (one undo step); marks of other layers stay."""
+        layer's marks too, and hide the saved profiles' marks (one undo
+        step); marks of other layers stay."""
         self._cancel_creation()
         return self.remove_objects([item.object_id for item in self.shown_items()])
 
     def remove_objects(self, object_ids) -> bool:
-        """Remove these objects, shown or not (one undo step)."""
+        """Remove these objects, shown or not (one undo step). A saved
+        profile's mark is hidden: the saved profile keeps it."""
         doomed = {str(object_id) for object_id in object_ids}
-        removed = [item for item in self._items if item.object_id in doomed]
+        removed = [
+            item for item in self._items
+            if item.object_id in doomed
+            and not (item.kind == PROFILE_KIND and item.record.get("hidden"))
+        ]
         if not removed:
             return False
         before = self._snapshot()
         for item in removed:
+            if item.kind == PROFILE_KIND:
+                item.record["hidden"] = True
+                item.setVisible(False)
+                continue
             self._items.remove(item)
             self._discard_item(item)
         self._selected = [i for i in self._selected if i not in doomed]
@@ -1718,9 +2049,15 @@ class DrawingLayer(QObject):
     def duplicate_selected(self, offset: float = 12.0) -> list[str]:
         if not self._selected:
             return []
+        chosen = [
+            i for i in self._items
+            if i.object_id in self._selected and i.kind != PROFILE_KIND
+        ]
+        if not chosen:  # a saved profile has one mark
+            return []
         before = self._snapshot()
         new_ids = []
-        for item in [i for i in self._items if i.object_id in self._selected]:
+        for item in chosen:
             record = copy.deepcopy(item.record)
             record["id"] = uuid.uuid4().hex
             if item.kind in MARK_KINDS:
@@ -1761,7 +2098,7 @@ class DrawingLayer(QObject):
         objects drawn from now on (not when styling a scale bar or wheel)."""
         changes = {k: v for k, v in dict(changes).items() if k in DEFAULT_STYLE}
         chosen = [i for i in self._items if i.object_id in self._selected]
-        if not any(item.kind in (*KEY_KINDS, *MARK_KINDS) for item in chosen):
+        if not any(item.kind in (*KEY_KINDS, *MEASURE_KINDS) for item in chosen):
             self.default_style = normalize_style({**self.default_style, **changes})
         if not chosen:
             return
@@ -1783,8 +2120,8 @@ class DrawingLayer(QObject):
             return
         before = self._snapshot()
         for item in self._items:
-            if item.kind in MARK_KINDS:
-                continue  # a mark measures the image: pinned to it
+            if item.kind in MEASURE_KINDS:
+                continue  # it measures the image: pinned to it
             if item.object_id in self._selected and item.record["pin"] != pin:
                 screen = item.screen_points()
                 item.record["pin"] = pin
@@ -1799,14 +2136,15 @@ class DrawingLayer(QObject):
             return False
         before = self._snapshot()
         for item in self._items:
-            if item.object_id in self._selected:
+            if item.object_id in self._selected and item.kind != PROFILE_KIND:
                 self._move_item(item, item.screen_points(), QPointF(dx, dy))
         self._commit(before)
         return True
 
     def edit_object(self, object_id: str) -> None:
         """Double-click: change a text's text, a scale bar's length, a
-        color wheel's first and last value or a mark's label."""
+        color wheel's first and last value or a mark's label (a saved
+        profile's too)."""
         item = self.item(object_id)
         if item is None:
             return
@@ -1842,6 +2180,14 @@ class DrawingLayer(QObject):
             if prefix is None or not prefix.strip():
                 return
             record["name"] = prefix.strip()
+        elif item.kind == PROFILE_KIND:
+            default = str(record.get("default_text", ""))
+            text = self._ask_profile_label(
+                self._dialog_parent, str(record.get("text", "")), default
+            )
+            if text is None:
+                return
+            record["text"] = text.strip() or default
         else:
             return
         item.relayout()
@@ -1862,6 +2208,9 @@ class DrawingLayer(QObject):
         moving = [item] if handle is not None else [
             i for i in self._items if i.object_id in self._selected
         ]
+        if item.kind == PROFILE_KIND:  # it stays where it was measured
+            moving = []
+        moving = [i for i in moving if i.kind != PROFILE_KIND]
         self._drag = {
             "before": self._snapshot(),
             "handle": handle,
@@ -2189,15 +2538,19 @@ class DrawingLayer(QObject):
             "colorwheel": "Edit first and last value…",
             "distance": "Edit label…",
             "angle": "Edit label…",
+            PROFILE_KIND: "Edit label…",
         }
         if len(selected) == 1 and selected[0].kind in edits:
             object_id = selected[0].object_id
             menu.addAction(edits[selected[0].kind]).triggered.connect(
                 lambda _checked=False: self.edit_object(object_id)
             )
-        menu.addAction("Duplicate").triggered.connect(
+        duplicate = menu.addAction("Duplicate")
+        duplicate.triggered.connect(
             lambda _checked=False: self.duplicate_selected()
         )
+        # A saved profile has one mark.
+        duplicate.setEnabled(any(i.kind != PROFILE_KIND for i in selected))
         menu.addAction("Bring to front").triggered.connect(
             lambda _checked=False: self.bring_to_front()
         )
@@ -2207,7 +2560,7 @@ class DrawingLayer(QObject):
         menu.addSeparator()
         pins = {item.record["pin"] for item in selected}
         only_marks = bool(selected) and all(
-            item.kind in MARK_KINDS for item in selected
+            item.kind in MEASURE_KINDS for item in selected
         )
         for pin, text in (("image", "Pin to image"), ("window", "Pin to window")):
             action = QAction(text, menu)
@@ -2219,7 +2572,11 @@ class DrawingLayer(QObject):
             )
             menu.addAction(action)
         menu.addSeparator()
-        menu.addAction("Delete").triggered.connect(
+        # A saved profile's mark is hidden, not deleted: say so.
+        only_profiles = bool(selected) and all(
+            item.kind == PROFILE_KIND for item in selected
+        )
+        menu.addAction("Hide on image" if only_profiles else "Delete").triggered.connect(
             lambda _checked=False: self.delete_selected()
         )
         return menu

@@ -104,8 +104,10 @@ Image display windows
    Fits the image tightly inside the graph area to reduce margins.
 
 ``Show saved profiles``
-   Redraws saved line, z, plane, and XPS sampling geometries on demand. Profile
-   markings are not shown automatically when a dataset is redisplayed.
+   Opens an overview of the image's saved line, z, plane and XPS profiles,
+   each drawn on the image in its own color. On the image itself, **On
+   image** in a saved profile's window shows or hides its mark, which stays
+   as it is when the dataset is shown again (:ref:`drawing`).
 
 Profilers
 ---------

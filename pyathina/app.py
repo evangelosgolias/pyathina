@@ -259,6 +259,9 @@ from pyathina.drawing import (
     DRAWING_METADATA_KEY,
     LEGACY_COLOR_WHEEL_KEY,
     LEGACY_SCALE_BAR_KEY,
+    PROFILE_KIND,
+    PROFILE_STYLE,
+    normalize_style,
 )
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.info_cursor import info_cursor_for
@@ -621,7 +624,6 @@ class MainWindow(QMainWindow):
             str,
             InteractiveXMCDWindow,
         ] = {}
-        self._analysis_annotation_visibility: dict[str, bool] = {}
         self._linked_views: dict[str, str] = {}
         self._syncing_linked_view = False
         self._syncing_linked_frame = False
@@ -5470,7 +5472,6 @@ class MainWindow(QMainWindow):
         self.interactive_xmcd_windows.clear()
         self._interactive_xmcd_items.clear()
         self._interactive_xmcd_windows.clear()
-        self._analysis_annotation_visibility.clear()
         for _profile_id, window in list(self._all_saved_profile_entries()):
             window.close()
         self.saved_profile_windows.clear()
@@ -6330,25 +6331,13 @@ class MainWindow(QMainWindow):
             )
             if isinstance(annotation, dict):
                 annotation["label"] = item.name
-                if item.profile is not None:
-                    item.profile.attrs[
-                        ANALYSIS_METADATA_KEY
-                    ] = analysis_metadata_value
-                elif item.stack is not None:
-                    item.stack.data_array.attrs[
-                        ANALYSIS_METADATA_KEY
-                    ] = analysis_metadata_value
+                self._store_analysis_metadata(item, analysis_metadata_value)
                 source = analysis_metadata_value.get("source", {})
-                source_display = self.stack_display_windows.get(
+                self._refresh_source_annotations(
                     str(source.get("item_id", ""))
                     if isinstance(source, dict)
                     else ""
                 )
-                if source_display is not None:
-                    source_display.viewer.remove_analysis_annotation(
-                        str(annotation["id"])
-                    )
-                self.set_analysis_geometry_visible(item.item_id, True)
         displays = self._stack_displays_for_item(item.item_id)
         for display in displays:
             display.setWindowTitle(item.name)
@@ -8025,11 +8014,17 @@ class MainWindow(QMainWindow):
 
     def _save_drawing_state(self, item_id: str, records) -> None:
         """Keep the drawing in the dataset's metadata: the objects under the
-        drawing key, the measurement marks under theirs. The dataset's
-        other windows show the change."""
+        drawing key, the measurement marks under theirs; the saved profiles'
+        marks with the saved profiles. The dataset's other windows show the
+        change."""
         item = self.experiment.get(str(item_id))
         if item is None or item.stack is None or not isinstance(records, list):
             return
+        self._store_profile_marks(item.item_id, records)
+        records = [
+            record for record in records
+            if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND)
+        ]
         stack = item.stack
         drawings, marks = split_records(
             records, mark_units(stack.axis_units("x"), stack.axis_units("y"))
@@ -11817,8 +11812,11 @@ class MainWindow(QMainWindow):
             self.stack_display_windows[item_id] = window
         else:
             self.additional_stack_display_windows[display_id] = window
-        if display_id == item.item_id:
-            self._refresh_source_annotations(item_id)
+        # The marks of the dataset's saved profiles, on its drawing layer.
+        window.profile_marks = lambda source_id=item.item_id: (
+            self._profile_mark_specs(source_id)
+        )
+        window.load_drawing()
         # Beside the Data Browser, in the next free spot.
         place_beside(window, self)
         size_before_show = window.size()
@@ -11867,10 +11865,7 @@ class MainWindow(QMainWindow):
                     "#000000",
                 )
             ),
-            annotation_visible=self._analysis_annotation_visibility.get(
-                item.item_id,
-                False,
-            ),
+            annotation_visible=self._profile_mark_shown(item),
             parent=self,
         )
         display_id = self.saved_profile_registry.register(
@@ -12016,34 +12011,156 @@ class MainWindow(QMainWindow):
         return analysis_tag(label, names)
 
     def _refresh_source_annotations(self, source_item_id: str) -> None:
-        displays = self._stack_displays_for_item(str(source_item_id))
-        if not displays:
-            return
-        for analysis_item in self.experiment.items():
-            resolved = self._analysis_annotation(analysis_item)
+        """Show the marks of an image's saved profiles as they are now, in
+        every window of the image (on its drawing layer)."""
+        for display in self._stack_displays_for_item(str(source_item_id)):
+            display.load_drawing()
+
+    @staticmethod
+    def _stored_analysis_metadata(item: ExperimentItem) -> dict | None:
+        """An item's analysis metadata as kept, not a copy: only read it
+        (get_analysis_metadata gives a copy to change)."""
+        if item.profile is not None:
+            metadata = item.profile.attrs.get(ANALYSIS_METADATA_KEY)
+        elif item.stack is not None:
+            metadata = item.stack.data_array.attrs.get(ANALYSIS_METADATA_KEY)
+        else:
+            return None
+        return metadata if isinstance(metadata, dict) else None
+
+    def _stored_mark(
+        self, item: ExperimentItem | None, source_item_id: str
+    ) -> tuple[dict, dict] | None:
+        """A saved profile's metadata and annotation as kept (only read
+        them), when it is a saved profile of this image with a mark."""
+        metadata = None if item is None else self._stored_analysis_metadata(item)
+        if metadata is None:
+            return None
+        source = metadata.get("source")
+        annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
+        if (
+            isinstance(source, dict)
+            and str(source.get("item_id", "")) == str(source_item_id)
+            and isinstance(annotation, dict)
+            and isinstance(metadata.get("geometry"), dict)
+        ):
+            return metadata, annotation
+        return None
+
+    def _profile_mark_specs(self, source_item_id: str) -> list[dict]:
+        """The marks of an image's saved profiles, for its windows to draw
+        (StackDisplayWindow.profile_marks): where each was measured, its
+        label, style and whether it shows, as the saved profile keeps them."""
+        specs = []
+        for item in self.experiment.items():
+            resolved = self._stored_mark(item, source_item_id)
             if resolved is None:
                 continue
             metadata, annotation = resolved
-            source = metadata.get("source", {})
-            if (
-                not isinstance(source, dict)
-                or str(source.get("item_id", "")) != str(source_item_id)
-            ):
+            default = self._analysis_tag(
+                metadata, str(annotation.get("label", item.name))
+            )
+            style = annotation.get("style")
+            specs.append({
+                "mark_id": f"{PROFILE_KIND}-{item.item_id}",
+                "geometry": metadata["geometry"],
+                "source": item.item_id,
+                "text": str(annotation.get("text") or default),
+                "default_text": default,
+                "style": {
+                    **(style if isinstance(style, dict) else {}),
+                    "line_color": str(annotation.get("color", "#000000")),
+                },
+                "hidden": not bool(annotation.get("shown", False)),
+            })
+        return specs
+
+    def _profile_mark_shown(self, item: ExperimentItem) -> bool:
+        """Whether a saved profile's mark shows on its image (never when
+        the image is gone)."""
+        resolved = self._analysis_annotation(item)
+        if resolved is None or not resolved[1].get("shown", False):
+            return False
+        source = resolved[0].get("source")
+        source_item = (
+            self.experiment.get(str(source.get("item_id", "")))
+            if isinstance(source, dict)
+            else None
+        )
+        return source_item is not None and source_item.stack is not None
+
+    @staticmethod
+    def _store_analysis_metadata(item: ExperimentItem, metadata: dict) -> None:
+        if item.profile is not None:
+            item.profile.attrs[ANALYSIS_METADATA_KEY] = metadata
+        elif item.stack is not None:
+            item.stack.data_array.attrs[ANALYSIS_METADATA_KEY] = metadata
+
+    def _sync_source_buttons(self, item_id: str, shown: bool) -> None:
+        """The On image buttons of a saved profile's windows."""
+        for profile_window in self._saved_profile_viewers_for_item(str(item_id)):
+            if profile_window.chk_show_source.isChecked() != bool(shown):
+                profile_window.chk_show_source.blockSignals(True)
+                profile_window.chk_show_source.setChecked(bool(shown))
+                profile_window.chk_show_source.blockSignals(False)
+
+    def _store_profile_marks(self, source_item_id: str, records: list) -> None:
+        """Keep what was done to saved profiles' marks on an image's drawing
+        layer with the saved profiles: hidden or shown, color, style and
+        label. A saved profile whose mark the window did not have yet is
+        left as it is."""
+        changed = False
+        for record in records:
+            if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND):
                 continue
-            for display in displays:
-                display.viewer.set_analysis_annotation(
-                    str(annotation["id"]),
-                    metadata["geometry"],
-                    color=str(annotation["color"]),
-                    label=self._analysis_tag(
-                        metadata,
-                        str(annotation.get("label", analysis_item.name)),
-                    ),
-                    visible=self._analysis_annotation_visibility.get(
-                        analysis_item.item_id,
-                        False,
-                    ),
-                )
+            item = self.experiment.get(str(record.get("source", "")))
+            stored = self._stored_mark(item, source_item_id)
+            if stored is None:
+                continue
+            before = stored[1]
+            style = normalize_style(record.get("style"), PROFILE_STYLE)
+            annotation = {
+                key: value for key, value in before.items()
+                if key not in ("style", "text")
+            }
+            annotation["color"] = style["line_color"]
+            annotation["shown"] = not bool(record.get("hidden", False))
+            changes = {
+                key: value for key, value in style.items()
+                if key != "line_color" and value != PROFILE_STYLE[key]
+            }
+            if changes:
+                annotation["style"] = changes
+            text = str(record.get("text", "")).strip()
+            if text and text != str(record.get("default_text", "")):
+                annotation["text"] = text
+            if annotation == before:
+                continue
+            changed = True
+            metadata = get_analysis_metadata(item)
+            metadata[ANALYSIS_ANNOTATION_KEY] = annotation
+            self._store_analysis_metadata(item, metadata)
+            if annotation["shown"] != bool(before.get("shown", False)):
+                self._sync_source_buttons(item.item_id, annotation["shown"])
+            if annotation["color"] != before.get("color"):
+                self._recolor_saved_profile(item, annotation["color"])
+        if changed:
+            self._mark_experiment_dirty("profile_marks")
+
+    def _recolor_saved_profile(self, item: ExperimentItem, color: str) -> None:
+        """A saved profile's curve takes the new color of its mark: in its
+        windows and in the saved-profiles overview of its image."""
+        for profile_window in self._saved_profile_viewers_for_item(item.item_id):
+            profile_window._profile_graph_set_target_color("main", color)
+        for display in self._stack_displays_for_item(item.item_id):
+            display.set_analysis_annotation(available=True, color=color)
+        metadata = get_analysis_metadata(item) or {}
+        source = metadata.get("source", {})
+        overview = self.saved_profile_overview_windows.get(
+            str(source.get("item_id", "")) if isinstance(source, dict) else ""
+        )
+        if overview is not None:
+            overview.set_profile_color(item.item_id, color)
 
     def show_analysis_geometry(self, item_id: str) -> None:
         self.set_analysis_geometry_visible(item_id, True)
@@ -12053,6 +12170,8 @@ class MainWindow(QMainWindow):
         item_id: str,
         visible: bool,
     ) -> None:
+        """Show a saved profile's mark on its image (opening the image) or
+        hide it; the saved profile keeps which."""
         analysis_item = self.experiment.get(str(item_id))
         if analysis_item is None:
             return
@@ -12075,41 +12194,20 @@ class MainWindow(QMainWindow):
                     "The source dataset for this profile is no longer "
                     "present in the experiment.",
                 )
+            self._sync_source_buttons(analysis_item.item_id, False)
             return
-        self._analysis_annotation_visibility[analysis_item.item_id] = bool(
-            visible
-        )
+        if bool(annotation.get("shown", False)) != bool(visible):
+            annotation["shown"] = bool(visible)
+            self._store_analysis_metadata(analysis_item, metadata)
+            self._mark_experiment_dirty("profile_marks")
         if visible and source_id not in self.stack_display_windows:
             self.display_experiment_item(source_id)
-        display = self.stack_display_windows.get(source_id)
-        if display is None:
-            return
-        annotation_id = str(annotation["id"])
-        if display.viewer.analysis_annotation_items(annotation_id):
-            display.viewer.set_analysis_annotation_visible(
-                annotation_id,
-                bool(visible),
-            )
-        else:
-            display.viewer.set_analysis_annotation(
-                annotation_id,
-                metadata["geometry"],
-                color=str(annotation["color"]),
-                label=self._analysis_tag(
-                    metadata,
-                    str(annotation.get("label", analysis_item.name)),
-                ),
-                visible=bool(visible),
-            )
-        for profile_window in self._saved_profile_viewers_for_item(
-            analysis_item.item_id
-        ):
-            if profile_window.chk_show_source.isChecked() != bool(visible):
-                profile_window.chk_show_source.blockSignals(True)
-                profile_window.chk_show_source.setChecked(bool(visible))
-                profile_window.chk_show_source.blockSignals(False)
+        self._refresh_source_annotations(source_id)
+        self._sync_source_buttons(analysis_item.item_id, visible)
         if visible:
-            display.raise_()
+            display = self.stack_display_windows.get(source_id)
+            if display is not None:
+                display.raise_()
             self.statusBar().showMessage(
                 f"Showing acquisition geometry for {analysis_item.name}."
             )
@@ -12197,12 +12295,6 @@ class MainWindow(QMainWindow):
             for viewer in self._saved_profile_viewers_for_item(item.item_id)
         ]
         for item in items:
-            if self._analysis_annotation(item) is not None:
-                self.set_analysis_geometry_visible(item.item_id, False)
-                self._analysis_annotation_visibility.pop(
-                    item.item_id,
-                    None,
-                )
             self._transient_auto_delete_pending.discard(item.item_id)
             self._close_tool_windows_for_item(item.item_id)
             self.experiment.remove(item.item_id)
@@ -12470,7 +12562,6 @@ class MainWindow(QMainWindow):
                 if replacement is not None:
                     self._set_active_window(item_id, replacement)
             return
-        self._hide_saved_analysis_geometry_for_source(item_id)
         self._close_live_profiles_for_closed_source(item_id)
         xps_window = self.xps_profile_windows.pop(item_id, None)
         if xps_window is not None:
@@ -13629,22 +13720,6 @@ class MainWindow(QMainWindow):
         close_window("live_profile:t", self.t_profile_window)
         close_window("live_profile:line", self.line_profile_window)
         close_window("live_profile:plane", self.line_slice_window)
-
-    def _hide_saved_analysis_geometry_for_source(
-        self,
-        source_item_id: str,
-    ) -> None:
-        for analysis_item in self._saved_analyses_for_source(
-            str(source_item_id)
-        ):
-            self._analysis_annotation_visibility[analysis_item.item_id] = False
-            for profile_window in self._saved_profile_viewers_for_item(
-                analysis_item.item_id
-            ):
-                if profile_window.chk_show_source.isChecked():
-                    profile_window.chk_show_source.blockSignals(True)
-                    profile_window.chk_show_source.setChecked(False)
-                    profile_window.chk_show_source.blockSignals(False)
 
     def _clear_line_profile_overlay(self, window=None) -> None:
         profile_window = window or self.line_profile_window
@@ -16281,15 +16356,15 @@ class MainWindow(QMainWindow):
             label=item.name,
             color_index=self._next_analysis_color_index(),
         )
-        if item.profile is not None:
-            item.profile.attrs[ANALYSIS_METADATA_KEY] = metadata
-        elif item.stack is not None:
-            item.stack.data_array.attrs[ANALYSIS_METADATA_KEY] = metadata
-        self._analysis_annotation_visibility[item.item_id] = bool(
-            show_on_source
-        )
+        metadata[ANALYSIS_ANNOTATION_KEY]["shown"] = bool(show_on_source)
+        self._store_analysis_metadata(item, metadata)
         if show_on_source:
             self.set_analysis_geometry_visible(item.item_id, True)
+        else:
+            source = metadata.get("source", {})
+            self._refresh_source_annotations(
+                str(source.get("item_id", "")) if isinstance(source, dict) else ""
+            )
         return metadata
 
     def save_line_profile(self) -> None:
@@ -16924,6 +16999,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_saved_profiles_for_source(self, source_id: str) -> None:
         source_id = str(source_id)
+        self._refresh_source_annotations(source_id)
         analyses = self._saved_analyses_for_source(source_id)
         display = self.stack_display_windows.get(source_id)
         if display is not None:

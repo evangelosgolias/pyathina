@@ -173,8 +173,8 @@ works on the front image window and follows you when you click another one.
 5. **Arrange** — bring to front, send to back, duplicate, delete, undo and
    redo.
 6. **Clear all** — removes everything drawn on the image, the scale bar,
-   color wheel and the measurement marks of the layer shown too. ⌘Z brings
-   it back.
+   color wheel and the measurement marks of the layer shown too, and hides
+   the saved profiles' marks. ⌘Z brings it back.
 
 With the select tool, click an object to select it (⇧-click adds more),
 drag it to move it, drag a handle to resize it, or drag on empty space to
@@ -187,8 +187,8 @@ its menu. ⌫ deletes, the arrow keys move the selection by a pixel (⇧: 10),
    :width: 520px
 
    Text, an arrow, an ellipse and a polygon pinned to the image, a distance
-   and an angle mark, and a scale bar pinned to the window; the selected
-   ellipse shows its handles.
+   and an angle mark, a saved z-profile's mark (top right), and a scale bar
+   pinned to the window; the selected ellipse shows its handles.
 
 **Scale bar.** Its length is in X-axis units (asked when you add it, e.g.
 ``5`` for 5 µm) and its label shows them. It keeps its place in the window
@@ -211,6 +211,20 @@ size and the box behind the label. A mark belongs to the layer of the stack
 it was made on and shows only there; it always stays pinned to the image.
 ⌘Z brings back a deleted mark.
 
+**Saved-profile marks.** A saved z, line, plane or XPS profile is marked
+where it was measured, in the profile's color, with a short tag
+(``zprof``, ``lprof_0``, …): the area of a z-profile, or the line of the
+others with its blue start, red end and the band it averaged (an XPS
+profile adds its Low KE, STV and High KE energies). These marks are drawing
+objects that stay where the profile was measured: they cannot be moved or
+resized. Select one to change its color (the profile's curve takes it
+too), width, dash, text size and the box behind the tag; double-click it,
+or right-click > **Edit label…**, for a tag of your own (empty brings back
+the profile's name). ⌫ or **Clear all** hides a mark, as **On image** in
+the saved profile's window does; ⌘Z or **On image** shows it again. A mark
+shows on every layer and in every window of the image, also after the image
+is closed and shown again; an XPS profile is saved with its mark hidden.
+
 **Color wheel.** A key for maps of angles: the colormap folded around a
 circle. It asks for the first and last value, one turn of the colormap (at
 most 360 apart). Each direction on the wheel, counted in degrees
@@ -226,8 +240,12 @@ own), are saved with the experiment, and are copied and exported with the
 image (without the selection handles). An FFT leaves them out. A new image made from this one
 (an average, a saved layer, an operation's result) keeps the scale bar and
 the color wheel, which are still true there, but not the text and shapes;
-**Duplicate** keeps everything. A scale bar or color wheel added with an
-earlier version of athina shows as a drawing object too. Starting an ROI
+**Duplicate** keeps everything. Saved-profile marks belong to their saved
+profiles instead: renaming a profile renames its tag (unless you gave it
+your own), removing it removes the mark, and they are kept with the profile
+when the experiment is saved; neither **Duplicate** nor an image made from
+this one shows them. A scale bar or color wheel added with an earlier
+version of athina shows as a drawing object too. Starting an ROI
 tool or a measurement closes the drawing tools.
 
 .. rst-class:: clearfix

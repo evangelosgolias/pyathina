@@ -43,7 +43,8 @@ Good to know
 ------------
 
 * A saved area is marked on its image with a short tag: ``zprof``,
-  ``zprof_0``, …
+  ``zprof_0``, … **On image** in its window hides or shows the mark; the
+  drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
 * **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**.
   Sums grow with the area, so keep it fixed when comparing.
 * The horizontal axis uses the stack's Z coordinates (energy, time, angle or

@@ -30,7 +30,8 @@ Good to know
 ------------
 
 * A saved line is marked on its image with a short tag: ``pprof``,
-  ``pprof_0``, …
+  ``pprof_0``, … **On image** in its window hides or shows the mark; the
+  drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
 * **Auto**, **µ±3σ**, **Hist** and **Lock** work as in the
   :doc:`image window <image_window>`; **Copy** copies the figure.
 * **Measure** (in the Explore panel) works on the slice too, for distances

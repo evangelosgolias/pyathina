@@ -16,7 +16,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.drawing import DrawingLayer
+from pyathina.drawing import (
+    LINE_END_COLORS,
+    PROFILE_KIND,
+    TAG_ANCHORS as _TAG_ANCHORS,
+    DrawingLayer,
+    normalize_record,
+    rect_area as _area,
+)
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
@@ -26,8 +33,7 @@ from pyathina.formatting import compact_number
 
 HISTOGRAM_LEVEL_DIGITS = 6
 HISTOGRAM_LEVEL_FIELD_WIDTH = 90  # room for e.g. -0.0279693
-LINE_START_COLOR = "#1976d2"
-LINE_END_COLOR = "#d32f2f"
+LINE_START_COLOR, LINE_END_COLOR = LINE_END_COLORS
 
 
 def style_line_roi_endpoint_handles(line_roi: pg.LineSegmentROI) -> None:
@@ -355,19 +361,6 @@ class LinkedCrosshairLine(pg.InfiniteLine):
         if event.isFinish():
             self.moving = False
             self.sigPositionChangeFinished.emit(self)
-
-
-# Where a profile tag may hang from its point, in order of preference: the
-# fraction of its width and height that lies left of and above the point.
-_TAG_ANCHORS = (
-    (0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0),  # beside the point
-    (0.0, 2.0), (1.0, 2.0), (0.0, -1.0), (1.0, -1.0),  # one line further
-    (0.0, 3.0), (1.0, 3.0), (0.0, -2.0), (1.0, -2.0),
-)
-
-
-def _area(rect: QRectF) -> float:
-    return max(0.0, rect.width()) * max(0.0, rect.height())
 
 
 class _TopAxisItem(pg.AxisItem):
@@ -974,7 +967,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 float(value) for value in geometry["end_physical"]
             )
             xps_scale = geometry.get("xps_scale")
-            has_xps_scale = isinstance(xps_scale, dict)
             line = pg.PlotCurveItem(
                 [start[0], end[0]],
                 [start[1], end[1]],
@@ -997,67 +989,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 pen=pg.mkPen("#ffffff", width=1),
             )
             width_px = max(1, int(geometry.get("width_px", 1)))
-            start_px = np.array(
-                [
-                    self._coord_to_pixel_float(
-                        self.x_coords,
-                        start[0],
-                        extrapolate=True,
-                    ),
-                    self._coord_to_pixel_float(
-                        self.y_coords,
-                        start[1],
-                        extrapolate=True,
-                    ),
-                ],
-                dtype=np.float64,
-            )
-            end_px = np.array(
-                [
-                    self._coord_to_pixel_float(
-                        self.x_coords,
-                        end[0],
-                        extrapolate=True,
-                    ),
-                    self._coord_to_pixel_float(
-                        self.y_coords,
-                        end[1],
-                        extrapolate=True,
-                    ),
-                ],
-                dtype=np.float64,
-            )
-            delta_px = end_px - start_px
-            length_px = float(np.hypot(*delta_px))
-            if length_px > 1e-12:
-                perpendicular = np.array(
-                    [-delta_px[1], delta_px[0]],
-                    dtype=np.float64,
-                ) / length_px
-                offset = perpendicular * (0.5 * width_px)
-                corners_px = (
-                    start_px + offset,
-                    end_px + offset,
-                    end_px - offset,
-                    start_px - offset,
-                )
-                polygon = QPolygonF(
-                    [
-                        QPointF(
-                            self._pixel_to_coord_float(
-                                self.x_coords,
-                                point[0],
-                            ),
-                            self._pixel_to_coord_float(
-                                self.y_coords,
-                                point[1],
-                            ),
-                        )
-                        for point in corners_px
-                    ]
-                )
+            corners = self._line_band_corners(start, end, width_px)
+            if corners is not None:
                 band = QGraphicsPolygonItem(
-                    polygon,
+                    QPolygonF([QPointF(x, y) for x, y in corners]),
                     self.plot.vb.childGroup,
                 )
                 band_color = QColor(str(color))
@@ -1067,52 +1002,23 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 items.append(band)
             label_position = start
             items.extend((line, start_endpoint, end_endpoint))
-            if has_xps_scale:
-                try:
-                    low_ke = tuple(
-                        float(value)
-                        for value in xps_scale["low_ke_physical"]
-                    )
-                    high_ke = tuple(
-                        float(value)
-                        for value in xps_scale["high_ke_physical"]
-                    )
-                except (KeyError, TypeError, ValueError):
-                    low_ke = high_ke = None
-                if low_ke is not None and high_ke is not None:
-                    midpoint = (
-                        0.5 * (low_ke[0] + high_ke[0]),
-                        0.5 * (low_ke[1] + high_ke[1]),
-                    )
-                    for marker_label, marker_color, marker_point in (
-                        ("Low KE", "#1976d2", low_ke),
-                        ("STV", "#2e7d32", midpoint),
-                        ("High KE", "#d32f2f", high_ke),
-                    ):
-                        xs, ys = self._xps_reference_segment(
-                            marker_point,
-                            low_ke,
-                            high_ke,
-                            width_px=width_px,
-                        )
-                        marker_line = pg.PlotDataItem(
-                            xs,
-                            ys,
-                            pen=pg.mkPen(marker_color, width=4.0),
-                        )
-                        marker_text = pg.TextItem(
-                            marker_label,
-                            color=marker_color,
-                            anchor=(0.0, 1.0),
-                            fill=pg.mkBrush(255, 255, 255, 210),
-                            border=pg.mkPen(marker_color, width=1),
-                        )
-                        marker_text.setPos(
-                            float(marker_point[0]),
-                            float(marker_point[1]),
-                        )
-                        items.extend((marker_line, marker_text))
-                        tags.append(marker_text)
+            for marker in self._xps_markers(xps_scale, width_px):
+                (x0, y0), (x1, y1) = marker["segment"]
+                marker_line = pg.PlotDataItem(
+                    [x0, x1],
+                    [y0, y1],
+                    pen=pg.mkPen(marker["color"], width=4.0),
+                )
+                marker_text = pg.TextItem(
+                    marker["label"],
+                    color=marker["color"],
+                    anchor=(0.0, 1.0),
+                    fill=pg.mkBrush(255, 255, 255, 210),
+                    border=pg.mkPen(marker["color"], width=1),
+                )
+                marker_text.setPos(*marker["point"])
+                items.extend((marker_line, marker_text))
+                tags.append(marker_text)
         else:
             return
         text = pg.TextItem(
@@ -1130,18 +1036,6 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             item.setVisible(bool(visible))
         self._analysis_annotations[str(annotation_id)] = items
         self._analysis_tags[str(annotation_id)] = [text, *tags]
-        self._place_analysis_tags()
-
-    def set_analysis_annotation_visible(
-        self,
-        annotation_id: str,
-        visible: bool,
-    ) -> None:
-        for item in self._analysis_annotations.get(
-            str(annotation_id),
-            [],
-        ):
-            item.setVisible(bool(visible))
         self._place_analysis_tags()
 
     def remove_analysis_annotation(self, annotation_id: str) -> None:
@@ -1192,6 +1086,122 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def analysis_annotation_count(self) -> int:
         return len(self._analysis_annotations)
+
+    def _line_band_corners(
+        self, start, end, width_px: int
+    ) -> list[tuple[float, float]] | None:
+        """The corners of the band ``width_px`` image pixels wide along a
+        line (data coordinates); None for a line without length."""
+        def pixel(point) -> np.ndarray:
+            return np.array([
+                self._coord_to_pixel_float(
+                    self.x_coords, float(point[0]), extrapolate=True
+                ),
+                self._coord_to_pixel_float(
+                    self.y_coords, float(point[1]), extrapolate=True
+                ),
+            ], dtype=np.float64)
+
+        start_px, end_px = pixel(start), pixel(end)
+        delta_px = end_px - start_px
+        length_px = float(np.hypot(*delta_px))
+        if length_px <= 1e-12:
+            return None
+        perpendicular = np.array([-delta_px[1], delta_px[0]]) / length_px
+        offset = perpendicular * (0.5 * width_px)
+        corners = (
+            start_px + offset, end_px + offset, end_px - offset, start_px - offset
+        )
+        return [
+            (
+                self._pixel_to_coord_float(self.x_coords, corner[0]),
+                self._pixel_to_coord_float(self.y_coords, corner[1]),
+            )
+            for corner in corners
+        ]
+
+    def _xps_markers(self, xps_scale, width_px: int) -> list[dict]:
+        """Low KE, STV and High KE of an XPS line: label, color, point and
+        a short line across (data coordinates)."""
+        if not isinstance(xps_scale, dict):
+            return []
+        try:
+            low = tuple(float(v) for v in xps_scale["low_ke_physical"])[:2]
+            high = tuple(float(v) for v in xps_scale["high_ke_physical"])[:2]
+        except (KeyError, TypeError, ValueError):
+            return []
+        if len(low) < 2 or len(high) < 2:
+            return []
+        middle = (0.5 * (low[0] + high[0]), 0.5 * (low[1] + high[1]))
+        markers = []
+        for label, color, point in (
+            ("Low KE", "#1976d2", low),
+            ("STV", "#2e7d32", middle),
+            ("High KE", "#d32f2f", high),
+        ):
+            xs, ys = self._xps_reference_segment(
+                point, low, high, width_px=width_px
+            )
+            markers.append({
+                "label": label,
+                "color": color,
+                "point": [float(point[0]), float(point[1])],
+                "segment": [[xs[0], ys[0]], [xs[-1], ys[-1]]],
+            })
+        return markers
+
+    def profile_mark_record(
+        self, mark_id: str, geometry: dict, **fields
+    ) -> dict | None:
+        """A saved profile's mark as a drawing record (kind "profile", see
+        pyathina.drawing): its region, point or line where it was measured,
+        a line's band and XPS energies worked out on this image. ``fields``
+        are the record's source, text, default_text, style and hidden. None
+        when the geometry cannot be drawn."""
+        if not isinstance(geometry, dict):
+            return None
+        kind = str(geometry.get("type", ""))
+        extra: dict = {}
+        try:
+            if kind == "rectangular_roi":
+                x, y, width, height = (float(v) for v in geometry["physical"])
+                shape, points = "rectangle", [[x, y], [x + width, y + height]]
+            elif kind in ("circle", "ellipse"):
+                x, y, width, height = (float(v) for v in geometry["bounds"])
+                shape, points = "ellipse", [[x, y], [x + width, y + height]]
+            elif kind == "polygon":
+                shape = "polygon"
+                points = [
+                    [float(p[0]), float(p[1])] for p in geometry.get("points", [])
+                ]
+            elif kind == "point":
+                x, y = (float(v) for v in geometry["point"][:2])
+                shape, points = "point", [[x, y]]
+            elif kind == "line_roi":
+                start = [float(v) for v in geometry["start_physical"][:2]]
+                end = [float(v) for v in geometry["end_physical"][:2]]
+                shape, points = "line", [start, end]
+                width_px = max(1, int(geometry.get("width_px", 1)))
+                corners = self._line_band_corners(start, end, width_px)
+                if corners is not None:
+                    extra["band"] = [list(corner) for corner in corners]
+                extra["ends"] = [LINE_START_COLOR, LINE_END_COLOR]
+                markers = self._xps_markers(geometry.get("xps_scale"), width_px)
+                if markers:
+                    extra["xps"] = markers
+            else:
+                return None
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
+        return normalize_record({
+            **fields,
+            **extra,
+            "id": str(mark_id),
+            "kind": PROFILE_KIND,
+            "pin": "image",
+            "shape": shape,
+            "points": points,
+        })
 
     def set_image(
         self,

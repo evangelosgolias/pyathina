@@ -26,7 +26,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.drawing import DEFAULT_STYLE, DrawingLayer, normalize_style
+from pyathina.drawing import (
+    DEFAULT_STYLE,
+    PROFILE_KIND,
+    DrawingLayer,
+    normalize_style,
+)
 from pyathina.icons import set_icon
 from pyathina.theme import set_button_role, set_label_role, tokens
 
@@ -262,8 +267,8 @@ class DrawingPalette(QWidget):
         set_icon(self.btn_clear_all, "trash", size=15, color="danger")
         self.btn_clear_all.setToolTip(
             "Remove everything drawn on this image: shapes, text, the scale "
-            "bar, color wheel and this layer's measurement marks (⌘Z brings "
-            "it back)"
+            "bar, color wheel and this layer's measurement marks, and hide "
+            "the saved profiles' marks (⌘Z brings it back)"
         )
         self.btn_clear_all.clicked.connect(lambda: self._call("clear_all"))
 
@@ -572,6 +577,16 @@ class DrawingPalette(QWidget):
             self.btn_front, self.btn_back, self.btn_duplicate, self.btn_delete
         ):
             button.setEnabled(has_selection)
+        kinds = (
+            {record["kind"] for record in self.layer.selected_records()}
+            if has_selection else set()
+        )
+        if has_selection:  # a saved profile has one mark
+            self.btn_duplicate.setEnabled(bool(kinds - {PROFILE_KIND}))
+        # Saved profiles' marks are hidden, not deleted.
+        self.btn_delete.setToolTip(
+            "Hide on image (⌫)" if kinds == {PROFILE_KIND} else "Delete (⌫)"
+        )
         self.btn_undo.setEnabled(enabled and self.layer.can_undo())
         self.btn_redo.setEnabled(enabled and self.layer.can_redo())
         self.btn_clear_all.setEnabled(enabled and bool(self.layer.shown_items()))
@@ -591,7 +606,7 @@ class DrawingPalette(QWidget):
                 else {tool} if tool != "select" else {"line", "text"}
             )
         lines = "line" in kinds
-        marks = {"distance", "angle"}
+        marks = {"distance", "angle", PROFILE_KIND}
         texts = bool(kinds & {"text", "scalebar", *marks})
         dashes = bool(kinds & {"line", "rectangle", "ellipse", "polygon", *marks})
         fills = bool(

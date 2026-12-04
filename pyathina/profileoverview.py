@@ -371,6 +371,10 @@ class SavedProfilesOverviewWindow(QMainWindow):
             },
             auto_levels=index == 0,
         )
+        self._draw_marks()
+
+    def _draw_marks(self) -> None:
+        """Every saved profile's mark on the source image, in its color."""
         for item in self.analyses:
             metadata = get_analysis_metadata(item) or {}
             annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
@@ -394,6 +398,22 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 ),
                 visible=True,
             )
+
+    def set_profile_color(self, item_id: str, color: str) -> None:
+        """A saved profile's new color: its curve, its mark on the image and
+        its plane profile's title."""
+        item_id = str(item_id)
+        for curves in self.curve_items.values():
+            curve = curves.get(item_id)
+            if curve is not None:
+                curve.setPen(pg.mkPen(str(color), width=2))
+        self._draw_marks()
+        if self.plane_items:
+            index = self.cmb_plane.currentIndex()
+            if 0 <= index < len(self.plane_items) and (
+                self.plane_items[index].item_id == item_id
+            ):
+                self._show_plane(index)
 
     def _show_plane(self, index: int) -> None:
         if not self.plane_items:

@@ -8676,6 +8676,10 @@ class StackDisplayWindow(QMainWindow):
         self.item_id = str(item_id)
         self.stack = stack
         self.current_index = 0
+        # The marks of the dataset's saved profiles, from the main window:
+        # () -> [{"mark_id", "geometry", "source", "text", "default_text",
+        # "style", "hidden"}, …] (see ImageViewer.profile_mark_record).
+        self.profile_marks: Callable[[], list[dict]] | None = None
         self._contrast_mode = "mean_sigma"
         self._has_contrast_levels = False
         # The pixels the contrast was last taken from (contrast_region_key).
@@ -9453,19 +9457,30 @@ class StackDisplayWindow(QMainWindow):
 
     def load_drawing(self) -> None:
         """Show the dataset's saved drawing: text, shapes, scale bars, color
-        wheels (one saved before they were drawing objects shows as one) and
-        measurement marks. Unchanged records are left alone, so the order,
-        selection and undo steps stay."""
+        wheels (one saved before they were drawing objects shows as one),
+        measurement marks and the marks of its saved profiles (under the
+        rest). Unchanged records are left alone, so the order, selection and
+        undo steps stay."""
         saved = saved_records(self.stack.data_array.attrs)
         layer = self.viewer.drawing_layer
         layer.x_units = self.stack.axis_units("x").strip()
         layer.mark_units = self._measurement_units()
         layer.current_layer = int(self.current_index)
+        provider = self.profile_marks
+        if callable(provider):
+            marks = [
+                self.viewer.profile_mark_record(
+                    mark.pop("mark_id"), mark.pop("geometry"), **mark
+                )
+                for mark in (dict(spec) for spec in provider())
+            ]
+            saved = [mark for mark in marks if mark is not None] + saved
 
         def by_id(records) -> dict:
             return {record["id"]: record for record in records}
 
-        if by_id(saved) != by_id(layer.records()):
+        shown = {item.object_id: item.record for item in layer.items()}
+        if by_id(saved) != shown:
             layer.set_records(saved)
         else:
             layer.relayout()  # labels follow the units

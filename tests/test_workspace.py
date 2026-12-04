@@ -19,7 +19,6 @@ use_isolated_settings()
 
 import numpy as np
 import h5py
-import pyqtgraph as pg
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import (
@@ -97,6 +96,7 @@ from pyathina.region_operations import partition_stack
 from pyathina.profile_sampling import sample_line_profile_from_surface
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import save_experiment_hdf5
+from pyathina.drawing import PROFILE_KIND
 from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
 from pyathina.workspace import (
     RegionStatisticsDialog,
@@ -114,6 +114,16 @@ from pyathina.workspace import (
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyathina.xmld import fit_xmld_map
 from pyathina.zprofile import ZProfileScaleDialog
+
+
+def _profile_marks(display, *, shown_only: bool = True) -> dict:
+    """The saved-profile marks on an image window (drawing objects), by the
+    saved profile's item id."""
+    return {
+        item.record["source"]: item
+        for item in display.viewer.drawing_layer.items()
+        if item.kind == PROFILE_KIND and (item.isVisible() or not shown_only)
+    }
 
 
 def _pixel_aspect(display) -> float:
@@ -9323,9 +9333,9 @@ class WorkspaceTests(unittest.TestCase):
 
         def tag_boxes() -> list:
             return [
-                (tag.textItem.toPlainText(),
-                 tag.textItem.mapRectToScene(tag.textItem.boundingRect()))
-                for tags in viewer._analysis_tags.values() for tag in tags
+                (text, mark.mapRectToScene(rect))
+                for mark in _profile_marks(display).values()
+                for text, rect in mark.tags()
             ]
 
         def check() -> None:
@@ -10652,31 +10662,12 @@ class WorkspaceTests(unittest.TestCase):
             if item.name == "line-direction_lprof"
         ]
         self.assertEqual(len(saved), 1)
-        metadata = get_analysis_metadata(saved[0])
-        annotation_items = display.viewer.analysis_annotation_items(
-            metadata["annotation"]["id"]
-        )
-        annotation_texts = [
-            item.textItem.toPlainText()
-            for item in annotation_items
-            if hasattr(item, "textItem")
-        ]
+        mark = _profile_marks(display)[saved[0].item_id]
+        self.assertEqual(mark.record["shape"], "line")
+        annotation_texts = [text for text, _rect in mark.tags()]
         self.assertNotIn("Start", annotation_texts)
         self.assertNotIn("End", annotation_texts)
-        endpoint_markers = [
-            item
-            for item in annotation_items
-            if isinstance(item, pg.ScatterPlotItem)
-        ]
-        self.assertEqual(len(endpoint_markers), 2)
-        self.assertEqual(
-            [marker.points()[0].brush().color().name() for marker in endpoint_markers],
-            [LINE_START_COLOR, LINE_END_COLOR],
-        )
-        self.assertEqual(
-            [marker.points()[0].symbol() for marker in endpoint_markers],
-            ["s", "s"],
-        )
+        self.assertEqual(mark.record["ends"], [LINE_START_COLOR, LINE_END_COLOR])
 
     def test_xps_profile_sets_scale_extracts_energy_axis_and_saves(self) -> None:
         data = np.stack(
@@ -10917,16 +10908,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(saved[0].profile.attrs["analysis_type"], "xps_profile")
         saved_metadata = get_analysis_metadata(saved[0])
         self.assertEqual(saved_metadata["analysis_type"], "xps_profile")
-        self.assertFalse(
-            display.viewer.analysis_annotation_items(
-                saved_metadata["annotation"]["id"]
-            )
-        )
-        self.assertFalse(
-            self.window._analysis_annotation_visibility[
-                saved[0].item_id
-            ]
-        )
+        self.assertNotIn(saved[0].item_id, _profile_marks(display))
+        self.assertFalse(saved_metadata["annotation"]["shown"])
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
         overview_items = overview.image_viewer.analysis_annotation_items(
@@ -10949,20 +10932,14 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(profile_window.isVisible())
         self.assertNotIn(item_id, self.window.stack_display_windows)
         self.assertFalse(
-            self.window._analysis_annotation_visibility[
-                saved[0].item_id
-            ]
+            get_analysis_metadata(saved[0])["annotation"]["shown"]
         )
 
         self.window.display_experiment_item(item_id)
         reopened = self.window.stack_display_windows[item_id]
-        hidden_items = reopened.viewer.analysis_annotation_items(
-            saved_metadata["annotation"]["id"]
-        )
-        self.assertTrue(hidden_items)
-        self.assertTrue(
-            all(not overlay.isVisible() for overlay in hidden_items)
-        )
+        hidden = _profile_marks(reopened, shown_only=False)[saved[0].item_id]
+        self.assertTrue(hidden.record["hidden"])
+        self.assertFalse(hidden.isVisible())
 
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
@@ -11504,17 +11481,14 @@ class WorkspaceTests(unittest.TestCase):
             second_metadata["annotation"]["label"],
             "source_lprof_0",
         )
-        self.assertEqual(
-            display.viewer.analysis_annotation_count(),
-            2,
-        )
+        self.assertEqual(len(_profile_marks(display)), 2)
         self.window.display_experiment_item(source_id)
         redisplayed = next(
             window
             for window in self.window._stack_displays_for_item(source_id)
             if window is not display
         )
-        self.assertEqual(redisplayed.viewer.analysis_annotation_count(), 0)
+        self.assertEqual(len(_profile_marks(redisplayed)), 2)
         redisplayed.close()
         self.app.processEvents()
         self.window.show_saved_profiles_overview(source_id)
@@ -11558,17 +11532,11 @@ class WorkspaceTests(unittest.TestCase):
             metadata["annotation"]["color"],
         )
         self.assertTrue(viewer.chk_show_source.isChecked())
-        annotation_items = display.viewer.analysis_annotation_items(
-            metadata["annotation"]["id"]
-        )
+        self.assertIn(saved[0].item_id, _profile_marks(display))
         viewer.chk_show_source.setChecked(False)
-        self.assertTrue(
-            all(not overlay.isVisible() for overlay in annotation_items)
-        )
+        self.assertNotIn(saved[0].item_id, _profile_marks(display))
         viewer.chk_show_source.setChecked(True)
-        self.assertTrue(
-            all(overlay.isVisible() for overlay in annotation_items)
-        )
+        self.assertIn(saved[0].item_id, _profile_marks(display))
         np.testing.assert_allclose(
             viewer._x,
             saved[0].profile.coords["distance"].values,
@@ -11768,17 +11736,14 @@ class WorkspaceTests(unittest.TestCase):
             plane_window.current_index_line.pen.color().name(),
             "#000000",
         )
-        self.assertEqual(
-            display.viewer.analysis_annotation_count(),
-            2,
-        )
+        self.assertEqual(len(_profile_marks(display)), 2)
         self.window.display_experiment_item(source_id)
         redisplayed = next(
             window
             for window in self.window._stack_displays_for_item(source_id)
             if window is not display
         )
-        self.assertEqual(redisplayed.viewer.analysis_annotation_count(), 0)
+        self.assertEqual(len(_profile_marks(redisplayed)), 2)
         redisplayed.close()
         self.app.processEvents()
         self.window.show_saved_profiles_overview(source_id)
@@ -11869,11 +11834,7 @@ class WorkspaceTests(unittest.TestCase):
         source_display = self.window.stack_display_windows[
             plane_metadata["source"]["item_id"]
         ]
-        self.assertTrue(
-            source_display.viewer.analysis_annotation_items(
-                plane_metadata["annotation"]["id"]
-            )
-        )
+        self.assertIn(restored_plane.item_id, _profile_marks(source_display))
 
     def test_profile_widths_are_per_window_and_not_defaults(self) -> None:
         data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
@@ -12336,7 +12297,7 @@ class WorkspaceTests(unittest.TestCase):
             },
             {"ellipse", "point", "polygon", "circle"},
         )
-        self.assertEqual(display.viewer.analysis_annotation_count(), 4)
+        self.assertEqual(len(_profile_marks(display)), 4)
         self.window.show_saved_profiles_overview(item_id)
         overview = self.window.saved_profile_overview_windows[item_id]
         self.assertEqual(

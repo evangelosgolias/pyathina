@@ -53,7 +53,9 @@ Good to know
 ------------
 
 * A saved line is marked on its image with a short tag, the profile's name
-  without the image's: ``lprof``, ``lprof_0``, …
+  without the image's: ``lprof``, ``lprof_0``, … **On image** in its window
+  hides or shows the mark; the drawing tools (⌘T) restyle it or give it
+  another tag (:ref:`drawing`).
 * Distance follows the X/Y calibration; it starts at 0 at the line's start.
   **Reverse** swaps the ends.
 * Values are interpolated from the data, not from the displayed colours:

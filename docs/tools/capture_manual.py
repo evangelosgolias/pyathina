@@ -330,6 +330,20 @@ cursor.hide()
 window.toggle_drawing_tools(display)
 palette = window.drawing_palette
 layer = viewer.drawing_layer
+# A saved z-profile, marked where it was measured (removed after the figure).
+from pyathina.analysis import ANALYSIS_METADATA_KEY  # noqa: E402
+
+source_name = experiment.get(stack_id).name
+zprof = xr.DataArray(peak, dims=("z",), coords={"z": energy})
+zprof.attrs[ANALYSIS_METADATA_KEY] = {
+    "schema_version": 2,
+    "analysis_type": "z_profile",
+    "source": {"item_id": stack_id, "name": source_name},
+    "geometry": {"type": "rectangular_roi", "physical": [15.4, 1.6, 3.4, 2.8]},
+    "result": {"x_label": "Photon energy", "y_label": "Mean"},
+}
+zprof_item = experiment.add_profile(zprof, name=f"{source_name}_zprof", kind="z profile")
+window._annotate_saved_analysis(zprof_item, show_on_source=True)
 for record in (
     {"kind": "text", "points": [[0.8, 0.8]], "text": "Domain wall",
      "style": {"line_color": "#ffffff", "fill_color": "#000000",
@@ -353,7 +367,7 @@ for mark in (  # measurement marks on the layer shown
     {"type": "angle", "points": [[6.4, 13.0], [4.2, 9.6], [2.2, 13.0]]},
 ):
     layer.add_record(mark_to_drawing({"layer": 8, **mark}), select=False)
-layer.select([layer.items()[4].object_id])  # the ellipse
+layer.select([next(item.object_id for item in layer.items() if item.kind == "ellipse")])
 settle()
 capture("drawing", display, "Drawing on the image", [])
 capture(
@@ -369,6 +383,7 @@ capture(
         (palette.btn_clear_all, "Clear all", "Everything drawn on the image; ⌘Z brings it back."),
     ],
 )
+window._remove_items_now([experiment.get(zprof_item.item_id)])
 layer.select_all()
 layer.delete_selected()  # the dataset keeps no drawing
 window.toggle_drawing_tools()

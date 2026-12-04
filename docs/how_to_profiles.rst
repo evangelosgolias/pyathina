@@ -32,8 +32,10 @@ If no ROI is already present, athina selects rectangle drawing and waits for
 you to draw the ROI before plotting.
 
 Rectangular, circular, elliptical, and polygonal ROIs can be used for z
-profiles. Non-rectangular saved z-profile areas are redrawn on the source image
-when the saved profile or ``All saved`` view is opened.
+profiles. A saved z-profile's area, whatever its shape, stays marked on the
+source image: ``On image`` in its window hides or shows the mark, the drawing
+tools restyle it or give it another tag (:ref:`drawing`), and ``All saved``
+shows every saved profile of the image together.
 
 Line profiles
 -------------

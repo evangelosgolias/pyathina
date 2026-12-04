@@ -41,7 +41,9 @@ Saved profiles use the ``pyathina_analysis`` schema. The schema stores:
 
 ``annotation``
    A persistent identifier, label, and color linking the saved result to its
-   acquisition geometry on the source image.
+   acquisition geometry on the source image, whether its mark is shown there,
+   and the mark's own tag and style when they were changed with the drawing
+   tools.
 
 Scripting provenance
 --------------------
