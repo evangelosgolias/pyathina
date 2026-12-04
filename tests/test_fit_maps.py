@@ -1,0 +1,170 @@
+"""Fit maps: the model of a Peak fitting window fitted in every pixel gives,
+in each pixel, what peak_fit.fit_model gives for that pixel's spectrum."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from pyathina import fit_maps as fm
+from pyathina import peak_fit as pf
+from pyathina import xas_edges as xe
+
+X = np.linspace(4.0, 21.0, 140)
+
+
+def gaussian_component(name: str, position: float, height: float = 100.0) -> pf.Component:
+    component = pf.Component(name=name, shape="gaussian")
+    component.position.value = position
+    component.height.value = height
+    component.fwhm_g.value = 1.3
+    return component
+
+
+def two_peaks(background: str = "linear") -> pf.FitModel:
+    model = pf.FitModel(
+        components=[gaussian_component("C1", 10.0), gaussian_component("C2", 14.0, 60.0)],
+        background=background,
+        binding_energy=True,
+    )
+    model.fit_range = (5.0, 20.0)
+    model.offset.value = 20.0
+    model.slope.value = 0.5
+    model.shirley.value = 0.02
+    return model
+
+
+def stack_of(model: pf.FitModel, settings: list[dict], *, noise: float = 0.5, seed: int = 0) -> np.ndarray:
+    """Pixels (1 row) of the model with these heights, shifts and
+    background values."""
+    rng = np.random.default_rng(seed)
+    columns = []
+    for values in settings:
+        pixel = model.copy()
+        for component, height in zip(pixel.components, values.get("heights", ())):
+            component.height.value = height
+        for component, shift in zip(pixel.components, values.get("shifts", ())):
+            component.position.value += shift
+        pixel.offset.value = values.get("offset", pixel.offset.value)
+        pixel.slope.value = values.get("slope", pixel.slope.value)
+        columns.append(pf.evaluate(pixel, X).total + rng.normal(0.0, noise, X.size))
+    return np.stack(columns, axis=-1)[:, None, :]
+
+
+def fitted_area(result: pf.FitResult, uid: str) -> float:
+    model = result.model
+    grid = np.linspace(*sorted(model.fit_range), fm.AREA_SAMPLES)
+    component = model.find(uid)
+    return pf.trapezoid(grid, sum(curve for _l, curve in pf.component_lines(model, component, grid)))
+
+
+class FitMapTests(unittest.TestCase):
+    def compare_with_window_fits(self, model, stack, options, places=6) -> fm.FitMaps:
+        maps = fm.fit_maps(model, X, stack, options)
+        template = fm.pixel_template(model, options)
+        for index in range(stack.shape[2]):
+            result = pf.fit_model(template, X, stack[:, 0, index])
+            for component in template.components:
+                with self.subTest(pixel=index, component=component.name):
+                    expected = fitted_area(result, component.uid)
+                    self.assertAlmostEqual(
+                        maps.maps[f"{component.name} area"][0, index] / expected, 1.0, places=places
+                    )
+            self.assertAlmostEqual(maps.maps["residual"][0, index], result.rse, places=4)
+        return maps
+
+    def test_heights_and_a_line_solved_together(self) -> None:
+        model = two_peaks("linear")
+        stack = stack_of(model, [
+            {"heights": (100, 60)}, {"heights": (40, 90), "offset": 35, "slope": -0.2},
+            {"heights": (10, 5), "offset": 12},
+        ])
+        maps = self.compare_with_window_fits(model, stack, fm.FitMapOptions(leave_out=0.0))
+        self.assertTrue(maps.linear)
+        share = maps.maps["C1 area %"][0] + maps.maps["C2 area %"][0]
+        np.testing.assert_allclose(share, 100.0)
+        self.assertNotIn("C1 position", maps.maps)
+
+    def test_an_active_shirley_with_its_k_kept(self) -> None:
+        model = two_peaks("shirley")
+        stack = stack_of(model, [{"heights": (100, 60)}, {"heights": (30, 80)}])
+        options = fm.FitMapOptions(background=False, leave_out=0.0)
+        self.assertTrue(fm.is_linear(fm.pixel_template(model, options)))
+        self.compare_with_window_fits(model, stack, options)
+        # With k free it is no longer linear: each pixel is fitted.
+        self.assertFalse(fm.is_linear(fm.pixel_template(model, fm.FitMapOptions())))
+
+    def test_a_background_from_each_pixels_data(self) -> None:
+        model = two_peaks("shirley_data")
+        stack = stack_of(two_peaks("linear"), [{"heights": (100, 60)}, {"heights": (50, 20), "offset": 40}])
+        self.compare_with_window_fits(model, stack, fm.FitMapOptions(leave_out=0.0), places=5)
+
+    def test_edge_steps_through_each_pixels_levels(self) -> None:
+        model = pf.FitModel(components=[gaussian_component("L3", 12.0, 3.0)], background="edge_steps")
+        model.binding_energy = False
+        model.fit_range = (6.0, 19.0)
+        model.edge_steps = xe.EdgeSteps(pre=5.0, edges=(11.5,), post=20.0, edge_set="k")
+        columns = []
+        for level in (1.0, 2.5):
+            steps = model.edge_steps.copy()
+            curve = xe.edge_step_curve(X, steps, (0.2, 0.2 + level))
+            columns.append(curve + level * pf.gaussian(X, 12.0, 3.0, 1.3))
+        stack = np.stack(columns, axis=-1)[:, None, :]
+        self.compare_with_window_fits(model, stack, fm.FitMapOptions(leave_out=0.0), places=5)
+
+    def test_positions_within_their_window(self) -> None:
+        model = two_peaks("linear")
+        stack = stack_of(model, [
+            {"shifts": (0.15, -0.1)}, {"shifts": (-0.2, 0.05)}, {"shifts": (0.6, 0.0)},
+        ], noise=0.2)
+        options = fm.FitMapOptions(positions=True, position_window=0.3, leave_out=0.0)
+        maps = fm.fit_maps(model, X, stack, options)
+        self.assertFalse(maps.linear)
+        positions = maps.maps["C1 position"][0]
+        np.testing.assert_allclose(positions[:2], [10.15, 9.8], atol=0.02)
+        self.assertAlmostEqual(positions[2], 10.3, places=3)  # held at the window's edge
+        np.testing.assert_allclose(maps.maps["C2 position"][0, :2], [13.9, 14.05], atol=0.03)
+
+    def test_dark_pixels_are_left_out(self) -> None:
+        model = two_peaks("linear")
+        stack = stack_of(model, [{"heights": (100, 60)}, {}, {}], noise=0.0)
+        stack[:, 0, 1] = 0.5  # no sample
+        stack[:, 0, 2] = np.nan  # no data
+        maps = fm.fit_maps(model, X, stack, fm.FitMapOptions(leave_out=0.05))
+        self.assertEqual(maps.kept[0].tolist(), [True, False, False])
+        self.assertTrue(np.all(np.isnan(maps.maps["C1 area"][0, 1:])))
+
+    def test_binning_progress_and_cancel(self) -> None:
+        model = two_peaks("linear")
+        stack = stack_of(model, [{"heights": (100 - 10 * i, 60)} for i in range(8)]).reshape(X.size, 2, 4)
+        steps = []
+        maps = fm.fit_maps(
+            model, X, stack, fm.FitMapOptions(binning=2, leave_out=0.0),
+            progress=lambda done, total: steps.append((done, total)),
+        )
+        self.assertEqual(maps.maps["C1 area"].shape, (1, 2))
+        self.assertEqual(steps[-1], (2, 2))
+        block = stack[:, :, :2].mean(axis=(1, 2))
+        result = pf.fit_model(fm.pixel_template(model, fm.FitMapOptions()), X, block)
+        self.assertAlmostEqual(maps.maps["C1 area"][0, 0], fitted_area(result, model.components[0].uid), places=5)
+        with self.assertRaises(InterruptedError):
+            fm.fit_maps(model, X, stack, fm.FitMapOptions(positions=True), cancelled=lambda: True)
+
+    def test_bad_input_is_explained(self) -> None:
+        model = two_peaks("linear")
+        stack = stack_of(model, [{}])
+        with self.assertRaisesRegex(ValueError, "one energy per layer"):
+            fm.fit_maps(model, X[:-1], stack)
+        unfitted = model.copy()
+        unfitted.fit_range = None
+        with self.assertRaisesRegex(ValueError, "fit range"):
+            fm.fit_maps(unfitted, X, stack)
+        far = model.copy()
+        far.fit_range = (100.0, 120.0)
+        with self.assertRaisesRegex(ValueError, "fewer than three"):
+            fm.fit_maps(far, X, stack)
+
+
+if __name__ == "__main__":
+    unittest.main()

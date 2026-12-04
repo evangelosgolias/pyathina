@@ -1,0 +1,319 @@
+"""Fit maps: the model of a Peak fitting window fitted in every pixel of a
+stack (energies × rows × columns).
+
+Each pixel starts from the window's fit; only what the options free may
+change there (by default the heights and the background). The maps: the
+area of each component (its lines together, over the fit range), its share
+of the area of all peaks, its position (when positions are free) and the
+residual standard error of the fit.
+
+When neither positions nor widths are free (and a Shirley background keeps
+its k), the model is linear in what is free, so all pixels are solved at
+once by linear least squares: fast, and the same as fitting each pixel. A
+background that comes from the data (Shirley or Tougaard of the data, the
+edge steps through points) is made for each pixel from its own spectrum.
+Otherwise each pixel is fitted on its own (:func:`peak_fit.fit_model`),
+positions within a window around the window's fit.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from pyathina import peak_fit as pf
+from pyathina import xas_edges as xe
+from pyathina.moment_maps import bin_stack
+
+AREA_SAMPLES = 1001
+VALUES_PER_BLOCK = 2_000_000
+
+
+@dataclass
+class FitMapOptions:
+    heights: bool = True
+    background: bool = True  # its parameters (offset, slope, Shirley k)
+    positions: bool = False
+    position_window: float = 0.3
+    widths: bool = False
+    binning: int = 1
+    leave_out: float = 0.05  # pixels whose mean signal is below this of the brightest
+
+
+@dataclass
+class FitMaps:
+    maps: dict[str, np.ndarray]  # "<component> area", "… area %", "… position", "residual"
+    kept: np.ndarray
+    binning: int
+    linear: bool
+    failed: int = 0
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+def pixel_template(model: pf.FitModel, options: FitMapOptions) -> pf.FitModel:
+    """The model each pixel starts from, with what may change there free."""
+    template = model.copy()
+    if template.fit_range is None:
+        raise ValueError("Fit the window's spectrum first: the model has no fit range.")
+    for component in template.components:
+        component.position.fixed = not options.positions
+        component.height.fixed = not options.heights
+        for name in pf.WIDTH_PARAMETERS:
+            getattr(component, name).fixed = not options.widths
+        component.splitting.fixed = True
+        component.ratio.fixed = True
+    for name in pf.BACKGROUND_PARAMETERS.get(template.background, ()):
+        getattr(template, name).fixed = not options.background
+    return template
+
+
+def is_linear(template: pf.FitModel) -> bool:
+    """Whether the free parameters enter the model linearly."""
+    for component in template.components:
+        for name in component.parameter_names():
+            if name != "height" and not getattr(pf.owner(template, component, name), name).fixed:
+                return False
+    return not (template.background == "shirley" and not template.shirley.fixed)
+
+
+def _unit_lines(template: pf.FitModel, component: pf.Component, x) -> np.ndarray:
+    """The lines of ``component`` (with its partner) at height 1."""
+    unit = template.copy()
+    found = unit.find(component.uid)
+    found.height.value = 1.0
+    return sum(curve for _label, curve in pf.component_lines(unit, found, x))
+
+
+def _area_grid(template: pf.FitModel) -> np.ndarray:
+    low, high = sorted(float(v) for v in template.fit_range)
+    return np.linspace(low, high, AREA_SAMPLES)
+
+
+def _signal(data) -> np.ndarray:
+    """The mean of each pixel's spectrum (NaN for a pixel without data)."""
+    counts = np.sum(np.isfinite(data), axis=0)
+    sums = np.nansum(data, axis=0)
+    return np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
+
+
+def fit_maps(
+    model: pf.FitModel,
+    x,
+    stack,
+    options: FitMapOptions | None = None,
+    *,
+    progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> FitMaps:
+    """Fit ``model`` (a fitted Peak fitting model) in every pixel of
+    ``stack`` at the energies ``x`` (the same convention as the model's)."""
+    options = options or FitMapOptions()
+    template = pixel_template(model, options)
+    x = np.asarray(x, dtype=np.float64)
+    data = bin_stack(stack, options.binning)
+    if data.shape[0] != x.size:
+        raise ValueError("The stack needs one energy per layer.")
+    low, high = sorted(float(v) for v in template.fit_range)
+    inside = np.flatnonzero(np.isfinite(x) & (x >= low) & (x <= high))
+    if inside.size < 3:
+        raise ValueError("The fit range holds fewer than three energies of the stack.")
+    inside = inside[np.argsort(x[inside], kind="stable")]
+    xs = x[inside]
+    _layers, rows, columns = data.shape
+    pixels = rows * columns
+    flat = data.reshape(data.shape[0], pixels)
+    peaks = [c for c in template.components if not c.is_step]
+    names = _component_names(template)
+
+    # Which pixels hold enough signal.
+    signal = np.full(pixels, np.nan)
+    block = max(64, VALUES_PER_BLOCK // inside.size)
+    for start in range(0, pixels, block):
+        stop = min(start + block, pixels)
+        signal[start:stop] = _signal(flat[inside, start:stop].astype(np.float64))
+    finite = np.isfinite(signal)
+    brightest = float(np.max(signal[finite])) if np.any(finite) else float("nan")
+    kept = finite & (signal >= float(options.leave_out) * brightest) if math.isfinite(brightest) else finite
+
+    heights = {c.uid: np.full(pixels, np.nan) for c in template.components}
+    positions = {c.uid: np.full(pixels, np.nan) for c in template.components}
+    residual = np.full(pixels, np.nan)
+    areas = {c.uid: np.full(pixels, np.nan) for c in peaks}
+    linear = is_linear(template)
+    failed = 0
+    grid = _area_grid(template)
+    if linear:
+        unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
+        _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled)
+        for component in template.components:
+            positions[component.uid][kept] = float(component.position.value)
+        for component in peaks:
+            areas[component.uid] = heights[component.uid] * unit_areas[component.uid]
+    else:
+        failed = _pixel_fits(
+            template, options, x, flat, kept, heights, positions, areas,
+            residual, grid, progress, cancelled,
+        )
+    total = sum(np.nan_to_num(areas[c.uid]) for c in peaks) if peaks else np.zeros(pixels)
+    maps: dict[str, np.ndarray] = {}
+    labels: dict[str, str] = {}
+    for component in peaks:
+        name = names[component.uid]
+        maps[f"{name} area"] = areas[component.uid]
+        labels[f"{name} area"] = f"Area of {name}"
+        with np.errstate(divide="ignore", invalid="ignore"):
+            maps[f"{name} area %"] = np.where(kept & (total != 0), 100.0 * areas[component.uid] / total, np.nan)
+        labels[f"{name} area %"] = f"Area % of {name}"
+        if options.positions:
+            maps[f"{name} position"] = positions[component.uid]
+            labels[f"{name} position"] = f"Position of {name}"
+    maps["residual"] = residual
+    labels["residual"] = "Residual standard error"
+    shaped = {key: np.where(kept, values, np.nan).reshape(rows, columns) for key, values in maps.items()}
+    return FitMaps(shaped, kept.reshape(rows, columns), max(int(options.binning), 1), linear, failed, labels)
+
+
+def _component_names(template: pf.FitModel) -> dict[str, str]:
+    """Unique names (a repeated name gets its number)."""
+    names: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for component in template.components:
+        base = component.name.strip() or "C"
+        seen[base] = seen.get(base, 0) + 1
+        names[component.uid] = base if seen[base] == 1 else f"{base} ({seen[base]})"
+    return names
+
+
+def _fixed_part(template: pf.FitModel, xs) -> np.ndarray:
+    """The model with every free height at 0 (and a free background at 0):
+    what does not change from pixel to pixel."""
+    fixed = template.copy()
+    for component in fixed.components:
+        if not component.height.fixed:
+            component.height.value = 0.0
+    for name in pf.BACKGROUND_PARAMETERS.get(fixed.background, ()):
+        if not getattr(fixed, name).fixed:
+            getattr(fixed, name).value = 0.0
+    evaluation = pf.evaluate(fixed, xs, None)
+    if _background_per_pixel(fixed):
+        return evaluation.total - evaluation.background  # made for each pixel
+    return evaluation.total
+
+
+def _background_per_pixel(template: pf.FitModel) -> bool:
+    return template.background in pf.DATA_BACKGROUNDS or template.background == "edge_steps"
+
+
+def _design(template: pf.FitModel, xs) -> tuple[np.ndarray, list[tuple[str, str]]]:
+    """The columns of the linear problem: each free height's lines (with
+    their share of an active Shirley background), then the free offset and
+    slope."""
+    columns, keys = [], []
+    for component in template.components:
+        if component.height.fixed:
+            continue
+        unit = _unit_lines(template, component, xs)
+        if template.background == "shirley" and not component.is_step:
+            unit = unit + float(template.shirley.value) * pf.cumulative_integral(
+                xs, unit, from_low_x=template.binding_energy
+            )
+        columns.append(unit)
+        keys.append(("height", component.uid))
+    free = [n for n in pf.BACKGROUND_PARAMETERS.get(template.background, ()) if not getattr(template, n).fixed]
+    if "offset" in free:
+        columns.append(np.ones(xs.size))
+        keys.append(("offset", ""))
+    if "slope" in free:
+        columns.append(xs - pf._x_left(template, xs))
+        keys.append(("slope", ""))
+    matrix = np.column_stack(columns) if columns else np.zeros((xs.size, 0))
+    return matrix, keys
+
+
+def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> np.ndarray:
+    """The background of each pixel's own spectrum (columns of ``spectra``,
+    all energies ``x``) on ``xs`` (the energies ``inside`` the fit range),
+    as :func:`peak_fit.fit_model` makes it."""
+    result = np.zeros((xs.size, spectra.shape[1]))
+    if template.background == "edge_steps":
+        steps = template.edge_steps
+        if steps is None:
+            raise ValueError("Place the edge-step points first.")
+        for index in range(spectra.shape[1]):
+            levels = xe.levels_from_data(x, spectra[:, index], steps)  # all energies
+            if np.all(np.isfinite(levels)):
+                result[:, index] = xe.edge_step_curve(xs, steps, levels)
+        return result
+    for index in range(spectra.shape[1]):
+        in_range = spectra[inside, index]
+        if np.all(np.isfinite(in_range)):
+            background = pf.data_background(template, xs, in_range)
+            if background is not None:
+                result[:, index] = background
+    return result
+
+
+def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled) -> None:
+    matrix, keys = _design(template, xs)
+    fixed = _fixed_part(template, xs)
+    per_pixel_background = _background_per_pixel(template)
+    for component in template.components:  # fixed heights stay
+        if component.height.fixed:
+            heights[component.uid][kept] = float(component.height.value)
+    pixels = flat.shape[1]
+    free = matrix.shape[1]
+    dof = max(xs.size - free, 1)
+    pseudo = np.linalg.pinv(matrix) if free else np.zeros((0, xs.size))
+    for start in range(0, pixels, block):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Fit maps cancelled.")
+        stop = min(start + block, pixels)
+        chosen = np.flatnonzero(kept[start:stop]) + start
+        if chosen.size:
+            target = flat[np.ix_(inside, chosen)].astype(np.float64) - fixed[:, None]
+            if per_pixel_background:
+                spectra = flat[:, chosen].astype(np.float64)
+                target = target - _data_backgrounds(template, x, xs, inside, spectra)
+            coefficients = pseudo @ target
+            remainder = target - matrix @ coefficients
+            residual[chosen] = np.sqrt(np.sum(remainder**2, axis=0) / dof)
+            for row, (kind, uid) in enumerate(keys):
+                if kind == "height":
+                    heights[uid][chosen] = coefficients[row]
+        if progress is not None:
+            progress(stop, pixels)
+
+
+def _pixel_fits(
+    template, options, x, flat, kept, heights, positions, areas, residual, grid,
+    progress, cancelled,
+) -> int:
+    failed = 0
+    chosen = np.flatnonzero(kept)
+    window = float(options.position_window) if options.positions else None
+    for count, pixel in enumerate(chosen):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Fit maps cancelled.")
+        # The whole spectrum, as in the window: edge steps take their levels
+        # from all of it; the fit itself keeps to the fit range.
+        y = flat[:, pixel].astype(np.float64)
+        try:
+            result = pf.fit_model(template, x, y, max_evaluations=400, position_window=window)
+        except (ValueError, np.linalg.LinAlgError):
+            failed += 1
+            continue
+        if not result.success:
+            failed += 1
+        residual[pixel] = result.rse
+        for component in result.model.components:
+            heights[component.uid][pixel] = float(component.height.value)
+            positions[component.uid][pixel] = float(component.position.value)
+            if component.uid in areas:
+                curve = sum(c for _label, c in pf.component_lines(result.model, component, grid))
+                areas[component.uid][pixel] = pf.trapezoid(grid, curve)
+        if progress is not None and (count % 16 == 15 or count == chosen.size - 1):
+            progress(count + 1, chosen.size)
+    return failed

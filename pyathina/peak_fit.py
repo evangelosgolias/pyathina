@@ -540,9 +540,12 @@ def _bounds(name: str, start: float, low: float, high: float) -> tuple[float, fl
     return -np.inf, np.inf
 
 
-def fit_model(model: FitModel, x, y, *, max_evaluations: int = 4000) -> FitResult:
+def fit_model(
+    model: FitModel, x, y, *, max_evaluations: int = 4000, position_window: float | None = None
+) -> FitResult:
     """Fit ``model`` to the data in its fit range; returns a fitted copy of
-    the model with the errors of its free parameters, and the statistics."""
+    the model with the errors of its free parameters, and the statistics.
+    ``position_window``: free positions stay within ± this of their start."""
     work = model.copy()
     xs, ys = in_range(work, x, y)
     if xs.size < 3:
@@ -578,6 +581,11 @@ def fit_model(model: FitModel, x, y, *, max_evaluations: int = 4000) -> FitResul
             )
         start = np.array([float(getattr(h, n).value) for h, n in entries])
         bounds = np.array([_bounds(n, s, low, high) for (_h, n), s in zip(entries, start)])
+        if position_window is not None:
+            window = max(abs(float(position_window)), 1e-9)
+            for index, (_holder, name) in enumerate(entries):
+                if name == "position":
+                    bounds[index] = (start[index] - window, start[index] + window)
         start = np.clip(start, bounds[:, 0], bounds[:, 1])
         result = least_squares(
             residuals,
