@@ -1,0 +1,188 @@
+"""Atomic % from the areas of fitted XPS lines.
+
+Each fitted component is a population of atoms of one element in one
+chemical state; its lines (a doublet's two) together give its area A. The
+number of atoms goes as A / (σ · n), with
+
+* σ: the photoionisation cross section of the lines the component covers
+  (both lines of a doublet: the whole subshell; one line: that line), from
+  athina's XPS table: Yeh and Lindau at the photon energy (synchrotron
+  light), or the relative sensitivity factors for Al Kα (lab sources);
+* n: a factor of the spectrum the user gives (the photon flux I₀ or the
+  dwell time it was taken with), 1 by default.
+
+The atomic % of an element is the sum of its populations over the sum of
+all. The transmission of the analyser and the mean free path of the
+electrons are not included: type a σ that includes them when they matter.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from pyathina import peak_fit as pf
+
+SOURCES = {
+    "yeh_lindau": "Yeh–Lindau (photon energy)",
+    "al_ka": "Al Kα table (relative to C 1s)",
+}
+SIGMA_UNITS = {"yeh_lindau": "Mb", "al_ka": "C 1s = 1"}
+
+_LINE = re.compile(r"^\s*([A-Z][a-z]?)\s*(\d)\s*([spdf])\s*(\d+/2)?")
+
+
+def parse_line(name: str) -> tuple[str, str] | None:
+    """The element and core level of a line name: "Fe 2p3/2" → ("Fe",
+    "2p3/2"), "O 1s (OH)" → ("O", "1s"), "Au 4f" → ("Au", "4f")."""
+    match = _LINE.match(str(name))
+    if match is None:
+        return None
+    element, shell, letter, j = match.groups()
+    return element, f"{shell}{letter}{j or ''}"
+
+
+@dataclass
+class Population:
+    """One fitted component: its element, the lines it covers and their
+    area; ``sigma`` (typed) replaces the table's, ``factor`` divides."""
+
+    source: str
+    name: str
+    element: str
+    lines: tuple[str, ...]
+    area: float
+    photon_energy: float | None = None
+    factor: float = 1.0
+    sigma: float | None = None
+    include: bool = True
+
+
+@dataclass
+class Row:
+    population: Population
+    sigma: float | None
+    amount: float | None  # area / (σ · factor)
+    percent: float | None  # of all included amounts
+
+
+@dataclass
+class Quantification:
+    rows: list[Row]
+    elements: dict[str, float] = field(default_factory=dict)  # element → at %
+    warnings: list[str] = field(default_factory=list)
+
+
+def table_sigma(element: str, lines, *, source: str, photon_energy: float | None) -> float | None:
+    """σ of ``lines`` (summed) from athina's XPS table; None when the table
+    has no value (or no photon energy is known for Yeh–Lindau)."""
+    from pyathina.xps_database import photoionization_cross_section, xps_element_map
+
+    total = 0.0
+    for line in lines:
+        if source == "yeh_lindau":
+            if photon_energy is None:
+                return None
+            value = photoionization_cross_section(element, line, float(photon_energy))
+        elif source == "al_ka":
+            value = _al_ka_sensitivity(xps_element_map().get(element), line)
+        else:
+            raise ValueError(f"Unknown cross sections: {source!r}")
+        if value is None:
+            return None
+        total += float(value)
+    return total if total > 0 else None
+
+
+def _al_ka_sensitivity(element, line: str) -> float | None:
+    """The Al Kα factor of a line; a whole subshell ("2p") adds its lines."""
+    if element is None:
+        return None
+    found = [
+        float(core.relative_sensitivity)
+        for core in element.core_lines
+        if core.relative_sensitivity is not None
+        and (core.transition == line or (line[-1] in "pdf" and core.transition.startswith(line)))
+    ]
+    return sum(found) if found else None
+
+
+def populations_from_model(
+    model: pf.FitModel, source: str, *, photon_energy: float | None = None
+) -> list[Population]:
+    """One population per fitted line component (steps have no area)."""
+    rows = pf.component_table(model)
+    areas: dict[str, float] = {}
+    for row in rows:
+        if row["area"] is not None and row["component"]:
+            areas[row["component"]] = areas.get(row["component"], 0.0) + float(row["area"])
+    populations = []
+    for component in model.components:
+        if component.is_step or component.uid not in areas:
+            continue
+        found = parse_line(component.name)
+        element, line = found if found else ("", "")
+        lines: tuple[str, ...] = (line,) if line else ()
+        if component.doublet and line:
+            partner = parse_line(component.partner_name())
+            if partner and partner[0] == element and partner[1] != line:
+                lines = (line, partner[1])  # Fe 2p3/2 and Fe 2p1/2
+            else:
+                lines = (_subshell(line),)  # a partner without its own level
+        populations.append(
+            Population(
+                source=source,
+                name=component.name,
+                element=element,
+                lines=lines,
+                area=areas[component.uid],
+                photon_energy=photon_energy,
+            )
+        )
+    return populations
+
+
+def _subshell(line: str) -> str:
+    return line[:2]
+
+
+def atomic_percent(
+    populations: list[Population], *, source: str = "yeh_lindau", photon_energy: float | None = None
+) -> Quantification:
+    """The amount of each population and the atomic % of each element.
+    ``photon_energy`` is used where a population has none of its own."""
+    rows: list[Row] = []
+    warnings: list[str] = []
+    for population in populations:
+        sigma = population.sigma
+        if sigma is None and population.element and population.lines:
+            sigma = table_sigma(
+                population.element, population.lines, source=source,
+                photon_energy=population.photon_energy if population.photon_energy is not None else photon_energy,
+            )
+        amount = None
+        if sigma is not None and sigma > 0 and population.factor > 0:
+            amount = float(population.area) / (float(sigma) * float(population.factor))
+        elif population.include:
+            warnings.append(
+                f"{population.name} ({population.source}): no σ; type one to count it."
+            )
+        rows.append(Row(population, sigma, amount, None))
+    counted = [row for row in rows if row.population.include and row.amount is not None]
+    total = sum(row.amount for row in counted)
+    elements: dict[str, float] = {}
+    if total > 0:
+        for row in counted:
+            row.percent = 100.0 * row.amount / total
+            key = row.population.element or row.population.name
+            elements[key] = elements.get(key, 0.0) + row.percent
+    lines_seen: dict[str, set[str]] = {}
+    for row in counted:
+        lines_seen.setdefault(row.population.element, set()).add(_subshell(row.population.lines[0]) if row.population.lines else "")
+    for element, levels in lines_seen.items():
+        if element and len(levels) > 1:
+            warnings.append(
+                f"{element} is counted from {len(levels)} core levels ({', '.join(sorted(levels))}): "
+                "leave all but one out."
+            )
+    return Quantification(rows, elements, warnings)

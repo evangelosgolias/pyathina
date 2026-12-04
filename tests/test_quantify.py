@@ -1,0 +1,176 @@
+"""Atomic % from fitted peak areas, and the energy calibration of XPS
+spectra (reference lines, shifted models, the Fermi edge)."""
+
+from __future__ import annotations
+
+import math
+import unittest
+
+import numpy as np
+from scipy.special import erfc
+
+from pyathina import energy_calibration as ec
+from pyathina import peak_fit as pf
+from pyathina import quantify as qt
+from pyathina import xas_edges as xe
+from pyathina.xps_database import photoionization_cross_section, xps_element_map
+
+
+def component(name: str, position: float, height: float, *, doublet=None, step=False) -> pf.Component:
+    item = pf.Component(name=name, shape="step_erf" if step else "gaussian")
+    item.position.value = position
+    item.height.value = height
+    item.fwhm_g.value = 1.2
+    if doublet is not None:
+        partner, splitting, ratio = doublet
+        item.doublet = True
+        item.partner = partner
+        item.splitting.value = splitting
+        item.ratio.value = ratio
+    return item
+
+
+def model_of(*components, fit_range=(500.0, 760.0)) -> pf.FitModel:
+    model = pf.FitModel(components=list(components), background="none")
+    model.fit_range = fit_range
+    return model
+
+
+class ParseTests(unittest.TestCase):
+    def test_line_names(self) -> None:
+        self.assertEqual(qt.parse_line("Fe 2p3/2"), ("Fe", "2p3/2"))
+        self.assertEqual(qt.parse_line("O 1s (OH)"), ("O", "1s"))
+        self.assertEqual(qt.parse_line("Au4f"), ("Au", "4f"))
+        self.assertEqual(qt.parse_line(" C 1s"), ("C", "1s"))
+        self.assertIsNone(qt.parse_line("C1"))
+        self.assertIsNone(qt.parse_line("satellite"))
+
+
+class QuantifyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fe = component("Fe 2p3/2", 707.0, 100.0, doublet=("Fe 2p1/2", 13.1, 0.5))
+        self.lattice = component("O 1s (lattice)", 530.0, 60.0)
+        self.hydroxide = component("O 1s (OH)", 531.5, 15.0)
+        self.step = component("edge", 700.0, 5.0, step=True)
+        self.model = model_of(self.fe, self.lattice, self.hydroxide, self.step)
+        self.areas = {}
+        for row in pf.component_table(self.model):
+            if row["area"] is not None:
+                self.areas[row["component"]] = self.areas.get(row["component"], 0.0) + row["area"]
+
+    def test_one_population_per_line_component(self) -> None:
+        populations = qt.populations_from_model(self.model, "survey", photon_energy=900.0)
+        self.assertEqual([p.name for p in populations], ["Fe 2p3/2", "O 1s (lattice)", "O 1s (OH)"])
+        fe, lattice, _hydroxide = populations
+        self.assertEqual((fe.element, fe.lines), ("Fe", ("2p3/2", "2p1/2")))
+        self.assertAlmostEqual(fe.area, self.areas[self.fe.uid])  # both lines
+        self.assertEqual((lattice.element, lattice.lines), ("O", ("1s",)))
+        self.assertEqual(lattice.photon_energy, 900.0)
+
+    def test_yeh_lindau_at_the_photon_energy(self) -> None:
+        populations = qt.populations_from_model(self.model, "survey", photon_energy=900.0)
+        result = qt.atomic_percent(populations, source="yeh_lindau")
+        fe_sigma = photoionization_cross_section("Fe", "2p3/2", 900.0) + photoionization_cross_section(
+            "Fe", "2p1/2", 900.0
+        )
+        self.assertAlmostEqual(result.rows[0].sigma, fe_sigma)
+        self.assertAlmostEqual(fe_sigma, photoionization_cross_section("Fe", "2p", 900.0))
+        o_sigma = photoionization_cross_section("O", "1s", 900.0)
+        fe_amount = self.areas[self.fe.uid] / fe_sigma
+        o_amount = (self.areas[self.lattice.uid] + self.areas[self.hydroxide.uid]) / o_sigma
+        self.assertAlmostEqual(result.elements["Fe"], 100.0 * fe_amount / (fe_amount + o_amount))
+        self.assertAlmostEqual(sum(result.elements.values()), 100.0)
+        self.assertAlmostEqual(sum(row.percent for row in result.rows), 100.0)
+        self.assertEqual(result.warnings, [])
+
+    def test_al_ka_factors(self) -> None:
+        populations = qt.populations_from_model(self.model, "survey")
+        result = qt.atomic_percent(populations, source="al_ka")
+        table = {line.transition: line.relative_sensitivity for line in xps_element_map()["Fe"].core_lines}
+        self.assertAlmostEqual(result.rows[0].sigma, table["2p3/2"] + table["2p1/2"])
+        self.assertAlmostEqual(result.rows[1].sigma, xps_element_map()["O"].core_lines[0].relative_sensitivity)
+        # No photon energy: Yeh–Lindau has nothing to give, and says so.
+        result = qt.atomic_percent(populations, source="yeh_lindau")
+        self.assertIsNone(result.rows[0].sigma)
+        self.assertEqual(result.elements, {})
+        self.assertEqual(len(result.warnings), 3)
+
+    def test_typed_values_factors_and_left_out(self) -> None:
+        populations = qt.populations_from_model(self.model, "survey", photon_energy=900.0)
+        fe, lattice, hydroxide = populations
+        fe.sigma = 2.0
+        lattice.factor = 4.0  # taken with four times the flux
+        hydroxide.include = False
+        result = qt.atomic_percent(populations)
+        fe_amount = fe.area / 2.0
+        o_amount = lattice.area / (result.rows[1].sigma * 4.0)
+        self.assertAlmostEqual(result.rows[0].amount, fe_amount)
+        self.assertAlmostEqual(result.elements["O"], 100.0 * o_amount / (fe_amount + o_amount))
+        self.assertIsNone(result.rows[2].percent)
+        self.assertIsNotNone(result.rows[2].amount)
+
+    def test_a_partner_without_its_own_level_counts_the_subshell(self) -> None:
+        fe = component("Fe 2p3/2", 707.0, 100.0, doublet=("", 13.1, 0.5))  # "Fe 2p3/2 (2)"
+        populations = qt.populations_from_model(model_of(fe), "fe", photon_energy=900.0)
+        self.assertEqual(populations[0].lines, ("2p",))
+        result = qt.atomic_percent(populations)
+        self.assertAlmostEqual(result.rows[0].sigma, photoionization_cross_section("Fe", "2p", 900.0))
+
+    def test_two_core_levels_of_one_element_are_pointed_out(self) -> None:
+        fe3p = component("Fe 3p", 54.0, 30.0)
+        model = model_of(self.fe, fe3p, fit_range=(40.0, 760.0))
+        result = qt.atomic_percent(qt.populations_from_model(model, "wide", photon_energy=900.0))
+        self.assertTrue(any("2 core levels" in warning for warning in result.warnings))
+        # A component without an element counts only with a typed σ.
+        satellite = component("satellite", 715.0, 10.0)
+        populations = qt.populations_from_model(model_of(satellite), "fe", photon_energy=900.0)
+        self.assertEqual(populations[0].element, "")
+        self.assertIsNone(qt.atomic_percent(populations).rows[0].sigma)
+        populations[0].sigma = 1.0
+        self.assertAlmostEqual(qt.atomic_percent(populations).elements["satellite"], 100.0)
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_reference_lines_come_from_the_table(self) -> None:
+        au = next(l for l in xps_element_map()["Au"].core_lines if l.transition == "4f7/2")
+        self.assertEqual(ec.reference_energy("Au", "4f7/2"), au.binding_energy_ev)
+        for element, line in ec.REFERENCE_LINES:
+            self.assertIsNotNone(ec.reference_energy(element, line), (element, line))
+        self.assertIsNone(ec.reference_energy("Xx", "1s"))
+        self.assertIsNone(ec.reference_energy("Au", "9z"))
+        self.assertAlmostEqual(ec.calibration_shift(84.0, 84.32), -0.32)
+
+    def test_a_model_moves_with_its_energies(self) -> None:
+        fe = component("Fe 2p3/2", 707.0, 100.0, doublet=("Fe 2p1/2", 13.1, 0.5))
+        model = model_of(fe)
+        model.x_reference = 690.0
+        model.edge_steps = xe.EdgeSteps(pre=700.0, edges=(707.0, 720.0), post=735.0)
+        moved = ec.shift_model(model, -0.4)
+        self.assertAlmostEqual(moved.components[0].position.value, 706.6)
+        self.assertEqual(moved.fit_range, (499.6, 759.6))
+        self.assertAlmostEqual(moved.x_reference, 689.6)
+        self.assertEqual(moved.edge_steps.points(), [699.6, 706.6, 719.6, 734.6])
+        self.assertAlmostEqual(moved.components[0].splitting.value, 13.1)  # stays
+        self.assertAlmostEqual(model.components[0].position.value, 707.0)  # a copy
+
+    def test_the_fermi_edge(self) -> None:
+        rng = np.random.default_rng(1)
+        x = np.linspace(-1.5, 1.5, 241)
+        edge, sigma = 0.12, 0.08
+        clean = 40.0 + (900.0 + 60.0 * (x - edge)) * 0.5 * erfc(-(x - edge) / (math.sqrt(2) * sigma))
+        found = ec.fermi_edge(x, clean + rng.normal(0, 8.0, x.size), binding_energy=True)
+        self.assertAlmostEqual(found.position, edge, delta=0.01)
+        self.assertAlmostEqual(found.fwhm, sigma * 2.3548, delta=0.03)
+        self.assertLess(found.position_error, 0.01)
+        self.assertAlmostEqual(found.shift(), -found.position)
+        # Kinetic energies: the edge falls toward high energy.
+        kinetic = 845.0 - x  # binding energy x is kinetic energy 845 − x
+        falling = clean + rng.normal(0, 8.0, x.size)
+        found = ec.fermi_edge(kinetic, falling, binding_energy=False)
+        self.assertAlmostEqual(found.position, 845.0 - edge, delta=0.01)
+        with self.assertRaisesRegex(ValueError, "eight points"):
+            ec.fermi_edge(x[:5], clean[:5])
+
+
+if __name__ == "__main__":
+    unittest.main()
