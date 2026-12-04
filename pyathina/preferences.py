@@ -2,20 +2,43 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 
-from PyQt6.QtCore import pyqtSignal
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QLabel, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMenu,
+    QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from pyathina.plot_defaults import GRID_ALPHA
+from pyathina.profile_style import (
+    LINE_STYLE_LABELS,
+    LINE_STYLE_QT,
+    SYMBOL_LABELS,
+    ProfileCurveStyle,
+    profile_curve_payload_is_default,
+    store_profile_curve_payload,
+    stored_profile_curve_payload,
+)
 from pyathina.settings import app_settings
-from pyathina.theme import APPEARANCES
+from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark
 
 PREFERENCES_KEY = "application/preferences"
 COLORMAPS = ("grey", "thermal", "flame", "yellowy", "bipolar", "spectrum", "cyclic", "twilight_shifted")
+ZPROFILE_STATISTICS = ("mean", "sum")
+# The Plots tab's own settings, which Restore plot defaults resets.
+PLOT_FIELDS = (
+    "plots_white", "plot_grid", "plot_legend", "point_trace",
+    "zprofile_statistic", "line_profile_width",
+)
+# Combo boxes that keep their value as item data, not as their text.
+_DATA_COMBOS = frozenset({"contrast_mode", "appearance", "zprofile_statistic"})
+TEXT_COLOR = "Text color"
 
 
 @dataclass(frozen=True)
@@ -32,6 +55,11 @@ class Preferences:
     show_processing: bool = True
     appearance: str = "system"
     plots_white: bool = False
+    plot_grid: bool = True
+    plot_legend: bool = False
+    point_trace: bool = True
+    zprofile_statistic: str = "mean"
+    line_profile_width: int = 1
     autosave_enabled: bool = False
     autosave_minutes: int = 10
 
@@ -48,7 +76,8 @@ class Preferences:
         clean = {}
         choices = {"colormap": COLORMAPS, "contrast_mode": ("mean_sigma", "auto"),
                    "interpolation": ("nearest", "linear", "cubic"),
-                   "appearance": APPEARANCES}
+                   "appearance": APPEARANCES,
+                   "zprofile_statistic": ZPROFILE_STATISTICS}
         for key, default in defaults.items():
             value = values.get(key, default)
             if key in choices:
@@ -64,6 +93,8 @@ class Preferences:
                     clean[key] = max(10, min(90, value))
                 elif key == "autosave_minutes":
                     clean[key] = max(1, min(240, value))
+                elif key == "line_profile_width":
+                    clean[key] = max(1, min(200, value))
                 else:
                     clean[key] = max(0, min(1024, value))
         return cls(**clean)
@@ -84,7 +115,7 @@ class PreferencesDialog(QDialog):
     def __init__(self, preferences: Preferences, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
-        self.resize(500, 360)
+        self.resize(540, 600)
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
         layout.addWidget(tabs)
@@ -107,8 +138,6 @@ class PreferencesDialog(QDialog):
         self.appearance.addItem("Light", "light")
         self.appearance.addItem("Dark", "dark")
         display.addRow("Appearance", self.appearance)
-        self.plots_white = QCheckBox("Keep plot backgrounds white (for figures)")
-        display.addRow(self.plots_white)
         self.colormap = QComboBox()
         self.colormap.addItems(COLORMAPS)
         display.addRow("Colormap", self.colormap)
@@ -121,6 +150,8 @@ class PreferencesDialog(QDialog):
         self.aspect_locked = QCheckBox("Lock image aspect ratio")
         for widget in (self.auto_contrast, self.histogram_visible, self.aspect_locked):
             display.addRow(widget)
+
+        self._build_plots_page(tabs)
 
         processing = page("Processing", "Applies to the next calculation. Interpolation sets the resampling default and drift-correction interpolation where supported.")
         self.worker_count = QSpinBox()
@@ -162,10 +193,249 @@ class PreferencesDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(self.apply)
-        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(lambda: self.set_preferences(Preferences()))
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self.restore_defaults)
         layout.addWidget(buttons)
+        self._load_curve()
         self.set_preferences(preferences)
         self.autosave_minutes.setEnabled(self.autosave_enabled.isChecked())
+
+    # ------------------------------------------------------------ Plots tab
+    def _build_plots_page(self, tabs: QTabWidget) -> None:
+        widget = QWidget()
+        outer = QVBoxLayout(widget)
+        note = QLabel(
+            "Defaults for new graphs. Open graphs keep their own settings; "
+            "Style ▸ in a profile window changes that graph."
+        )
+        note.setWordWrap(True)
+        outer.addWidget(note)
+
+        look = QGroupBox("Look")
+        form = QFormLayout(look)
+        self.plots_white = QCheckBox("Keep plot backgrounds white (for figures)")
+        self.plot_grid = QCheckBox("Grid lines")
+        self.plot_legend = QCheckBox("Legend")
+        self.plot_legend.setToolTip(
+            "Show the legend once a graph has more than one curve (Compare, "
+            "appended curves)"
+        )
+        for box in (self.plots_white, self.plot_grid, self.plot_legend):
+            form.addRow(box)
+        self._curve_color: str | None = None  # None: each curve's own
+        self._curve_base: dict = {}
+        self._stored_curve: dict = {}
+        self._curve_shown: tuple = ()
+        self.curve_color = QToolButton()
+        self.curve_color.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self.curve_color.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.curve_color.setToolTip(
+            "Text color: each curve keeps its own color (the text color, or "
+            "for a saved profile the color of its mark on the image)"
+        )
+        color_menu = QMenu(self.curve_color)
+        self.action_text_color = color_menu.addAction(TEXT_COLOR)
+        self.action_other_color = color_menu.addAction("Other color…")
+        self.curve_color.setMenu(color_menu)
+        self.curve_width = QDoubleSpinBox()
+        self.curve_width.setRange(0.5, 12.0)
+        self.curve_width.setSingleStep(0.5)
+        self.curve_width.setDecimals(1)
+        self.curve_width.setSuffix(" px")
+        self.curve_line = QComboBox()
+        for value, label in LINE_STYLE_LABELS.items():
+            self.curve_line.addItem(label, value)
+        self.curve_markers = QComboBox()
+        for value, label in SYMBOL_LABELS.items():
+            self.curve_markers.addItem(
+                "No markers" if value == "none" else label, value
+            )
+        row = QHBoxLayout()
+        row.addWidget(self.curve_color)
+        row.addWidget(QLabel("Width"))
+        row.addWidget(self.curve_width)
+        row.addWidget(self.curve_line)
+        row.addWidget(self.curve_markers)
+        row.addStretch()
+        form.addRow("Curve", row)
+        self.curve_preview = self._make_curve_preview()
+        form.addRow("", self.curve_preview)
+        outer.addWidget(look)
+
+        windows = QGroupBox("Profile windows")
+        form = QFormLayout(windows)
+        self.point_trace = QCheckBox(
+            "Point trace on at start (line, XPS and plane profiles)"
+        )
+        self.point_trace.setToolTip(
+            "The mouse over the graph shows its point on the image as a dot. "
+            "The Point trace button in each window turns it on and off."
+        )
+        self.zprofile_statistic = QComboBox()
+        self.zprofile_statistic.addItem("Mean value", "mean")
+        self.zprofile_statistic.addItem("Summed ROI intensity", "sum")
+        self.zprofile_statistic.setToolTip(
+            "What a z-profile adds up in its ROI, layer by layer (also in "
+            "Operations > Profilers)"
+        )
+        self.line_profile_width = QSpinBox()
+        self.line_profile_width.setRange(1, 200)
+        self.line_profile_width.setSuffix(" px")
+        self.line_profile_width.setToolTip(
+            "The width new line, XPS and plane profiles sample across their "
+            "line (Width in each window)"
+        )
+        form.addRow(self.point_trace)
+        form.addRow("Z-profile statistic", self.zprofile_statistic)
+        form.addRow("Line profile width", self.line_profile_width)
+        outer.addWidget(windows)
+        restore = QHBoxLayout()
+        restore.addStretch()
+        self.btn_restore_plot_defaults = QPushButton("Restore plot defaults")
+        restore.addWidget(self.btn_restore_plot_defaults)
+        outer.addLayout(restore)
+        outer.addStretch()
+        tabs.addTab(widget, "Plots")
+
+        self.action_text_color.triggered.connect(lambda: self._set_curve_color(None))
+        self.action_other_color.triggered.connect(self._choose_curve_color)
+        self.btn_restore_plot_defaults.clicked.connect(self.restore_plot_defaults)
+        for signal in (
+            self.plots_white.toggled,
+            self.plot_grid.toggled,
+            self.curve_width.valueChanged,
+            self.curve_line.currentIndexChanged,
+            self.curve_markers.currentIndexChanged,
+        ):
+            signal.connect(self._update_curve_preview)
+
+    def _make_curve_preview(self) -> pg.PlotWidget:
+        """A spectrum drawn as new graphs will draw it."""
+        plot = pg.PlotWidget()
+        plot.setFixedHeight(84)
+        plot.setMouseEnabled(False, False)
+        plot.setMenuEnabled(False)
+        plot.hideButtons()
+        for name in ("left", "bottom"):
+            plot.getAxis(name).setStyle(showValues=False, tickLength=0)
+        x = np.linspace(700.0, 730.0, 61)
+        y = (
+            1.0
+            + 0.9 * np.exp(-0.5 * ((x - 708.0) / 1.3) ** 2)
+            + 0.5 * np.exp(-0.5 * ((x - 721.0) / 1.6) ** 2)
+        )
+        self._preview_curve = plot.plot(x, y)
+        plot.setToolTip("How new graphs draw a curve")
+        return plot
+
+    def _plot_colors(self) -> tuple[str, str]:
+        """The background and text color of new graphs, as chosen here."""
+        tokens = LIGHT if self.plots_white.isChecked() or not is_dark() else DARK
+        return tokens.plot_bg, tokens.plot_fg
+
+    def _curve_display_color(self) -> str:
+        color = self._curve_color
+        if color is None or QColor(color).name() == "#000000":
+            return self._plot_colors()[1]  # black is drawn in the text color
+        return QColor(color).name()
+
+    def _update_curve_preview(self, *_args) -> None:
+        background, foreground = self._plot_colors()
+        plot = self.curve_preview
+        plot.setBackground(background)
+        for name in ("left", "bottom"):
+            plot.getAxis(name).setPen(foreground)
+        shown = self.plot_grid.isChecked()
+        plot.showGrid(x=shown, y=shown, alpha=GRID_ALPHA)
+        _color, width, line_style, symbol = self._curve_choice()
+        style = ProfileCurveStyle.from_dict(self._curve_base)
+        color = QColor(self._curve_display_color())
+        color.setAlphaF(style.opacity)
+        pen = pg.mkPen(color, width=width, style=LINE_STYLE_QT[line_style])
+        curve = self._preview_curve
+        curve.setPen(pen)
+        curve.setSymbol(None if symbol == "none" else symbol)
+        curve.setSymbolSize(style.symbol_size)
+        curve.setSymbolPen(pen)
+        curve.setSymbolBrush(pg.mkBrush(color))
+        self._show_curve_color()
+
+    def _show_curve_color(self) -> None:
+        color = self._curve_color
+        own = color is None or QColor(color).name() == "#000000"
+        swatch = QPixmap(14, 14)
+        swatch.fill(QColor(self._curve_display_color()))
+        self.curve_color.setIcon(QIcon(swatch))
+        self.curve_color.setText(TEXT_COLOR if own else QColor(color).name())
+
+    def _set_curve_color(self, color: str | None) -> None:
+        self._curve_color = None if color is None else QColor(color).name()
+        self._update_curve_preview()
+
+    def _choose_curve_color(self) -> None:
+        start = QColor(self._curve_color or "#1976d2")
+        color = QColorDialog.getColor(start, self, "Curve color")
+        if color.isValid():
+            self._set_curve_color(color.name())
+
+    def _curve_choice(self) -> tuple:
+        """The curve settings shown: (color or None, width, line, markers)."""
+        return (
+            self._curve_color,
+            float(self.curve_width.value()),
+            str(self.curve_line.currentData()),
+            str(self.curve_markers.currentData()),
+        )
+
+    def _set_curve_controls(self, payload: dict) -> None:
+        style = ProfileCurveStyle.from_dict(payload)
+        self._curve_color = style.color if "color" in payload else None
+        for widget in (self.curve_width, self.curve_line, self.curve_markers):
+            widget.blockSignals(True)
+        self.curve_width.setValue(style.width)
+        self.curve_line.setCurrentIndex(max(0, self.curve_line.findData(style.line_style)))
+        self.curve_markers.setCurrentIndex(max(0, self.curve_markers.findData(style.symbol)))
+        for widget in (self.curve_width, self.curve_line, self.curve_markers):
+            widget.blockSignals(False)
+        self._update_curve_preview()
+
+    def _load_curve(self) -> None:
+        """The default curve style as stored (Style ▸ Save default keeps
+        the same one)."""
+        self._stored_curve = stored_profile_curve_payload()
+        self._curve_base = dict(self._stored_curve)
+        self._set_curve_controls(self._curve_base)
+        self._curve_shown = self._curve_choice()
+
+    def _reset_curve(self) -> None:
+        self._curve_base = {}
+        self._set_curve_controls({})
+
+    def curve_payload(self) -> dict:
+        """The default curve style these settings make ({}: athina's own)."""
+        color, width, line_style, symbol = self._curve_choice()
+        payload = dict(self._curve_base)
+        payload.update(width=width, line_style=line_style, symbol=symbol)
+        if color is None:
+            payload.pop("color", None)
+        else:
+            payload["color"] = color
+        return {} if profile_curve_payload_is_default(payload) else payload
+
+    def _save_curve(self) -> None:
+        """Keep the curve settings as the default curve style, only when
+        they changed here."""
+        if (
+            self._curve_choice() == self._curve_shown
+            and self._curve_base == self._stored_curve
+        ):
+            return
+        payload = self.curve_payload()
+        store_profile_curve_payload(payload)
+        self._stored_curve = dict(payload)
+        self._curve_base = dict(payload)
+        self._curve_shown = self._curve_choice()
 
     def set_preferences(self, preferences):
         for key, value in asdict(preferences).items():
@@ -174,7 +444,7 @@ class PreferencesDialog(QDialog):
                 widget.setChecked(value)
             elif isinstance(widget, QSpinBox):
                 widget.setValue(value)
-            elif key in {"contrast_mode", "appearance"}:
+            elif key in _DATA_COMBOS:
                 widget.setCurrentIndex(max(0, widget.findData(value)))
             else:
                 widget.setCurrentText(value)
@@ -185,11 +455,26 @@ class PreferencesDialog(QDialog):
             widget = getattr(self, key)
             values[key] = (widget.isChecked() if isinstance(widget, QCheckBox) else
                            widget.value() if isinstance(widget, QSpinBox) else
-                           widget.currentData() if key in {"contrast_mode", "appearance"}
+                           widget.currentData() if key in _DATA_COMBOS
                            else widget.currentText())
         return Preferences(**values)
 
+    def restore_defaults(self):
+        """Every tab back to athina's defaults (applied with OK or Apply)."""
+        self.set_preferences(Preferences())
+        self._reset_curve()
+
+    def restore_plot_defaults(self):
+        """The Plots tab back to athina's defaults; other tabs unchanged."""
+        defaults = Preferences()
+        self.set_preferences(replace(
+            self.preferences(),
+            **{key: getattr(defaults, key) for key in PLOT_FIELDS},
+        ))
+        self._reset_curve()
+
     def apply(self):
+        self._save_curve()
         self.applied.emit(self.preferences())
 
     def accept(self):

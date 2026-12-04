@@ -22,6 +22,7 @@ from pyathina.analysis import (
 )
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
+from pyathina.plot_defaults import show_grid
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
@@ -154,7 +155,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
             plot = pg.PlotWidget()
             apply_plot_theme(plot)
             add_corner_copy_button(plot)
-            plot.showGrid(x=True, y=True, alpha=0.25)
+            show_grid(plot)
             plot.setMenuEnabled(True)
             legend = plot.addLegend()
             curves = {}

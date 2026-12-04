@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.profile_graph import ProfileGraphMixin
@@ -154,7 +155,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._refresh_scale_hint()
         self.plot_widget.setLabel("left", str(y_label))
         self.plot_widget.setTitle(self._profile_name)
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
         self.curve = self.plot_widget.plot(

@@ -30,6 +30,7 @@ from pyathina.info_cursor import (
     insert_bar_after,
     label_parts,
 )
+from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
@@ -87,7 +88,7 @@ class LineSliceWindow(QMainWindow):
         self._z_values = np.array([], dtype=np.float64)
         self._slice_image = np.empty((0, 0), dtype=np.float64)
         self._stack_name = ""
-        self._profile_width = 1
+        self._profile_width = plot_defaults().line_profile_width
         self._line_points = None
         self._x_label = "distance"
         self._y_label = "z"
@@ -139,7 +140,7 @@ class LineSliceWindow(QMainWindow):
         self.chk_lock_levels.hide()
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
-        self.spin_profile_width.setValue(1)
+        self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.setSuffix(" px")
         self.btn_reverse_line = ToolButton(
             "Reverse", "reverse",
@@ -195,7 +196,7 @@ class LineSliceWindow(QMainWindow):
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setMenuEnabled(True)
-        self.plot.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot)
         self.image_item = VisibleHistogramImageItem()
         self.plot.addItem(self.image_item)
         self.current_index_line = pg.InfiniteLine(

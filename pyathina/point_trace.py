@@ -1,7 +1,8 @@
 """Point trace: where a profile graph points on its image.
 
 A line, XPS or plane profile samples the image along a line. With **Point
-trace** on (the default), the mouse over the graph shows a dot on the image
+trace** on (the default; Preferences > Plots can change it), the mouse over
+the graph shows a dot on the image
 at the sample under it: the graph's sample nearest to the mouse, along the
 line from its start (or, for XPS, from low to high kinetic energy). With
 Measure on, the two cursors show as dots too, in their colors (red cursor 1,
@@ -23,6 +24,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 
+from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_measurement import CURSOR_COLORS
 from pyathina.toolbar import ToolButton
 
@@ -142,14 +144,15 @@ def point_trace_marks(owner, plot: pg.PlotItem) -> PointTraceMarks:
 
 
 def point_trace_button() -> ToolButton:
-    """The Point trace button of a profile graph, on to start with."""
+    """The Point trace button of a profile graph, on or off to start with
+    as Preferences > Plots says (on unless changed there)."""
     button = ToolButton(
         "Point trace", "laser", checkable=True,
         tooltip="Point trace: the mouse over the graph shows its point on "
         "the image as a dot; with Measure on, the two cursors show as red "
         "and blue dots",
     )
-    button.setChecked(True)
+    button.setChecked(plot_defaults().point_trace)
     return button
 
 

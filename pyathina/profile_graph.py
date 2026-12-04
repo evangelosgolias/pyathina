@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QMenu
 
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
+from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_operations import profile_curve_color
 from pyathina.profile_style import (
     ProfileCurveStyle,
@@ -37,7 +38,10 @@ class ProfileGraphMixin:
         self._dropped_profiles: list[dict] = []
         self._profile_curve_styles: dict[str, ProfileCurveStyle] = {}
         self._profile_style_panel: ProfileStylePanel | None = None
-        self._profile_legend_visible = False
+        # Preferences > Plots: the legend shows once there is a second
+        # curve; this graph keeps the default it was made with.
+        self._profile_legend_default = plot_defaults().legend
+        self._profile_legend_visible = self._profile_legend_default
 
     def _create_profile_graph_controls(self) -> None:
         self.btn_curve_menu = ToolButton(
@@ -445,7 +449,7 @@ class ProfileGraphMixin:
         has_entries = bool(has_entries)
         has_dropped = bool(self._dropped_profiles)
         if not has_entries:
-            self._profile_legend_visible = False
+            self._profile_legend_visible = self._profile_legend_default
         self.btn_curve_menu.setEnabled(has_dropped)
         self.legend.setVisible(has_entries and self._profile_legend_visible)
         self._sync_profile_style_panel_legend()

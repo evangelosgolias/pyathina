@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.formatting import compact_number
@@ -334,7 +335,7 @@ class ZProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.setLabel("left", self._y_label)
         self.plot_widget.setLabel("bottom", self._x_label)
         self._refresh_scale_hint()
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
         self.curve = self.plot_widget.plot(

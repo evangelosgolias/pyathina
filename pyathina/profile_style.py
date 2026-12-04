@@ -151,20 +151,59 @@ class ProfileCurveStyle:
         ).normalized(default_color=default_color)
 
 
+def stored_profile_curve_payload(*, settings: QSettings | None = None) -> dict:
+    """The default curve style as stored: only the values set, so a
+    default without a color leaves each curve its own color (the text
+    color, or the color of a saved profile's mark)."""
+    target = settings or app_settings()
+    raw = target.value(PROFILE_CURVE_STYLE_SETTINGS_KEY, "")
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        payload = json.loads(str(raw)) if raw else {}
+    except (TypeError, ValueError):
+        payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def store_profile_curve_payload(
+    payload: dict,
+    *,
+    settings: QSettings | None = None,
+) -> None:
+    """Keep ``payload`` as the default curve style; an empty one removes
+    the default, so curves take athina's own again."""
+    target = settings or app_settings()
+    if payload:
+        target.setValue(
+            PROFILE_CURVE_STYLE_SETTINGS_KEY,
+            json.dumps(payload, sort_keys=True),
+        )
+    else:
+        target.remove(PROFILE_CURVE_STYLE_SETTINGS_KEY)
+    target.sync()
+
+
+def profile_curve_payload_is_default(payload: dict) -> bool:
+    """Whether a stored default changes nothing: no color of its own and
+    every other value athina's default."""
+    if "color" in payload:
+        return False
+    defaults = ProfileCurveStyle().to_dict()
+    for key, value in payload.items():
+        if key == "fill_color":
+            continue  # drawn only with fill on, which is checked here
+        if key not in defaults or value != defaults[key]:
+            return False
+    return True
+
+
 def load_profile_curve_style(
     *,
     default_color: str = "#000000",
     settings: QSettings | None = None,
 ) -> ProfileCurveStyle:
-    target = settings or app_settings()
-    raw = target.value(PROFILE_CURVE_STYLE_SETTINGS_KEY, "")
-    if isinstance(raw, dict):
-        payload = raw
-    else:
-        try:
-            payload = json.loads(str(raw)) if raw else {}
-        except (TypeError, ValueError):
-            payload = {}
+    payload = stored_profile_curve_payload(settings=settings)
     return ProfileCurveStyle.from_dict(payload, default_color=default_color)
 
 

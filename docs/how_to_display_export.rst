@@ -51,14 +51,17 @@ Application preferences
 -----------------------
 
 Open **Edit > Preferences...** (the application Preferences menu on macOS).
-The pane groups persistent defaults into three tabs:
+The pane groups persistent defaults into five tabs:
 
 * **Display:** colormap, contrast range, automatic contrast updates, histogram
   visibility and aspect ratio. These affect newly opened image windows.
+* **Plots:** how new graphs look and how profile windows start
+  (:ref:`plot-defaults`).
 * **Processing:** worker threads, interpolation and a memory budget. These
   affect the next calculation; current calculations retain their settings.
 * **Workspace:** show the Operations Panel on startup and restore saved
   experiment windows when opening a project.
+* **Saving:** autosave (:doc:`basics/saving`).
 
 **Apply** saves changes without closing the pane. **Restore Defaults** resets
 the controls; choose Apply or OK to save the reset. **Cancel** discards changes
@@ -68,6 +71,39 @@ Native experiments and named workplace layouts retain each image window's
 colormap, contrast limits, contrast mode and display toggles. Saved project
 appearance takes precedence over application defaults. Numerical image values
 are unaffected by these settings.
+
+.. _plot-defaults:
+
+Plot defaults
+-------------
+
+.. figure:: _static/manual/preferences-plots.png
+   :alt: The Plots tab in Preferences.
+   :width: 500px
+
+   **Edit > Preferences... > Plots**: defaults for new graphs. Open graphs
+   keep their own settings.
+
+1. **Keep plot backgrounds white (for figures)** — white graphs in the dark
+   appearance too. **Off by default.**
+2. **Grid lines** — **on by default.**
+3. **Legend** — shown once a graph has a second curve (Compare, appended
+   curves). **Off by default.**
+4. **Curve** — color, width, line and markers of new curves, drawn in the
+   preview below. **Text color, 4 px, solid, no markers by default.** *Text
+   color* leaves each curve its own color (the text color, or for a saved
+   profile the color of its mark on the image); **Other color…** gives every
+   new curve one color. **Style ▸ Save default** in a profile window sets
+   the same default.
+5. **Point trace on at start** — in line, XPS and plane profiles
+   (:ref:`point-trace`); the **Point trace** button in each window still turns
+   it on and off. **On by default.**
+6. **Z-profile statistic** — what a z-profile takes of its ROI, layer by layer,
+   as in **Operations > Profilers**. **Mean value by default.**
+7. **Line profile width** — the width new line, XPS and plane profiles sample
+   across their line. **1 px by default.**
+8. **Restore plot defaults** — this tab back to athina's defaults
+   (**Restore Defaults** resets every tab); **OK** or **Apply** keeps it.
 
 Saving rendered images
 ----------------------

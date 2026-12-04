@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.formatting import axis_unit, compact_number
@@ -211,7 +212,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
         self._frame_value = np.nan
-        self._profile_width = 1
+        self._profile_width = plot_defaults().line_profile_width
         self._line_points = None
         self._x_label = "distance"
         self._source_name = ""
@@ -257,7 +258,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.btn_restore_parameters = QPushButton("Restore parameters")
         self.spin_profile_width = QSpinBox()
         self.spin_profile_width.setRange(1, 200)
-        self.spin_profile_width.setValue(1)
+        self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.setSuffix(" px")
         self.spin_profile_width.setToolTip(
             "Number of pixels averaged perpendicular to the profile line"
@@ -380,7 +381,7 @@ class LineProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.setLabel("left", "Signal")
         self.plot_widget.setLabel("bottom", self._x_label)
         self._refresh_scale_hint()
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
         self.curve = self.plot_widget.plot(

@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import peak_fit as pf
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.plot_defaults import show_grid
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
@@ -662,7 +663,7 @@ class PeakFitWindow(QMainWindow):
         self.plot = pg.PlotWidget()
         apply_plot_theme(self.plot)
         add_corner_copy_button(self.plot)
-        self.plot.showGrid(x=True, y=True, alpha=0.2)
+        show_grid(self.plot, alpha=0.2)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setLabel("left", self._y_label)
         foreground = tokens().plot_fg
@@ -709,7 +710,7 @@ class PeakFitWindow(QMainWindow):
         self.residual_plot = pg.PlotWidget()
         apply_plot_theme(self.residual_plot)
         add_corner_copy_button(self.residual_plot)
-        self.residual_plot.showGrid(x=True, y=True, alpha=0.2)
+        show_grid(self.residual_plot, alpha=0.2)
         self.residual_plot.setLabel("left", "Residual")
         self.residual_plot.setXLink(self.plot)
         self.residual_plot.addItem(

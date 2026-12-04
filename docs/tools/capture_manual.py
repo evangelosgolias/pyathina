@@ -649,6 +649,27 @@ capture(
 )
 prefs.close()
 
+prefs = PreferencesDialog(Preferences())
+prefs.resize(540, 600)
+prefs.findChild(QTabWidget).setCurrentIndex(1)  # Plots
+prefs.show()
+capture(
+    "preferences-plots",
+    prefs,
+    "Preferences: plots",
+    [
+        (prefs.plots_white, "White backgrounds", "Off by default."),
+        (prefs.plot_grid, "Grid lines", "On by default."),
+        (prefs.plot_legend, "Legend", "Off by default."),
+        (prefs.curve_color, "Curve", "Text color, 4 px, solid, no markers."),
+        (prefs.point_trace, "Point trace", "On by default."),
+        (prefs.zprofile_statistic, "Z-profile statistic", "Mean value."),
+        (prefs.line_profile_width, "Line profile width", "1 px."),
+        (prefs.btn_restore_plot_defaults, "Restore plot defaults", "This tab only."),
+    ],
+)
+prefs.close()
+
 # ------------------------------------------------------ 15 angle histogram
 # Last, so the extra dataset stays out of the other captures.
 from pyathina.colormaps import twilight_shifted  # noqa: E402

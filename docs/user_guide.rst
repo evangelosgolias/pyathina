@@ -212,8 +212,8 @@ than the displayed colours. More: :doc:`how_to_display_export`.
 
 Notes and notebooks: :doc:`basics/metadata`. Window groups:
 :doc:`basics/spaces`. **Edit > Preferences...**
-(on macOS, the application Preferences menu) sets display, processing, and
-workspace defaults. Use **Operations > Background Tasks** to inspect running work.
+(on macOS, the application Preferences menu) sets display, plot
+(:ref:`plot-defaults`), processing, workspace and saving defaults. Use **Operations > Background Tasks** to inspect running work.
 
 For spectroscopy references, open **Utilities > References > XPS periodic
 table...**, select elements, and set BE/KE, photon energy, and work function.

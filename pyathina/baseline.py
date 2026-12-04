@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 
@@ -701,7 +702,7 @@ class BaselineSubtractionWindow(QMainWindow):
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot_widget)
         self.data_curve = self.plot_widget.plot(
             self._x,
             self._y,
@@ -723,7 +724,7 @@ class BaselineSubtractionWindow(QMainWindow):
         apply_plot_theme(self.residual_plot)
         self.residual_plot.setLabel("bottom", self._x_label)
         self.residual_plot.setLabel("left", "Data - baseline")
-        self.residual_plot.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.residual_plot)
         self.residual_curve = self.residual_plot.plot(
             [],
             [],

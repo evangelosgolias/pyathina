@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.colormaps import twilight_shifted
 from pyathina.models import ImageStack
+from pyathina.plot_defaults import show_grid
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
@@ -191,7 +192,7 @@ class XMLDFitInspectionWindow(QMainWindow):
         self.plot = pg.PlotWidget()
         add_corner_copy_button(self.plot)
         apply_plot_theme(self.plot)
-        self.plot.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot)
         self.plot.setLabel("bottom", "Angle", units="deg")
         self.plot.setLabel("left", "Intensity")
         self.data_curve = self.plot.plot(

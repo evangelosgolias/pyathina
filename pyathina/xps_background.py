@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 
@@ -321,7 +322,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.plot_widget)
         self.raw_curve = self.plot_widget.plot(
             self._x,
             self._y,
@@ -343,7 +344,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         apply_plot_theme(self.corrected_plot)
         self.corrected_plot.setLabel("bottom", self._x_label)
         self.corrected_plot.setLabel("left", "Data - background")
-        self.corrected_plot.showGrid(x=True, y=True, alpha=0.25)
+        show_grid(self.corrected_plot)
         self.corrected_curve = self.corrected_plot.plot(
             [],
             [],

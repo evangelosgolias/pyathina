@@ -147,6 +147,7 @@ from pyathina.ui_features import defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.data_editor import DataEditorWindow
+from pyathina.plot_defaults import plot_defaults, set_plot_defaults
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.theme import apply_appearance
 from pyathina.window_placement import (
@@ -484,6 +485,8 @@ class MainWindow(QMainWindow):
         self.resize(580, 820)
 
         self.settings = app_settings()
+        # Preferences > Plots: what new graphs start with.
+        set_plot_defaults(Preferences.load(self.settings))
         # Cmd/Ctrl+C copies the frontmost graph or image (idempotent).
         install_figure_copy_shortcut()
         install_dialog_placement()
@@ -576,7 +579,7 @@ class MainWindow(QMainWindow):
         self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
         self.line_slice_window: LineSliceWindow | None = None
         self._last_measurement_surface = "image"
-        self._pending_line_profile_width = 1
+        self._pending_line_profile_width = plot_defaults().line_profile_width
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None
         self._saved_xps_profile_parameters: dict | None = None
@@ -668,6 +671,9 @@ class MainWindow(QMainWindow):
         self.workspace_dock = self.workspace
         self.setCentralWidget(self.workspace)
         self.processing = ProcessingPanel()
+        self._set_zprofile_statistic(
+            Preferences.load(self.settings).zprofile_statistic
+        )
         self.processing.set_image_display_defaults_available(
             bool(self._image_display_defaults())
         )
@@ -1023,8 +1029,26 @@ class MainWindow(QMainWindow):
         finally:
             dialog.deleteLater()
 
+    def _set_zprofile_statistic(self, statistic: str) -> None:
+        """What the next z-profile adds up in its ROI (Operations >
+        Profilers), as Preferences > Plots says."""
+        combo = self.processing.cmb_zprofile_stat
+        index = combo.findData(str(statistic))
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
     def _apply_preferences(self, preferences: Preferences) -> None:
+        previous = Preferences.load(self.settings)
         preferences.save(self.settings)
+        # New graphs take the plot defaults; open ones keep their own.
+        set_plot_defaults(preferences)
+        if preferences.zprofile_statistic != previous.zprofile_statistic:
+            self._set_zprofile_statistic(preferences.zprofile_statistic)
+        if (
+            preferences.line_profile_width != previous.line_profile_width
+            and self.line_profile_window is None
+        ):
+            self._pending_line_profile_width = preferences.line_profile_width
         self.autosave.configure(
             preferences.autosave_enabled, preferences.autosave_minutes
         )
@@ -1051,7 +1075,9 @@ class MainWindow(QMainWindow):
         else:
             self._pending_preference_workers = preferences.worker_count
         self.processing.set_image_display_defaults_available(True)
-        self.notify("Preferences saved. Display defaults apply to new image windows.")
+        self.notify(
+            "Preferences saved. Display and plot defaults apply to new windows."
+        )
 
     def _connect_workspace(self) -> None:
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
