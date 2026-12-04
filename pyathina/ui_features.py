@@ -27,7 +27,6 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QKeySequenceEdit,
     QLayout,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )

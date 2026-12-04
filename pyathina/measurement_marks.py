@@ -96,7 +96,8 @@ def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict
     factor = 2.0 * math.pi if two_pi else 1.0
 
     def inverse(value: float) -> float:
-        return float("inf") if np.isclose(value, 0.0) else factor / abs(value)
+        # Exactly zero only: a 5 nm distance in metres (5e-9) has an inverse.
+        return float("inf") if value == 0.0 else factor / abs(value)
 
     angle = None
     if corner is not None:

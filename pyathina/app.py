@@ -88,7 +88,12 @@ from pyathina.experiment import (
 )
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.angle_histogram import AngleHistogramWindow, area_selection
-from pyathina.stxm import element_map_stack, i0_from_mask, od_stack
+from pyathina.stxm import (
+    element_map_stack,
+    i0_from_mask,
+    match_i0_spectrum,
+    od_stack,
+)
 from pyathina.rgb_composite import (
     CLASS_METADATA_KEY,
     COMPOSITE_METADATA_KEY,
@@ -109,7 +114,6 @@ from pyathina.image_operations import (
     average_stack,
     bin_stack,
     centre_stack_histograms,
-    crop_stack_to_roi,
     detect_image_edges,
     fft_magnitude_stack,
     insert_stack_data,
@@ -349,6 +353,9 @@ OPERATIONS_MENU_TITLES = {
     "stxm": "STXM",
 }
 XPS_MIN_BINDING_ENERGY_EV = -10.0
+# How a 1D operation (baseline, background, peak fit, …) made a profile
+# from one without an analysis record (a loaded Igor wave, say).
+PROFILE_OPERATION_METADATA_KEY = "pyathina_profile_operation"
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
 # Saves slower than this show a progress window.
@@ -10073,7 +10080,15 @@ class MainWindow(QMainWindow):
         if reference.item_id == target.item_id:
             raise ValueError("The I₀ dataset is the target itself.")
         if reference.profile is not None:
-            values = np.asarray(reference.profile.values, dtype=np.float64).ravel()
+            profile = reference.profile
+            axis = profile.dims[0]
+            coords = profile.coords[axis] if axis in profile.coords else None
+            values = match_i0_spectrum(
+                profile.values,
+                None if coords is None else coords.values,
+                "" if coords is None else str(coords.attrs.get("units", "")),
+                target.stack,
+            )
         elif reference.stack is not None and not reference.is_4d:
             values = np.asarray(reference.stack.data, dtype=np.float64)
         else:
@@ -11051,13 +11066,13 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
-    ) -> None:
+    ) -> ExperimentItem | None:
         source_profile = self.experiment.get(str(source_profile_id))
         if source_profile is None or source_profile.profile is None:
-            return
+            return None
         metadata = get_analysis_metadata(source_profile)
         if not isinstance(metadata, dict):
-            return
+            return None
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(result_values, dtype=np.float64)
         if x.ndim != 1 or values.shape != x.shape or x.size == 0:
@@ -11116,6 +11131,7 @@ class MainWindow(QMainWindow):
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(item.item_id)
+        return item
 
     def calculate_selected_image_expression(self) -> None:
         selected = [
@@ -16190,9 +16206,9 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
-    ) -> None:
+    ) -> ExperimentItem | None:
         if window is None or not isinstance(window._analysis_metadata, dict):
-            return
+            return None
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(result_values, dtype=np.float64)
         if x.ndim != 1 or values.shape != x.shape or x.size == 0:
@@ -16252,6 +16268,7 @@ class MainWindow(QMainWindow):
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(item.item_id)
+        return item
 
     def _save_1d_profile_operation(
         self,
@@ -16263,9 +16280,11 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
-    ) -> None:
+    ) -> ExperimentItem | None:
+        """Save the result of a 1D operation next to its profile; returns
+        the saved item (None when nothing was saved)."""
         if isinstance(target, SavedProfileWindow):
-            self._save_saved_profile_operation(
+            return self._save_saved_profile_operation(
                 target,
                 x_values,
                 result_values,
@@ -16273,7 +16292,6 @@ class MainWindow(QMainWindow):
                 details,
                 display=display,
             )
-            return
         if isinstance(target, SavedProfilesOverviewWindow):
             payload = target.operation_result_payload(
                 x_values,
@@ -16281,10 +16299,10 @@ class MainWindow(QMainWindow):
                 result_name,
                 details,
             )
-            if payload is not None:
-                self._save_overview_profile_operation(*payload, display=display)
-            return
-        self._save_profile_operation(
+            if payload is None:
+                return None
+            return self._save_overview_profile_operation(*payload, display=display)
+        return self._save_profile_operation(
             target,
             profile_type,
             x_values,
@@ -16303,10 +16321,10 @@ class MainWindow(QMainWindow):
         details: dict,
         *,
         display: bool = True,
-    ) -> None:
+    ) -> ExperimentItem | None:
         item = self.experiment.get(window.item_id)
         if item is None or item.profile is None:
-            return
+            return None
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(result_values, dtype=np.float64)
         if x.ndim != 1 or values.shape != x.shape or x.size == 0:
@@ -16315,10 +16333,17 @@ class MainWindow(QMainWindow):
                 "Cannot save line operation",
                 "The calculated profile has an invalid shape.",
             )
-            return
+            return None
         metadata = get_analysis_metadata(item)
         if not isinstance(metadata, dict):
-            return
+            # A profile loaded from a file (an Igor wave, say) has no
+            # analysis record: save the result as a profile like it.
+            saved = self._save_plain_profile_operation(
+                item, x, values, result_name, details
+            )
+            if display:
+                self.display_experiment_item(saved.item_id)
+            return saved
         metadata = deepcopy(metadata)
         parameters = dict(metadata.get("parameters", {}))
         operation_details = deepcopy(dict(details))
@@ -16368,6 +16393,52 @@ class MainWindow(QMainWindow):
         self._refresh_profile_overview_for_metadata(annotated)
         if display:
             self.display_experiment_item(saved.item_id)
+        return saved
+
+    def _save_plain_profile_operation(
+        self,
+        item: ExperimentItem,
+        x: np.ndarray,
+        values: np.ndarray,
+        result_name: str,
+        details: dict,
+    ) -> ExperimentItem:
+        """The result of a 1D operation on a profile without an analysis
+        record: a profile with the source's axis, units and kind, and the
+        operation under ``PROFILE_OPERATION_METADATA_KEY``."""
+        source = item.profile
+        axis_name = source.dims[0]
+        attrs = {
+            key: deepcopy(value)
+            for key, value in source.attrs.items()
+            if key != PROFILE_OPERATION_METADATA_KEY
+        }
+        operation = deepcopy(dict(details))
+        operation["input_profiles"] = [
+            {"variable": "w1", "item_id": item.item_id, "name": item.name}
+        ]
+        attrs[PROFILE_OPERATION_METADATA_KEY] = operation
+        profile = xr.DataArray(
+            np.asarray(values, dtype=np.float64),
+            dims=(axis_name,),
+            coords={
+                axis_name: xr.DataArray(
+                    np.asarray(x, dtype=np.float64),
+                    dims=(axis_name,),
+                    attrs=dict(source.coords[axis_name].attrs)
+                    if axis_name in source.coords
+                    else {},
+                )
+            },
+            attrs=attrs,
+            name=source.name,
+        )
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        return self._save_line_analysis(
+            profile,
+            name=f"{item.name}_{safe_name or 'operation'}",
+            kind=str(item.kind or "profile"),
+        )
 
     def _profile_target_axis_labels(self, target) -> tuple[str, str]:
         if isinstance(target, SavedProfilesOverviewWindow):
@@ -16581,19 +16652,34 @@ class MainWindow(QMainWindow):
     def _save_peak_fit_curves(self, target, profile_type: str, curves) -> None:
         """Save the curves of a peak fit: the fit is shown, the background
         and the components go to the Data Browser beside it."""
-        for index, (x_values, y_values, name, details) in enumerate(curves):
-            self._save_1d_profile_operation(
-                target,
-                profile_type,
-                x_values,
-                y_values,
-                name,
-                details,
-                display=index == 0,
+        saved = []
+        try:
+            for index, (x_values, y_values, name, details) in enumerate(curves):
+                item = self._save_1d_profile_operation(
+                    target,
+                    profile_type,
+                    x_values,
+                    y_values,
+                    name,
+                    details,
+                    display=index == 0,
+                )
+                if item is not None:
+                    saved.append(item)
+        except RuntimeError:  # the profile window was closed meanwhile
+            pass
+        if not saved:
+            QMessageBox.information(
+                self,
+                "Save fit",
+                "Nothing was saved: the profile this fit was made from is no "
+                "longer there (closed or removed). Open it again and fit it "
+                "from there.",
             )
+            return
         self.statusBar().showMessage(
-            f"Saved the fit and {max(len(curves) - 1, 0)} more curves "
-            f"in {self.experiment.folder_path(self.experiment.current_folder_id)}"
+            f"Saved {saved[0].name} and {len(saved) - 1} more curves in "
+            f"{self.experiment.folder_path(saved[0].parent_id)}"
         )
 
     def _remove_peak_fit_window(self, window: PeakFitWindow) -> None:

@@ -308,6 +308,10 @@ class DerivedImageTests(unittest.TestCase):
         attrs = {DRAWING_METADATA_KEY: [dict(self.RECORDS[0])], "other": 1}
         keep_drawing_keys(attrs)
         self.assertEqual(attrs, {"other": 1})
+        # Measurement marks belong to the image they were made on too.
+        attrs["pyathina_measurements"] = [{"type": "distance", "layer": 37}]
+        keep_drawing_keys(attrs)
+        self.assertEqual(attrs, {"other": 1})
         keep_drawing_keys(attrs)  # nothing drawn: nothing to do
         self.assertEqual(attrs, {"other": 1})
 

@@ -338,6 +338,93 @@ class PeakFitWindowTests(unittest.TestCase):
         window.set_normalized(False)
         self.assertIsNone(window._normalization)
 
+    def test_undo_restores_the_axis_and_the_fit(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.add_element_line("Au", "4f").splitting.value = 3.67
+        window.cmb_axis.setCurrentIndex(window.cmb_axis.findData("kinetic"))
+        self.assertEqual(window.axis_mode(), "kinetic")
+        self.assertFalse(window.model.binding_energy)
+        self.assertFalse(window.plot.getViewBox().xInverted())
+        window.undo()
+        self.assertEqual(window.axis_mode(), "binding")
+        self.assertEqual(window.cmb_axis.currentData(), "binding")
+        self.assertTrue(window.model.binding_energy)
+        self.assertTrue(window.plot.getViewBox().xInverted())
+        window.redo()
+        self.assertEqual(window.cmb_axis.currentData(), "kinetic")
+        self.assertFalse(window.plot.getViewBox().xInverted())
+        window.undo()
+
+        # Back to an earlier fit: Save fit records that fit, not the last.
+        first = window.run_fit()
+        window._snapshot()
+        window.model.components[0].height = pf.Parameter(500.0, True)
+        window._model_edited()
+        second = window.run_fit()
+        self.assertGreater(second.rse, first.rse)
+        window.undo()  # the second fit
+        window.undo()  # the fixed height
+        self.assertTrue(window._fitted)
+        self.assertIs(window.result, first)
+        payloads = []
+        window.result_ready.connect(payloads.append)
+        window.save_fit()
+        record = payloads[0][0][3][pf.PEAK_FIT_METADATA_KEY]
+        self.assertEqual(record["statistics"]["residual_standard_error"], first.rse)
+        # Editing after a fit leaves the fit's own model alone.
+        window.model.components[0].position.value = 90.0
+        self.assertNotEqual(first.model.components[0].position.value, 90.0)
+
+    def test_undo_normalization_brings_back_the_measured_heights(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(
+            e, 1000.0 * mu, source_name="Fe_L23", x_label="Photon energy (eV)"
+        )
+        peak = window.add_component("gaussian")
+        height = peak.height.value
+        window.chk_normalize.setChecked(True)
+        self.assertIsNotNone(window._normalization)
+        self.assertLess(window.model.components[0].height.value, height / 100.0)
+        window.undo()
+        self.assertIsNone(window._normalization)
+        self.assertFalse(window.chk_normalize.isChecked())
+        self.assertAlmostEqual(window.model.components[0].height.value, height)
+        np.testing.assert_array_equal(window._y, window._y_raw)
+        window.redo()
+        self.assertIsNotNone(window._normalization)
+        self.assertTrue(window.chk_normalize.isChecked())
+        self.assertLess(window.model.components[0].height.value, height / 100.0)
+
+    def test_xas_template_on_a_short_range_leaves_the_model(self) -> None:
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe_L23", x_label="Photon energy (eV)")
+        window.add_component("gaussian")
+        before = [c.uid for c in window.model.components]
+        window.range_region.setRegion((float(e[10]), float(e[11])))
+        steps = len(window._undo)
+        window.apply_template("k_edge")
+        self.assertEqual([c.uid for c in window.model.components], before)
+        self.assertEqual(list(window.cards), before)
+        self.assertIn("fewer than three", window.lbl_stats.text())
+        self.assertEqual(len(window._undo), steps)  # nothing to undo
+
+    def test_removing_a_linked_component_keeps_the_link(self) -> None:
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        first, second, third = (window.add_component("voigt") for _ in range(3))
+        second.widths_from = first.uid
+        third.widths_from = second.uid
+        first.fwhm_g.value = 0.7
+        second.fwhm_g.value = 9.0  # its own width, unused while linked
+        window.remove_component(second.uid)
+        self.assertEqual(third.widths_from, first.uid)
+        self.assertEqual(pf.value(window.model, third, "fwhm_g"), 0.7)
+        # Removing the source gives its widths to those that used them.
+        window.remove_component(first.uid)
+        self.assertEqual(third.widths_from, "")
+        self.assertEqual(third.fwhm_g.value, 0.7)
+
     def test_templates_are_saved_and_applied(self) -> None:
         x, y, _truth = au4f()
         window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
@@ -405,6 +492,38 @@ class PeakFitAppTests(unittest.TestCase):
         fit_window.close()
         self.app.processEvents()
         self.assertEqual(self.window.peak_fit_windows, [])
+
+    def test_fit_a_loaded_spectrum_and_save_the_curves(self) -> None:
+        # A spectrum loaded from a file has no analysis record.
+        x, y, _truth = au4f()
+        energy = xr.DataArray(x, dims=("energy",), attrs={"units": "eV"})
+        wave = xr.DataArray(
+            y, dims=("energy",), coords={"energy": energy}, name="Au4f",
+            attrs={"note": "from Igor"},
+        )
+        item = self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        saved_window = self.window.saved_profile_windows[item.item_id]
+        self.window.open_peak_fit(saved_window, "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        before = {i.item_id for i in self.window.experiment.items()}
+        fit_window.save_fit()
+        added = [i for i in self.window.experiment.items() if i.item_id not in before]
+        self.assertEqual(
+            [i.name for i in added],
+            ["Au4f_fit", "Au4f_fit_background", "Au4f_fit_Au_4f7_2", "Au4f_fit_Au_4f5_2"],
+        )
+        first = added[0]
+        self.assertEqual(first.kind, "Igor wave")
+        self.assertEqual(first.profile.coords["energy"].attrs["units"], "eV")
+        self.assertEqual(first.profile.attrs["note"], "from Igor")
+        operation = first.profile.attrs["pyathina_profile_operation"]
+        self.assertEqual(operation["curve"], "fit")
+        self.assertEqual(operation["input_profiles"][0]["item_id"], item.item_id)
+        self.assertEqual(operation[pf.PEAK_FIT_METADATA_KEY]["kind"], pf.FIT_KIND)
+        self.assertIn("Saved Au4f_fit and 3 more", self.window.statusBar().currentMessage())
 
     def test_palette_command(self) -> None:
         command = self.window._commands["peak_fit"]

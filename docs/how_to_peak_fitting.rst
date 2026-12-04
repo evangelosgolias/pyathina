@@ -43,7 +43,8 @@ Work through it in this order:
 6. Look at the **residuals** (data − fit): structure that stands out of the
    noise is a missing component, or a wrong background.
 
-**Undo** and **Redo** (⌘Z, ⇧⌘Z) step through every change, fits included.
+**Undo** and **Redo** (⌘Z, ⇧⌘Z) step through every change, fits, the
+axis and the normalization included.
 
 Components
 ----------
@@ -118,8 +119,10 @@ Results
    The fit, the background and every component (on its background) as
    profiles in the Data Browser (the fit opens), each with the model, the
    values with their errors, the statistics and the normalization under
-   ``pyathina_peak_fit``. Areas are those inside the fit range; Area % is
-   each line's share of all peak areas (steps have none).
+   ``pyathina_peak_fit``. A spectrum loaded from a file (an Igor wave, say)
+   gives profiles like itself, its axis and units kept, with the fit under
+   ``pyathina_profile_operation``. Areas are those inside the fit range;
+   Area % is each line's share of all peak areas (steps have none).
 
 The statistics line gives the number of points, of free parameters, the
 residual standard error (RSE: the typical size of a residual) and R².

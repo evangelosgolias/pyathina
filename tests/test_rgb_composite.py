@@ -223,6 +223,15 @@ class CompositeWindowTests(unittest.TestCase):
         self.assertIsNone(composite.composite_rgb())
         self.assertFalse(composite.btn_save_composite.isEnabled())
 
+    def test_maps_of_one_name_and_different_size(self) -> None:
+        folder = self.window.experiment.create_folder("sample B")
+        small = ImageStack(np.zeros((1, 5, 5), np.float32), name="Fe")
+        item = self.window.experiment.add_stack(small, parent_id=folder.folder_id)
+        self.assertEqual(item.name, "Fe")  # the same name, another folder
+        composite = self.open([self.ids[0], item.item_id])
+        self.assertIn("differ in size", composite.lbl_error.text())
+        self.assertIsNone(composite.composite_rgb())
+
     def test_save_composite_class_map_and_mask(self) -> None:
         composite = self.open()
         composite.set_mode("classes")

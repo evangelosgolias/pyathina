@@ -72,7 +72,10 @@ its length in X-axis units. Earlier versions kept the scale bar in
 ``pyathina_scale_bar`` and the color wheel in ``pyathina_color_wheel``; such
 datasets show them as drawing objects and move them to ``pyathina_drawing`` at
 the next change. These annotations therefore remain associated with the
-dataset when its display window or experiment is reopened.
+dataset when its display window or experiment is reopened. An image made from
+another one (a crop, a map, an optical density, …) keeps only the scale bars
+and color wheels: text, shapes and measurement marks stay on the image they
+were drawn on.
 
 Profile and image measurement scale settings are intentionally display
 metadata. Setting a scale changes reported and marked distances, but it does

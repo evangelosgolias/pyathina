@@ -12,6 +12,7 @@ from uuid import uuid4
 import numpy as np
 import xarray as xr
 
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 
 ROOT_FOLDER_ID = "root"
@@ -28,14 +29,18 @@ SAVED_XPS_PROFILE_METADATA_KEY = "SavedXPSProfileParameters"
 USER_NOTE_METADATA_KEY = "pyathina_user_note"
 # The drawing over an image and its keys to the image (as in
 # pyathina.drawing, which needs Qt): a new image made from another keeps
-# only those, its scale bars and color wheels.
+# only those, its scale bars and color wheels; not its text, shapes or
+# measurement marks.
 DRAWING_METADATA_KEY = "pyathina_drawing"
 DRAWING_KEY_KINDS = ("scalebar", "colorwheel")
 
 
 def keep_drawing_keys(attrs: dict) -> None:
     """Of the drawing in ``attrs`` keep only the scale bars and color
-    wheels; text and shapes belong to the image they were drawn on."""
+    wheels; text, shapes and measurement marks belong to the image they
+    were drawn on (a mark on layer 37 of a stack has no place on a map made
+    from it)."""
+    attrs.pop(MEASUREMENT_METADATA_KEY, None)
     records = attrs.get(DRAWING_METADATA_KEY)
     if records is None:
         return

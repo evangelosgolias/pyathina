@@ -870,12 +870,15 @@ class RGBCompositeWindow(QMainWindow):
             self.lbl_status.setText("Pick up to three maps of one area.")
             self._update_buttons()
             return
-        shapes = {
-            channel[0].name: channel[2].shape for channel in channels if channel is not None
-        }
-        if len(set(shapes.values())) > 1:
+        # By row, not by name: maps in two folders may share a name.
+        shapes = [
+            (self._item_path(channel[0]) or channel[0].name, channel[2].shape)
+            for channel in channels
+            if channel is not None
+        ]
+        if len({shape for _name, shape in shapes}) > 1:
             sizes = ", ".join(
-                f"{name} {shape[1]} × {shape[0]}" for name, shape in shapes.items()
+                f"{name} {shape[1]} × {shape[0]}" for name, shape in shapes
             )
             self.image_item.clear()
             self._fill_table(None, names)

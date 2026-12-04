@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +63,19 @@ AXIS_LABELS = {
 }
 TEMPLATES_KEY = "peak_fit/templates"
 UNDO_LIMIT = 100
+
+
+@dataclass
+class _State:
+    """What Undo brings back: the model, whether it is the last fit (and
+    that fit), the axis and the normalization."""
+
+    model: pf.FitModel
+    fitted: bool
+    result: pf.FitResult | None
+    axis: str
+    normalized: bool
+    regions: dict = field(default_factory=dict)
 
 
 def guess_axis_mode(x_label: str) -> str:
@@ -433,8 +447,9 @@ class PeakFitWindow(QMainWindow):
         self._fitted = False
         self._normalization: dict | None = None
         self._norm_regions = pf.default_normalization_regions(self._x_raw)
-        self._undo: list[tuple[pf.FitModel, bool]] = []
-        self._redo: list[tuple[pf.FitModel, bool]] = []
+        self._axis_mode = "binding"  # what the model and the plots are set for
+        self._undo: list[_State] = []
+        self._redo: list[_State] = []
         self.cards: dict[str, ComponentCard] = {}
         self._line_items: list[tuple] = []
         self._handles: dict[str, pg.TargetItem] = {}
@@ -465,7 +480,6 @@ class PeakFitWindow(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Redo, self, activated=self.redo)
 
         mode = guess_axis_mode(self._x_label)
-        self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
         self._apply_axis_mode(mode, initial=True)
         self._rebuild_cards()
         self._update_history_buttons()
@@ -753,11 +767,21 @@ class PeakFitWindow(QMainWindow):
         }
 
     def axis_mode(self) -> str:
-        return str(self.cmb_axis.currentData() or "binding")
+        return self._axis_mode
+
+    def _state(self) -> _State:
+        return _State(
+            model=self.model.copy(),
+            fitted=self._fitted,
+            result=self.result,
+            axis=self.axis_mode(),
+            normalized=self._normalization is not None,
+            regions=dict(self._norm_regions),
+        )
 
     def _snapshot(self) -> None:
-        """Keep the model before a change, for Undo."""
-        self._undo.append((self.model.copy(), self._fitted))
+        """Keep the state before a change, for Undo."""
+        self._undo.append(self._state())
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         self._update_history_buttons()
@@ -769,20 +793,37 @@ class PeakFitWindow(QMainWindow):
     def undo(self) -> None:
         if not self._undo:
             return
-        self._redo.append((self.model.copy(), self._fitted))
-        model, fitted = self._undo.pop()
-        self._restore(model, fitted)
+        self._redo.append(self._state())
+        self._restore(self._undo.pop())
 
     def redo(self) -> None:
         if not self._redo:
             return
-        self._undo.append((self.model.copy(), self._fitted))
-        model, fitted = self._redo.pop()
-        self._restore(model, fitted)
+        self._undo.append(self._state())
+        self._restore(self._redo.pop())
 
-    def _restore(self, model: pf.FitModel, fitted: bool) -> None:
-        self.model = model
-        self._fitted = fitted
+    def _restore(self, state: _State) -> None:
+        """Show a kept state: the model as it was, on the axis and the
+        (normalized or measured) data it was made for."""
+        self.model = state.model.copy()
+        self._fitted = state.fitted
+        self.result = state.result
+        self._norm_regions = dict(state.regions) or self._norm_regions
+        self._show_axis_mode(state.axis)
+        for region, key in ((self.pre_region, "pre"), (self.post_region, "post")):
+            region.blockSignals(True)
+            region.setRegion(self._norm_regions[key])
+            region.blockSignals(False)
+        error = self._normalize_data(state.normalized and state.axis == "xas")
+        self.chk_normalize.blockSignals(True)
+        self.chk_normalize.setChecked(self._normalization is not None)
+        self.chk_normalize.blockSignals(False)
+        self._update_normalization_widgets()
+        if error:
+            self.lbl_norm.setText(error)
+        self.plot.setLabel(
+            "left", "Normalized" if self._normalization is not None else self._y_label
+        )
         self._sync_model_widgets()
         self._rebuild_cards()
         self._update_history_buttons()
@@ -821,34 +862,48 @@ class PeakFitWindow(QMainWindow):
     def set_axis_mode(self, mode: str) -> None:
         if mode not in AXIS_MODES:
             return
-        if self.cmb_axis.currentData() != mode:
-            self.cmb_axis.blockSignals(True)
-            self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(mode))
-            self.cmb_axis.blockSignals(False)
+        if mode == self._axis_mode:
+            self._show_axis_mode(mode)
+            return
         self._snapshot()
         self._apply_axis_mode(mode)
         self._model_edited()
 
-    def _apply_axis_mode(self, mode: str, *, initial: bool = False) -> None:
-        self.model.binding_energy = mode == "binding"
+    def _show_axis_mode(self, mode: str) -> None:
+        """The Axis box, the axis direction and the XAS controls for
+        ``mode`` (the model is left alone)."""
+        self._axis_mode = mode
+        if self.cmb_axis.currentData() != mode:
+            self.cmb_axis.blockSignals(True)
+            self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
+            self.cmb_axis.blockSignals(False)
         self._invert_axes(mode == "binding")
         xas = mode == "xas"
         self.chk_normalize.setVisible(xas)
         self.lbl_norm.setVisible(xas)
         self.btn_add_step.setVisible(xas)
+
+    def _apply_axis_mode(self, mode: str, *, initial: bool = False) -> None:
+        self.model.binding_energy = mode == "binding"
+        self._show_axis_mode(mode)
+        xas = mode == "xas"
         if not xas and self.chk_normalize.isChecked():
+            self.chk_normalize.blockSignals(True)
             self.chk_normalize.setChecked(False)
+            self.chk_normalize.blockSignals(False)
+            self._apply_normalization(False)
         if initial or not self.model.components:
             self.model.background = "linear" if xas else "shirley"
             self._initialize_background()
             self._sync_model_widgets()
         self._update_normalization_widgets()
 
-    def _initialize_background(self) -> None:
+    def _initialize_background(self, model: pf.FitModel | None = None) -> None:
+        model = self.model if model is None else model
         if self.axis_mode() == "xas":
-            pf.initialize_edge_background(self.model, self._x, self._y)
+            pf.initialize_edge_background(model, self._x, self._y)
         else:
-            pf.initialize_background(self.model, self._x, self._y)
+            pf.initialize_background(model, self._x, self._y)
 
     def _invert_axes(self, invert: bool) -> None:
         for view in (self.plot, self.residual_plot):
@@ -860,31 +915,38 @@ class PeakFitWindow(QMainWindow):
             self.chk_normalize.blockSignals(True)
             self.chk_normalize.setChecked(on)
             self.chk_normalize.blockSignals(False)
+        if on == (self._normalization is not None):
+            return
+        self._snapshot()
         self._apply_normalization(on)
 
+    def _normalize_data(self, on: bool) -> str | None:
+        """The data to fit: normalized (edge step = 1) or as measured. The
+        reason when normalizing fails (the data stay as measured)."""
+        self._normalization = None
+        self._y = self._y_raw
+        if not on:
+            return None
+        try:
+            normalized, details = pf.normalize_xas(
+                self._x_raw, self._y_raw,
+                pre=self._norm_regions["pre"], post=self._norm_regions["post"],
+            )
+        except ValueError as exc:
+            return str(exc)
+        self._normalization = details
+        self._y = normalized
+        return None
+
     def _apply_normalization(self, on: bool) -> None:
+        """Normalize (or not) and scale the components' heights along, so
+        the model stays on the data."""
         old_spread = float(np.ptp(self._y)) or 1.0
-        if on:
-            try:
-                normalized, details = pf.normalize_xas(
-                    self._x_raw, self._y_raw,
-                    pre=self._norm_regions["pre"], post=self._norm_regions["post"],
-                )
-            except ValueError as exc:
-                self._normalization = None
-                self._y = self._y_raw
-                self.chk_normalize.blockSignals(True)
-                self.chk_normalize.setChecked(False)
-                self.chk_normalize.blockSignals(False)
-                self.lbl_norm.setText(str(exc))
-                self._update_normalization_widgets()
-                self.refresh()
-                return
-            self._normalization = details
-            self._y = normalized
-        else:
-            self._normalization = None
-            self._y = self._y_raw
+        error = self._normalize_data(on)
+        if error:
+            self.chk_normalize.blockSignals(True)
+            self.chk_normalize.setChecked(False)
+            self.chk_normalize.blockSignals(False)
         scale = (float(np.ptp(self._y)) or 1.0) / old_spread
         for component in self.model.components:
             component.height.value *= scale
@@ -895,11 +957,16 @@ class PeakFitWindow(QMainWindow):
         for card in self.cards.values():
             card.refresh()
         self._update_normalization_widgets()
-        self.plot.setLabel("left", "Normalized" if on else self._y_label)
+        if error:
+            self.lbl_norm.setText(error)
+        self.plot.setLabel(
+            "left", "Normalized" if self._normalization is not None else self._y_label
+        )
         self.refresh()
         self.plot.autoRange()
 
     def _normalization_regions_changed(self) -> None:
+        self._snapshot()
         self._norm_regions = {
             "pre": tuple(sorted(self.pre_region.getRegion())),
             "post": tuple(sorted(self.post_region.getRegion())),
@@ -1041,15 +1108,21 @@ class PeakFitWindow(QMainWindow):
         if component is None:
             return
         self._snapshot()
+        # Where its widths came from: itself, or the component it took them
+        # from (those that took them from it take them from there now).
+        source = pf.width_source(self.model, component)
         self.model.components.remove(component)
         for other in self.model.components:
-            if other.widths_from == uid:
-                # Keep the widths it had.
-                for name in pf.WIDTH_PARAMETERS:
-                    setattr(other, name, pf.Parameter(
-                        float(getattr(component, name).value), getattr(component, name).fixed
-                    ))
-                other.widths_from = ""
+            if other.widths_from != uid:
+                continue
+            if source is not component and source is not other:
+                other.widths_from = source.uid
+                continue
+            # Keep the widths it had.
+            for name in pf.WIDTH_PARAMETERS:
+                parameter = getattr(source, name)
+                setattr(other, name, pf.Parameter(float(parameter.value), parameter.fixed))
+            other.widths_from = ""
         self._rebuild_cards()
         self._model_edited()
 
@@ -1164,23 +1237,49 @@ class PeakFitWindow(QMainWindow):
             setattr(self.model, key, getattr(template, key))
         mode = record.get("axis")
         if mode in AXIS_MODES and mode != self.axis_mode():
-            self.cmb_axis.blockSignals(True)
-            self.cmb_axis.setCurrentIndex(self.cmb_axis.findData(mode))
-            self.cmb_axis.blockSignals(False)
             self.model.binding_energy = mode == "binding"
-            self._invert_axes(mode == "binding")
+            self._show_axis_mode(mode)
+            if mode != "xas" and self._normalization is not None:
+                self.chk_normalize.blockSignals(True)
+                self.chk_normalize.setChecked(False)
+                self.chk_normalize.blockSignals(False)
+                self._normalize_data(False)
+                self._update_normalization_widgets()
         self._sync_model_widgets()
         self._rebuild_cards()
         self._model_edited()
 
     def _xas_template(self, *, two_edges: bool) -> None:
         """Arctan steps at the edge (two at 2:1 for L₃ and L₂, 13 eV apart
-        to start) and Gaussian white lines on top."""
+        to start) and Gaussian white lines on top. Built on a copy: the
+        model stays as it is when the fit range is too short."""
+        model = self.model.copy()
+        model.components = []
+        model.background = "constant" if self._normalization else "linear"
+        self._initialize_background(model)
+        try:
+            step, peaks = self._xas_template_components(model, two_edges=two_edges)
+        except ValueError as exc:
+            self.lbl_stats.setText(str(exc))
+            return
+        if two_edges:
+            # As in the sum-rule analysis: the steps under the two white
+            # lines, 2:1.
+            l3, l2 = sorted(peaks, key=lambda c: c.position.value)
+            step.position = pf.Parameter(float(l3.position.value), True)
+            step.splitting = pf.Parameter(float(l2.position.value - l3.position.value), True)
         self._snapshot()
-        self.model.components = []
-        self.model.background = "constant" if self._normalization else "linear"
-        self._initialize_background()
-        step = pf.suggest_component(self.model, self._x, self._y, shape="step_arctan")
+        self.model = model
+        self._sync_model_widgets()
+        self._rebuild_cards()
+        self._model_edited()
+
+    def _xas_template_components(
+        self, model: pf.FitModel, *, two_edges: bool
+    ) -> tuple[pf.Component, list[pf.Component]]:
+        """The step and the white lines of an XAS template, added to
+        ``model``; ValueError when its fit range is too short."""
+        step = pf.suggest_component(model, self._x, self._y, shape="step_arctan")
         jump = float(step.height.value)
         span = float(self._x[-1] - self._x[0]) or 1.0
         if two_edges:
@@ -1193,22 +1292,14 @@ class PeakFitWindow(QMainWindow):
         else:
             step.name = "Edge step"
         step.fwhm_l.value = max(span / 60.0, 3.0 * span / max(self._x.size - 1, 1))
-        self.model.components.append(step)
+        model.components.append(step)
         peaks = []
         for name in (("L₃", "L₂") if two_edges else ("White line",)):
-            peak = pf.suggest_component(self.model, self._x, self._y, shape="gaussian")
+            peak = pf.suggest_component(model, self._x, self._y, shape="gaussian")
             peak.name = name
-            self.model.components.append(peak)
+            model.components.append(peak)
             peaks.append(peak)
-        if two_edges:
-            # As in the sum-rule analysis: the steps under the two white
-            # lines, 2:1.
-            l3, l2 = sorted(peaks, key=lambda c: c.position.value)
-            step.position = pf.Parameter(float(l3.position.value), True)
-            step.splitting = pf.Parameter(float(l2.position.value - l3.position.value), True)
-        self._sync_model_widgets()
-        self._rebuild_cards()
-        self._model_edited()
+        return step, peaks
 
     # ---------------------------------------------------------------- fit
     def run_fit(self) -> pf.FitResult | None:
@@ -1222,7 +1313,7 @@ class PeakFitWindow(QMainWindow):
             self.lbl_stats.setText(str(exc))
             return None
         self._snapshot()
-        self.model = result.model
+        self.model = result.model.copy()  # edits leave the fit's record alone
         self.result = result
         self._fitted = True
         self._sync_model_widgets()

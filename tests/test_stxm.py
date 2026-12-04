@@ -20,6 +20,7 @@ from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
+from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.stxm import (
@@ -29,6 +30,7 @@ from pyathina.stxm import (
     i0_from_mask,
     is_optical_density,
     layer_range,
+    match_i0_spectrum,
     optical_density,
 )
 
@@ -71,6 +73,24 @@ class FunctionTests(unittest.TestCase):
         self.assertEqual(broadcast_i0(np.ones((1, 2, 4)), shape).shape, shape)
         with self.assertRaisesRegex(ValueError, "3 values"):
             broadcast_i0([1.0, 2.0], shape)
+
+    def test_an_i0_spectrum_follows_the_stack_energies(self) -> None:
+        stack = stxm_stack()
+        values = np.arange(ENERGY.size, dtype=float)
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values, ENERGY, "eV", stack), values
+        )
+        # Recorded from high to low energy: reversed to the stack's order.
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values, ENERGY[::-1], "eV", stack), values[::-1]
+        )
+        with self.assertRaisesRegex(ValueError, "stack's energies"):
+            match_i0_spectrum(values, ENERGY + 5.0, "eV", stack)
+        # Without energies in the same unit the values go in order.
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values, np.arange(ENERGY.size), "", stack), values
+        )
+        np.testing.assert_array_equal(match_i0_spectrum(values, None, "", stack), values)
 
     def test_optical_density(self) -> None:
         od, bad = optical_density(INTENSITY, I0)
@@ -208,7 +228,14 @@ class STXMPanelTests(unittest.TestCase):
         # I₀ from the empty area follows the energy: the OD jump is exact.
         self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("roi"))
         self.display.viewer.set_rectangle_roi(QRectF(0.05, 0.05, 0.3, 2.5))
+        # A mark on layer 8 of the source: it stays with the source.
+        self.display.viewer.drawing_layer.add_record(mark_to_drawing(
+            {"type": "distance", "points": [[0.5, 0.5], [1.5, 0.5]], "layer": 8}
+        ))
+        source_attrs = self.window.experiment.get(self.item_id).stack.data_array.attrs
+        self.assertEqual(len(source_attrs["pyathina_measurements"]), 1)
         od = self.window.stxm_optical_density()
+        self.assertNotIn("pyathina_measurements", od.stack.data_array.attrs)
         self.activate(od.item_id)
         self.assertEqual(self.panel.stxm_map_source(), "od")
         self.assertTrue(self.panel.lbl_stxm_target.text().endswith("· OD"))
@@ -223,6 +250,7 @@ class STXMPanelTests(unittest.TestCase):
         self.assertAlmostEqual(float(element.stack.data[0, 15, 25]), 0.4, places=4)
         record = element.stack.data_array.attrs[STXM_METADATA_KEY]
         self.assertEqual(record["pre_edge"]["layers"], [1, 3])
+        self.assertNotIn("pyathina_measurements", element.stack.data_array.attrs)
         self.assertEqual(record["source"], "od")
         # Each target keeps its own layers.
         self.activate()

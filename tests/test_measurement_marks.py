@@ -71,6 +71,9 @@ class ValueTests(unittest.TestCase):
         values = mark_values([[0.0, 0.0], [0.0, 2.0]], two_pi=True)
         self.assertAlmostEqual(values["reciprocal_distance"], math.pi)
         self.assertEqual(values["reciprocal_dx"], math.inf)
+        # Exactly zero only: 5 nm in metres still has an inverse.
+        values = mark_values([[0.0, 0.0], [5e-9, 0.0]])
+        self.assertAlmostEqual(values["reciprocal_distance"], 2e8)
 
     def test_angle_at_the_corner(self) -> None:
         values = mark_values([[2.0, 1.0], [1.0, 2.0], [1.0, 1.0]])
