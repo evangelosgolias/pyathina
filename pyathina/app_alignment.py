@@ -1587,3 +1587,23 @@ class AlignmentMixin:
             workers = self._pending_preference_workers or available_worker_count()
             self.processing.spin_workers.setValue(min(workers, self.processing.spin_workers.maximum()))
             del self._pending_preference_workers
+
+    def _init_alignment(self) -> None:
+        """No drift correction running; manual drift and the global
+        reference unset."""
+        self._alignment_thread = None
+        self._alignment_worker = None
+        self._alignment_target_id: str | None = None
+        self._alignment_running = False
+        # 4D drift correction: the source data and chunk, and the queue of
+        # chunks when every chunk is corrected.
+        self._alignment_source_full: ImageStack | None = None
+        self._alignment_source_chunk = 0
+        self._alignment_chunk_run: dict | None = None
+        self._alignment_chunk_item_id: str | None = None
+        self._alignment_operation_details: dict = {}
+        self._alignment_reference_target_id: str | None = None
+        self._alignment_reference_user_set = False
+        self._manual_drift_states: dict[str, dict] = {}
+        self._global_drift_reference: dict | None = None
+        self._global_reference_visible = False

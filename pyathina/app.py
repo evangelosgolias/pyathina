@@ -14,7 +14,6 @@ import re
 import threading
 import time
 import uuid
-import weakref
 from collections.abc import Callable
 
 import numpy as np
@@ -23,7 +22,6 @@ from PyQt6.QtCore import (
     QByteArray,
     QEvent,
     QEventLoop,
-    QPointF,
     QRect,
     QRectF,
     QSize,
@@ -33,7 +31,6 @@ from PyQt6.QtCore import (
 from PyQt6 import sip
 from PyQt6.QtGui import QAction, QCursor, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
@@ -41,15 +38,12 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QInputDialog,
-    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QProgressDialog,
-    QTextEdit,
     QVBoxLayout,
 )
 
@@ -62,18 +56,10 @@ from pyathina.region_operations import (
 from pyathina.analysis import (
     ANALYSIS_ANNOTATION_KEY,
     ANALYSIS_METADATA_KEY,
-    PROFILE_OPERATION_METADATA_KEY,
-    add_analysis_annotation,
-    analysis_metadata,
-    analysis_tag,
     get_analysis_metadata,
-    line_profile_data_array,
     line_roi_metadata,
-    plane_profile_stack,
     rectangular_roi_metadata,
     source_metadata,
-    stored_analysis_metadata,
-    z_profile_data_array,
 )
 from pyathina.experiment import (
     BACKUP_METADATA_KEY,
@@ -81,7 +67,6 @@ from pyathina.experiment import (
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
     SAVED_RECT_ROI_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
-    SAVED_XPS_PROFILE_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
@@ -165,7 +150,7 @@ from pyathina.ui_features import add_menu_entry, defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.data_editor import DataEditorWindow
-from pyathina.plot_defaults import plot_defaults, set_plot_defaults
+from pyathina.plot_defaults import set_plot_defaults
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.theme import apply_appearance
 from pyathina.window_placement import (
@@ -173,12 +158,7 @@ from pyathina.window_placement import (
     place_beside,
     show_remembered,
 )
-from pyathina.shortcut_cheatsheet import (
-    ShortcutCheatsheet,
-    command_entries,
-    general_entries,
-    native_shortcut_text,
-)
+from pyathina.shortcut_cheatsheet import ShortcutCheatsheet
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
@@ -205,42 +185,11 @@ from pyathina.io import (
     stack_name_from_pattern,
 )
 from pyathina.lineprofile import LineProfileWindow
-from pyathina.lineslice import LineSliceWindow
 from pyathina import chunks as chunk_ops
-from pyathina import ondemand
 from pyathina.chunks import ChunkRunCancelled
-from pyathina.models import ImageStack, format_axis_value
-from pyathina.xpsprofile import (
-    XPSProfileWindow,
-    XPSScale,
-    metadata_number,
-    photon_energy_from_metadata,
-    start_voltage_from_metadata,
-    xps_axis_label,
-)
-from pyathina.profile_sampling import (
-    sample_line_profile_from_points,
-    sample_line_profile_from_surface,
-    sample_xps_profile_from_points,
-    sample_xps_profile_from_surface,
-    xps_display_axis,
-)
-from pyathina.processing import (
-    ALIGNMENT_METHOD_CORRELATION,
-    ALIGNMENT_METHOD_ECC,
-    ALIGNMENT_METHOD_FEATURE,
-    ALIGNMENT_METHOD_PHASE,
-    ALIGNMENT_REFERENCE_CUMULATIVE,
-    ALIGNMENT_REFERENCE_GLOBAL,
-    apply_shift,
-    apply_warp,
-    available_worker_count,
-    line_slice_from_stack,
-    normalize_alignment_roi,
-    roi_integrated_signal,
-    roi_mean_signal,
-    suggest_alignment_rois,
-)
+from pyathina.models import ImageStack
+from pyathina.xpsprofile import XPSProfileWindow
+from pyathina.processing import available_worker_count
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.saved_profile_registry import SavedProfileWindowRegistry
@@ -257,16 +206,9 @@ from pyathina.scripting_ui import (
     PythonConsoleWindow,
     SessionChangeBridge,
 )
-from pyathina.spaces import SpacesPanel
 from pyathina.theme import configure_plot_theme
 from pyathina.text_export import export_profile_item_txt
-from pyathina.ui_features import (
-    CommandPaletteDialog,
-    ShortcutEditorDialog,
-    TaskCenterWindow,
-    ToastLabel,
-    UserCommand,
-)
+from pyathina.ui_features import TaskCenterWindow, ToastLabel
 from pyathina.cloud_files import (
     BackgroundDownload,
     cloud_name,
@@ -276,11 +218,7 @@ from pyathina.cloud_files import (
 from pyathina.drawing import rescaled_drawing, rescaled_geometry
 from pyathina.info_cursor import info_cursor_for
 from pyathina.measurement_marks import mark_units
-from pyathina.workers import (
-    AlignmentWorker,
-    BackgroundCall,
-    create_alignment_thread,
-)
+from pyathina.workers import BackgroundCall
 from pyathina.workspace import (
     CLOSE_AND_REMOVE_SHORTCUT,
     CleanupExperimentDialog,
@@ -326,9 +264,8 @@ from pyathina.xmcd import (
     segment_domains,
     split_stack_xmcd_indices,
 )
-from pyathina.xmld import XMLDFitInspectionWindow
 from pyathina.xps_periodic_table import XPSPeriodicTableWindow
-from pyathina.zprofile import TProfileWindow, ZProfileWindow
+from pyathina.zprofile import ZProfileWindow
 from pyathina.qt_signals import signals_blocked
 from pyathina.app_spaces import (
     SpacesMixin,
@@ -342,14 +279,9 @@ from pyathina.app_alignment import (
     ALIGNMENT_SETTINGS_KEY,
     ALIGNMENT_EXPERIMENT_METADATA_KEY,
 )
-from pyathina.app_profiles import LiveProfilesMixin, XPS_MIN_BINDING_ENERGY_EV
+from pyathina.app_profiles import LiveProfilesMixin
 from pyathina.app_saved_profiles import SavedProfilesMixin
-from pyathina.app_commands import (
-    CommandsMixin,
-    DATA_EDIT_COMMANDS,
-    COMMAND_SHORTCUT_ALIASES,
-    COMMAND_SHORTCUTS_SETTINGS_KEY,
-)
+from pyathina.app_commands import CommandsMixin, COMMAND_SHORTCUTS_SETTINGS_KEY
 
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
@@ -494,6 +426,46 @@ class MainWindow(
         # Cmd/Ctrl+C copies the frontmost graph or image (idempotent).
         install_figure_copy_shortcut()
         install_dialog_placement()
+        self._init_experiment_state()
+        self._init_scripting()
+        self._init_window_registries()
+        self._init_live_profiles()
+        self._init_alignment()
+        self._init_xmld_fit()
+        self._init_view_state()
+        self._init_commands()
+        self._init_tasks()
+        self._create_panels()
+        self._init_spaces()
+        install_application_event_filter(self)
+        # Garbage is collected in the GUI thread only, at safe moments.
+        qt_gc.install()
+        self._connect_spaces_panel()
+        self._connect_workspace()
+        # Menu bar order: File, Edit, Operations, Plot, Utilities, Window,
+        # Help.
+        self._create_file_menu()
+        self._create_edit_menu()
+        self._create_operations_menu()
+        self._create_plot_menu()
+        self._create_utilities_menu()
+        self._build_command_registry()
+        self._install_command_shortcuts()
+        self._create_window_and_help_menus()
+        self._rebuild_command_menus()
+        self._refresh_browser()
+        self.statusBar().showMessage(
+            "Load data, display it, then use the last image window touched."
+        )
+        self._mark_experiment_clean()
+        self._install_autosave()
+        if Preferences.load(self.settings).show_processing:
+            defer_call(self, self._show_processing_window, 0)
+
+    def _init_experiment_state(self) -> None:
+        """The experiment and what follows its changes: the saved
+        fingerprints, the unsaved-changes flags, the autosave generation and
+        the timer of the unsaved-changes marker."""
         self.experiment = Experiment()
         self._suppress_close_save_prompt = False
         self._saved_experiment_fingerprint = ""
@@ -519,6 +491,10 @@ class MainWindow(
         self._modified_timer.setInterval(300)
         self._modified_timer.timeout.connect(self._update_modified_marker)
         self.project_path: Path | None = None
+
+    def _init_scripting(self) -> None:
+        """The scripting session of the Python console and the Jupyter
+        kernel, and the bridge that brings its changes to the GUI thread."""
         self._script_change_bridge = SessionChangeBridge(self)
         self._script_change_bridge.changed.connect(
             self._on_script_dataset_changed
@@ -540,6 +516,11 @@ class MainWindow(
         self.script_session.edit_requested = self._script_change_bridge.edit.emit
         self.python_console_window: PythonConsoleWindow | None = None
         self.jupyter_kernel = JupyterKernelController(self.script_session)
+
+    def _init_window_registries(self) -> None:
+        """The windows athina keeps track of: image windows, saved
+        profiles, tool windows, and those of the drawing tools, Peak fitting
+        and the sum rules."""
         self.stack_display_windows: dict[str, StackDisplayWindow] = {}
         self.additional_stack_display_windows: dict[
             str,
@@ -582,48 +563,13 @@ class MainWindow(
         ] = []
         self.active_window_id: str | None = None
 
-        self.z_profile_window: ZProfileWindow | None = None
-        self.t_profile_window: TProfileWindow | None = None
-        self.line_profile_window: LineProfileWindow | None = None
-        self.xps_profile_window: XPSProfileWindow | None = None
-        self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
-        self.line_slice_window: LineSliceWindow | None = None
-        self._last_measurement_surface = "image"
-        self._pending_line_profile_width = plot_defaults().line_profile_width
-        self._saved_z_profile_parameters: dict | None = None
-        self._saved_line_profile_parameters: dict | None = None
-        self._saved_xps_profile_parameters: dict | None = None
-        self._pending_profile_after_draw: dict[str, str] = {}
-
-        self._alignment_thread = None
-        self._alignment_worker = None
-        self._alignment_target_id: str | None = None
-        self._alignment_running = False
-        # 4D drift correction: the source data and chunk, and the queue of
-        # chunks when every chunk is corrected.
-        self._alignment_source_full: ImageStack | None = None
-        self._alignment_source_chunk = 0
-        self._alignment_chunk_run: dict | None = None
-        self._alignment_chunk_item_id: str | None = None
-        self._alignment_operation_details: dict = {}
-        self._alignment_reference_target_id: str | None = None
-        self._alignment_reference_user_set = False
-        self._xmld_fit_thread = None
-        self._xmld_fit_worker = None
-        self._xmld_fit_source_id: str | None = None
-        self._xmld_fit_source_snapshot = None
-        self._xmld_fit_experiment = None
-        self._xmld_fit_source_record = None
-        self._xmld_fit_settings: dict = {}
-        self._xmld_fit_progress: QProgressDialog | None = None
-        self.xmld_inspection_windows: list[
-            XMLDFitInspectionWindow
-        ] = []
+    def _init_view_state(self) -> None:
+        """Pending work and links between windows: transient datasets
+        waiting to be deleted, a background removal waiting for its line,
+        the saved ROI view, Interactive XMCD, linked views, and the Data
+        Browser's last move (for Undo)."""
         self._transient_auto_delete_pending: set[str] = set()
         self._pending_background_removal: dict | None = None
-        self._manual_drift_states: dict[str, dict] = {}
-        self._global_drift_reference: dict | None = None
-        self._global_reference_visible = False
         self._saved_roi_view: dict | None = None
         self.interactive_xmcd_windows: list[InteractiveXMCDWindow] = []
         self._interactive_xmcd_items: dict[str, ExperimentItem] = {}
@@ -636,21 +582,11 @@ class MainWindow(
         self._syncing_linked_frame = False
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
-        self._commands: dict[str, UserCommand] = {}
-        self._shortcut_to_command: dict[str, str] = {}
-        # A key may serve several commands; the first one that applies
-        # where you are runs (⌘I: metadata in the Data Browser, cursor A
-        # on an image or graph).
-        self._shortcut_to_commands: dict[str, list[str]] = {}
-        self._command_shortcuts: dict[str, str] = (
-            self._load_command_shortcuts()
-        )
-        self._favorite_commands = set(
-            self.settings.value("commands/favorites", [], type=list) or []
-        )
-        self._recent_commands = list(
-            self.settings.value("commands/recent", [], type=list) or []
-        )
+
+    def _init_tasks(self) -> None:
+        """Recent experiments, the background tasks (Task Center,
+        downloads of online-only files, slow searches) and the status bar's
+        toast."""
         self._recent_experiment_paths = list(
             self.settings.value(
                 RECENT_EXPERIMENTS_SETTINGS_KEY,
@@ -672,6 +608,10 @@ class MainWindow(
         self.toast = ToastLabel(self)
         self.statusBar().addPermanentWidget(self.toast)
 
+    def _create_panels(self) -> None:
+        """The Data Browser (the central widget) and the operations
+        panels: image operations, 1D and 4D data processing, and their
+        windows."""
         saved_root = self.settings.value("loader/root_path", str(Path.home()))
         root_path = Path(str(saved_root)).expanduser()
         if not root_path.is_dir():
@@ -715,19 +655,10 @@ class MainWindow(
             str,
             IndividualProcessingWindow,
         ] = {}
-        self.spaces_panel = SpacesPanel(self)
-        self._spaces_last_window = None
-        # Windows Spaces has already seen (weak: closed windows drop out, and
-        # a new window can never be mistaken for an old one).
-        self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
-        self._spaces_orphan_update_pending = False
-        install_application_event_filter(self)
-        # Garbage is collected in the GUI thread only, at safe moments.
-        qt_gc.install()
-        self._connect_spaces_panel()
-        self._connect_workspace()
-        # Menu bar order: File, Edit, Operations, Plot, Utilities, Window,
-        # Help.
+
+    def _create_file_menu(self) -> None:
+        """File: new, open (recent, Igor .h5xp, HDF5), save, revert and
+        export."""
         file_menu = self.menuBar().addMenu("File")
         self.file_menu = file_menu
         new_project = file_menu.addAction("New Experiment")
@@ -785,6 +716,9 @@ class MainWindow(
         self.action_revert_experiment.triggered.connect(
             self.revert_experiment_changes
         )
+
+    def _create_edit_menu(self) -> None:
+        """Edit: Undo and Redo of the window in front, and Preferences."""
         self.edit_menu = self.menuBar().addMenu("Edit")
         # Undo and Redo of the window in front (the Data Browser: a move).
         self._create_undo_entries()
@@ -793,6 +727,10 @@ class MainWindow(
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
         self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
         self.action_preferences.triggered.connect(self.show_preferences)
+
+    def _create_operations_menu(self) -> None:
+        """Operations: Import, the operations panels, each tab as its own
+        panel, the analysis tools and Clean up."""
         operations_menu = self.menuBar().addMenu("Operations")
         self.operations_menu = operations_menu
         self.action_show_import = operations_menu.addAction("Import...")
@@ -853,7 +791,10 @@ class MainWindow(
             "Cleanup experiment..."
         )
         self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
-        self._create_plot_menu()
+
+    def _create_utilities_menu(self) -> None:
+        """Utilities: the Photoemission database first, then Notebooks,
+        Scripting and Commands (palette, keys, Favorites, Recent)."""
         self.utilities_menu = self.menuBar().addMenu("Utilities")
         # First, on its own: the XPS reference data of the elements.
         self.action_xps_reference = self.utilities_menu.addAction(
@@ -913,18 +854,6 @@ class MainWindow(
         )
         self.favorites_menu = self.commands_menu.addMenu("Favorites")
         self.recent_menu = self.commands_menu.addMenu("Recent")
-        self._build_command_registry()
-        self._install_command_shortcuts()
-        self._create_window_and_help_menus()
-        self._rebuild_command_menus()
-        self._refresh_browser()
-        self.statusBar().showMessage(
-            "Load data, display it, then use the last image window touched."
-        )
-        self._mark_experiment_clean()
-        self._install_autosave()
-        if Preferences.load(self.settings).show_processing:
-            defer_call(self, self._show_processing_window, 0)
 
     # ------------------------------------------------------------ autosave
     def _install_autosave(self) -> None:
@@ -1084,6 +1013,18 @@ class MainWindow(
         )
 
     def _connect_workspace(self) -> None:
+        """Connect the Data Browser and the operations panels."""
+        self._connect_data_browser()
+        self._connect_image_operations()
+        self._connect_1d_operations()
+        self._connect_image_tools()
+        self._connect_analysis_tools()
+
+    def _connect_data_browser(self) -> None:
+        """The Data Browser's requests: loading and dropping files, the
+        experiment tree (display, rename, move, copy, back up, remove),
+        metadata, notes and data editing, new stacks, and the graphs that
+        profiles can be added to."""
         self.workspace.datasets_changed.connect(self._on_datasets_changed)
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
         self.workspace.files_dropped.connect(self.import_dropped_files)
@@ -1192,6 +1133,11 @@ class MainWindow(
             lambda path: self.settings.setValue("loader/root_path", path)
         )
 
+    def _connect_image_operations(self) -> None:
+        """The operations panel, first part: ROIs, profiles, drift
+        correction, stack and 4D operations, binning and resampling, color,
+        normalization, rotation, image calculations and background
+        removal."""
         self.processing.show_roi_toggled.connect(self.show_active_roi)
         self.processing.line_roi_toggled.connect(self.show_active_line_roi)
         self.processing.alignment_roi_toggled.connect(
@@ -1302,6 +1248,10 @@ class MainWindow(
         self.processing.flatten_background_requested.connect(
             self.flatten_active_background
         )
+
+    def _connect_1d_operations(self) -> None:
+        """1D data processing (its results, baseline, background, Peak
+        fitting and sets) and the Hide of the 1D and 4D windows."""
         self.one_d_operations.operation_result_requested.connect(
             self._save_1d_profile_operation
         )
@@ -1321,6 +1271,11 @@ class MainWindow(
                 "four_d_processing_hidden"
             )
         )
+
+    def _connect_image_tools(self) -> None:
+        """The operations panel, second part: filters, thresholds and
+        edges, adding and extracting images, partitions, ROI views, display
+        defaults, linked views and measurements."""
         self.processing.filter_image_requested.connect(
             self.filter_active_image
         )
@@ -1410,6 +1365,11 @@ class MainWindow(
         self.processing.inverse_two_pi_toggled.connect(
             self.set_active_measurement_two_pi
         )
+
+    def _connect_analysis_tools(self) -> None:
+        """The Data Browser's cheat sheet, Spaces and console buttons, the
+        Command Palette, and the analysis tools: XMCD, XMLD, domains, the
+        angle histogram, the RGB composite, STXM and the sum rules."""
         self.workspace.shortcuts_requested.connect(
             self.toggle_shortcut_cheatsheet
         )

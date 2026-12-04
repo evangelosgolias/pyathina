@@ -579,3 +579,17 @@ class XMLDFitMixin:
     def _forget_xmld_inspection_window(self, window) -> None:
         if window in self.xmld_inspection_windows:
             self.xmld_inspection_windows.remove(window)
+
+    def _init_xmld_fit(self) -> None:
+        """No XMLD fit running and no inspection window."""
+        self._xmld_fit_thread = None
+        self._xmld_fit_worker = None
+        self._xmld_fit_source_id: str | None = None
+        self._xmld_fit_source_snapshot = None
+        self._xmld_fit_experiment = None
+        self._xmld_fit_source_record = None
+        self._xmld_fit_settings: dict = {}
+        self._xmld_fit_progress: QProgressDialog | None = None
+        self.xmld_inspection_windows: list[
+            XMLDFitInspectionWindow
+        ] = []

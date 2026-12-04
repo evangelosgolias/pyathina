@@ -975,3 +975,22 @@ class CommandsMixin:
             if not menu.actions():
                 empty = menu.addAction("None")
                 empty.setEnabled(False)
+
+    def _init_commands(self) -> None:
+        """The commands and their keys (filled by _build_command_registry
+        and _install_command_shortcuts), favorites and recent commands."""
+        self._commands: dict[str, UserCommand] = {}
+        self._shortcut_to_command: dict[str, str] = {}
+        # A key may serve several commands; the first one that applies
+        # where you are runs (⌘I: metadata in the Data Browser, cursor A
+        # on an image or graph).
+        self._shortcut_to_commands: dict[str, list[str]] = {}
+        self._command_shortcuts: dict[str, str] = (
+            self._load_command_shortcuts()
+        )
+        self._favorite_commands = set(
+            self.settings.value("commands/favorites", [], type=list) or []
+        )
+        self._recent_commands = list(
+            self.settings.value("commands/recent", [], type=list) or []
+        )

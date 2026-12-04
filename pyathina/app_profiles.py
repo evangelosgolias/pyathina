@@ -66,6 +66,7 @@ from pyathina.xpsprofile import (
     XPSScale,
 )
 from pyathina.zprofile import TProfileWindow, ZProfileWindow
+from pyathina.plot_defaults import plot_defaults
 
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 logger = logging.getLogger(__name__)
@@ -3353,3 +3354,18 @@ class LiveProfilesMixin:
             )
             return
         self._on_plane_profile_line_changed(item_id)
+
+    def _init_live_profiles(self) -> None:
+        """No live profile window yet, and their saved parameters."""
+        self.z_profile_window: ZProfileWindow | None = None
+        self.t_profile_window: TProfileWindow | None = None
+        self.line_profile_window: LineProfileWindow | None = None
+        self.xps_profile_window: XPSProfileWindow | None = None
+        self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
+        self.line_slice_window: LineSliceWindow | None = None
+        self._last_measurement_surface = "image"
+        self._pending_line_profile_width = plot_defaults().line_profile_width
+        self._saved_z_profile_parameters: dict | None = None
+        self._saved_line_profile_parameters: dict | None = None
+        self._saved_xps_profile_parameters: dict | None = None
+        self._pending_profile_after_draw: dict[str, str] = {}

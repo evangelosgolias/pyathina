@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox
 from pyathina.analysis import get_analysis_metadata
 from pyathina.ui_features import defer_call
 from pyathina.window_placement import show_remembered
+from pyathina.spaces import SpacesPanel
 
 WORKPLACE_SPACES_METADATA_KEY = "pyathina_workplace_spaces"
 PINNED_SPACE_TAG = "__pinned__"
@@ -664,3 +665,12 @@ class SpacesMixin:
             except RuntimeError:
                 continue
         self._update_spaces_orphan_indicator()
+
+    def _init_spaces(self) -> None:
+        """The Spaces panel; no window seen yet."""
+        self.spaces_panel = SpacesPanel(self)
+        self._spaces_last_window = None
+        # Windows Spaces has already seen (weak: closed windows drop out, and
+        # a new window can never be mistaken for an old one).
+        self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
+        self._spaces_orphan_update_pending = False
