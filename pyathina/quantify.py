@@ -174,10 +174,14 @@ def atomic_percent(
     total = sum(row.amount for row in counted)
     elements: dict[str, float] = {}
     if total > 0:
+        amounts: dict[str, float] = {}
         for row in counted:
-            row.percent = 100.0 * row.amount / total
+            # The fraction first, so that an element alone is exactly 100 %
+            # (100 · a / a can be 99.99999999999999).
+            row.percent = 100.0 * (row.amount / total)
             key = row.population.element or row.population.name
-            elements[key] = elements.get(key, 0.0) + row.percent
+            amounts[key] = amounts.get(key, 0.0) + row.amount
+        elements = {key: 100.0 * (amount / total) for key, amount in amounts.items()}
     lines_seen: dict[str, set[str]] = {}
     for row in counted:
         lines_seen.setdefault(row.population.element, set()).add(_subshell(row.population.lines[0]) if row.population.lines else "")

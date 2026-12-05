@@ -129,6 +129,20 @@ class QuantifyTests(unittest.TestCase):
         populations[0].sigma = 1.0
         self.assertAlmostEqual(qt.atomic_percent(populations).elements["satellite"], 100.0)
 
+    def test_an_element_alone_is_exactly_100_percent(self) -> None:
+        # 100 · a / a is 99.99999999999999 for some amounts, such as 762.282
+        # (GitLab's x86-64 runners fitted one for Au 4f): the fraction first.
+        alone = qt.Population("fit", "Au 4f", "Au", (), 762.282, sigma=1.0)
+        result = qt.atomic_percent([alone])
+        self.assertEqual(result.rows[0].percent, 100.0)
+        self.assertEqual(result.elements, {"Au": 100.0})
+        # Its lines counted apart add up to exactly 100 % too.
+        lines = [
+            qt.Population("fit", "Au 4f7/2", "Au", (), 230.874, sigma=1.0),
+            qt.Population("fit", "Au 4f5/2", "Au", (), 495.817, sigma=1.0),
+        ]
+        self.assertEqual(qt.atomic_percent(lines).elements, {"Au": 100.0})
+
 
 class CalibrationTests(unittest.TestCase):
     def test_reference_lines_come_from_the_table(self) -> None:

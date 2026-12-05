@@ -16,6 +16,8 @@ Fixed
 * An open operations panel no longer shows the error "wrapped C/C++ object
   of type QScreen has been deleted" when a display is disconnected, as when
   it goes to sleep or is unplugged: the panel fits the screen it is on.
+* **Quantify** gives an element alone exactly 100 at. % on every computer
+  (some gave 99.99999999999999).
 
 1.11.0 — 5 December 2026
 -------------------------
