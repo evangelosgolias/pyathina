@@ -77,7 +77,11 @@ Fixed
   is 30:45) and fractional seconds with 3 and 5; ``Secs2Date`` takes its
   separator for format -2 (it went to -1), adds the day of the week to
   format -1, and gives an empty text for a time it cannot show. New
-  ``date2secs(year, month, day)``.
+  ``date2secs(year, month, day)``. ``RemoveEnding`` removes a letter with
+  its accent (or an emoji) whole; ``SortList`` with option 8 puts letters in
+  alphabetical order, case only breaking ties, and its numeric sort (2)
+  sorts a list with an item that is no number (it left it as it was),
+  putting that item last.
 
 1.12.0 — 5 December 2026
 -------------------------

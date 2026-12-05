@@ -1112,7 +1112,7 @@ def _listmatch(call, text, pattern, separator=";"):
 
 @igor("SortList", "s,s?,n?", returns="s")
 def _sortlist(call, text, separator=";", options=0):
-    """SortList(listStr [, listSepStr [, options]]): 1 descending, 2 numeric, 4 case-insensitive, 32 unique"""
+    """SortList(listStr [, listSepStr [, options]]): 1 descending, 2 numeric, 4 case-insensitive, 8 and 16 alphanumeric, 32 unique"""
     options = int(options)
     items = _items(text, separator)
     if options & 32:
@@ -1124,9 +1124,15 @@ def _sortlist(call, text, separator=";", options=0):
                 unique.append(item)
         items = unique
     if options & 2:
-        key = lambda item: _str2num(call, item)
+        # Items that are no number after the numbers.
+        key = lambda item: (math.isnan(number := float(_str2num(call, item))), 0.0 if math.isnan(number) else number)
     elif options & (8 | 16):
-        key = lambda item: [int(part) if part.isdigit() else (part.casefold() if options & 16 else part) for part in re.split(r"(\d+)", item)]
+        # Alphanumeric: letters in alphabetical order, numbers by value
+        # (wave9 before wave10); 8 breaks ties by case, lower case first
+        # (Igor: "Zx;abc;All;" with 8 gives "abc;All;Zx;").
+        def key(item):
+            parts = [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", item) if part]
+            return (parts, item.swapcase()) if options & 8 else parts
     elif options & 4:
         key = str.casefold
     else:
@@ -1137,12 +1143,38 @@ def _sortlist(call, text, separator=";", options=0):
 
 @igor("RemoveEnding", "s,s?", returns="s")
 def _removeending(call, text, ending=None):
-    """RemoveEnding(str [, endingStr]): str without the ending (or its last character)"""
+    """RemoveEnding(str [, endingStr]): str without the ending (or its last character, accents included)"""
     if ending is None:
-        return text[:-1]
+        return _without_last_grapheme(text)
     if ending and text.casefold().endswith(ending.casefold()):
         return text[: len(text) - len(ending)]
     return text
+
+
+def _without_last_grapheme(text: str) -> str:
+    """``text`` without what shows as its last character: a letter with its
+    combining marks (C and a combining cedilla: Ç), an emoji with its
+    modifiers and joined emoji."""
+    import unicodedata
+
+    def attached(char: str) -> bool:
+        return (
+            unicodedata.combining(char) != 0
+            or unicodedata.category(char) in ("Mn", "Me", "Mc")
+            or "\ufe00" <= char <= "\ufe0f"  # variation selectors
+            or "\U0001f3fb" <= char <= "\U0001f3ff"  # skin tones
+        )
+
+    end = len(text)
+    while end > 0:
+        while end > 0 and attached(text[end - 1]):
+            end -= 1
+        end -= 1  # the base character
+        if end > 0 and text[end - 1] == "\u200d":  # joined to the one before
+            end -= 1
+            continue
+        break
+    return text[: max(end, 0)]
 
 
 @igor("DataFolderExists", "s")

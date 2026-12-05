@@ -642,6 +642,25 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_remove_ending_and_sort_list_as_in_igor(self) -> None:
+        # Igor: RemoveEnding removes the last grapheme ("Ç" written as C and
+        # a combining cedilla); SortList's option 8 sorts letters in
+        # alphabetical order, case only breaking ties.
+        self.assertEqual(
+            self.printed(
+                'Print RemoveEnding("AB" + "C\u0327"), RemoveEnding("123"), RemoveEnding("file.txt", ".TXT"), strlen(RemoveEnding(""))',
+                'Print RemoveEnding("ab\U0001F44D\U0001F3FD"), RemoveEnding("x\U0001F468\u200d\U0001F467")',
+                'Print SortList("Zx;abc;All;", ";", 8), SortList("Zx;abc;All;", ";", 0), SortList("w9;w10;w02;", ";", 16)',
+                'Print SortList("b2;B10;A;a;", ";", 8), SortList("10;x;9;", ";", 2)',
+            ),
+            [
+                "AB  12  file  0",
+                "ab  x",
+                "abc;All;Zx;  All;Zx;abc;  w02;w9;w10;",
+                "a;A;b2;B10;  9;10;x;",
+            ],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])

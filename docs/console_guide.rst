@@ -710,7 +710,7 @@ Functions: text
    * - ``TrimString(str [, simplifyInternalSpaces])``
      - whitespace removed at the ends
    * - ``RemoveEnding(str [, endingStr])``
-     - str without the ending (or its last character)
+     - str without the ending (or its last character, accents included)
    * - ``char2num(str)``
      - code of the first character
    * - ``num2char(num [, options])``
@@ -745,7 +745,7 @@ Functions: lists and keys
    * - ``ListMatch(listStr, matchStr [, listSepStr])``
      - items matching (\* wildcard)
    * - ``SortList(listStr [, listSepStr [, options]])``
-     - 1 descending, 2 numeric, 4 case-insensitive, 32 unique
+     - 1 descending, 2 numeric, 4 case-insensitive, 8 and 16 alphanumeric, 32 unique
    * - ``StringByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]])``
      - value of a key in a "KEY:value;KEY2:value2;" list
    * - ``NumberByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]])``
