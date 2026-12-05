@@ -1,0 +1,233 @@
+"""The STXM reference fit (pyathina.stxm_fit): maps of known spectra in an
+OD stack, non-negative or not, with an offset, thickness from OD1 spectra
+and mass absorption, references read from text files."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import xarray as xr
+from scipy.optimize import lsq_linear, nnls
+
+from pyathina import stxm_fit as sf
+from pyathina.models import ImageStack
+from pyathina.stxm import STXM_METADATA_KEY
+
+E = np.linspace(700.0, 720.0, 81)
+
+
+def peak(center: float, width: float = 1.2) -> np.ndarray:
+    """An edge with a white line, per nm of material (small ODs)."""
+    edge = 0.002 * (0.5 + np.arctan((E - center) / 0.6) / np.pi)
+    return 0.001 + edge + 0.006 * np.exp(-0.5 * ((E - center - 0.8) / width) ** 2)
+
+
+R1 = sf.Reference("FeO", E, peak(707.0), kind="od1")
+R2 = sf.Reference("Fe2O3", E, peak(709.0), kind="od1")
+
+
+def od_stack(t1, t2, offset=0.0, noise=0.0, seed=1) -> np.ndarray:
+    t1, t2 = np.asarray(t1, float), np.asarray(t2, float)
+    od = R1.values[:, None, None] * t1 + R2.values[:, None, None] * t2 + offset
+    if noise:
+        od = od + np.random.default_rng(seed).normal(0.0, noise, od.shape)
+    return od
+
+
+class FitTests(unittest.TestCase):
+    def test_thickness_of_each_material(self) -> None:
+        t1 = np.array([[10.0, 0.0, 25.0], [5.0, 40.0, 0.0]])
+        t2 = np.array([[0.0, 30.0, 25.0], [15.0, 0.0, 0.0]])
+        fit = sf.fit_references(od_stack(t1, t2), E, [R1, R2])
+        np.testing.assert_allclose(fit.maps[0], t1, atol=1e-8)
+        np.testing.assert_allclose(fit.maps[1], t2, atol=1e-8)
+        np.testing.assert_allclose(fit.residual, 0.0, atol=1e-10)
+        self.assertIsNone(fit.offset)
+        self.assertTrue(np.all(fit.used))
+
+    def test_amounts_are_not_negative_unless_asked(self) -> None:
+        rng = np.random.default_rng(3)
+        t1 = rng.uniform(0.0, 20.0, (6, 7))
+        t2 = rng.uniform(-6.0, 6.0, (6, 7))  # some pixels below zero
+        od = od_stack(t1, t2, noise=0.002)
+        free = sf.fit_references(od, E, [R1, R2], nonnegative=False)
+        self.assertTrue(np.any(free.maps < 0))
+        fit = sf.fit_references(od, E, [R1, R2])
+        self.assertTrue(np.all(fit.maps >= 0))
+        design = np.column_stack([R1.values, R2.values])
+        for row, col in np.ndindex(6, 7):
+            expected = nnls(design, od[:, row, col])[0]
+            np.testing.assert_allclose(fit.maps[:, row, col], expected, atol=1e-7)
+        # Many references: pixel by pixel (scipy), the same amounts.
+        with patch.object(sf, "SUBSET_LIMIT", 0):
+            again = sf.fit_references(od, E, [R1, R2])
+        np.testing.assert_allclose(again.maps, fit.maps, atol=1e-7)
+
+    def test_an_offset_is_free(self) -> None:
+        t1 = np.full((2, 2), 12.0)
+        t2 = np.array([[0.0, 8.0], [3.0, 20.0]])
+        for shift in (0.05, -0.04):
+            od = od_stack(t1, t2, offset=shift)
+            fit = sf.fit_references(od, E, [R1, R2], offset=True)
+            np.testing.assert_allclose(fit.offset, shift, atol=1e-9)
+            np.testing.assert_allclose(fit.maps[0], t1, atol=1e-6)
+            np.testing.assert_allclose(fit.maps[1], t2, atol=1e-6)
+
+    def test_not_negative_with_a_free_offset(self) -> None:
+        rng = np.random.default_rng(5)
+        t1 = rng.uniform(-5.0, 15.0, (5, 4))
+        t2 = rng.uniform(-8.0, 10.0, (5, 4))
+        od = od_stack(t1, t2, offset=-0.03, noise=0.001)
+        fit = sf.fit_references(od, E, [R1, R2], offset=True)
+        self.assertTrue(np.all(fit.maps >= 0))
+        design = np.column_stack([R1.values, R2.values, np.ones(E.size)])
+        bounds = ([0.0, 0.0, -np.inf], np.inf)
+        for row, col in np.ndindex(5, 4):
+            expected = lsq_linear(design, od[:, row, col], bounds=bounds, method="bvls", tol=1e-12).x
+            np.testing.assert_allclose(fit.maps[:, row, col], expected[:2], atol=1e-6)
+            np.testing.assert_allclose(fit.offset[row, col], expected[2], atol=1e-8)
+        with patch.object(sf, "SUBSET_LIMIT", 0):  # scipy's NNLS, offset up and down
+            again = sf.fit_references(od, E, [R1, R2], offset=True)
+        np.testing.assert_allclose(again.maps, fit.maps, atol=1e-6)
+        np.testing.assert_allclose(again.offset, fit.offset, atol=1e-8)
+        # When scipy's NNLS runs out of steps, the bounded solver.
+        with patch.object(sf, "SUBSET_LIMIT", 0), patch("scipy.optimize.nnls", side_effect=RuntimeError):
+            third = sf.fit_references(od, E, [R1, R2], offset=True)
+        np.testing.assert_allclose(third.maps, fit.maps, atol=1e-6)
+
+    def test_mass_absorption_gives_nanometres(self) -> None:
+        density = 5.2  # g/cm³
+        mass = sf.Reference("Fe3O4", E, R1.values / density * sf.NM_PER_CM, kind="mass", density=density)
+        fit = sf.fit_references(od_stack(np.full((1, 2), 30.0), 0.0), E, [mass])
+        np.testing.assert_allclose(fit.maps[0], 30.0)
+        self.assertEqual(mass.units, "nm")
+        self.assertEqual(sf.Reference("area", E, R1.values).units, "")
+        with self.assertRaisesRegex(ValueError, "density"):
+            sf.Reference("x", E, R1.values, kind="mass")
+
+    def test_energies_outside_a_reference_are_left_out(self) -> None:
+        inside = (E >= 702.0) & (E <= 718.0)
+        short = sf.Reference("FeO", E[inside], R1.values[inside], kind="od1")
+        od = od_stack(np.full((1, 1), 10.0), np.full((1, 1), 4.0))
+        od[~inside] = 99.0  # no reference there: not fitted
+        fit = sf.fit_references(od, E, [short, R2])
+        np.testing.assert_array_equal(fit.used, inside)
+        np.testing.assert_allclose(fit.maps[:, 0, 0], [10.0, 4.0], atol=1e-8)
+        fit = sf.fit_references(od, E, [short, R2], energy_range=(705.0, 712.0))
+        self.assertEqual(int(fit.used.sum()), int(np.count_nonzero((E >= 705) & (E <= 712))))
+
+    def test_pixels_without_a_value(self) -> None:
+        od = od_stack(np.full((2, 2), 10.0), np.full((2, 2), 4.0))
+        od[3, 0, 1] = np.nan
+        fit = sf.fit_references(od, E, [R1, R2])
+        self.assertTrue(np.all(np.isnan(fit.maps[:, 0, 1])))
+        self.assertTrue(np.isnan(fit.residual[0, 1]))
+        self.assertEqual(fit.pixels_without_value, 1)
+        np.testing.assert_allclose(fit.maps[0, 1, 1], 10.0)
+
+    def test_bad_input_is_explained(self) -> None:
+        od = od_stack(np.ones((1, 1)), np.ones((1, 1)))
+        with self.assertRaisesRegex(ValueError, "at least one reference"):
+            sf.fit_references(od, E, [])
+        with self.assertRaisesRegex(ValueError, "too much alike"):
+            twice = sf.Reference("FeO x2", E, 2.0 * R1.values, kind="od1")
+            sf.fit_references(od, E, [R1, twice])
+        with self.assertRaisesRegex(ValueError, "more energies than unknowns"):
+            sf.fit_references(od, E, [R1, R2], energy_range=(707.0, 707.3))
+        with self.assertRaisesRegex(ValueError, "one energy per layer"):
+            sf.fit_references(od, E[:-1], [R1])
+        with self.assertRaisesRegex(ValueError, "two energies"):
+            sf.Reference("one", [700.0], [1.0])
+
+    def test_a_run_can_stop_and_reports_progress(self) -> None:
+        od = od_stack(np.ones((3, 3)), np.ones((3, 3)))
+        seen = []
+        sf.fit_references(od, E, [R1, R2], progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual(seen[-1], (9, 9))
+        with self.assertRaises(InterruptedError):
+            sf.fit_references(od, E, [R1, R2], cancelled=lambda: True)
+
+
+class FileTests(unittest.TestCase):
+    def write(self, text: str, name: str = "ref.txt") -> Path:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_two_columns_with_titles_and_any_separator(self) -> None:
+        path = self.write(
+            "# Fe L3 reference\nEnergy (eV)\tOD\n"
+            "712.0, 0.5\n700.0;0.1\n706.0\t0.3  extra\n706.0 0.5\n\n"
+        )
+        energies, values = sf.read_reference_file(path)
+        self.assertEqual(len(energies), 4)
+        reference = sf.reference_from_file(path, kind="od1")
+        np.testing.assert_allclose(reference.energies, [700.0, 706.0, 712.0])
+        np.testing.assert_allclose(reference.values, [0.1, 0.4, 0.5])  # 706 averaged
+        self.assertEqual(reference.name, "ref")
+        self.assertEqual(reference.source, str(path))
+
+    def test_decimal_commas(self) -> None:
+        path = self.write("Energi;OD\n700,5;0,12\n701,0\t0,25\n701,5 1,5e-1\n702,3\n703, 4\n")
+        energies, values = sf.read_reference_file(path)
+        np.testing.assert_allclose(energies, [700.5, 701.0, 701.5, 702.0, 703.0])
+        np.testing.assert_allclose(values, [0.12, 0.25, 0.15, 3.0, 4.0])
+
+    def test_no_spectrum(self) -> None:
+        with self.assertRaisesRegex(ValueError, "holds no spectrum"):
+            sf.read_reference_file(self.write("energy value\n700 1\n"))
+        with self.assertRaisesRegex(ValueError, "missing.txt"):
+            sf.read_reference_file(Path(tempfile.gettempdir()) / "missing.txt")
+
+
+class StackTests(unittest.TestCase):
+    def test_maps_as_datasets_remember_the_fit(self) -> None:
+        od = od_stack(np.full((2, 3), 10.0), np.full((2, 3), 4.0), offset=0.01)
+        array = xr.DataArray(
+            od, dims=("z", "y", "x"),
+            coords={"z": E, "y": np.arange(2.0), "x": np.arange(3.0)},
+        )
+        array.coords["z"].attrs.update(units="eV")
+        stack = ImageStack.from_xarray(array, name="Fe_od")
+        fit = sf.fit_references(stack.data, stack.z_coords, [R1, R2], offset=True)
+        maps = sf.reference_fit_stacks(stack, fit)
+        self.assertEqual([m.name for m in maps], ["FeO", "Fe2O3", "offset", "residual"])
+        first = maps[0].data_array
+        self.assertEqual(first.attrs["units"], "nm")
+        self.assertEqual(first.attrs["long_name"], "thickness")
+        np.testing.assert_allclose(maps[0].data[0], 10.0, atol=1e-4)
+        record = first.attrs[STXM_METADATA_KEY]
+        self.assertEqual(record["kind"], sf.REFERENCE_FIT_KIND)
+        self.assertEqual(record["map"], "FeO")
+        self.assertEqual([r["name"] for r in record["references"]], ["FeO", "Fe2O3"])
+        self.assertTrue(record["offset"])
+        self.assertEqual(record["energies_fitted"], E.size)
+        self.assertEqual(maps[-1].data_array.attrs[STXM_METADATA_KEY]["map"], "residual")
+
+    def test_map_names_are_not_repeated(self) -> None:
+        stack = ImageStack.from_xarray(
+            xr.DataArray(od_stack(np.ones((1, 1)), np.ones((1, 1))), dims=("z", "y", "x"),
+                         coords={"z": E, "y": [0.0], "x": [0.0]}),
+            name="od",
+        )
+        again = sf.Reference("FeO", E, R2.values)  # a name twice
+        residual = sf.Reference("residual", E, peak(712.0))  # the residual map's name
+        fit = sf.fit_references(stack.data, E, [R1, again, residual])
+        names = [m.name for m in sf.reference_fit_stacks(stack, fit)]
+        self.assertEqual(names, ["FeO", "FeO_2", "residual_2", "residual"])
+        fit = sf.fit_references(stack.data, E, [sf.Reference("offset", E, R1.values)])
+        self.assertEqual([m.name for m in sf.reference_fit_stacks(stack, fit)], ["offset", "residual"])
+        fit = sf.fit_references(stack.data, E, [sf.Reference("offset", E, R1.values)], offset=True)
+        self.assertEqual(
+            [m.name for m in sf.reference_fit_stacks(stack, fit)], ["offset_2", "offset", "residual"]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,398 @@
+"""STXM: maps of known spectra in an OD stack (a reference fit, as the stack
+fit of aXis2000).
+
+The OD spectrum of each pixel is fitted as a sum of reference spectra,
+
+    OD(E) = Σ c_k R_k(E)  (+ a constant, if asked),
+
+by least squares, the amounts c_k not negative unless asked otherwise. The
+result is one map per reference (its c_k) and a map of the residual (the
+root mean square of OD − fit over the energies fitted).
+
+What a map means depends on its reference:
+
+* ``od1``: the OD of 1 nm of the material (aXis2000's OD1 spectra): the
+  map is the thickness in nm;
+* ``mass``: the mass absorption coefficient μ/ρ in cm²/g (tables such as
+  CXRO's), with the density ρ in g/cm³: the OD of 1 nm is μ/ρ · ρ · 10⁻⁷,
+  so the map is again the thickness in nm;
+* ``od``: any OD spectrum, such as the OD spectrum of an area of the stack
+  with only that material: the map is how much of it there is (1 = as much
+  as in that area).
+
+References are read from text files (two columns: energy and value) or
+taken from 1D datasets. They are interpolated at the stack's energies;
+energies outside the range of a reference are left out of the fit.
+Pixels with no value at an energy fitted (a border left by drift
+correction) have no value in the maps.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+import xarray as xr
+
+from pyathina.models import ImageStack
+from pyathina.stxm import STXM_METADATA_KEY
+
+REFERENCE_FIT_KIND = "reference fit"
+REFERENCE_KINDS = {
+    "od1": "OD of 1 nm",
+    "mass": "μ/ρ (cm²/g) and density",
+    "od": "OD spectrum",
+}
+NM_PER_CM = 1e7
+# Up to this many references the non-negative fit tries every set of
+# references at once, for all pixels together (exact, and fast); with more,
+# the pixels that need it are fitted one by one.
+SUBSET_LIMIT = 6
+PIXELS_PER_BLOCK = 16384
+
+_NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+
+
+@dataclass(eq=False)
+class Reference:
+    """A known spectrum: ``values`` at ``energies`` (eV, as the stack)."""
+
+    name: str
+    energies: np.ndarray
+    values: np.ndarray
+    kind: str = "od"
+    density: float | None = None  # g/cm³, for "mass"
+    source: str = ""  # the file or the dataset it came from
+
+    def __post_init__(self) -> None:
+        energies, values = _clean_spectrum(self.energies, self.values)
+        self.energies, self.values = energies, values
+        if self.kind not in REFERENCE_KINDS:
+            raise ValueError(f"Unknown kind of reference: {self.kind!r}")
+        if self.kind == "mass":
+            density = float(self.density) if self.density is not None else float("nan")
+            if not (np.isfinite(density) and density > 0.0):
+                raise ValueError(f"{self.name}: give the density (g/cm³) of the material.")
+            self.density = density
+
+    @property
+    def units(self) -> str:
+        """The units of its map: nm, or none for an OD spectrum."""
+        return "nm" if self.kind in ("od1", "mass") else ""
+
+    def od_values(self) -> np.ndarray:
+        """The OD the map's unit gives (per nm, or the spectrum itself)."""
+        if self.kind == "mass":
+            return self.values * float(self.density) / NM_PER_CM
+        return self.values
+
+    def at(self, energies) -> np.ndarray:
+        """Its OD at ``energies``; NaN outside its range."""
+        energies = np.asarray(energies, dtype=np.float64)
+        values = np.interp(energies, self.energies, self.od_values())
+        outside = (energies < self.energies[0]) | (energies > self.energies[-1])
+        values[outside] = np.nan
+        return values
+
+    def record(self) -> dict:
+        record = {
+            "name": self.name,
+            "kind": self.kind,
+            "source": self.source,
+            "energy_range": [float(self.energies[0]), float(self.energies[-1])],
+            "points": int(self.energies.size),
+        }
+        if self.kind == "mass":
+            record["density_g_cm3"] = float(self.density)
+        return record
+
+
+def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray]:
+    """Finite points in rising energy (repeated energies averaged)."""
+    x = np.asarray(energies, dtype=np.float64).reshape(-1)
+    y = np.asarray(values, dtype=np.float64).reshape(-1)
+    if x.shape != y.shape:
+        raise ValueError("A reference needs one value per energy.")
+    keep = np.isfinite(x) & np.isfinite(y)
+    x, y = x[keep], y[keep]
+    unique, inverse = np.unique(x, return_inverse=True)
+    if unique.size < 2:
+        raise ValueError("A reference needs at least two energies.")
+    if unique.size != x.size:
+        y = np.bincount(inverse, weights=y) / np.bincount(inverse)
+    else:
+        y = y[np.argsort(x, kind="stable")]
+    return unique, y
+
+
+def _two_numbers(line: str) -> tuple[float, float] | None:
+    """The first two numbers of a line, or None. Between them spaces, tabs,
+    commas or semicolons; with spaces, tabs or semicolons the numbers may
+    have a decimal comma (``700,5;0,12``, as spreadsheets in many
+    countries save them)."""
+    line = line.strip()
+    for parts in (
+        [part.replace(",", ".") for part in re.split(r"[\s;]+", line) if part],
+        [part for part in re.split(r"[\s,;]+", line) if part],
+    ):
+        if len(parts) >= 2 and _NUMBER.match(parts[0]) and _NUMBER.match(parts[1]):
+            return float(parts[0]), float(parts[1])
+    return None
+
+
+def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """The energies and values of a reference spectrum in a text file: the
+    first two numbers of each line (``_two_numbers``); lines that do not
+    start with two numbers (titles, column names, comments) are left out.
+    ValueError when there are not two such lines."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ValueError(f"{path.name}: {exc.strerror or exc}") from exc
+    energies, values = [], []
+    for line in text.splitlines():
+        numbers = _two_numbers(line)
+        if numbers is not None:
+            energies.append(numbers[0])
+            values.append(numbers[1])
+    if len(energies) < 2:
+        raise ValueError(f"{path.name} holds no spectrum: two numbers per line (energy, value).")
+    return np.asarray(energies), np.asarray(values)
+
+
+def reference_from_file(path: str | Path, *, kind: str = "od", density=None, name: str = "") -> Reference:
+    path = Path(path)
+    energies, values = read_reference_file(path)
+    return Reference(
+        name=name or path.stem, energies=energies, values=values,
+        kind=kind, density=density, source=str(path),
+    )
+
+
+@dataclass(eq=False)
+class ReferenceFit:
+    """The result: one map per reference, the offset (with ``offset``) and
+    the residual, rows × columns each."""
+
+    maps: np.ndarray  # references × rows × columns
+    residual: np.ndarray
+    offset: np.ndarray | None
+    used: np.ndarray  # the stack's energies fitted (bool)
+    references: list[Reference] = field(default_factory=list)
+    nonnegative: bool = True
+    pixels_without_value: int = 0
+
+
+def design_matrix(energies, references: list[Reference]) -> tuple[np.ndarray, np.ndarray]:
+    """The references at the stack's energies (energies × references) and
+    which energies all of them cover."""
+    if not references:
+        raise ValueError("Add at least one reference spectrum.")
+    energies = np.asarray(energies, dtype=np.float64)
+    columns = np.column_stack([reference.at(energies) for reference in references])
+    used = np.all(np.isfinite(columns), axis=1) & np.isfinite(energies)
+    return columns, used
+
+
+def fit_references(
+    od,
+    energies,
+    references: list[Reference],
+    *,
+    nonnegative: bool = True,
+    offset: bool = False,
+    energy_range: tuple[float, float] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> ReferenceFit:
+    """Fit every pixel of ``od`` (energies × rows × columns) with the
+    references (see the module). ``energy_range`` limits the energies
+    fitted. ``progress(done, total)`` follows the pixels; ``cancelled()``
+    true stops the work (InterruptedError)."""
+    stack = np.asarray(od)
+    if stack.ndim != 3:
+        raise ValueError("The OD stack needs energies, rows and columns.")
+    energies = np.asarray(energies, dtype=np.float64).reshape(-1)
+    if energies.size != stack.shape[0]:
+        raise ValueError("The stack needs one energy per layer.")
+    columns, used = design_matrix(energies, references)
+    if energy_range is not None:
+        low, high = sorted(float(value) for value in energy_range)
+        used &= (energies >= low) & (energies <= high)
+    count = len(references) + (1 if offset else 0)
+    if np.count_nonzero(used) <= count:
+        raise ValueError(
+            f"The fit needs more energies than unknowns ({count}): "
+            f"{np.count_nonzero(used)} of the stack's energies lie in the range of every reference."
+        )
+    design = columns[used]
+    if offset:
+        design = np.column_stack([design, np.ones(design.shape[0])])
+    if np.linalg.matrix_rank(design) < design.shape[1]:
+        raise ValueError(
+            "The references are too much alike at these energies to tell them apart "
+            "(one is a multiple or a sum of others)."
+        )
+    _layers, rows, cols = stack.shape
+    pixels = rows * cols
+    flat = stack.reshape(stack.shape[0], pixels)
+    layers = np.flatnonzero(used)
+    amounts = np.full((design.shape[1], pixels), np.nan)
+    residual = np.full(pixels, np.nan)
+    without_value = 0
+    for start in range(0, pixels, PIXELS_PER_BLOCK):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("The reference fit was stopped.")
+        stop = min(start + PIXELS_PER_BLOCK, pixels)
+        values = flat[layers, start:stop].astype(np.float64)
+        good = np.all(np.isfinite(values), axis=0)
+        without_value += int(np.count_nonzero(~good))
+        if np.any(good):
+            block = values[:, good]
+            if nonnegative:
+                solved = _nonnegative(design, block, free_last=offset)
+            else:
+                solved = np.linalg.lstsq(design, block, rcond=None)[0]
+            amounts[:, start:stop][:, good] = solved
+            misfit = design @ solved - block
+            residual[start:stop][good] = np.sqrt(np.mean(misfit * misfit, axis=0))
+        if progress is not None:
+            progress(stop, pixels)
+    maps = amounts[: len(references)].reshape(len(references), rows, cols)
+    return ReferenceFit(
+        maps=maps,
+        residual=residual.reshape(rows, cols),
+        offset=amounts[-1].reshape(rows, cols) if offset else None,
+        used=used,
+        references=list(references),
+        nonnegative=bool(nonnegative),
+        pixels_without_value=without_value,
+    )
+
+
+def _nonnegative(design: np.ndarray, values: np.ndarray, *, free_last: bool) -> np.ndarray:
+    """Least squares with the amounts ≥ 0 (the last one free with
+    ``free_last``: the offset), for many spectra (columns of ``values``)."""
+    count = design.shape[1]
+    constrained = count - 1 if free_last else count
+    solved = np.linalg.lstsq(design, values, rcond=None)[0]
+    feasible = np.all(solved[:constrained] >= 0.0, axis=0)
+    if np.all(feasible):
+        return solved
+    todo = np.flatnonzero(~feasible)
+    if constrained <= SUBSET_LIMIT:
+        # The non-negative solution is the least-squares one of the
+        # references it uses: try every set, keep the best that is not
+        # negative.
+        part = values[:, todo]
+        best = np.zeros((count, todo.size))
+        best_misfit = np.full(todo.size, np.inf)
+        free = [count - 1] if free_last else []
+        for size in range(0, constrained):
+            for subset in itertools.combinations(range(constrained), size):
+                chosen = list(subset) + free
+                trial = np.zeros((count, todo.size))
+                if chosen:
+                    trial[chosen] = np.linalg.lstsq(design[:, chosen], part, rcond=None)[0]
+                ok = np.all(trial[:constrained] >= 0.0, axis=0)
+                misfit = np.sum((design @ trial - part) ** 2, axis=0)
+                better = ok & (misfit < best_misfit)
+                best[:, better] = trial[:, better]
+                best_misfit[better] = misfit[better]
+        solved[:, todo] = best
+        return solved
+    for index in todo:
+        solved[:, index] = _nonnegative_one(design, values[:, index], free_last=free_last)
+    return solved
+
+
+def _nonnegative_one(design: np.ndarray, values: np.ndarray, *, free_last: bool) -> np.ndarray:
+    """``_nonnegative`` for one spectrum (scipy's NNLS; the offset as two
+    amounts ≥ 0, up and down)."""
+    from scipy.optimize import lsq_linear, nnls
+
+    matrix = np.column_stack([design, -design[:, -1]]) if free_last else design
+    try:
+        found = nnls(matrix, values, maxiter=50 * matrix.shape[1])[0]
+    except RuntimeError:  # out of iterations: the bounded solver instead
+        low = np.zeros(design.shape[1])
+        if free_last:
+            low[-1] = -np.inf
+        return lsq_linear(design, values, bounds=(low, np.inf), method="bvls").x
+    if free_last:
+        return np.append(found[:-2], found[-2] - found[-1])
+    return found
+
+
+def _map_names(fit: ReferenceFit) -> list[str]:
+    """A dataset name per reference, none twice and none the name of the
+    offset or residual map."""
+    taken = {"residual"} | ({"offset"} if fit.offset is not None else set())
+    names = []
+    for reference in fit.references:
+        base = _map_name(reference.name)
+        name, number = base, 2
+        while name in taken:
+            name, number = f"{base}_{number}", number + 1
+        taken.add(name)
+        names.append(name)
+    return names
+
+
+def _map_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name)).strip("_") or "reference"
+
+
+def reference_fit_stacks(stack: ImageStack, fit: ReferenceFit) -> list[ImageStack]:
+    """The maps as one-layer stacks: one per reference (``<name>``, in nm
+    or as a share of the reference), the offset, and ``residual``; each
+    remembers the fit under ``STXM_METADATA_KEY``."""
+    source = stack.data_array
+    energies = np.asarray(stack.z_coords, dtype=np.float64)
+    fitted = energies[fit.used]
+    record = {
+        "kind": REFERENCE_FIT_KIND,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "source": {"name": stack.name},
+        "references": [reference.record() for reference in fit.references],
+        "nonnegative": fit.nonnegative,
+        "offset": fit.offset is not None,
+        "energies_fitted": int(fit.used.sum()),
+        "energy_range": [float(fitted.min()), float(fitted.max())],
+        "z_units": str(stack.axis_units("z") or ""),
+        "pixels_without_value": int(fit.pixels_without_value),
+    }
+    z = source.coords["z"]
+    z_value = float(fitted.max())
+
+    def one(values, name: str, long_name: str, units: str, what: str) -> ImageStack:
+        attrs = dict(source.attrs)
+        attrs.update(long_name=long_name, units=units)
+        attrs[STXM_METADATA_KEY] = dict(record, map=what)
+        data_array = xr.DataArray(
+            np.asarray(values, dtype=np.float32)[None],
+            dims=("z", "y", "x"),
+            coords={
+                "z": xr.DataArray(np.array([z_value]), dims=("z",), attrs=dict(z.attrs)),
+                "y": source.coords["y"].copy(deep=True),
+                "x": source.coords["x"].copy(deep=True),
+            },
+            attrs=attrs,
+            name=source.name,
+        )
+        return ImageStack.from_xarray(data_array, name=name)
+
+    stacks = []
+    for reference, values, name in zip(fit.references, fit.maps, _map_names(fit)):
+        long_name = "thickness" if reference.units == "nm" else f"amount of {reference.name}"
+        stacks.append(one(values, name, long_name, reference.units, reference.name))
+    if fit.offset is not None:
+        stacks.append(one(fit.offset, "offset", "OD offset", "", "offset"))
+    stacks.append(one(fit.residual, "residual", "OD residual (RMS)", "", "residual"))
+    return stacks
