@@ -189,10 +189,40 @@ def doniach_sunjic(
         kernel = np.exp(-0.5 * ((step * np.arange(-half, half + 1)) / sigma) ** 2)
         if kernel.size < line.size:
             line = np.convolve(line, kernel / kernel.sum(), mode="same")
-    peak = float(np.max(line))
+    top = int(np.argmax(line))
+    peak = float(line[top])
     if not np.isfinite(peak) or peak <= 0:
         return np.zeros(x.shape)
-    return height * np.interp(x, grid, line / peak)
+    if 0 < top < line.size - 1:
+        # The maximum lies between grid points: that of the parabola through
+        # the three highest (the highest point alone left the line up to
+        # 0.1 % above ``height``).
+        before, after = float(line[top - 1]), float(line[top + 1])
+        curvature = before - 2.0 * peak + after
+        if curvature < 0.0:
+            peak -= (after - before) ** 2 / (8.0 * curvature)
+    return height * _from_even_grid(x, low, step, line / peak)
+
+
+def _from_even_grid(x: np.ndarray, low: float, step: float, values: np.ndarray) -> np.ndarray:
+    """``values`` (at ``low + step·k``) at ``x``, by the cubic through the
+    four grid points around each x (straight lines between them left a
+    sharp line up to 0.1 % of its height off at its top)."""
+    result = np.full(x.shape, np.nan)
+    finite = np.isfinite(x)
+    if values.size < 4:
+        result[finite] = np.interp(x[finite], low + step * np.arange(values.size), values)
+        return result
+    position = (x[finite] - low) / step
+    index = np.clip(np.floor(position).astype(np.int64), 1, values.size - 3)
+    t = np.clip(position - index, -1.0, 2.0)
+    result[finite] = (
+        -t * (t - 1.0) * (t - 2.0) / 6.0 * values[index - 1]
+        + (t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0 * values[index]
+        - (t + 1.0) * t * (t - 2.0) / 2.0 * values[index + 1]
+        + (t + 1.0) * t * (t - 1.0) / 6.0 * values[index + 2]
+    )
+    return result
 
 
 def step_arctan(x, position: float, height: float, fwhm: float) -> np.ndarray:
@@ -653,13 +683,85 @@ def fwhm_of(x, curve) -> float | None:
     return float(x_right - x_left)
 
 
+def line_width(model: FitModel, component: Component) -> float:
+    """A width the line of ``component`` is not narrower than: its
+    Gaussian or Lorentzian FWHM, the larger of the two for a Voigt or a
+    Doniach–Šunjić line (0 when it has none)."""
+    names = {
+        "gaussian": ("fwhm_g",),
+        "lorentzian": ("fwhm_l",),
+        "step_erf": ("fwhm_g",),
+        "step_arctan": ("fwhm_l",),
+    }.get(component.shape, ("fwhm_g", "fwhm_l"))
+    widths = [abs(float(value(model, component, name))) for name in names]
+    widths = [width for width in widths if np.isfinite(width)]
+    return max(widths) if widths else 0.0
+
+
+def line_centres(model: FitModel, component: Component) -> list[float]:
+    """Where the line of ``component`` is, and its doublet partner."""
+    centres = [float(value(model, component, "position"))]
+    if component.doublet:
+        centres.append(centres[0] + float(value(model, component, "splitting")))
+    return centres
+
+
+def area_grid(model: FitModel, *, samples: int = 4001) -> np.ndarray:
+    """The x values on which the areas of the lines are taken over the fit
+    range: evenly spaced, and finer around every line (± 12 widths in
+    steps of a fortieth of the width). On the even ones alone a line much
+    narrower than the range was sampled too coarsely: 0.3 wide in a range
+    of 1200, its area came out 1.4 % off."""
+    if model.fit_range is None:
+        return np.zeros(0)
+    low, high = sorted(float(v) for v in model.fit_range)
+    parts = [np.linspace(low, high, int(samples))]
+    for component in model.components:
+        if component.is_step:
+            continue
+        width = line_width(model, component)
+        if not width > 0.0 or not np.isfinite(width):
+            continue
+        for centre in line_centres(model, component):
+            start, stop = max(low, centre - 12.0 * width), min(high, centre + 12.0 * width)
+            if np.isfinite(start) and np.isfinite(stop) and stop > start:
+                count = int(min(max(math.ceil((stop - start) / (width / 40.0)), 2), 2001))
+                parts.append(np.linspace(start, stop, count))
+    return np.unique(np.concatenate(parts))
+
+
+def line_fwhm(model: FitModel, component: Component, *, partner: bool = False) -> float | None:
+    """The full width at half maximum of the line of ``component`` (of its
+    doublet partner with ``partner``), from the line itself around its
+    position, whatever the fit range: sampled on the range alone, a line
+    much narrower than the range came out too wide (0.3 in a range of
+    1200: 13 %). None when the line has no half maximum (a step, or a tail
+    that never falls to half)."""
+    if component.is_step:
+        return None
+    width = line_width(model, component)
+    centres = line_centres(model, component)
+    centre = centres[1] if partner and len(centres) > 1 else centres[0]
+    if not width > 0.0 or not np.isfinite(width) or not np.isfinite(centre):
+        return None
+    reach = 6.0
+    while reach <= 6.0 * 4.0**5:
+        grid = np.linspace(centre - reach * width, centre + reach * width, 6001)
+        curves = component_lines(model, component, grid)
+        curve = curves[1][1] if partner and len(curves) > 1 else curves[0][1]
+        found = fwhm_of(grid, curve)
+        if found is not None:
+            return found
+        reach *= 4.0
+    return None
+
+
 def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
     """One row per line (doublet partners have their own): position, height,
     FWHM, area in the fit range and its share of all peak areas."""
     if model.fit_range is None:
         return []
-    low, high = sorted(float(v) for v in model.fit_range)
-    grid = np.linspace(low, high, int(samples))
+    grid = area_grid(model, samples=samples)
     rows = []
     for component in model.components:
         position = getattr(component, "position")
@@ -678,7 +780,7 @@ def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
                     "position": float(position.value) + offset,
                     "position_error": position.error,
                     "height": height,
-                    "fwhm": None if component.is_step else fwhm_of(grid, curve),
+                    "fwhm": line_fwhm(model, component, partner=partner),
                     "area": None if component.is_step else trapezoid(grid, curve),
                 }
             )

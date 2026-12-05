@@ -1251,6 +1251,36 @@ class LiveProfileTests(MainWindowTestCase):
         self.app.processEvents()
         self.assertFalse(display.viewer.has_line_profile_roi())
 
+    def test_z_profile_and_its_comparison_take_the_same_pixels(self) -> None:
+        # The same data twice: the comparison is the profile itself, for the
+        # mean and for the sum. The comparison took every pixel the rectangle
+        # touches (30 here) and the profile those whose centres lie in it
+        # (20), so the sums differed by half.
+        rng = np.random.default_rng(5)
+        data = rng.uniform(1.0, 2.0, (4, 12, 14))
+        source_id = self.window.add_stack_to_experiment(ImageStack(data, name="z-one"))
+        compare_id = self.window.add_stack_to_experiment(ImageStack(data.copy(), name="z-two"))
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.show_roi(True)
+        display.viewer.set_roi(2.3, 3.6, 5.0, 4.0)
+        expected = data[:, 4:8, 3:8]  # centres in 2.3..7.3 and 3.6..7.6
+        combo = self.window.processing.cmb_zprofile_stat
+        for mode, values in (("mean", expected.mean(axis=(1, 2))), ("sum", expected.sum(axis=(1, 2)))):
+            with self.subTest(mode=mode):
+                combo.setCurrentIndex(combo.findData(mode))
+                self.window.plot_z_profile()
+                z_window = self.window.z_profile_window
+                z_window.edit_compare_path.setText(self.window.experiment.item_path(compare_id))
+                z_window.chk_compare_profile.setChecked(True)
+                self.window.update_z_profile_comparison()
+                np.testing.assert_allclose(z_window._y, values)
+                np.testing.assert_allclose(z_window._comparison_y, values)
+        # The record of the profile names the pixels it took.
+        geometry = z_window._analysis_metadata["geometry"]
+        self.assertEqual(tuple(geometry["pixel"]), (3, 4, 5, 4))
+
     def test_z_profile_can_compare_dataset_and_restore_parameters(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(

@@ -89,6 +89,55 @@ class LineShapeTests(unittest.TestCase):
         above, below = np.interp([86.5, 83.5], x, flipped)
         self.assertGreater(below, 3 * above)
 
+    def test_doniach_sunjic_is_accurate_at_its_top(self) -> None:
+        # Without asymmetry the line is a Lorentzian, or a Voigt with a
+        # Gaussian width. Straight lines between its grid points and its
+        # highest grid point as its maximum left it up to 0.1 % of its
+        # height off.
+        x = np.linspace(-20.0, 20.0, 4001)
+        np.testing.assert_allclose(
+            pf.doniach_sunjic(x, 0.0, 1.0, 0.0, 1.0, 0.0), pf.lorentzian(x, 0.0, 1.0, 1.0), atol=5e-5
+        )
+        np.testing.assert_allclose(
+            pf.doniach_sunjic(x, 0.37, 1.0, 0.3, 0.2, 0.0), pf.voigt(x, 0.37, 1.0, 0.3, 0.2), atol=5e-5
+        )
+        for position in np.linspace(-0.05, 0.05, 11):
+            fine = np.linspace(position - 2.0, position + 2.0, 40001)
+            for widths in ((0.0, 1.0, 0.0), (0.3, 0.6, 0.15), (1.0, 0.2, 0.3)):
+                top = float(pf.doniach_sunjic(fine, position, 1.0, *widths).max())
+                self.assertAlmostEqual(top, 1.0, delta=2e-4)
+
+    def test_the_table_measures_lines_much_narrower_than_the_range(self) -> None:
+        # Width and area were taken on 4001 even points of the fit range: a
+        # line 0.3 wide in a range of 1200 came out 13 % too wide and its
+        # area 1.4 % off.
+        for fit_range, width in (((0.0, 1200.0), 0.3), ((0.0, 1200.0), 0.8), ((700.0, 740.0), 1.0)):
+            with self.subTest(range=fit_range, width=width):
+                model = pf.FitModel(background="constant", fit_range=fit_range)
+                line = pf.Component(name="G", shape="gaussian")
+                line.position.value = 712.137
+                line.height.value, line.fwhm_g.value = 5.0, width
+                model.components.append(line)
+                row = pf.component_table(model)[0]
+                self.assertAlmostEqual(row["fwhm"], width, delta=1e-4 * width)
+                area = 5.0 * width * np.sqrt(np.pi / (4.0 * np.log(2.0)))
+                self.assertAlmostEqual(row["area"], area, delta=1e-4 * area)
+        # A doublet of Voigt lines: each row its own line.
+        model = pf.FitModel(background="constant", fit_range=(0.0, 1200.0))
+        line = pf.Component(name="V", shape="voigt", doublet=True)
+        line.position.value, line.height.value = 712.137, 5.0
+        line.fwhm_g.value, line.fwhm_l.value = 0.35, 0.25
+        line.splitting.value, line.ratio.value = 13.1, 0.5
+        model.components.append(line)
+        rows = pf.component_table(model)
+        expected = 0.5346 * 0.25 + np.sqrt(0.2166 * 0.25**2 + 0.35**2)
+        fine = np.linspace(0.0, 1200.0, 2_000_001)
+        for index, row in enumerate(rows):
+            self.assertAlmostEqual(row["fwhm"], expected, delta=3e-4 * expected)
+            reference = pf.trapezoid(fine, pf.component_lines(model, line, fine)[index][1])
+            self.assertAlmostEqual(row["area"], reference, delta=1e-4 * reference)
+        self.assertAlmostEqual(rows[1]["area"] / rows[0]["area"], 0.5, places=4)
+
     def test_steps(self) -> None:
         x = np.array([-100.0, 0.0, 100.0])
         for step in (pf.step_arctan(x, 0.0, 2.0, 1.0), pf.step_erf(x, 0.0, 2.0, 1.0)):

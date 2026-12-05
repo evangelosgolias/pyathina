@@ -25,6 +25,7 @@ from pyathina.experiment import (
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.resampling import nearest_fill, resample_with_gaps
 
 
 STACKED_DATA_METADATA_KEY = "StackedData"
@@ -577,6 +578,11 @@ def rotate_stack(
     radians = np.deg2rad(-angle)
     cosine = float(np.cos(radians))
     sine = float(np.sin(radians))
+    # Quarter turns exactly: cos and sin of 90 degrees are 6e-17 off.
+    if abs(sine) < 1e-12:
+        cosine, sine = float(np.sign(cosine)), 0.0
+    elif abs(cosine) < 1e-12:
+        cosine, sine = 0.0, float(np.sign(sine))
 
     ny, nx = stack.shape2d
     source_width = max(0, nx - 1) * x_spacing
@@ -616,22 +622,44 @@ def rotate_stack(
     source = np.asarray(stack.data, dtype=np.float64)
     if flip_y:
         source = np.flip(source, axis=1)
-    rotated = np.stack(
-        [
-            ndimage.affine_transform(
-                image,
-                matrix=matrix,
-                offset=offset,
-                output_shape=(output_ny, output_nx),
-                order=order,
-                mode="constant",
-                cval=np.nan,
-                prefilter=order > 1,
-            )
-            for image in source
-        ],
-        axis=0,
+
+    # Where each output pixel comes from. Positions up to a millionth of a
+    # pixel beyond the first or last pixel centre still count as the image:
+    # rounding put the border of a quarter turn just outside, and it came
+    # out NaN.
+    out_rows, out_cols = np.indices((output_ny, output_nx), dtype=np.float64)
+    source_rows = matrix[0, 0] * out_rows + matrix[0, 1] * out_cols + offset[0]
+    source_cols = matrix[1, 0] * out_rows + matrix[1, 1] * out_cols + offset[1]
+    tolerance = 1e-6
+    outside = (
+        (source_rows < -tolerance)
+        | (source_rows > ny - 1 + tolerance)
+        | (source_cols < -tolerance)
+        | (source_cols > nx - 1 + tolerance)
     )
+    del out_rows, out_cols, source_rows, source_cols
+
+    def turned(values: np.ndarray, spline_order: int, _is_mask: bool) -> np.ndarray:
+        # "mirror" is the spline's own boundary rule: inside the image a
+        # cubic spline gives what it gave with mode="constant", and the
+        # positions within the tolerance beyond the border have a value.
+        return ndimage.affine_transform(
+            values,
+            matrix=matrix,
+            offset=offset,
+            output_shape=(output_ny, output_nx),
+            order=spline_order,
+            mode="mirror",
+            prefilter=spline_order > 1,
+        )
+
+    rotated = np.empty((source.shape[0], output_ny, output_nx), dtype=np.float64)
+    for index, image in enumerate(source):
+        # Pixels without a value stay a local gap (a cubic spline spread
+        # one NaN over the whole image).
+        layer = np.asarray(resample_with_gaps(image, turned, order), dtype=np.float64)
+        layer[outside] = np.nan
+        rotated[index] = layer
 
     x_center = float((x_values[0] + x_values[-1]) / 2.0)
     y_center = float((y_values[0] + y_values[-1]) / 2.0)
@@ -746,17 +774,30 @@ _IMAGE_SPACE_METADATA_KEYS = (
 )
 
 
+def signed_axis_step(values) -> float:
+    """The mean step of an axis with its sign (negative for coordinates
+    that run downward); 1 for an axis without a usable step."""
+    steps = np.diff(np.asarray(values, dtype=np.float64))
+    steps = steps[np.isfinite(steps)]
+    step = float(np.mean(steps)) if steps.size else 1.0
+    return step if step != 0.0 and np.isfinite(step) else 1.0
+
+
+def frequency_axis(values, size: int) -> np.ndarray:
+    """The spatial frequencies of an image axis for a transform shifted
+    with ``np.fft.fftshift`` (zero in the centre), in 1/(the axis units).
+    Along an axis whose coordinates run downward the frequencies run
+    downward too: the transform is then shown as the image is, not
+    mirrored."""
+    return np.fft.fftshift(np.fft.fftfreq(int(size), d=signed_axis_step(values)))
+
+
 def _frequency_coordinate(coord: xr.DataArray, axis: str, size: int) -> xr.DataArray:
     """Spatial frequencies of an image axis, zero in the centre (as
     ``np.fft.fftshift``), in 1/(the axis units)."""
-    steps = np.diff(np.asarray(coord.values, dtype=np.float64))
-    steps = np.abs(steps[np.isfinite(steps)])
-    step = float(np.mean(steps)) if steps.size else 1.0
-    if not step > 0.0:
-        step = 1.0
     units = str(coord.attrs.get("units", "") or "").strip()
     return xr.DataArray(
-        np.fft.fftshift(np.fft.fftfreq(int(size), d=step)),
+        frequency_axis(coord.values, size),
         dims=(axis,),
         attrs={
             "units": f"1/{units}" if units else "1/px",
@@ -1723,10 +1764,11 @@ def resample_stack(
         raise ValueError("A single image cannot be resampled along z.")
 
     source_shape = tuple(int(value) for value in stack.data.shape)
-    resampled = np.asarray(stack.data, dtype=np.float64).copy()
     da = stack.data_array
     assert da is not None
     coords = {}
+    # (axis number, its coordinates, the new ones) of the axes that change.
+    changes: list[tuple[int, np.ndarray, np.ndarray]] = []
     for index, (axis, size) in enumerate(zip(("z", "y", "x"), target)):
         coord = da.coords[axis]
         values = np.asarray(coord.values, dtype=np.float64)
@@ -1748,24 +1790,51 @@ def resample_stack(
                 dtype=np.float64,
             )
         if size != source_shape[index]:
-            ordered = values
-            if values[0] > values[-1]:
-                ordered = values[::-1]
-                resampled = np.flip(resampled, axis=index)
-            if method_key == "cubic":
-                resampled = make_interp_spline(
-                    ordered, resampled, k=min(3, values.size - 1), axis=index,
-                )(new_values)
-            else:
-                resampled = interp1d(
-                    ordered, resampled, kind=method_key, axis=index,
-                    assume_sorted=True,
-                )(new_values)
+            changes.append((index, values, new_values))
         coords[axis] = xr.DataArray(
             new_values,
             dims=(axis,),
             attrs=dict(coord.attrs),
         )
+
+    def interpolated(array: np.ndarray, kind: str) -> np.ndarray:
+        for index, values, new_values in changes:
+            ordered = values
+            if values[0] > values[-1]:
+                ordered = values[::-1]
+                array = np.flip(array, axis=index)
+            if kind == "cubic":
+                array = make_interp_spline(
+                    ordered, array, k=min(3, values.size - 1), axis=index,
+                )(new_values)
+            else:
+                array = interp1d(
+                    ordered, array, kind=kind, axis=index,
+                    assume_sorted=True,
+                )(new_values)
+        return array
+
+    resampled = np.asarray(stack.data, dtype=np.float64).copy()
+    invalid = ~np.isfinite(resampled)
+    if method_key == "cubic" and invalid.any():
+        # A spline cannot take values that are not finite (it stopped with
+        # "Array must not contain infs or nans"): they are filled from
+        # their nearest neighbours in the layer, and what they and the
+        # values next to them reach comes out NaN.
+        filled = np.stack(
+            [nearest_fill(layer, gaps) for layer, gaps in zip(resampled, invalid)]
+        )
+        changed = {index for index, _values, _new_values in changes}
+        reach = ndimage.binary_dilation(
+            invalid,
+            structure=np.ones(
+                tuple(3 if index in changed else 1 for index in range(3)), dtype=bool
+            ),
+        )
+        resampled = np.asarray(interpolated(filled, "cubic"), dtype=np.float64)
+        resampled[interpolated(reach.astype(np.float64), "linear") > 1e-9] = np.nan
+    else:
+        resampled = interpolated(resampled, method_key)
 
     attrs = deepcopy(dict(da.attrs))
     if target[0] != stack.n_images:

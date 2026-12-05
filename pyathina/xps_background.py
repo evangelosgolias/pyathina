@@ -138,17 +138,25 @@ def shirley_xps_background(
     background_shape = np.zeros(y_work.shape, dtype=np.float64)
     iterations = 0
     converged = False
+    step = float(left - right)
+    span = abs(float(x_work[-1] - x_work[0]))
     for iterations in range(1, max(1, int(max_iterations)) + 1):
         residual = y_work - background_shape - right
         integral = _cumulative_integral_to_end(x_work, residual)
         denominator = float(integral[0])
-        if abs(denominator) <= np.finfo(float).eps:
+        # No step, or no area under the line: a flat background.
+        area_scale = span * float(np.max(np.abs(residual))) if residual.size else 0.0
+        if step == 0.0 or abs(denominator) <= np.finfo(float).eps * area_scale:
             background_shape = np.zeros_like(background_shape)
             converged = True
             break
-        scale = (left - right) / denominator
+        scale = step / denominator
         next_shape = scale * integral
-        error = float(np.mean((next_shape - background_shape) ** 2))
+        # The change of the background relative to its step: the same for
+        # counts and for a spectrum normalized to 1 (the mean square change
+        # itself, compared with the tolerance, stopped a spectrum of small
+        # values after one iteration, far from converged).
+        error = float(np.sqrt(np.mean((next_shape - background_shape) ** 2))) / abs(step)
         background_shape = next_shape
         if error < float(tolerance):
             converged = True
@@ -409,6 +417,10 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         self.spin_shirley_tolerance.setDecimals(10)
         self.spin_shirley_tolerance.setValue(1e-5)
         self.spin_shirley_tolerance.setSingleStep(1e-5)
+        self.spin_shirley_tolerance.setToolTip(
+            "The iteration stops when the background changes by less than "
+            "this share of its step (root mean square over the region)"
+        )
         self.spin_shirley_iterations = QSpinBox()
         self.spin_shirley_iterations.setRange(1, 1000)
         self.spin_shirley_iterations.setValue(50)

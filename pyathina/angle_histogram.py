@@ -44,6 +44,8 @@ from PyQt6.QtWidgets import (
 from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     analysis_metadata,
+    area_mask,
+    mask_pixel_bounds,
     rectangular_roi_metadata,
 )
 from pyathina.color_wheel import lut_colors, wheel_values
@@ -448,8 +450,10 @@ def area_record(item, geometry: dict) -> dict:
     stack = item.stack
     if geometry.get("type") == "rectangle":
         bounds = tuple(float(value) for value in geometry["bounds"])
+        # The pixels counted: those whose centres lie in the rectangle.
+        pixels = mask_pixel_bounds(area_mask(geometry, stack.x_coords, stack.y_coords))
         return rectangular_roi_metadata(
-            item, bounds, stack.physical_roi_to_pixel(bounds)
+            item, bounds, pixels or stack.physical_roi_to_pixel(bounds)
         )
     return {
         **geometry,

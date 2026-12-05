@@ -53,10 +53,8 @@ def stack_of(model: pf.FitModel, settings: list[dict], *, noise: float = 0.5, se
 
 
 def fitted_area(result: pf.FitResult, uid: str) -> float:
-    model = result.model
-    grid = np.linspace(*sorted(model.fit_range), fm.AREA_SAMPLES)
-    component = model.find(uid)
-    return pf.trapezoid(grid, sum(curve for _l, curve in pf.component_lines(model, component, grid)))
+    """The area the fit's table shows for a component (with its partner)."""
+    return sum(row["area"] for row in pf.component_table(result.model) if row["component"] == uid)
 
 
 class FitMapTests(unittest.TestCase):

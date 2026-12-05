@@ -725,13 +725,16 @@ def build_elmitec_axis_info(
             "label": "layer",
             "units": "index",
         },
+        # Without a field of view the axes are the pixel numbers (0, 1, 2,
+        # …), as an Igor wave without scaling and as athina's other loaders:
+        # they ran from 0 to the size, so pixel 512 of 1024 was at 512.5 px.
         "y": {
-            "values": _inclusive_axis(ny, ny),
+            "values": np.arange(ny, dtype=np.float64),
             "label": "y",
             "units": "px",
         },
         "x": {
-            "values": _inclusive_axis(nx, nx),
+            "values": np.arange(nx, dtype=np.float64),
             "label": "x",
             "units": "px",
         },

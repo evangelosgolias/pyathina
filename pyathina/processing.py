@@ -12,6 +12,8 @@ import numpy as np
 from scipy.ndimage import map_coordinates, shift as nd_shift
 from scipy.fft import fft2, fftfreq, ifft2, irfftn, next_fast_len, rfftn
 
+from pyathina.resampling import resample_with_gaps
+
 
 ROI = Tuple[int, int, int, int]
 
@@ -952,15 +954,22 @@ def apply_shift(
     mode: str = "nearest",
     cval: float = 0.0,
 ) -> np.ndarray:
-    shifted = nd_shift(
-        image,
-        shift=shift_yx,
-        order=order,
-        mode=mode,
-        cval=cval,
-        prefilter=(order > 1),
-    )
-    return np.asarray(shifted, dtype=image.dtype)
+    """``image`` with its content moved by ``shift_yx`` (dy, dx). Pixels
+    without a value (NaN) stay a local gap: a cubic spline used to spread
+    one NaN over the whole image, and a linear one to the pixels beside it
+    even for a shift of whole pixels."""
+
+    def shifted(values: np.ndarray, spline_order: int, is_mask: bool) -> np.ndarray:
+        return nd_shift(
+            values,
+            shift=shift_yx,
+            order=spline_order,
+            mode=mode,
+            cval=0.0 if is_mask else cval,
+            prefilter=(spline_order > 1),
+        )
+
+    return np.asarray(resample_with_gaps(image, shifted, int(order)), dtype=image.dtype)
 
 
 def _normalize_to_float32(image: np.ndarray) -> np.ndarray:

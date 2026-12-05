@@ -84,6 +84,13 @@ def _pixel_to_coordinate(values: np.ndarray, index: float) -> float:
     )
 
 
+def _finite_mean(values) -> float:
+    """The mean of the finite values (NaN when there are none)."""
+    values = np.asarray(values, dtype=np.float64)
+    finite = values[np.isfinite(values)]
+    return float(np.mean(finite)) if finite.size else float("nan")
+
+
 def _rolling_ball_shrink_factor(radius: int) -> int:
     """ImageJ's Subtract Background shrink factors for large balls."""
     if radius <= 10:
@@ -301,7 +308,9 @@ def analyze_particles(
                 ),
                 "eccentricity": float(region.eccentricity),
                 "solidity": float(region.solidity),
-                "mean_intensity": float(region.intensity_mean),
+                # Over the particle's pixels that have a value: filled holes
+                # and closing can take in pixels without one (NaN).
+                "mean_intensity": _finite_mean(region.image_intensity[region.image]),
             }
         )
     parameters = {

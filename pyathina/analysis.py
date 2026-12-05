@@ -164,6 +164,22 @@ def line_roi_metadata(
     }
 
 
+def mask_pixel_bounds(mask) -> tuple[int, int, int, int] | None:
+    """The pixel bounds (x0, y0, width, height) of the pixels of ``mask``;
+    None for a mask without pixels."""
+    mask = np.asarray(mask, dtype=bool)
+    rows = np.flatnonzero(mask.any(axis=1))
+    columns = np.flatnonzero(mask.any(axis=0))
+    if rows.size == 0 or columns.size == 0:
+        return None
+    return (
+        int(columns[0]),
+        int(rows[0]),
+        int(columns[-1] - columns[0] + 1),
+        int(rows[-1] - rows[0] + 1),
+    )
+
+
 def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
     """The pixels (rows = y, columns = x) inside an area: a saved Z
     profile's geometry or an image window's selection, on the image's x

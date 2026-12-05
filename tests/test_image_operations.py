@@ -791,6 +791,91 @@ class ImageOperationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_reference_layers(bad, 3)
 
+    @staticmethod
+    def _coordinates(values, y=None, x=None):
+        values = np.asarray(values, dtype=np.float64)
+        _layers, rows, columns = values.shape
+        return ImageStack.from_xarray(
+            xr.DataArray(
+                values,
+                dims=("z", "y", "x"),
+                coords={
+                    "z": np.arange(values.shape[0], dtype=np.float64),
+                    "y": xr.DataArray(
+                        np.arange(rows, dtype=np.float64) if y is None else np.asarray(y, dtype=np.float64),
+                        dims=("y",), attrs={"units": "um"},
+                    ),
+                    "x": xr.DataArray(
+                        np.arange(columns, dtype=np.float64) if x is None else np.asarray(x, dtype=np.float64),
+                        dims=("x",), attrs={"units": "um"},
+                    ),
+                },
+            ),
+            name="coordinates",
+        )
+
+    def test_quarter_turns_keep_every_pixel(self):
+        # cos and sin of a quarter turn are 6e-17 off, which put the border
+        # just outside the image: a row or column of it came out NaN (1010
+        # pixels of a 1010 x 1010 image turned by 90 degrees).
+        rng = np.random.default_rng(2)
+        for size in (20, 21, 64, 101):
+            image = rng.normal(size=(1, size, size))
+            for angle, expected in (
+                (90.0, np.rot90(image, 1, axes=(1, 2))),
+                (180.0, image[:, ::-1, ::-1]),
+                (270.0, np.rot90(image, 3, axes=(1, 2))),
+                (-90.0, np.rot90(image, 3, axes=(1, 2))),
+                (360.0, image),
+            ):
+                with self.subTest(size=size, angle=angle):
+                    turned = rotate_stack(ImageStack(image, name="q"), angle)
+                    np.testing.assert_array_equal(turned.data, expected)
+
+    def test_a_pixel_without_a_value_stays_a_local_gap(self):
+        # One NaN pixel: a cubic spline turned the whole rotated image NaN
+        # and refused to resample ("Array must not contain infs or nans").
+        from scipy.ndimage import gaussian_filter
+
+        rng = np.random.default_rng(0)
+        full = gaussian_filter(rng.normal(size=(1, 60, 70)), (0, 2, 2))
+        holed = full.copy()
+        holed[0, 30, 35] = np.nan
+        for method, most in (("nearest", 1), ("linear", 4), ("cubic", 25)):
+            with self.subTest(method=method, operation="rotate"):
+                gap = rotate_stack(ImageStack(holed, name="g"), 10.0, interpolation=method).data[0]
+                whole = rotate_stack(ImageStack(full, name="w"), 10.0, interpolation=method).data[0]
+                inner = (slice(20, -20), slice(20, -20))
+                count = int(np.isnan(gap[inner]).sum())
+                self.assertTrue(1 <= count <= most, count)
+                np.testing.assert_allclose(gap[inner][~np.isnan(gap[inner])], whole[inner][~np.isnan(gap[inner])], atol=2e-3)
+            with self.subTest(method=method, operation="resample"):
+                gap = resample_stack(ImageStack(holed, name="g"), (1, 90, 105), method=method, source_name="g").data[0]
+                whole = resample_stack(ImageStack(full, name="w"), (1, 90, 105), method=method, source_name="w").data[0]
+                count = int(np.isnan(gap).sum())
+                self.assertTrue(1 <= count <= 3 * most, count)
+                np.testing.assert_allclose(gap[~np.isnan(gap)], whole[~np.isnan(gap)], atol=2e-3)
+        # A turn by nothing keeps the gap as it is (it grew to four pixels).
+        same = rotate_stack(ImageStack(holed, name="g"), 0.0).data
+        np.testing.assert_array_equal(np.isnan(same), np.isnan(holed))
+
+    def test_fft_follows_the_direction_of_the_axes(self):
+        # A wave whose crests run from upper left to lower right as shown.
+        # With y coordinates running downward the transform was mirrored:
+        # its peaks lay on the other diagonal.
+        rows, columns = np.mgrid[0:64, 0:80]
+        wave = np.cos(2 * np.pi * (5 * columns / 80 + 3 * rows / 64))[None]
+        x = np.arange(80) * 0.2
+        for y in (np.arange(64) * 0.2, (63 - np.arange(64)) * 0.2):
+            with self.subTest(descending=bool(y[0] > y[-1])):
+                transform = fft_magnitude_stack(self._coordinates(wave, y=y, x=x), source_name="w")
+                row, column = np.unravel_index(np.argmax(transform.data[0]), transform.data[0].shape)
+                kx, ky = transform.x_coords[column], transform.y_coords[row]
+                # The wave's phase: 2 pi (kx x + ky y), y as the coordinates give it.
+                along_y = 3 / 64 / (y[1] - y[0])
+                self.assertAlmostEqual(abs(kx), 5 / 16)
+                self.assertAlmostEqual(ky / kx, along_y / (5 / 16))
+
 
 if __name__ == "__main__":
     unittest.main()

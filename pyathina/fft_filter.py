@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
-from pyathina.image_operations import select_stack_layers
+from pyathina.image_operations import frequency_axis, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.viewer import install_layer_wheel_control, put_x_axis_on_top
 
@@ -68,15 +68,6 @@ def _coordinate_edges(values: np.ndarray) -> np.ndarray:
             [values[-1] + (values[-1] - middle[-1])],
         )
     )
-
-
-def _axis_step(values: np.ndarray) -> float:
-    differences = np.diff(np.asarray(values, dtype=np.float64))
-    differences = differences[np.isfinite(differences)]
-    if differences.size == 0:
-        return 1.0
-    step = float(np.mean(np.abs(differences)))
-    return step if step > 0.0 else 1.0
 
 
 def _conjugate_symmetric_mask(mask: np.ndarray) -> np.ndarray:
@@ -251,19 +242,14 @@ class FFTFilterWindow(QMainWindow):
             neginf=fill_value,
         )
         self._source_image = sanitized
+        # Pixels without a value take part as the layer's mean and have no
+        # value in the filtered image either.
+        self._without_value = ~np.isfinite(image)
         self._spectrum = np.fft.fftshift(np.fft.fft2(sanitized))
-        self._frequency_x = np.fft.fftshift(
-            np.fft.fftfreq(
-                sanitized.shape[1],
-                d=_axis_step(self.stack.x_coords),
-            )
-        )
-        self._frequency_y = np.fft.fftshift(
-            np.fft.fftfreq(
-                sanitized.shape[0],
-                d=_axis_step(self.stack.y_coords),
-            )
-        )
+        # Along an axis whose coordinates run downward the frequencies run
+        # downward too, so the transform is shown as the image is.
+        self._frequency_x = frequency_axis(self.stack.x_coords, sanitized.shape[1])
+        self._frequency_y = frequency_axis(self.stack.y_coords, sanitized.shape[0])
         x_edges = _coordinate_edges(self.stack.x_coords)
         y_edges = _coordinate_edges(self.stack.y_coords)
         self.image_item.setImage(sanitized, autoLevels=True)
@@ -577,7 +563,8 @@ class FFTFilterWindow(QMainWindow):
         reconstructed = np.fft.ifft2(
             np.fft.ifftshift(filtered_spectrum)
         )
-        self._filtered_image = np.real(reconstructed)
+        self._filtered_image = np.array(np.real(reconstructed), dtype=np.float64)
+        self._filtered_image[self._without_value] = np.nan
         self.image_item.setImage(self._filtered_image, autoLevels=True)
         self.btn_save.setEnabled(True)
         retained = 100.0 * float(np.mean(self._allowed_mask))

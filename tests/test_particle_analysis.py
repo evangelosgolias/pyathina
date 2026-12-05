@@ -46,6 +46,26 @@ class ParticleAnalysisTests(unittest.TestCase):
         areas = [row["area_px"] for row in result.measurements]
         self.assertAlmostEqual(np.median(areas), np.pi * 36, delta=10)
 
+    def test_a_particle_around_a_pixel_without_a_value_has_a_mean(self) -> None:
+        # Filling the particle's hole takes the NaN pixel in: its mean
+        # intensity is that of its pixels with a value (it was NaN).
+        image = np.zeros((40, 40))
+        image[10:20, 10:20] = 5.0
+        image[14, 14] = np.nan
+        result = analyze_particles(
+            image,
+            x_coords=np.arange(40.0),
+            y_coords=np.arange(40.0),
+            threshold_method="manual",
+            manual_threshold=1.0,
+            gaussian_sigma=0.0,
+            watershed_enabled=False,
+            min_area=4,
+        )
+        self.assertEqual(len(result.measurements), 1)
+        self.assertEqual(result.measurements[0]["area_px"], 100.0)
+        self.assertEqual(result.measurements[0]["mean_intensity"], 5.0)
+
     def test_fast_background_matches_the_full_rolling_ball(self) -> None:
         yy, xx = np.mgrid[0:256, 0:256]
         image = _disks() + 50 + 40 * np.exp(-((xx - 120) ** 2 + (yy - 90) ** 2) / 90.0**2)

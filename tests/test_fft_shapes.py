@@ -19,6 +19,55 @@ from pyathina.fft_filter import SHAPE_CHOICES, FFTFilterWindow
 from pyathina.models import ImageStack
 
 
+class FFTFilterValueTests(unittest.TestCase):
+    """What the FFT filter shows and gives for an image with a pixel
+    without a value and with y coordinates that run downward."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    @staticmethod
+    def _stack(y) -> ImageStack:
+        import xarray as xr
+
+        rows, columns = np.mgrid[0:64, 0:80]
+        rng = np.random.default_rng(1)
+        image = np.cos(2 * np.pi * (5 * columns / 80 + 3 * rows / 64)) + 0.3 * rng.normal(size=(64, 80))
+        image[10, 12] = np.nan
+        return ImageStack.from_xarray(
+            xr.DataArray(
+                image[None],
+                dims=("z", "y", "x"),
+                coords={"z": [0.0], "y": np.asarray(y, dtype=np.float64), "x": np.arange(80) * 0.2},
+            ),
+            name="wave",
+        )
+
+    def test_the_transform_is_shown_as_the_image_and_gaps_stay_gaps(self) -> None:
+        for y in (np.arange(64) * 0.2, (63 - np.arange(64)) * 0.2):
+            with self.subTest(descending=bool(y[0] > y[-1])):
+                editor = FFTFilterWindow("source", self._stack(y))
+                self.addCleanup(editor.close)
+                # The frequencies run as the axis does, so the transform is
+                # not mirrored against the image (it was, for y downward).
+                self.assertEqual(
+                    bool(editor._frequency_y[0] > editor._frequency_y[-1]), bool(y[0] > y[-1])
+                )
+                magnitude = np.abs(editor._spectrum)
+                magnitude[32, 40] = 0.0
+                row, column = np.unravel_index(np.argmax(magnitude), magnitude.shape)
+                kx, ky = editor._frequency_x[column], editor._frequency_y[row]
+                self.assertAlmostEqual(ky / kx, (3 / 64 / (y[1] - y[0])) / (5 / 16))
+                # Removing the wave's peak: the pixel without a value has
+                # none afterwards either (it came back as a number).
+                editor._add_shape({"type": "circle", "center": (float(kx), float(ky)), "radius": 0.05})
+                filtered = editor.apply_filtering()
+                self.assertTrue(np.isnan(filtered[10, 12]))
+                self.assertEqual(int(np.isnan(filtered).sum()), 1)
+                self.assertLess(float(np.nanstd(filtered)), 0.5)
+
+
 class FFTShapeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

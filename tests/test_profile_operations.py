@@ -216,6 +216,32 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(baseline)))
         self.assertEqual(details["fit_kind"], "arc hull")
 
+    def test_negative_peaks_reverses_the_arc_depth(self) -> None:
+        # Negative peaks on a baseline that curves upward: the hull reaches
+        # it with a depth below 0, as in Igor's Baselines, where ticking
+        # Negative peaks changes the depth's sign. Here the depth stayed as
+        # it was, and the baseline bent away from the data instead.
+        x = np.linspace(0.0, 10.0, 501)
+        true_baseline = 2.0 + 0.05 * (x - 5.0) ** 2
+        peaks = np.exp(-0.5 * ((x - 3.0) / 0.2) ** 2) + 0.7 * np.exp(-0.5 * ((x - 7.0) / 0.3) ** 2)
+        y = true_baseline - peaks
+        off_peaks = (x < 2.0) | ((x > 4.0) & (x < 6.0)) | (x > 8.0)
+        window = BaselineSubtractionWindow(x, y, source_name="negative-peaks")
+        self.addCleanup(window.close)
+        window.spin_auto_depth.setValue(2.0)
+        window.chk_auto_negative.click()
+        self.assertTrue(window.chk_auto_negative.isChecked())
+        self.assertEqual(window.spin_auto_depth.value(), -2.0)
+        baseline, _details = automatic_fit_baseline(
+            x, y, kind="arc hull", depth=window.spin_auto_depth.value(), negative_peaks=True
+        )
+        self.assertLess(float(np.abs(baseline - true_baseline)[off_peaks].max()), 0.01)
+        # Set by the program (a restored state), the depth is left alone.
+        window.chk_auto_negative.setChecked(False)
+        self.assertEqual(window.spin_auto_depth.value(), -2.0)
+        window.chk_auto_negative.click()
+        self.assertEqual(window.spin_auto_depth.value(), 2.0)
+
     def test_xas_l23_auto_baseline_returns_finite_curve(self) -> None:
         self.assertIn(XAS_L23_BASELINE_TYPE, AUTO_BASELINE_TYPES)
         x = np.linspace(700.0, 730.0, 240)

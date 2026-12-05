@@ -327,7 +327,9 @@ class ElmitecReaderTests(unittest.TestCase):
             np.testing.assert_allclose(stack.x_coords, [0.0, 4.0, 8.0])
             np.testing.assert_allclose(stack.y_coords, [0.0, 8.0])
 
-    def test_missing_fov_uses_image_size_in_pixels(self) -> None:
+    def test_missing_fov_uses_pixel_numbers(self) -> None:
+        # The axes are the pixel numbers 0, 1, 2, … (they ran from 0 to the
+        # size: [0, 1.5, 3] for three pixels).
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "no_fov.dat"
             frame = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
@@ -343,8 +345,8 @@ class ElmitecReaderTests(unittest.TestCase):
 
             stack = load_stack_auto(path, dtype=np.uint16)
 
-            np.testing.assert_allclose(stack.x_coords, [0.0, 1.5, 3.0])
-            np.testing.assert_allclose(stack.y_coords, [0.0, 2.0])
+            np.testing.assert_allclose(stack.x_coords, [0.0, 1.0, 2.0])
+            np.testing.assert_allclose(stack.y_coords, [0.0, 1.0])
             self.assertEqual(stack.axis_units("x"), "px")
             self.assertEqual(stack.axis_units("y"), "px")
 

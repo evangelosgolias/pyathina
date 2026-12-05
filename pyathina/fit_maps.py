@@ -27,7 +27,6 @@ from pyathina import peak_fit as pf
 from pyathina import xas_edges as xe
 from pyathina.moment_maps import bin_stack
 
-AREA_SAMPLES = 1001
 VALUES_PER_BLOCK = 2_000_000
 
 
@@ -87,8 +86,9 @@ def _unit_lines(template: pf.FitModel, component: pf.Component, x) -> np.ndarray
 
 
 def _area_grid(template: pf.FitModel) -> np.ndarray:
-    low, high = sorted(float(v) for v in template.fit_range)
-    return np.linspace(low, high, AREA_SAMPLES)
+    """Where the areas of the lines are taken: as the fit's own table, so a
+    map shows the area the table shows for that pixel's fit."""
+    return pf.area_grid(template)
 
 
 def _signal(data) -> np.ndarray:
@@ -305,6 +305,7 @@ def _pixel_fits(
     failed = 0
     chosen = np.flatnonzero(kept)
     window = float(options.position_window) if options.positions else None
+    moving = bool(options.positions or options.widths)
     for count, pixel in enumerate(chosen):
         if cancelled is not None and cancelled():
             raise InterruptedError("Fit maps cancelled.")
@@ -323,8 +324,10 @@ def _pixel_fits(
             heights[component.uid][pixel] = float(component.height.value)
             positions[component.uid][pixel] = float(component.position.value)
             if component.uid in areas:
-                curve = sum(c for _label, c in pf.component_lines(result.model, component, grid))
-                areas[component.uid][pixel] = pf.trapezoid(grid, curve)
+                # The lines of this pixel may be elsewhere, or narrower.
+                own_grid = pf.area_grid(result.model) if moving else grid
+                curve = sum(c for _label, c in pf.component_lines(result.model, component, own_grid))
+                areas[component.uid][pixel] = pf.trapezoid(own_grid, curve)
         if progress is not None and (count % 16 == 15 or count == chosen.size - 1):
             progress(count + 1, chosen.size)
     return failed

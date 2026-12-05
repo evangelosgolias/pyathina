@@ -7,6 +7,53 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Rotate** by 90°, 180° or 270° keeps every pixel: a row or column at the
+  border came out empty (NaN), 1010 pixels of a 1010 × 1010 image turned by
+  90°.
+* A pixel without a value (NaN) stays a local gap when an image is moved,
+  turned or resampled. With **Interpolation** set to cubic (**Preferences >
+  Processing**), drift correction by **Correlation** or **Phase** turned a
+  whole layer NaN when it held a single NaN pixel, such as after a
+  normalization or a rotation; cubic **Resample** stopped with "Array must
+  not contain infs or nans". A shift by whole pixels no longer widens a gap.
+* **FFT** and the **FFT filter** show the transform as the image is shown
+  when the image's x or y coordinates run downward: it was mirrored, so
+  stripes seemed to run the other way. The filtered image has no value
+  where the image had none (those pixels came back as numbers).
+* The **Shirley** background (**XPS background**, and **Shirley (data)** in
+  peak fitting) is the same whatever the size of the numbers. Its iteration
+  compared the change of the background with the tolerance as it was, so a
+  spectrum of small values, such as one normalized to 0.01, stopped after
+  one step, "converged", up to 36 % of the background's step off (0.16 %
+  for a spectrum normalized to 1; counts were right). The tolerance is now
+  the change relative to the step.
+* **Peak fitting**: the table's **FWHM** and **area** are right for lines
+  much narrower than the fit range (a line 0.3 wide in a range of 1200 was
+  shown 13 % too wide, its area 1.4 % off, which **Quantify** and **Fit
+  maps** then used), and the **Doniach–Šunjić** line is no longer up to
+  0.1 % of its height off at its top.
+* **Z profile** with **Compare**: the comparison takes the same pixels as
+  the profile (those whose centres lie in the area) and works for circles
+  and polygons too. It took every pixel a rectangle touches, up to half as
+  many again, so for the same data its sum was larger than the profile's.
+  The saved record of a rectangle names the pixels the profile took.
+* Elmitec ``.dat`` files without a field of view (LEED images) have the
+  pixel numbers 0, 1, 2, … as their x and y, as other files without scales:
+  they ran from 0 to the size, so pixel 512 of 1024 was at 512.5 px.
+* **Baseline**, automatic **arc hull** with **Negative peaks**: ticking
+  **Negative peaks** changes the sign of **Arc depth**, as in Igor's
+  Baselines, so the baseline keeps bending towards the data. With the depth
+  left as it was, the baseline bent away from the data, further off the
+  larger the depth.
+* **Particle analysis**: a particle around a pixel without a value has a
+  mean intensity (it was NaN).
+
 1.13.1 — 5 December 2026
 ------------------------
 

@@ -25,6 +25,27 @@ class XPSBackgroundTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_shirley_background_is_the_same_at_every_intensity_scale(self) -> None:
+        # A spectrum whose background is the integral of its lines (a true
+        # Shirley background). The iteration compared the mean square change
+        # with the tolerance as it was: a spectrum of small values (0.01
+        # at most) stopped after one iteration, "converged", 36 % of the
+        # step off.
+        x = np.linspace(700.0, 740.0, 401)
+        lines = np.exp(-0.5 * ((x - 720.0) / 1.2) ** 2) + 0.5 * np.exp(-0.5 * ((x - 726.0) / 1.5) ** 2)
+        integral = np.concatenate([[0.0], np.cumsum(0.5 * (lines[1:] + lines[:-1]) * np.diff(x))])
+        true_background = 0.2 + 0.35 * integral / integral[-1]
+        spectrum = lines + true_background
+        for scale in (1e6, 1.0, 1e-2, 1e-9):
+            with self.subTest(scale=scale):
+                background, details = shirley_xps_background(x, spectrum * scale)
+                self.assertTrue(details["converged"])
+                self.assertGreater(details["iterations"], 3)
+                np.testing.assert_allclose(background / scale, true_background, atol=1e-4 * 0.35)
+        flat, details = shirley_xps_background(x, np.full_like(x, 3.0))
+        self.assertTrue(details["converged"])
+        np.testing.assert_allclose(flat, 3.0)
+
     def test_linear_background_uses_selected_edge_averages(self) -> None:
         x = np.arange(6, dtype=float)
         y = np.array([1.0, 2.0, 4.0, 8.0, 10.0, 11.0])

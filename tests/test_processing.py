@@ -19,6 +19,7 @@ from pyathina.processing import (
     ALIGNMENT_REFERENCE_GLOBAL,
     align_stack_multi_roi_translation,
     align_stack_to_reference,
+    apply_shift,
     apply_warp,
     available_worker_count,
     estimate_feature_transform,
@@ -466,6 +467,46 @@ class RegistrationDriftTests(unittest.TestCase):
                 self.assertEqual(model, WARP_MODEL_EUCLIDEAN)
                 self.assertAlmostEqual(float(np.linalg.det(matrix[:2, :2].astype(np.float64))), 1.0, places=6)
                 self.assertAlmostEqual(np.degrees(np.arctan2(matrix[1, 0], matrix[0, 0])), -degrees, delta=0.1)
+
+
+class GapsInDriftCorrectionTests(unittest.TestCase):
+    """A pixel without a value (NaN) stays a local gap when a layer is
+    moved: with cubic interpolation (Preferences) one NaN turned the whole
+    corrected layer NaN."""
+
+    @staticmethod
+    def _image() -> np.ndarray:
+        image = gaussian_filter(np.random.default_rng(0).normal(size=(60, 70)), 2)
+        image[30, 35] = np.nan
+        return image
+
+    def test_a_moved_layer_keeps_its_gap_local(self) -> None:
+        image = self._image()
+        for order, fractional, whole in ((0, 1, 1), (1, 4, 1), (3, 16, 9)):
+            with self.subTest(order=order):
+                self.assertEqual(int(np.isnan(apply_shift(image, (1.5, -2.5), order=order)).sum()), fractional)
+                self.assertEqual(int(np.isnan(apply_shift(image, (2.0, 3.0), order=order)).sum()), whole)
+        # The values beside the gap are those of the image without it.
+        full = gaussian_filter(np.random.default_rng(0).normal(size=(60, 70)), 2)
+        moved = apply_shift(image, (1.5, -2.5), order=3)
+        np.testing.assert_allclose(
+            moved[~np.isnan(moved)], apply_shift(full, (1.5, -2.5), order=3)[~np.isnan(moved)], atol=1e-3
+        )
+        # An image of finite values is moved exactly as before.
+        for order in (0, 1, 3):
+            np.testing.assert_array_equal(
+                apply_shift(full, (1.5, -2.5), order=order),
+                nd_shift(full, (1.5, -2.5), order=order, mode="nearest", prefilter=order > 1),
+            )
+
+    def test_cubic_drift_correction_of_a_stack_with_a_gap(self) -> None:
+        image = self._image()
+        stack = np.stack([image, np.roll(image, (2, 3), axis=(0, 1))])
+        aligned, shifts, _transforms, _models = align_stack_to_reference(
+            stack, method=ALIGNMENT_METHOD_CORRELATION, interpolation_order=3
+        )
+        np.testing.assert_allclose(shifts[1], (-2.0, -3.0), atol=0.15)
+        self.assertLess(int(np.isnan(aligned[1]).sum()), 30)
 
 
 class DriftMatricesTests(unittest.TestCase):

@@ -25,6 +25,7 @@ from pyathina import chunks as chunk_ops
 from pyathina.analysis import (
     analysis_metadata,
     ANALYSIS_METADATA_KEY,
+    area_mask,
     get_analysis_metadata,
     line_profile_data_array,
     line_roi_metadata,
@@ -39,8 +40,6 @@ from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value
 from pyathina.processing import (
     line_slice_from_stack,
-    roi_integrated_signal,
-    roi_mean_signal,
 )
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
@@ -1191,19 +1190,26 @@ class LiveProfilesMixin:
             window.clear_comparison_profile()
             return
         geometry = window.selection_geometry()
-        if isinstance(geometry, dict) and geometry.get("type") != "rectangle":
-            window.clear_comparison_profile()
-            return
+        if not isinstance(geometry, dict):
+            geometry = {"type": "rectangle", "bounds": tuple(float(v) for v in roi)}
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         try:
-            roi_px = comparison.stack.physical_roi_to_pixel(roi)
+            # The same pixels as the profile itself: those whose centres lie
+            # in the area (every pixel the rectangle touched was taken here,
+            # so the comparison summed up to half as many pixels again).
+            stack = comparison.stack
+            mask = area_mask(geometry, stack.x_coords, stack.y_coords)
+            if not np.any(mask):
+                window.clear_comparison_profile()
+                return
+            selected = np.asarray(stack.data)[:, mask]
             if mode == "mean":
-                profile = roi_mean_signal(comparison.stack.data, roi_px)
+                profile = np.mean(selected, axis=1)
                 label = "Comparison mean"
             else:
-                profile = roi_integrated_signal(comparison.stack.data, roi_px)
+                profile = np.sum(selected, axis=1)
                 label = "Comparison sum"
-        except (IndexError, TypeError, ValueError):
+        except (IndexError, KeyError, TypeError, ValueError):
             window.clear_comparison_profile()
             return
         except Exception:

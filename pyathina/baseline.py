@@ -26,6 +26,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
+from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 
@@ -796,6 +797,11 @@ class BaselineSubtractionWindow(QMainWindow):
         self.spin_auto_depth.setDecimals(6)
         self.spin_auto_depth.setValue(0.0)
         self.spin_auto_depth.setSingleStep(1.0)
+        self.spin_auto_depth.setToolTip(
+            "Arc hull: how far the baseline may bend towards the data between "
+            "its ends, in the data's units. Above 0 for peaks, below 0 for "
+            "negative peaks (ticking Negative peaks changes its sign)"
+        )
         self.chk_auto_negative = QCheckBox("Negative peaks")
         self.chk_auto_hull = QCheckBox("Use convex hull at start")
         auto_layout.addRow("Baseline type", self.cmb_auto_type)
@@ -995,6 +1001,10 @@ class BaselineSubtractionWindow(QMainWindow):
                 )
             else:
                 widget.valueChanged.connect(self._schedule_baseline_refresh)
+        # As Igor's Baselines: reversing the direction of the peaks reverses
+        # the arc's depth, so the hull keeps bending towards the data (with
+        # the same depth it bent away, further off the more depth it had).
+        self.chk_auto_negative.clicked.connect(self._reverse_arc_depth)
         self.chk_auto_negative.toggled.connect(self._schedule_baseline_refresh)
         self.chk_auto_hull.toggled.connect(self._auto_option_changed)
         self.cmb_manual_type.currentIndexChanged.connect(
@@ -1090,6 +1100,14 @@ class BaselineSubtractionWindow(QMainWindow):
 
     def _clear_manual_fit(self) -> None:
         self._manual_fit_result = None
+
+    def _reverse_arc_depth(self, *_args) -> None:
+        """The arc depth with its sign changed (Negative peaks was ticked
+        or unticked by hand)."""
+        depth = float(self.spin_auto_depth.value())
+        if depth:
+            with signals_blocked(self.spin_auto_depth):
+                self.spin_auto_depth.setValue(-depth)
 
     def _schedule_baseline_refresh(
         self,

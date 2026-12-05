@@ -58,6 +58,7 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     get_analysis_metadata,
     line_roi_metadata,
+    mask_pixel_bounds,
     rectangular_roi_metadata,
     source_metadata,
 )
@@ -10957,7 +10958,9 @@ class MainWindow(
         with a z-profile, and its bounds (x, y, width, height)."""
         if selection_type == "rectangle":
             roi_phys = display.viewer.get_roi_bounds()
-            roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+            # The pixels the analysis takes: those whose centres lie in the
+            # rectangle (the record named every pixel the rectangle touches).
+            roi_px = mask_pixel_bounds(mask) or item.stack.physical_roi_to_pixel(roi_phys)
             return rectangular_roi_metadata(item, roi_phys, roi_px), tuple(roi_phys)
         if "bounds" in geometry:
             roi_phys = tuple(float(v) for v in geometry["bounds"])
@@ -11273,7 +11276,7 @@ class MainWindow(
             return None
         if selection_type == "rectangle":
             roi_phys = display.viewer.get_roi_bounds()
-            roi_px = item.stack.physical_roi_to_pixel(roi_phys)
+            roi_px = mask_pixel_bounds(mask) or item.stack.physical_roi_to_pixel(roi_phys)
             geometry_metadata = rectangular_roi_metadata(item, roi_phys, roi_px)
         else:
             if "bounds" in geometry:
