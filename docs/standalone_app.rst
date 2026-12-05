@@ -11,6 +11,13 @@ release is out.
 Install the app
 ---------------
 
+The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
+that athina's tests ran with. It shares its preferences, recent files and
+autosave copies with athina installed with pip.
+
+macOS
+~~~~~
+
 macOS 13 or later, on a Mac with Apple silicon:
 
 1. Open the disk image (``athina-1.10.0.dmg``) and drag **athina** to
@@ -20,9 +27,39 @@ macOS 13 or later, on a Mac with Apple silicon:
    Privacy & Security**, press **Open Anyway** next to the message about
    athina, and confirm. From then on athina opens directly.
 
-The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
-that athina's tests ran with. It shares its preferences, recent files and
-autosave copies with athina installed with pip.
+Windows
+~~~~~~~
+
+64-bit Windows 10 or 11:
+
+1. Open the installer (``athina-1.10.0.msi``).
+2. Windows may say that it protected your PC from an unrecognized app: the
+   installer is not signed. Press **More info**, then **Run anyway**.
+3. Install athina for yourself alone (no administrator needed) or for
+   everyone on the computer. athina is then in the **Start** menu.
+
+To remove it: **Settings > Apps > Installed apps > athina > Uninstall**.
+
+Linux
+~~~~~
+
+A package for each distribution, as it runs on the distribution's own
+Python:
+
+- Debian 13: ``athina_1.10.0-1~debian-trixie_amd64.deb``
+- Ubuntu 24.04: ``athina_1.10.0-1~ubuntu-noble_amd64.deb``
+- Ubuntu 26.04: ``athina_1.10.0-1~ubuntu-resolute_amd64.deb``
+
+Install it with apt, which also installs the system libraries athina needs
+(Qt's for windows, OpenGL and fonts):
+
+.. code-block:: console
+
+   sudo apt install ./athina_1.10.0-1~ubuntu-noble_amd64.deb
+
+athina is then among the applications, and ``athina`` starts it from a
+terminal. ``sudo apt remove athina`` removes it. On other distributions,
+install athina with pip.
 
 Updates
 -------
@@ -82,19 +119,41 @@ the command that updates athina, for example
 Build the app
 -------------
 
-From a source checkout, with Python 3.13:
+``pin_requirements.py`` writes ``standalone/constraints.txt``, the versions
+of athina's requirements installed where athina's tests run, which the app
+then comes with:
 
 .. code-block:: console
 
    .venv/bin/python standalone/pin_requirements.py
-   python3.13 standalone/build_app.py
 
-``pin_requirements.py`` writes ``standalone/constraints.txt``, the versions
-of athina's requirements installed where athina's tests run, which the app
-then comes with. ``build_app.py`` builds the app with `Briefcase
-<https://briefcase.readthedocs.io>`_ in ``~/Library/Caches/pyathina-standalone``
-(``--work-dir`` builds elsewhere; not in a synced folder such as OneDrive,
-whose file attributes code signing refuses) and prints where the app and
-its disk image are. Without ``--identity`` the app is signed ad hoc, which
-is why macOS asks before its first start on another Mac; a Developer ID
-(``--identity``, ``--notarize``) avoids that.
+``build_app.py`` then builds the app with `Briefcase
+<https://briefcase.readthedocs.io>`_ for the system it runs on, in a work
+folder outside the repository (not in a synced folder such as OneDrive,
+whose file attributes code signing refuses; ``--work-dir`` chooses another),
+and prints where the app and what to hand out are; ``--dist`` copies the
+latter to a folder of your choice.
+
+- **macOS** (a disk image), with Python 3.13:
+  ``python3.13 standalone/build_app.py``. Without ``--identity`` the app is
+  signed ad hoc, which is why macOS asks before its first start on another
+  Mac; a Developer ID (``--identity``, ``--notarize``) avoids that.
+- **Windows** (an installer), with Python 3.13:
+  ``py -3.13 standalone/build_app.py``. ``--identity`` takes a code signing
+  certificate's SHA-1 thumbprint; without it the installer is not signed.
+- **Linux** (a package for the distribution it runs on), with the system
+  Python, which the package uses. On Debian and Ubuntu, install what
+  Briefcase needs first:
+
+  .. code-block:: console
+
+     sudo apt install git python3-dev python3-venv build-essential dpkg-dev \
+         $(python3 standalone/build_app.py --linux-requires)
+     /usr/bin/python3 standalone/build_app.py
+
+GitLab's pipeline builds them after the tests pass, for each release on
+GitLab.com and whenever a pipeline is started by hand, and keeps the disk
+image, the installer and the packages as the jobs' artifacts for a month
+(``.gitlab-ci.yml``). The installer is built only on GitLab.com, whose
+runners include Windows; the disk image needs a macOS runner, named by the
+CI/CD variable ``MACOS_RUNNER_TAG``.

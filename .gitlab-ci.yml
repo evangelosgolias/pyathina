@@ -16,6 +16,7 @@ cache:
 
 stages:
   - test
+  - standalone
   - deploy
 
 # System libraries PyQt6 needs even offscreen (OpenGL/EGL, fonts, keyboard,
@@ -49,3 +50,85 @@ pages:
       - public
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# The standalone app (standalone/build_app.py, docs/standalone_app.rst):
+# the installers are kept as each job's artifacts for a month. Built after
+# the tests pass, when a pipeline is started by hand (Build > Pipelines >
+# Run pipeline), and on GitLab.com for a release (the version in
+# pyathina/__init__.py changed on the default branch) or a change to the
+# app's own files. The MAX IV GitLab builds them only by hand: its runner
+# is a Mac of ours.
+.standalone:
+  stage: standalone
+  cache: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_SERVER_HOST == "gitlab.com" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - pyathina/__init__.py
+        - standalone/**/*
+  artifacts:
+    name: "athina-$CI_JOB_NAME_SLUG-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dist/standalone/
+    expire_in: 30 days
+
+# Linux: a system package runs on its distribution's own Python, so there is
+# one for each: Debian 13 (Python 3.13), Ubuntu 24.04 (3.12) and 26.04
+# (3.14). Each is built in its distribution's image with that Python, for
+# the runner's architecture (amd64 on GitLab.com).
+standalone-linux:
+  extends: .standalone
+  image: $DISTRIBUTION
+  parallel:
+    matrix:
+      - DISTRIBUTION: ["debian:trixie", "ubuntu:24.04", "ubuntu:26.04"]
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git ca-certificates python3
+        python3-dev python3-venv build-essential dpkg-dev > /dev/null
+    # The libraries the package depends on: Briefcase checks they are here.
+    - apt-get install -y -qq --no-install-recommends
+        $(python3 standalone/build_app.py --linux-requires) > /dev/null
+  script:
+    - python3 standalone/build_app.py --work-dir /tmp/athina-standalone --dist dist/standalone
+
+# Windows: an installer (.msi) for 64-bit Windows, on GitLab.com's Windows
+# runners (PowerShell), with Python 3.13 from Chocolatey.
+standalone-windows:
+  extends: .standalone
+  tags:
+    - saas-windows-medium-amd64
+  rules:
+    - if: '$CI_SERVER_HOST != "gitlab.com"'
+      when: never
+    - !reference [.standalone, rules]
+  before_script:
+    - choco install python313 --no-progress -y
+    # The new Python's PATH in this shell too.
+    - Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+    - refreshenv
+  script:
+    - py -3.13 standalone/build_app.py --dist dist/standalone
+
+# macOS: the app and its disk image (.dmg), for the Mac's architecture
+# (arm64 on Apple silicon). Needs a macOS runner: GitLab.com's
+# (saas-macos-medium-m1, for Premium and Ultimate plans and GitLab's open
+# source program) or a Mac registered as a shell runner. Name its tag in
+# the CI/CD variable MACOS_RUNNER_TAG (Settings > CI/CD > Variables);
+# without it there is no macOS job.
+standalone-macos:
+  extends: .standalone
+  image: macos-26-xcode-26  # GitLab.com's runners; a shell runner ignores it
+  tags:
+    - $MACOS_RUNNER_TAG
+  rules:
+    - if: '$MACOS_RUNNER_TAG == null || $MACOS_RUNNER_TAG == ""'
+      when: never
+    - !reference [.standalone, rules]
+  before_script:
+    - command -v python3.13 || brew install python@3.13
+  script:
+    - python3.13 standalone/build_app.py --dist dist/standalone

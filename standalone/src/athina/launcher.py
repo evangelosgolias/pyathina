@@ -66,6 +66,7 @@ PIP_KEEP = frozenset({
     "PIP_RETRIES", "PIP_TIMEOUT", "PIP_TRUSTED_HOST",
 })
 _VERSION_TEXT = re.compile(r"[0-9][0-9A-Za-z.+!_-]*")
+WINDOWS = os.name == "nt"
 
 # The in-use marks of the update this athina runs from: open (and, outside
 # Windows, locked) for as long as it runs.
@@ -78,7 +79,7 @@ def data_directory() -> Path:
     (its autosave folder is there too)."""
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
-    elif os.name == "nt":
+    elif WINDOWS:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     else:
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
@@ -87,6 +88,21 @@ def data_directory() -> Path:
 
 def updates_directory() -> Path:
     return data_directory() / "updates"
+
+
+def app_executable() -> str:
+    """The app's own program, which starts athina, installs an update
+    (``UPDATE_ARGUMENT``) and checks it (``CHECK_ARGUMENT``).
+
+    That is ``sys.executable`` on macOS and Linux, where Briefcase's app
+    sets it to the app's program. Briefcase's Windows app sets it to the
+    ``pythonw.exe`` beside the app's program instead (which does not know
+    these arguments), and passes the app's program as ``sys.argv[0]``."""
+    if WINDOWS and sys.argv and sys.argv[0]:
+        program = Path(sys.argv[0])
+        if program.suffix.lower() == ".exe" and program.is_absolute() and program.is_file():
+            return str(program)
+    return sys.executable
 
 
 def app_bundle() -> Path | None:
@@ -153,14 +169,27 @@ def write_record(updates: Path, record: dict | None) -> None:
     """Make ``record`` the update that starts (None: no update starts)."""
     path = updates / CURRENT_FILE
     if record is None:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+        retried(path.unlink, missing_ok=True)
         return
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    retried(os.replace, temporary, path)
+
+
+def retried(action, *args, **kwargs) -> None:
+    """Rename or remove a file or folder. Windows refuses it for a moment
+    while another program has a file there open (a virus scanner looking at
+    a new update, an athina reading ``current.json``): there it is tried
+    again for a few seconds."""
+    tries = 40 if WINDOWS else 1
+    for attempt in range(tries):
+        try:
+            action(*args, **kwargs)
+            return
+        except PermissionError:
+            if attempt + 1 >= tries:
+                raise
+            time.sleep(0.1)
 
 
 def usable_update(updates: Path, record: dict | None, bundle: Bundle) -> Update | None:
@@ -188,7 +217,7 @@ def _lock(handle, *, shared: bool = False) -> bool:
     """Lock an open file without waiting (shared: by as many as want it;
     Windows only locks for one)."""
     try:
-        if os.name == "nt":
+        if WINDOWS:
             import msvcrt
 
             handle.seek(0)
@@ -205,7 +234,7 @@ def _lock(handle, *, shared: bool = False) -> bool:
 
 def _unlock(handle) -> None:
     try:
-        if os.name == "nt":
+        if WINDOWS:
             import msvcrt
 
             handle.seek(0)
@@ -246,14 +275,14 @@ def mark_in_use(folder: Path) -> None:
         handle = open(folder / IN_USE_FILE, "a+b")
     except OSError:
         return
-    if os.name != "nt":
+    if not WINDOWS:
         _lock(handle, shared=True)
     _in_use.append(handle)
 
 
 def in_use(folder: Path) -> bool:
     """Whether an athina that runs started from ``folder``."""
-    if os.name == "nt":
+    if WINDOWS:
         # Such an athina keeps a file open in the folder, and Windows
         # renames no folder with a file open in it.
         trial = folder.with_name(folder.name + ".moving")
@@ -311,7 +340,10 @@ def choose_update(updates: Path, bundle: Bundle, *, use: bool = True) -> Update 
         update = usable_update(updates, record, bundle)
         if locked:
             if record is not None and update is None:
-                write_record(updates, None)
+                try:
+                    write_record(updates, None)
+                except OSError:
+                    pass  # forgotten at the next start
             tidy(updates, update.folder.name if update is not None else None)
         if update is None or not use:
             return None
@@ -344,6 +376,41 @@ def say(text: str) -> None:
     print(SAY_PREFIX + text, flush=True)
 
 
+def keep_output_for_athina() -> None:
+    """Let what the installer, pip and the check say reach the program that
+    runs them (athina's update window reads it).
+
+    Briefcase's Windows app sends stdout to a log file of its own when the
+    program that started it has no console, as athina has none, and keeps
+    stderr as it was given: the pipe athina reads. stdout then goes to that
+    pipe too."""
+    if not WINDOWS:
+        return
+    import stat
+
+    def kind(fd: int) -> int | None:
+        try:
+            return stat.S_IFMT(os.fstat(fd).st_mode)
+        except (OSError, ValueError):
+            return None
+
+    if kind(2) != stat.S_IFIFO or kind(1) == stat.S_IFIFO:
+        return
+    try:
+        if sys.stdout is not None:
+            sys.stdout.flush()
+        os.dup2(2, 1)
+    except (OSError, ValueError):
+        return
+    if sys.stdout is None:
+        import io
+
+        sys.stdout = io.TextIOWrapper(
+            io.FileIO(1, "w", closefd=False), encoding="utf-8",
+            errors="backslashreplace", line_buffering=True,
+        )
+
+
 # -------------------------------------------------------------- starting
 def start(updates: Path | None = None) -> int:
     """Start athina, from the update installed for this app if any."""
@@ -352,7 +419,7 @@ def start(updates: Path | None = None) -> int:
     environ = os.environ
     environ[STANDALONE_ENV] = bundle.version
     environ[UPDATES_DIR_ENV] = str(updates)
-    environ[EXECUTABLE_ENV] = sys.executable
+    environ[EXECUTABLE_ENV] = app_executable()
     app = app_bundle()
     if app is not None:
         environ[BUNDLE_ENV] = str(app)
@@ -390,20 +457,36 @@ def put_aside(updates: Path, update: Update) -> None:
             pass
 
 
+def release_in_use() -> None:
+    """This athina no longer runs from the updates it marked as in use."""
+    while _in_use:
+        handle = _in_use.pop()
+        try:
+            if not WINDOWS:
+                _unlock(handle)
+            handle.close()
+        except OSError:
+            pass
+
+
 def start_again() -> None:
     """Start the app again, in place of this process where the system
     allows it (with the environment as it is now)."""
-    arguments = [sys.executable, *sys.argv[1:]]
+    program = app_executable()
+    arguments = [program, *sys.argv[1:]]
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
         except Exception:
             pass
-    if os.name == "nt":
+    if WINDOWS:
         import subprocess
 
+        # Windows replaces no program: this one waits while the new one
+        # runs, no longer holding the update it put aside.
+        release_in_use()
         raise SystemExit(subprocess.call(arguments))
-    os.execv(sys.executable, arguments)
+    os.execv(program, arguments)
 
 
 # ------------------------------------------------------------ installing
@@ -446,7 +529,7 @@ def install(version: str, updates: Path | None = None, *, pip=None, check=None) 
             if problem:
                 say(f"error: {problem}")
                 return 1
-            os.replace(partial, updates / name)
+            retried(os.replace, partial, updates / name)
             installed = True
             write_record(updates, {
                 "version": version,
@@ -502,8 +585,11 @@ def run_pip(version: str, userbase: Path) -> int:
     except Exception:
         pass
     arguments.append(f"{PACKAGE}=={version}")
-    from pip._internal.cli.main import main as pip_main
-
+    try:
+        from pip._internal.cli.main import main as pip_main
+    except ImportError:
+        say("error: this app has no pip, which installs updates.")
+        return 1
     return int(pip_main(arguments) or 0)
 
 
@@ -521,17 +607,23 @@ def check_start(site: Path, version: str, *, command: list[str] | None = None) -
     takes ``CHECK_ARGUMENT``)."""
     import subprocess
 
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
     try:
+        # stdout and stderr apart: Briefcase's Windows app closes the stdout
+        # it was given (see keep_output_for_athina), which would close a
+        # shared stderr too.
         result = subprocess.run(
-            [*(command or [sys.executable]), CHECK_ARGUMENT, str(site), version],
-            capture_output=True, text=True, timeout=600,
+            [*(command or [app_executable()]), CHECK_ARGUMENT, str(site), version],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=600,
+            **options,
         )
     except (OSError, subprocess.SubprocessError) as error:
         return f"athina {version} could not be checked: {describe(error)}"
     if result.returncode == 0:
         return ""
     said = [
-        line[len(SAY_PREFIX):] for line in result.stdout.splitlines()
+        line[len(SAY_PREFIX):]
+        for line in f"{result.stdout or ''}\n{result.stderr or ''}".splitlines()
         if line.startswith(SAY_PREFIX + "error: ")
     ]
     if said:
@@ -574,6 +666,8 @@ def import_problem(site: Path, version: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] in ([UPDATE_ARGUMENT], [CHECK_ARGUMENT]):
+        keep_output_for_athina()
     if arguments[:1] == [UPDATE_ARGUMENT]:
         if len(arguments) != 2:
             say(f"error: {UPDATE_ARGUMENT} takes the version to install.")

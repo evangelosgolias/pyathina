@@ -19,6 +19,11 @@ New
   first. It updates itself from PyPI in the background, into athina's own
   folder, and starts the new release after **Restart now**
   (:doc:`standalone_app`).
+* **Standalone app for Windows and Linux**: an installer for Windows and
+  packages for Debian 13 and Ubuntu 24.04 and 26.04, which update
+  themselves the same way. GitLab's pipeline builds them for each release,
+  and the Mac's disk image where it has a macOS runner
+  (:doc:`standalone_app`).
 * **Updates**: athina asks PyPI for a newer release a few seconds after it
   starts (**Preferences > Workspace** turns this off) and with **Help >
   Check for Updates…**; athina installed with pip shows the command that

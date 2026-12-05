@@ -1,32 +1,50 @@
 """Build athina's standalone app with Briefcase.
 
-    python3.13 standalone/build_app.py [--work-dir DIR] [--identity ID [--notarize]]
+    python3.13 standalone/build_app.py [--work-dir DIR] [--dist DIR] [--identity ID [--notarize]]
+
+The app comes with the Python that runs this script:
+
+* macOS and Windows: run it with Python 3.13 (Briefcase puts a Python of
+  that version in the app). macOS gives the app and a disk image (.dmg),
+  Windows the app and an installer (.msi).
+* Linux: run it with the system Python, ``/usr/bin/python3``, which a
+  system package uses. It gives a package for the distribution it runs on
+  (a .deb on Debian and Ubuntu), which names the system libraries Qt needs
+  (``pyproject.toml``). Briefcase wants them installed where it builds, with
+  a compiler and Python's headers; on Debian and Ubuntu::
+
+      sudo apt install git python3-dev python3-venv build-essential \\
+          dpkg-dev $(python3 standalone/build_app.py --linux-requires)
 
 Everything is built in a work folder outside the repository (by default
 ``~/Library/Caches/pyathina-standalone`` on macOS, ``%LOCALAPPDATA%`` on
 Windows, ``~/.cache`` on Linux): a synced folder such as OneDrive adds file
 attributes that code signing refuses, and would upload the whole app.
 
-1. A build environment with Briefcase (``<work>/venv``), made with the
-   Python that runs this script: the app comes with that Python.
+1. A build environment with Briefcase (``<work>/venv``).
 2. A wheel of athina from this repository (``<work>/wheel``). Its
    requirements come at the versions in ``constraints.txt``: those athina's
    tests run with (``pin_requirements.py`` writes it).
 3. ``briefcase create``, ``build`` and ``package`` in ``<work>/project`` (a
    copy of this folder's Briefcase project): the app in
-   ``<work>/project/build/athina/<platform>/…`` and what to hand out (macOS:
-   a disk image) in ``<work>/project/dist``.
+   ``<work>/project/build/athina/…`` and what to hand out in
+   ``<work>/project/dist`` (copied to ``--dist`` when it is given, which may
+   be in the repository: continuous integration keeps it from there).
 
-On macOS the app is signed ad hoc unless ``--identity`` names a Developer
-ID: such an app runs on this Mac, and on others once Gatekeeper is told to
-open it (see the manual's page on the standalone app). Briefcase downloads
-what it needs the first time (its app template, a Python for the app and
-the app's requirements) and keeps it for later builds.
+Without ``--identity`` nothing is signed for real: on macOS the app is
+signed ad hoc (it runs on this Mac, and on others once Gatekeeper is told to
+open it; see the manual's page on the standalone app), and Windows and Linux
+packages are not signed. ``--identity`` is a Developer ID on macOS, a
+certificate's SHA-1 thumbprint on Windows and a GPG key on Linux. Briefcase
+downloads what it needs the first time (its app template, a Python for the
+app on macOS and Windows, the app's requirements) and keeps it for later
+builds.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -43,6 +61,9 @@ ROOT = HERE.parent
 # What the Briefcase project is made of (copied to the work folder).
 PROJECT_FILES = ("pyproject.toml", "constraints.txt")
 PROJECT_FOLDERS = ("src", "icons")
+# A Linux system package must come with a changelog: athina's What's New.
+CHANGELOG = ROOT / "docs" / "whats_new.rst"
+SYSTEM_PYTHON = Path("/usr/bin/python3")
 
 
 def athina_version() -> str:
@@ -60,6 +81,34 @@ def target() -> list[str]:
     if os.name == "nt":
         return ["windows", "app"]
     return ["linux", "system"]
+
+
+def linux_requires(vendor_base: str = "debian") -> list[str]:
+    """The system packages the Linux app needs (pyproject.toml)."""
+    import tomllib
+
+    with open(HERE / "pyproject.toml", "rb") as file:
+        settings = tomllib.load(file)
+    app = settings["tool"]["briefcase"]["app"]["athina"]
+    system = app.get("linux", {}).get("system", {})
+    return list(system.get(vendor_base, {}).get("system_runtime_requires", []))
+
+
+def check_linux_python() -> None:
+    """A Linux system package runs on the system Python, which must run
+    this script (Briefcase checks it too, less plainly)."""
+    try:
+        system = subprocess.run(
+            [SYSTEM_PYTHON, "-c", "import sys; print(sys.version)"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        raise SystemExit(f"{SYSTEM_PYTHON} is missing: Linux packages use the system Python.") from None
+    if system != sys.version:
+        raise SystemExit(
+            f"Run this script with the system Python ({SYSTEM_PYTHON}, {system.split()[0]}), "
+            f"not {sys.executable} ({sys.version.split()[0]}): a Linux package uses it."
+        )
 
 
 def default_work_directory() -> Path:
@@ -120,6 +169,7 @@ def copy_project(work: Path) -> Path:
     for name in PROJECT_FILES:
         shutil.copy2(HERE / name, project / name)
     shutil.copy2(ROOT / "LICENSE", project / "LICENSE")
+    shutil.copy2(CHANGELOG, project / "CHANGELOG.rst")
     for name in PROJECT_FOLDERS:
         shutil.rmtree(project / name, ignore_errors=True)
         shutil.copytree(
@@ -131,14 +181,40 @@ def copy_project(work: Path) -> Path:
     return project
 
 
+def toml_list(*items: str) -> str:
+    """A TOML list of strings (JSON's quoting is TOML's: Windows paths keep
+    their backslashes)."""
+    return "[" + ", ".join(json.dumps(item) for item in items) + "]"
+
+
+def signing_options(platform: str, identity: str | None, notarize: bool) -> list[str]:
+    if platform == "macOS":
+        if not identity:
+            return ["--adhoc-sign"]
+        return ["--identity", identity] + ([] if notarize else ["--no-notarize"])
+    # Windows: a certificate's SHA-1 thumbprint; Linux: a GPG key. Without
+    # one the package is not signed (and Briefcase does not ask).
+    return ["--identity", identity] if identity else ["--adhoc-sign"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build athina's standalone app.")
     parser.add_argument("--work-dir", type=Path, default=default_work_directory(),
                         help="where to build (default: %(default)s)")
-    parser.add_argument("--identity", help="code signing identity (default on macOS: ad hoc)")
+    parser.add_argument("--dist", type=Path,
+                        help="also copy what to hand out (disk image, installer, package) here")
+    parser.add_argument("--identity",
+                        help="signing identity: a Developer ID (macOS), a certificate's SHA-1 "
+                             "thumbprint (Windows) or a GPG key (Linux); default: not signed "
+                             "(ad hoc on macOS)")
     parser.add_argument("--notarize", action="store_true",
                         help="macOS: notarize the app signed with --identity")
+    parser.add_argument("--linux-requires", action="store_true",
+                        help="print the system packages the Linux app needs (Debian, Ubuntu) and stop")
     options = parser.parse_args()
+    if options.linux_requires:
+        print(" ".join(linux_requires()))
+        return 0
     work = options.work_dir.expanduser().resolve()
     if ROOT in work.parents or work == ROOT:
         raise SystemExit("Build outside the repository (see --work-dir).")
@@ -146,26 +222,23 @@ def main() -> int:
         raise SystemExit("constraints.txt is missing: run pin_requirements.py first.")
     version = athina_version()
     platform, output = target()
+    if platform == "linux":
+        check_linux_python()
     print(f"athina {version} for {platform}, with Python {sys.version.split()[0]}, in {work}")
     work.mkdir(parents=True, exist_ok=True)
     python = build_python(work)
     wheel = build_wheel(python, work)
     project = copy_project(work)
     overrides = [
-        "-C", f"version='{version}'",
-        "-C", f"requires=['pyathina @ {wheel.as_uri()}', '{PIP}']",
-        "-C", f"requirement_installer_args=['--constraint', '{project / 'constraints.txt'}']",
+        "-C", f"version={json.dumps(version)}",
+        # The wheel as a path (Briefcase's Linux build copies local files
+        # into the package's build folder before installing them).
+        "-C", f"requires={toml_list(str(wheel), PIP)}",
+        "-C", "requirement_installer_args=" + toml_list(
+            "--constraint", str(project / "constraints.txt"), "--only-binary", ":all:",
+        ),
     ]
-    signing: list[str] = []
-    if platform == "macOS":
-        if options.identity:
-            signing = ["--identity", options.identity]
-            if not options.notarize:
-                signing.append("--no-notarize")
-        else:
-            signing = ["--adhoc-sign"]
-    elif options.identity:
-        signing = ["--identity", options.identity]
+    signing = signing_options(platform, options.identity, options.notarize)
 
     def briefcase(command: str, *extra: str) -> None:
         subprocess.run(
@@ -177,9 +250,14 @@ def main() -> int:
     briefcase("create")
     briefcase("build")
     briefcase("package", *signing)
-    apps = sorted((project / "build" / "athina").glob("*/*/*.app"))
-    print("The app:", *apps, sep="\n  ")
-    print("To hand out:", *sorted((project / "dist").glob("*")), sep="\n  ")
+    handed_out = sorted(path for path in (project / "dist").glob("*") if path.is_file())
+    print("The app is in", project / "build" / "athina")
+    print("To hand out:", *handed_out, sep="\n  ")
+    if options.dist is not None:
+        options.dist.mkdir(parents=True, exist_ok=True)
+        for path in handed_out:
+            shutil.copy2(path, options.dist / path.name)
+        print("Copied to", options.dist.resolve())
     return 0
 
 
