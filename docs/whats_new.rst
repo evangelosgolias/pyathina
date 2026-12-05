@@ -7,6 +7,25 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.14.1 — 5 December 2026
+------------------------
+
+Fixed
+~~~~~
+
+* **Domain segmentation** (Signed, with Fill holes): a hole inside a
+  negative domain that itself lies inside a positive one is negative, the
+  sign of the domain around it; it came out positive. Each hole now takes
+  the sign of the domain that surrounds it.
+
+Changed
+~~~~~~~
+
+* **Rotate** needs much less memory besides the rotated image: finding the
+  pixels outside the image took four arrays of the result's size (92 MB at
+  the peak for a 17 MB result; several GB for a large mosaic). The rotated
+  images are the same.
+
 1.14.0 — 5 December 2026
 ------------------------
 
