@@ -661,6 +661,30 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_regular_expressions_as_in_igor(self) -> None:
+        # Igor's regular expressions are PCRE's: POSIX classes such as
+        # [[:digit:]] (which Python's re reads as a set of characters),
+        # \Q…\E and named groups; /E=(expr) takes a string expression.
+        self.assertEqual(
+            self.printed(
+                'String expr="([[:alpha:]]+), ([[:alpha:]]+) ([[:digit:]]+), ([[:digit:]]+)"',
+                "String dayOfWeek, monthName, dayNumStr, yearStr",
+                'SplitString/E=(expr) "Mon, May 2, 2005", dayOfWeek, monthName, dayNumStr, yearStr',
+                "Print V_flag, dayOfWeek, monthName, dayNumStr, yearStr, S_value",
+                'SplitString/E=",.*," "stuff in front,second value,stuff at end"; Print S_value',
+                'Print GrepString("abc12", "[[:digit:]]+"), GrepString("ABC", "[[:upper:]]{3}"), GrepString("abc", "^[[:^digit:]]+$"), GrepString("ab1", "^[[:^digit:]]+$")',
+                'Print GrepString("a.b", "\\Qa.b\\E"), GrepString("axb", "\\Qa.b\\E"), GrepString("x]y", "[]]"), GrepString("AbC", "(?i)^[[:lower:]]+$"), GrepString("p1", "(?<first>p)(?<n>[[:digit:]])")',
+                "SplitString/E=(expr) date(), dayOfWeek, monthName, dayNumStr, yearStr; Print V_flag, strlen(dayNumStr) == strlen(num2istr(str2num(dayNumStr)))",
+            ),
+            [
+                "4  Mon  May  2  2005  Mon, May 2, 2005",
+                ",second value,",
+                "1  1  1  0",
+                "1  0  1  1  1",
+                "4  1",
+            ],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])

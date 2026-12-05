@@ -27,6 +27,7 @@ from pyathina.igor_runtime import (
     IgorError,
     dims_of,
     format_number,
+    igor_regex,
     round_away,
 )
 from pyathina.igor_syntax import Dollar, Group, Ref
@@ -914,8 +915,9 @@ def _numberbykey(call, key, text, key_sep=":", list_sep=";", match_case=0):
 
 @igor("date", "", returns="s")
 def _date(call):
-    """date(): today's date as text"""
-    return datetime.now().strftime("%a, %b %d, %Y")
+    """date(): today's date as text (Mon, Mar 15, 1993)"""
+    now = datetime.now()
+    return f"{now:%a, %b} {now.day}, {now.year}"
 
 
 @igor("time", "", returns="s")
@@ -1099,7 +1101,7 @@ def _exists(call, name):
 def _grepstring(call, text, pattern):
     """GrepString(string, regExprStr): 1 if the regular expression matches"""
     try:
-        return 1.0 if re.search(pattern, text) else 0.0
+        return 1.0 if re.search(igor_regex(pattern), text) else 0.0
     except re.error as error:
         raise IgorError(f"GrepString: {error}") from error
 

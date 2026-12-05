@@ -81,7 +81,11 @@ Fixed
   its accent (or an emoji) whole; ``SortList`` with option 8 puts letters in
   alphabetical order, case only breaking ties, and its numeric sort (2)
   sorts a list with an item that is no number (it left it as it was),
-  putting that item last.
+  putting that item last. Regular expressions (``GrepString``,
+  ``SplitString``) take Igor's POSIX classes, such as ``[[:digit:]]`` and
+  ``[[:alpha:]]``, which matched the wrong characters, ``\Q…\E`` and named
+  groups; ``SplitString/E=(expr)`` takes a string expression; ``date()``
+  writes the day without a leading zero, as Igor (Sat, Dec 5, 2026).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

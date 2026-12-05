@@ -31,6 +31,7 @@ from pyathina.igor_runtime import (
     cast_to,
     dims_of,
     format_number,
+    igor_regex,
     resize_like,
     round_away,
 )
@@ -1718,7 +1719,7 @@ def op_splitstring(runtime, cursor, name) -> None:
         targets.append(cursor.target()[1])
     cursor.end()
     try:
-        match = re.search(pattern, text)
+        match = re.search(igor_regex(pattern), text)
     except re.error as error:
         raise IgorError(f"SplitString: {error}") from error
     groups = match.groups() if match else ()

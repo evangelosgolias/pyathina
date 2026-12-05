@@ -23,6 +23,7 @@ one chunk a 3D wave.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -1760,6 +1761,97 @@ _MISSING = object()
 # ------------------------------------------------------------------ helpers
 
 
+# POSIX character classes of Igor's regular expressions (PCRE, ASCII), as
+# ranges of code points.
+_POSIX_CLASSES = {
+    "alnum": ((0x30, 0x39), (0x41, 0x5A), (0x61, 0x7A)),
+    "alpha": ((0x41, 0x5A), (0x61, 0x7A)),
+    "ascii": ((0x00, 0x7F),),
+    "blank": ((0x09, 0x09), (0x20, 0x20)),
+    "cntrl": ((0x00, 0x1F), (0x7F, 0x7F)),
+    "digit": ((0x30, 0x39),),
+    "graph": ((0x21, 0x7E),),
+    "lower": ((0x61, 0x7A),),
+    "print": ((0x20, 0x7E),),
+    "punct": ((0x21, 0x2F), (0x3A, 0x40), (0x5B, 0x60), (0x7B, 0x7E)),
+    "space": ((0x09, 0x0D), (0x20, 0x20)),
+    "upper": ((0x41, 0x5A),),
+    "word": ((0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)),
+    "xdigit": ((0x30, 0x39), (0x41, 0x46), (0x61, 0x66)),
+}
+_POSIX_CLASS = re.compile(r"\[:(\^?)([a-z]+):\]")
+
+
+def _class_ranges(ranges, negated: bool) -> str:
+    if negated:
+        complement, start = [], 0
+        for low, high in ranges:
+            if low > start:
+                complement.append((start, low - 1))
+            start = high + 1
+        complement.append((start, 0x10FFFF))
+        ranges = complement
+    return "".join(
+        f"\\U{low:08x}" if low == high else f"\\U{low:08x}-\\U{high:08x}"
+        for low, high in ranges
+    )
+
+
+def igor_regex(pattern: str) -> str:
+    """An Igor regular expression (PCRE, as GrepString and SplitString take
+    it) in the syntax of Python's re: POSIX classes such as [[:digit:]] and
+    [[:^alpha:]], \\Q…\\E for literal text and (?<name>…) groups. Python
+    reads [[:digit:]] as a set of the characters "[:digt" instead."""
+    out: list[str] = []
+    index, size = 0, len(pattern)
+    while index < size:
+        char = pattern[index]
+        if char == "\\" and index + 1 < size:
+            if pattern[index + 1] == "Q":
+                end = pattern.find("\\E", index + 2)
+                out.append(re.escape(pattern[index + 2 : end if end >= 0 else size]))
+                index = end + 2 if end >= 0 else size
+                continue
+            out.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if pattern.startswith("(?<", index) and index + 3 < size and (pattern[index + 3].isalpha() or pattern[index + 3] == "_"):
+            out.append("(?P<")
+            index += 3
+            continue
+        if char != "[":
+            out.append(char)
+            index += 1
+            continue
+        position = index + 1
+        body = ["["]
+        if position < size and pattern[position] == "^":
+            body.append("^")
+            position += 1
+        if position < size and pattern[position] == "]":
+            body.append("\\]")  # a ] first in a set is the character
+            position += 1
+        while position < size and pattern[position] != "]":
+            if pattern[position] == "\\" and position + 1 < size:
+                body.append(pattern[position : position + 2])
+                position += 2
+                continue
+            match = _POSIX_CLASS.match(pattern, position)
+            if match and match.group(2) in _POSIX_CLASSES:
+                body.append(_class_ranges(_POSIX_CLASSES[match.group(2)], bool(match.group(1))))
+                position = match.end()
+                continue
+            body.append("\\[" if pattern[position] == "[" else pattern[position])
+            position += 1
+        if position >= size:
+            out.append(pattern[index:])  # unclosed: re says so
+            break
+        body.append("]")
+        out.append("".join(body))
+        index = position + 1
+    return "".join(out)
+
+
 def _is_variable(value) -> bool:
     return isinstance(value, (str, int, float, complex, np.number)) and not isinstance(value, bool)
 
@@ -2110,6 +2202,9 @@ class Flags:
         if kind == "name":
             text = self.cursor.runtime.eval(payload.expr, self.cursor.ctx) if isinstance(payload, Dollar) else payload.name
             return text
+        if kind == "paren" and len(payload) == 1 and len(payload[0]) == 1 and payload[0][0].start is not None:
+            # /E=(expr): a string expression in parentheses, as in Igor.
+            return self.cursor.runtime.string(payload[0][0].start, self.cursor.ctx)
         raise IgorError(f"{self.cursor.name}: /{name} needs a string")
 
     def name_node(self, name: str):

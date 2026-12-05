@@ -552,7 +552,7 @@ Functions: constants and time
    * - ``ticks``
      - time in 1/60 s units
    * - ``date()``
-     - today's date as text
+     - today's date as text (Mon, Mar 15, 1993)
    * - ``time()``
      - the time as text
    * - ``Secs2Date(seconds, format [, sep])``
