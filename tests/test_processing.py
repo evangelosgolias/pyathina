@@ -13,6 +13,7 @@ from pyathina.processing import (
     ALIGNMENT_METHOD_ECC,
     ALIGNMENT_METHOD_FEATURE,
     ALIGNMENT_METHOD_PHASE,
+    WARP_MODEL_EUCLIDEAN,
     WARP_MODEL_TRANSLATION,
     ALIGNMENT_REFERENCE_CUMULATIVE,
     ALIGNMENT_REFERENCE_GLOBAL,
@@ -23,6 +24,8 @@ from pyathina.processing import (
     estimate_feature_transform,
     estimate_shift_correlation,
     estimate_shift_phase_correlation,
+    line_profile_from_image,
+    line_slice_from_stack,
     suggest_alignment_roi,
     suggest_alignment_rois,
 )
@@ -370,6 +373,99 @@ class PhaseCorrelationTests(unittest.TestCase):
                 )
                 self.assertFalse(any("fallback" in model for model in models), models)
                 np.testing.assert_allclose(shifts, -moved, atol=0.2)
+
+
+class LineProfileEdgeTests(unittest.TestCase):
+    """A line profile reads what the image shows up to its border and
+    nothing beyond it (zeros used to be averaged in: a band along an edge
+    came out a third too low, and a line drawn to the edge fell to 0)."""
+
+    def test_a_band_along_an_edge_and_a_line_to_the_border(self) -> None:
+        image = np.full((10, 12), 5.0)
+        for start, end, width in (
+            ((0.0, 0.0), (11.0, 0.0), 3),
+            ((0.0, 9.0), (11.0, 9.0), 5),
+            ((-0.5, 4.0), (11.5, 4.0), 1),
+            ((-0.5, -0.5), (11.5, 9.5), 3),
+        ):
+            with self.subTest(start=start, end=end, width=width):
+                _distance, profile = line_profile_from_image(image, start, end, width_px=width)
+                np.testing.assert_allclose(profile, 5.0)
+
+    def test_the_edge_pixels_reach_to_the_border(self) -> None:
+        columns = np.tile(np.arange(12.0), (10, 1))  # each value its column
+        _distance, profile = line_profile_from_image(columns, (-0.5, 3.0), (11.5, 3.0))
+        np.testing.assert_allclose(profile, np.clip(np.linspace(-0.5, 11.5, profile.size), 0, 11))
+
+    def test_beyond_the_image_there_is_no_data(self) -> None:
+        image = np.full((10, 12), 5.0)
+        _distance, profile = line_profile_from_image(image, (-3.0, 4.0), (14.0, 4.0))
+        xs = np.linspace(-3.0, 14.0, profile.size)
+        on_image = (xs >= -0.5) & (xs <= 11.5)
+        np.testing.assert_array_equal(profile[on_image], 5.0)
+        self.assertTrue(np.all(np.isnan(profile[~on_image])))
+        _distance, point = line_profile_from_image(image, (20.0, 3.0), (20.0, 3.0))
+        self.assertTrue(np.all(np.isnan(point)))
+        _distance, plane = line_slice_from_stack(np.stack([image, 2 * image]), (0.0, 0.0), (11.0, 0.0), width_px=3)
+        np.testing.assert_allclose(plane, [[5.0] * plane.shape[1], [10.0] * plane.shape[1]])
+
+
+class RegistrationDriftTests(unittest.TestCase):
+    """Registration (ECC) with rotation measures drifts of many pixels (from
+    no shift it ended in a wrong transform without an error beyond about
+    10 px), and Feature registration with rotation only adds no scale."""
+
+    @staticmethod
+    def _sample() -> np.ndarray:
+        rng = np.random.default_rng(12)
+        size = 220
+        image = np.zeros((size, size), np.float32)
+        for _ in range(260):
+            y, x = rng.integers(6, size - 6, 2)
+            cv2.circle(image, (int(x), int(y)), int(rng.integers(2, 5)), float(rng.uniform(0.4, 1.0)), -1)
+        texture = gaussian_filter(rng.normal(size=(size, size)), 3)
+        return (gaussian_filter(image, 1.2) + 0.25 * texture + 1.0).astype(np.float32)
+
+    @staticmethod
+    def _turned(image: np.ndarray, degrees: float, dx: float, dy: float) -> np.ndarray:
+        size = image.shape[0]
+        matrix = cv2.getRotationMatrix2D((size / 2, size / 2), degrees, 1.0)
+        matrix[:, 2] += (dx, dy)
+        return cv2.warpAffine(image, matrix, (size, size), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+
+    def test_registration_with_rotation_measures_a_large_drift(self) -> None:
+        sample = self._sample()
+        stack = np.stack(
+            [sample]
+            + [self._turned(sample, degrees, dx, dy) for degrees, dx, dy in ((1.5, 16.0, -8.0), (-3.0, -16.0, 5.3), (2.0, 8.0, 16.0))]
+        )
+        inner = (slice(40, -40), slice(40, -40))
+        for options in ({"allow_rotation": True}, {"allow_rotation": True, "allow_scale": True, "allow_skew": True}):
+            with self.subTest(**options):
+                aligned, _shifts, _transforms, models = align_stack_to_reference(
+                    stack, method=ALIGNMENT_METHOD_ECC, **options
+                )
+                self.assertFalse(any("fallback" in model for model in models), models)
+                for index in range(1, len(stack)):
+                    self.assertLess(
+                        np.abs(aligned[index] - stack[0])[inner].mean(),
+                        0.05 * np.abs(stack[index] - stack[0])[inner].mean(),
+                    )
+
+    def test_feature_registration_with_rotation_only_adds_no_scale(self) -> None:
+        sample = self._sample()
+        for degrees in (-1.43, 1.83, 2.66):
+            with self.subTest(degrees=degrees):
+                matrix, model, _quality = estimate_feature_transform(
+                    sample,
+                    self._turned(sample, degrees, 3.0, -2.0),
+                    allow_rotation=True,
+                    allow_scale=False,
+                    allow_skew=False,
+                )
+                self.assertEqual(model, WARP_MODEL_EUCLIDEAN)
+                self.assertAlmostEqual(float(np.linalg.det(matrix[:2, :2].astype(np.float64))), 1.0, places=6)
+                self.assertAlmostEqual(np.degrees(np.arctan2(matrix[1, 0], matrix[0, 0])), -degrees, delta=0.1)
 
 
 class DriftMatricesTests(unittest.TestCase):

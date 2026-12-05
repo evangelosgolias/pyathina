@@ -157,6 +157,29 @@ class XMCDTests(unittest.TestCase):
         self.assertEqual(metadata["mode"], "signed")
         self.assertEqual(metadata["layers"][0]["threshold"], 1.0)
 
+    def test_filled_holes_keep_a_domain_of_the_other_sign(self) -> None:
+        # A negative domain inside a positive one, and a positive one inside
+        # a negative one: filling holes fills neither (the negative one became
+        # positive), but fills a neutral hole and a speck too small to keep.
+        image = np.ones((40, 40))
+        image[10:20, 10:20] = -1.0  # negative inside positive
+        image[30, 30] = 0.0  # a neutral hole in the positive domain
+        image[5, 32:34] = -1.0  # a negative speck of 2 pixels
+        inverted = -image
+        for data, inner, outer in ((image, 1, 2), (inverted, 2, 1)):
+            labels = segment_domains(
+                ImageStack(data[None], name="nested"),
+                method="manual",
+                mode="signed",
+                manual_threshold=0.5,
+                min_size=4,
+                fill_holes=True,
+            ).data[0]
+            self.assertTrue(np.all(labels[10:20, 10:20] == inner))
+            self.assertEqual(labels[2, 2], outer)
+            self.assertEqual(labels[30, 30], outer)
+            self.assertTrue(np.all(labels[5, 32:34] == outer))
+
     def test_connected_domain_segmentation_removes_small_objects(self) -> None:
         source = ImageStack(
             np.array(

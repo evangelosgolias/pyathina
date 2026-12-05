@@ -1004,26 +1004,54 @@ def estimate_ecc_transform(
         allow_skew,
     )
 
-    if motion_type == cv2.MOTION_HOMOGRAPHY:
-        warp_roi = np.eye(3, dtype=np.float32)
-    else:
-        warp_roi = np.eye(2, 3, dtype=np.float32)
-
     criteria = (
         cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
         int(max_iterations),
         float(termination_eps),
     )
 
-    cc, warp_roi = cv2.findTransformECC(
-        templateImage=ref_norm,
-        inputImage=mov_norm,
-        warpMatrix=warp_roi,
-        motionType=motion_type,
-        criteria=criteria,
-        inputMask=None,
-        gaussFiltSize=int(gaussian_filter_size),
-    )
+    # ECC refines a transform from where it starts. From no shift, a drift
+    # of more than a few pixels could end in a wrong transform without an
+    # error, so it starts from the translation phase correlation measures
+    # (and from no shift only if that start fails).
+    starts = []
+    try:
+        (shift_y, shift_x), _error, _phase = estimate_shift_phase_correlation(
+            ref_roi,
+            mov_roi,
+        )
+        # The matrix maps reference coordinates to the moving layer's: the
+        # opposite of the shift that moves the layer onto the reference.
+        starts.append((-float(shift_x), -float(shift_y)))
+    except ValueError:
+        pass
+    if not starts or max(abs(value) for value in starts[0]) >= 0.5:
+        starts.append((0.0, 0.0))
+
+    failure: Exception | None = None
+    for translate_x, translate_y in starts:
+        if motion_type == cv2.MOTION_HOMOGRAPHY:
+            start_warp = np.eye(3, dtype=np.float32)
+        else:
+            start_warp = np.eye(2, 3, dtype=np.float32)
+        start_warp[0, 2] = translate_x
+        start_warp[1, 2] = translate_y
+        try:
+            cc, warp_roi = cv2.findTransformECC(
+                templateImage=ref_norm,
+                inputImage=mov_norm,
+                warpMatrix=start_warp,
+                motionType=motion_type,
+                criteria=criteria,
+                inputMask=None,
+                gaussFiltSize=int(gaussian_filter_size),
+            )
+            break
+        except cv2.error as exc:
+            failure = exc
+    else:
+        assert failure is not None
+        raise failure
 
     full_warp = np.eye(3, dtype=np.float32)
     if warp_roi.shape == (2, 3):
@@ -1038,6 +1066,27 @@ def estimate_ecc_transform(
         full_warp = from_roi @ full_warp @ to_roi
 
     return full_warp.astype(np.float32), warp_model_name, float(cc)
+
+
+def _rigid_transform(source: np.ndarray, destination: np.ndarray) -> np.ndarray:
+    """The rotation and translation (2 x 3, no scale) that best take the
+    ``source`` points to the ``destination`` points in the least-squares
+    sense (Kabsch)."""
+    source = np.asarray(source, dtype=np.float64)
+    destination = np.asarray(destination, dtype=np.float64)
+    source_mean = source.mean(axis=0)
+    destination_mean = destination.mean(axis=0)
+    a = source - source_mean
+    b = destination - destination_mean
+    angle = np.arctan2(
+        np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]),
+        np.sum(a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1]),
+    )
+    rotation = np.array(
+        [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+    )
+    translation = destination_mean - rotation @ source_mean
+    return np.column_stack([rotation, translation]).astype(np.float32)
 
 
 def _uint8_feature_image(image: np.ndarray) -> np.ndarray:
@@ -1121,6 +1170,12 @@ def estimate_feature_transform(
             if not allow_scale
             else WARP_MODEL_FEATURE_AFFINE
         )
+        if matrix_2x3 is not None and not allow_scale and inliers is not None:
+            # OpenCV fits a rotation with a scale; without Allow scale the
+            # rotation and translation are fitted to the same matches alone.
+            chosen = np.asarray(inliers).reshape(-1).astype(bool)
+            if np.count_nonzero(chosen) >= 2:
+                matrix_2x3 = _rigid_transform(ref_points[chosen], mov_points[chosen])
     else:
         deltas = mov_points - ref_points
         if len(deltas) < 3:
@@ -2097,14 +2152,21 @@ def line_profile_from_image(
     xs = np.linspace(x0, x1, n_samples, dtype=np.float64)
     ys = np.linspace(y0, y1, n_samples, dtype=np.float64)
 
+    rows, cols = arr.shape
+
+    def on_image(x, y):
+        # The image covers its pixels, which reach half a pixel past the
+        # centres of the first and last ones.
+        return (x >= -0.5) & (x <= cols - 0.5) & (y >= -0.5) & (y <= rows - 0.5)
+
     if length <= 1e-12:
         distances = np.zeros(n_samples, dtype=np.float64)
-        xi = int(round(x0))
-        yi = int(round(y0))
-        if 0 <= yi < arr.shape[0] and 0 <= xi < arr.shape[1]:
+        if on_image(x0, y0):
+            xi = min(max(int(np.floor(x0 + 0.5)), 0), cols - 1)
+            yi = min(max(int(np.floor(y0 + 0.5)), 0), rows - 1)
             value = float(arr[yi, xi])
         else:
-            value = 0.0
+            value = np.nan
         profile = np.full(n_samples, value, dtype=np.float64)
         return distances, profile
 
@@ -2112,13 +2174,22 @@ def line_profile_from_image(
     perp_y = dx / length
     offsets = np.linspace(-(width_px - 1) / 2.0, (width_px - 1) / 2.0, width_px, dtype=np.float64)
 
-    samples = np.empty((width_px, n_samples), dtype=np.float64)
-    for i, off in enumerate(offsets):
+    # A sample on the image takes the value the image shows there (its edge
+    # pixels reach to its border); one beyond the image is no data and is
+    # left out of the mean across the width. Zeros used to be averaged in,
+    # which lowered a band along an edge and the ends of a line drawn to it.
+    total = np.zeros(n_samples, dtype=np.float64)
+    count = np.zeros(n_samples, dtype=np.float64)
+    for off in offsets:
         x_coords = xs + perp_x * off
         y_coords = ys + perp_y * off
-        samples[i] = map_coordinates(arr, [y_coords, x_coords], order=int(interpolation_order), mode="constant", cval=0.0)
+        values = map_coordinates(arr, [y_coords, x_coords], order=int(interpolation_order), mode="nearest")
+        inside = on_image(x_coords, y_coords)
+        total += np.where(inside, values, 0.0)
+        count += inside
 
-    profile = np.mean(samples, axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        profile = np.where(count > 0, total / np.maximum(count, 1.0), np.nan)
     distances = np.linspace(0.0, length, n_samples, dtype=np.float64)
     return distances, profile
 

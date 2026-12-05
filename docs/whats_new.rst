@@ -7,6 +7,31 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Line profiles**, the plane profile and XPS profiles read the image up to
+  its border and nothing beyond it. Points of the line, or of its width,
+  outside the image counted as 0 in the mean: a profile three pixels wide
+  along the edge of an image came out a third too low, five pixels wide two
+  fifths too low, and a line drawn to the edge of the image fell to 0 at its
+  ends. Beyond the image a profile now has no value (it is not drawn).
+* **Domain segmentation**, signed, with **Fill holes** (the default): a
+  negative domain inside a positive one stays negative. Filling the holes of
+  the positive domains made it positive, so it was left out of the negative
+  domains and their pixel counts.
+* Drift correction by **Registration** measures a drift of more than a few
+  pixels. It started from no shift and, with rotation (or scale and skew)
+  allowed, could end in a wrong correction without an error from about
+  10 pixels of drift (8 with scale and skew), leaving the layers as far
+  apart as before. It now starts from the shift phase correlation measures.
+* Drift correction by **Feature registration** with **Allow rotation** but
+  not **Allow scale** fits a rotation alone: it also fitted a scale (up to
+  0.1 %, about half a pixel at the corners of a 1024-pixel image).
+
 1.13.0 — 5 December 2026
 -------------------------
 

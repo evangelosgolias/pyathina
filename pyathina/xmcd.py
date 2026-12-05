@@ -238,13 +238,21 @@ def _segment_domain_image(
         negative = _clean_domain_mask(
             (working <= -threshold) & finite,
             min_size=min_size,
-            fill_holes=fill_holes,
+            fill_holes=False,
         )
         positive = _clean_domain_mask(
             (working >= threshold) & finite,
             min_size=min_size,
-            fill_holes=fill_holes,
+            fill_holes=False,
         )
+        if fill_holes:
+            # Each sign's holes are filled, but not with domains of the other
+            # sign: a negative domain inside a positive one stays negative
+            # (filling the positive mask made it positive).
+            negative, positive = (
+                ndi.binary_fill_holes(negative) & (~positive | negative),
+                ndi.binary_fill_holes(positive) & (~negative | positive),
+            )
         labels[negative] = 1
         labels[positive] = 2
         details.update(
