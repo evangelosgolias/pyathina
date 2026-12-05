@@ -7,8 +7,23 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.13.2 — 5 December 2026
+------------------------
+
+Changed
+~~~~~~~
+
+* A power of a power typed without brackets, such as ``w1^w2^2``, is no
+  longer taken one way without a word: Igor reads it as ``(w1^w2)^2`` and
+  athina read it as ``w1^(w2^2)`` (athina gave 512 where Igor gives 64, for
+  2, 3 and 2). The image formulas (**Calculate**, **Interactive**), the
+  **Fit XMLD map** function and its constraints, and the **Expression** of
+  a curve now ask for the brackets. The **Expression** of a curve takes
+  ``^`` for a power, as the image formulas do (only ``**`` worked).
+* Formulas know ``ln``, the natural logarithm, and their hints say which
+  logarithm ``log`` is: in the formulas it is the natural one too, as in
+  Python (``log10`` is base 10), while in Igor, and in athina's console,
+  ``log`` is base 10. No value changes.
 
 Fixed
 ~~~~~
@@ -35,16 +50,19 @@ Fixed
   the change relative to the step.
 * **Peak fitting**: the table's **FWHM** and **area** are right for lines
   much narrower than the fit range (a line 0.3 wide in a range of 1200 was
-  shown 13 % too wide, its area 1.4 % off, which **Quantify** and **Fit
-  maps** then used), and the **Doniach–Šunjić** line is no longer up to
+  shown 13 % too wide, its area 1.4 % off, which **Quantify** then used;
+  **Fit maps** took their areas on a coarser grid still, and now take them
+  as the table does), and the **Doniach–Šunjić** line is no longer up to
   0.1 % of its height off at its top.
 * **Z profile** with **Compare**: the comparison takes the same pixels as
   the profile (those whose centres lie in the area) and works for circles
-  and polygons too. It took every pixel a rectangle touches, up to half as
-  many again, so for the same data its sum was larger than the profile's.
-  The saved record of a rectangle names the pixels the profile took.
-* Elmitec ``.dat`` files without a field of view (LEED images) have the
-  pixel numbers 0, 1, 2, … as their x and y, as other files without scales:
+  and polygons too. It took every pixel a rectangle touches (30 where the
+  profile took 20, for a rectangle of 5 × 4 pixels), so for the same data
+  its sum was larger than the profile's. The saved record of a rectangle
+  names the pixels the profile took.
+* Elmitec ``.dat`` files without a field of view, such as LEED images,
+  have the pixel numbers 0, 1, 2, … as their x and y, as other files
+  without scales:
   they ran from 0 to the size, so pixel 512 of 1024 was at 512.5 px.
 * **Baseline**, automatic **arc hull** with **Negative peaks**: ticking
   **Negative peaks** changes the sign of **Arc depth**, as in Igor's
@@ -53,17 +71,6 @@ Fixed
   larger the depth.
 * **Particle analysis**: a particle around a pixel without a value has a
   mean intensity (it was NaN).
-* A power of a power typed without brackets, such as ``w1^w2^2``, is no
-  longer taken one way without a word: Igor reads it as ``(w1^w2)^2`` and
-  athina read it as ``w1^(w2^2)`` (512 against 64 for 2, 3 and 2). The
-  image formulas (**Calculate**, **Interactive**), the **Fit XMLD map**
-  function and its constraints, and the **Expression** of a curve now ask
-  for the brackets. The **Expression** of a curve takes ``^`` for a power,
-  as the image formulas do (only ``**`` worked).
-* Formulas know ``ln``, the natural logarithm, and their hints say which
-  logarithm ``log`` is: in the formulas it is the natural one too, as in
-  Python (``log10`` is base 10), while in Igor, and in athina's console,
-  ``log`` is base 10. No value changes.
 
 1.13.1 — 5 December 2026
 ------------------------
