@@ -1305,8 +1305,28 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.layout.activate()
 
     def set_aspect_locked(self, locked: bool) -> None:
+        """1:1 on or off. A zoomed view stays where it is (1:1 widens one
+        axis around it, so the pixels come out square); a view of the whole
+        image fits the image again."""
+        whole = self._shows_whole_image()
         self.plot.setAspectLocked(bool(locked), ratio=1.0)
-        self.fit_image_tight()
+        if whole:
+            self.fit_image_tight()
+
+    def _shows_whole_image(self) -> bool:
+        """Whether the view holds all of the image (it is not zoomed in)."""
+        if self.current_image is None:
+            return True
+        rect = self._image_rect().normalized()
+        (x0, x1), (y0, y1) = self.plot.vb.viewRange()
+        slack_x = 1e-6 * max(float(rect.width()), 1e-12)
+        slack_y = 1e-6 * max(float(rect.height()), 1e-12)
+        return (
+            x0 <= rect.left() + slack_x
+            and x1 >= rect.right() - slack_x
+            and y0 <= rect.top() + slack_y
+            and y1 >= rect.bottom() - slack_y
+        )
 
     def clear_image(self) -> None:
         self.current_image = None

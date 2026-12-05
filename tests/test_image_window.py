@@ -842,6 +842,43 @@ class ImageWindowTests(MainWindowTestCase):
             [rect.top(), rect.bottom()],
         )
 
+    def test_aspect_toggle_keeps_a_zoomed_view(self) -> None:
+        # 1:1 makes the pixels square around what is shown; it went back to
+        # the whole image (as if autoscaled), and so did turning it off.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 80, 120)), name="zoomed")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        box = display.viewer.plot.vb
+        display.chk_lock_aspect.setChecked(False)
+        box.setRange(xRange=(10.0, 40.0), yRange=(10.0, 30.0), padding=0.0)
+        self.app.processEvents()
+
+        display.chk_lock_aspect.click()
+        self.app.processEvents()
+        self.assertTrue(box.state["aspectLocked"])
+        (x0, x1), (y0, y1) = box.viewRange()
+        # The zoomed area is still in view, and no more than one axis widens.
+        self.assertLessEqual(x0, 10.0 + 1e-6)
+        self.assertGreaterEqual(x1, 40.0 - 1e-6)
+        self.assertLessEqual(y0, 10.0 + 1e-6)
+        self.assertGreaterEqual(y1, 30.0 - 1e-6)
+        self.assertTrue(
+            np.allclose((x0, x1), (10.0, 40.0)) or np.allclose((y0, y1), (10.0, 30.0))
+        )
+        self.assertAlmostEqual(0.5 * (x0 + x1), 25.0, places=6)
+        self.assertAlmostEqual(0.5 * (y0 + y1), 20.0, places=6)
+        # Square pixels: as many data units per screen pixel on both axes.
+        width, height = box.width(), box.height()
+        self.assertAlmostEqual((x1 - x0) / width, (y1 - y0) / height, places=6)
+
+        display.chk_lock_aspect.click()
+        self.app.processEvents()
+        self.assertFalse(box.state["aspectLocked"])
+        np.testing.assert_allclose(box.viewRange(), [[10.0, 40.0], [10.0, 30.0]], atol=1e-6)
+
     def test_tight_area_tracks_image_aspect_when_window_resizes(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(

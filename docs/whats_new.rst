@@ -155,6 +155,9 @@ Fixed
   line while another of them is still open on it.
 * Closing an XPS profile whose image was closed no longer clears the XPS
   markers of the image in front.
+* **1:1** in an image window (and the XMCD window) no longer goes back to
+  the whole image: a zoomed view stays where it is, with square pixels, and
+  stays there when 1:1 is turned off.
 
 1.10.0 — 1 December 2026
 ------------------------
