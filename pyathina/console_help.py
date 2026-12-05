@@ -224,7 +224,7 @@ _IGOR_OPERATIONS = (
             Entry("KillStrings", "KillStrings [/A /Z] name, …", "remove string variables"),
             Entry("SplitString", "SplitString /E=regex str, s1, s2, …",
                   "groups of a regular expression into string variables", 'SplitString/E="'),
-            Entry("Execute", 'Execute "command line"', "run a command line given as text", 'Execute "'),
+            Entry("Execute", 'Execute [/Z] "command line"', "run a command line given as text", 'Execute "'),
         ),
     ),
     Section(

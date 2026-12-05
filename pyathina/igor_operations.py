@@ -40,12 +40,25 @@ from pyathina.igor_syntax import STAR, parse_statement
 
 OPERATIONS: dict = {}
 SUMMARIES: dict[str, str] = {}
+# The flags each operation takes, in upper case (OpCursor.flags refuses the
+# others); None takes any flag and ignores it (window commands: Display/K=1).
+FLAGS: dict[str, frozenset | None] = {}
 
 
-def operation(*names: str, summary: str = ""):
+def summary_flags(summary: str) -> frozenset:
+    """The flags a summary lists: ``/B=box /EDGE=1|2 /O/N=n`` → B, EDGE, O, N."""
+    return frozenset(name.upper() for name in re.findall(r"/([A-Za-z][A-Za-z0-9]*)", summary))
+
+
+def operation(*names: str, summary: str = "", flags: str = "", any_flags: bool = False):
+    """Register an operation. It takes the flags its summary lists and those
+    in ``flags`` (taken but not listed, such as Make/Y)."""
+
     def register(impl):
+        taken = None if any_flags else summary_flags(summary) | frozenset(flags.upper().split())
         for name in names:
             OPERATIONS[name.casefold()] = impl
+            FLAGS[name.casefold()] = taken
         SUMMARIES[names[0]] = summary
         return impl
 
@@ -153,7 +166,7 @@ def _result_dtype(dtype):
 # ------------------------------------------------------------ waves
 
 
-@operation("Make", summary="Make [/O/N=n or (rows,cols,layers,chunks)/D/I/W/B/U] name [= expr or {list}], …")
+@operation("Make", summary="Make [/O/N=n or (rows,cols,layers,chunks)/D/I/W/B/U] name [= expr or {list}], …", flags="S L Y C T")
 def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
     flags = cursor.flags()
     _no_text_or_complex(flags, "Make")
@@ -188,7 +201,7 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
     cursor.end()
 
 
-@operation("Duplicate", summary="Duplicate [/O /R=[a,b][c,d] or (x1,x2)] src, dest [, dest2…]")
+@operation("Duplicate", summary="Duplicate [/O /R=[a,b][c,d] or (x1,x2)] src, dest [, dest2…]", flags="RMD")
 def op_duplicate(runtime, cursor, name) -> None:
     flags = cursor.flags()
     source = cursor.wave()
@@ -284,14 +297,14 @@ def op_movewave(runtime, cursor, name) -> None:
     runtime.session._notify_changed(item)
 
 
-@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /E=1] wave, …")
+@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /E=1] wave, …", flags="L Y C T")
 def op_redimension(runtime, cursor, name) -> None:
     flags = cursor.flags()
     _no_text_or_complex(flags, "Redimension")
     items = cursor.waves()
     cursor.end()
     sizes = flags.numbers("N")
-    reshape = flags.number("E", 0) == 1
+    reshape = flags.choice("E", (0, 1), 0) == 1
     for item in items:
         wave = runtime.read(item)
         values = np.asarray(wave.values)
@@ -466,7 +479,7 @@ def op_note(runtime, cursor, name) -> None:
 
 def _insert_or_delete(runtime, cursor, delete: bool) -> None:
     flags = cursor.flags()
-    dim = int(flags.number("M", 0))
+    dim = flags.choice("M", (0, 1, 2, 3), 0)
     start = cursor.number()
     cursor.expect(",")
     count = cursor.number()
@@ -542,7 +555,7 @@ def op_concatenate(runtime, cursor, name) -> None:
     arrays = [_to_igor_array(np.asarray(w.values), dims_of(w)) for w in waves]
     no_promotion = flags.raw("NP")
     if no_promotion is not None or "NP" in flags:
-        dim = int(flags.number("NP", 0) or 0)
+        dim = flags.choice("NP", (0, 1, 2, 3), 0)
         width = max(max(a.ndim for a in arrays), dim + 1)
         arrays = [a.reshape(a.shape + (1,) * (width - a.ndim)) for a in arrays]
         result = np.concatenate(arrays, axis=dim)
@@ -601,10 +614,20 @@ def op_sort(runtime, cursor, name) -> None:
         _store(runtime, item, _with_values(wave.xr, igor[order]))
 
 
+def _dim_flag(flags, default: int) -> int:
+    """/DIM=d: -1 (the whole wave as 1D) or a dimension 0 to 3."""
+    dim = flags.number("DIM", default)
+    if dim is None:
+        return default
+    if not (-1 <= dim <= 3 and float(dim).is_integer()):
+        raise IgorError(f"{flags.cursor.name}: /DIM={format_number(dim)} is not one of -1, 0, 1, 2, 3")
+    return int(dim)
+
+
 @operation("Reverse", summary="Reverse [/DIM=d /P] wave [/D=dest], …")
 def op_reverse(runtime, cursor, name) -> None:
     flags = cursor.flags()
-    dim = int(flags.number("DIM", -1))
+    dim = _dim_flag(flags, -1)
     jobs = []
     while True:
         item = cursor.wave()
@@ -699,14 +722,15 @@ def _calculus_jobs(runtime, cursor):
 @operation("Differentiate", summary="Differentiate [/DIM=d /METH=m /EP=e /P] wave [/X=xw] [/D=dest], …")
 def op_differentiate(runtime, cursor, name) -> None:
     flags, jobs = _calculus_jobs(runtime, cursor)
-    method = int(flags.number("METH", 0))
-    end_points = int(flags.number("EP", 0))
+    method = flags.choice("METH", (0, 1, 2), 0)
+    end_points = flags.choice("EP", (0, 1), 0)
     for item, dest, xitem in jobs:
         wave = runtime.read(item)
         data = wave.xr
         dims = Dims(data)
-        dim = int(flags.number("DIM", 0))
-        dim = 0 if dim < 0 else dim
+        dim = max(_dim_flag(flags, 0), 0)
+        if dim >= dims.ndims:
+            raise IgorError(f"{name.capitalize()}: '{item.name}' has no dimension {dim}")
         xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags)
         values = np.asarray(data.values, dtype=np.float64)
 
@@ -735,13 +759,14 @@ def op_differentiate(runtime, cursor, name) -> None:
 @operation("Integrate", summary="Integrate [/DIM=d /METH=m /T /P] wave [/X=xw] [/D=dest], …")
 def op_integrate(runtime, cursor, name) -> None:
     flags, jobs = _calculus_jobs(runtime, cursor)
-    method = 1 if "T" in flags else int(flags.number("METH", 0))
+    method = 1 if "T" in flags else flags.choice("METH", (0, 1, 2), 0)
     for item, dest, xitem in jobs:
         wave = runtime.read(item)
         data = wave.xr
         dims = Dims(data)
-        dim = int(flags.number("DIM", 0))
-        dim = 0 if dim < 0 else dim
+        dim = max(_dim_flag(flags, 0), 0)
+        if dim >= dims.ndims:
+            raise IgorError(f"{name.capitalize()}: '{item.name}' has no dimension {dim}")
         xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags)
         values = np.asarray(data.values, dtype=np.float64)
         steps = np.diff(xs) if xs.size > 1 else np.array([dims.scaling(dim)[1]])
@@ -842,15 +867,15 @@ def _running_percentile(y: np.ndarray, width: int, percentile: float) -> np.ndar
     return out
 
 
-@operation("Smooth", summary="Smooth [/B[=passes] /M=threshold /S=2|4 /E=e /DIM=d] num, wave, …")
+@operation("Smooth", summary="Smooth [/B[=passes] /M=threshold /S=2|4 /E=e /DIM=d] num, wave, …", flags="EVEN MPCT R")
 def op_smooth(runtime, cursor, name) -> None:
     flags = cursor.flags()
     num = cursor.number()
     cursor.expect(",", "a wave")
     items = cursor.waves()
     cursor.end()
-    mode = _pad_mode(flags.number("E", 0))
-    dim = int(flags.number("DIM", -1))
+    mode = _pad_mode(flags.choice("E", (0, 1, 2, 3), 0))
+    dim = _dim_flag(flags, -1)
     # Igor's limits: num (passes, or points in the window) and /B's passes
     # are 1 to 32767; larger ones only took memory or time.
     if "S" not in flags and not num <= 32767:
@@ -952,7 +977,7 @@ def _stats(values: np.ndarray) -> dict:
     return result
 
 
-@operation("WaveStats", summary="WaveStats [/Q /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W] wave")
+@operation("WaveStats", summary="WaveStats [/Q /M=1|2 /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W] wave")
 def op_wavestats(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
@@ -979,7 +1004,7 @@ def op_wavestats(runtime, cursor, name) -> None:
     flat = values.ravel()
     segment = flat[start : end + 1] if not rmd else flat
     stats = _stats(segment)
-    if "M" in flags and int(flags.number("M", 2)) == 1:
+    if flags.choice("M", (1, 2), 2) == 1:
         for key in ("V_sdev", "V_sem", "V_rms", "V_adev", "V_skew", "V_kurt"):
             stats.pop(key, None)
     point_scale = "P" in flags
@@ -1118,7 +1143,7 @@ class _LevelSearch:
         if specs and y.size:
             self.start, self.stop = _search_range(runtime, cursor, self.dims, y.size, specs[0])
         self.step = 1 if self.stop >= self.start else -1
-        self.edge = int(flags.number("EDGE", 0))
+        self.edge = flags.choice("EDGE", (0, 1, 2), 0)
 
     def crossings(self, level: float, start: int, stop: int, *, touch: bool) -> list[tuple[float, float, bool, int]]:
         """Crossings of level searching from point start to point stop, in
@@ -1197,7 +1222,7 @@ def _roi_mask(runtime, cursor, flags, image_shape_yx) -> np.ndarray | None:
     return None
 
 
-@operation("ImageStats", summary="ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image")
+@operation("ImageStats", summary="ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image", flags="RECT")
 def op_imagestats(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
@@ -1280,7 +1305,7 @@ def _new_wave(runtime, name: str, values_igor: np.ndarray, template: xr.DataArra
     return runtime.create_wave(runtime.current_folder(), name, data, overwrite=True)
 
 
-@operation("ImageTransform", summary="ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image")
+@operation("ImageTransform", summary="ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /NP=n /O] keyword image")
 def op_imagetransform(runtime, cursor, name) -> None:
     flags = cursor.flags()
     keyword = cursor.word("a keyword (getPlane, getBeam, sumPlanes, …)")
@@ -1524,7 +1549,7 @@ def op_findlevel(runtime, cursor, name) -> None:
         runtime.write(f"  V_Flag= 0; V_LevelX= {format_number(x_value)}; V_rising= {int(rising)};")
 
 
-@operation("FindLevels", summary="FindLevels [/B=box /D=dest /EDGE=1|2 /M=minWidthX /N=max /P /Q /R=(x1,x2) /T=dx] wave, level")
+@operation("FindLevels", summary="FindLevels [/B=box /D=dest /EDGE=1|2 /M=minWidthX /N=max /P /Q /R=(x1,x2) /T=dx] wave, level", flags="DEST")
 def op_findlevels(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
@@ -1645,9 +1670,10 @@ def op_findpeak(runtime, cursor, name) -> None:
     if peak is None:
         for key in names:
             dict.__setitem__(runtime.variables, key, math.nan)
-        dict.__setitem__(runtime.variables, "V_flag", 1.0)
         if "Q" not in flags:
             raise IgorError("FindPeak: peak not found")
+        # Igor sets V_flag only with /Q.
+        dict.__setitem__(runtime.variables, "V_flag", 1.0)
         return
     centre, leading, trailing = peak
 
@@ -1671,15 +1697,16 @@ def op_findpeak(runtime, cursor, name) -> None:
     results["V_PeakWidth"] = abs(results["V_TrailingEdgeLoc"] - results["V_LeadingEdgeLoc"])
     for key, number in results.items():
         dict.__setitem__(runtime.variables, key, number)
-    dict.__setitem__(runtime.variables, "V_flag", 0.0)
-    if "Q" not in flags:
+    if "Q" in flags:
+        dict.__setitem__(runtime.variables, "V_flag", 0.0)
+    else:
         runtime.write(
             f"  V_PeakLoc= {format_number(results['V_PeakLoc'])}; V_PeakVal= {format_number(results['V_PeakVal'])}; "
             f"V_PeakWidth= {format_number(results['V_PeakWidth'])};"
         )
 
 
-@operation("Histogram", summary="Histogram [/B={start,width,n} or /B=1|2|3 /C /CUM /P /A /DEST=d /R=..] src [, dest]")
+@operation("Histogram", summary="Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DP /DEST=d /R=..] src [, dest]")
 def op_histogram(runtime, cursor, name) -> None:
     flags = cursor.flags()
     source = cursor.wave()
@@ -1697,13 +1724,16 @@ def op_histogram(runtime, cursor, name) -> None:
     existing = runtime.find_wave(dest_name, dest_folder, alias=False) if dest_name else None
     mode = None
     if raw is not None and raw[0] == "list":
-        start_bin, width, count = flags.numbers("B")
+        numbers = flags.numbers("B")
+        if len(numbers) != 3 or not (numbers[2] >= 1 and math.isfinite(numbers[2])):
+            raise IgorError("Histogram: /B={start, width, number of bins} (one bin or more)")
+        start_bin, width, count = numbers
         count = int(count)
     else:
         # Igor: without /B, /A bins as the destination is scaled (/B=2) and
         # anything else as /B=1; with no destination athina uses /B=3.
         if raw is not None:
-            mode = int(flags.number("B", 2))
+            mode = flags.choice("B", (1, 2, 3, 4, 5), 2)
         elif "A" in flags:
             mode = 2
         else:
@@ -1945,7 +1975,7 @@ def op_splitstring(runtime, cursor, name) -> None:
     runtime.set_variable("S_value", match.group(0) if match else "")
 
 
-@operation("Beep", "Sleep", "DoAlert", summary="Beep, Sleep, DoAlert (DoAlert prints its message)")
+@operation("Beep", "Sleep", "DoAlert", summary="Beep, Sleep, DoAlert (DoAlert prints its message)", any_flags=True)
 def op_quiet(runtime, cursor, name) -> None:
     if name.casefold() == "doalert":
         cursor.flags()
@@ -2137,17 +2167,17 @@ def _display(runtime, cursor, name) -> None:
             raise IgorError(f"{name}: {error}") from error
 
 
-@operation("Display", summary="Display wave, … (opens a viewer per wave)")
+@operation("Display", summary="Display wave, … (opens a viewer per wave)", any_flags=True)
 def op_display(runtime, cursor, name) -> None:
     _display(runtime, cursor, name)
 
 
-@operation("NewImage", "AppendToGraph", "AppendImage", summary="NewImage image; AppendToGraph/AppendImage open a viewer")
+@operation("NewImage", "AppendToGraph", "AppendImage", summary="NewImage image; AppendToGraph/AppendImage open a viewer", any_flags=True)
 def op_newimage(runtime, cursor, name) -> None:
     _display(runtime, cursor, name)
 
 
-@operation("Edit", summary="Edit wave, … (opens Edit data)")
+@operation("Edit", summary="Edit wave, … (opens Edit data)", any_flags=True)
 def op_edit(runtime, cursor, name) -> None:
     cursor.flags()
     items = []
@@ -2487,7 +2517,7 @@ def op_dir(runtime, cursor, name) -> None:
 # ------------------------------------------------------------------ misc
 
 
-@operation("Execute", summary='Execute "command line"')
+@operation("Execute", summary='Execute [/Z] "command line"', flags="P Q")
 def op_execute(runtime, cursor, name) -> None:
     flags = cursor.flags()
     text = cursor.string()

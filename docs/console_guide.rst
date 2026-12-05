@@ -360,7 +360,7 @@ Operations: text and variables
      - remove string variables
    * - ``SplitString /E=regex str, s1, s2, …``
      - groups of a regular expression into string variables
-   * - ``Execute "command line"``
+   * - ``Execute [/Z] "command line"``
      - run a command line given as text
 
 Operations: data folders

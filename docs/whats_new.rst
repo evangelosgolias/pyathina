@@ -111,6 +111,13 @@ Fixed
   dimensions (``m[p*NaN][1]`` read row 0 on a Mac with Apple silicon), and
   setting a wave at a NaN index, such as ``w[NaN] = 0``, ``w[NaN, 2] = 0``
   or an index wave with NaN, stops with an error (it changed point 0).
+  An operation stops at a flag it does not take and names those it takes
+  (``Make/Q`` and ``Smooth/X`` were taken silently), and at a mode it does
+  not have (``Histogram/B=7`` binned as ``/B=3``; also ``Smooth/E``,
+  ``FindLevel/EDGE``, ``Differentiate/METH`` and ``/EP``,
+  ``Integrate/METH``, ``/DIM``, ``WaveStats/M``, ``Redimension/E``,
+  ``InsertPoints/M`` and ``Concatenate/NP``). ``FindPeak`` sets ``V_flag``
+  only with ``/Q``, as in Igor.
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

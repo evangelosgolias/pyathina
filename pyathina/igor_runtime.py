@@ -2105,7 +2105,21 @@ class OpCursor:
             flags.values[name] = value
         if flags.values:
             self.accept(",")
+            self._refuse_unknown_flags(flags)
         return flags
+
+    def _refuse_unknown_flags(self, flags: "Flags") -> None:
+        """A flag the operation does not take stops it before it starts, as
+        in Igor (a typo such as Make/Q would otherwise go unnoticed)."""
+        from pyathina.igor_operations import FLAGS
+
+        taken = FLAGS.get(self.name.casefold())
+        if taken is None:
+            return
+        for name in flags.values:
+            if name not in taken:
+                listed = " ".join(f"/{flag}" for flag in sorted(taken)) or "none"
+                raise IgorError(f"{self.name}: unknown flag /{name} (flags: {listed})")
 
     def _flag_value(self):
         parser = self.parser
@@ -2225,6 +2239,17 @@ class Flags:
         if kind == "paren" and len(payload) == 1 and len(payload[0]) == 1:
             return self.cursor.runtime.number(payload[0][0].start, self.cursor.ctx)
         raise IgorError(f"{self.cursor.name}: /{name} needs a number")
+
+    def choice(self, name: str, choices, default: int) -> int:
+        """A flag that picks a mode: one of ``choices`` (Smooth/E=0…3), or
+        an error instead of quietly using the default."""
+        value = self.number(name, default)
+        if value is None:
+            return default
+        if value not in choices:
+            allowed = ", ".join(str(choice) for choice in choices)
+            raise IgorError(f"{self.cursor.name}: /{name}={format_number(value)} is not one of {allowed}")
+        return int(value)
 
     def numbers(self, name: str) -> list[float] | None:
         value = self.values.get(name.upper())

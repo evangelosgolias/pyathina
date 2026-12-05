@@ -248,6 +248,9 @@ Operations
 
 Flags follow the operation name (``/O``, ``/N=(10,20)``, ``/R=[0,99]``,
 ``/B={0,1,100}``); numeric expressions in flags need parentheses, as in Igor.
+A flag the operation does not take, or a mode it does not have
+(``Smooth/E=7``), stops it with a message that names the flags it takes;
+window commands such as ``Display/K=1`` ignore their flags.
 
 .. list-table::
    :header-rows: 1

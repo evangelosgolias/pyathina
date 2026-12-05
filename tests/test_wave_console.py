@@ -820,6 +820,91 @@ class IgorEmulationTests(_ConsoleCase):
             ["4  9"],
         )
 
+    def test_unknown_flags_and_modes_stop_the_operation(self) -> None:
+        # Flags were taken silently: a typo (Make/Q) went unnoticed and an
+        # unknown mode fell back to another (Histogram/B=7 binned as /B=3).
+        self.run_lines("Make/O/N=5 w5 = p")
+        for line, message in (
+            ("Make/O/Q fl = p", "Make: unknown flag /Q (flags: /B /C /D"),
+            ("Smooth/X 3, w5", "Smooth: unknown flag /X"),
+            ("Histogram/B=7 w5", "Histogram: /B=7 is not one of 1, 2, 3, 4, 5"),
+            ("Histogram/B={0,1} w5", "Histogram: /B={start, width, number of bins}"),
+            ("Smooth/E=7 3, w5", "Smooth: /E=7 is not one of 0, 1, 2, 3"),
+            ("FindLevel/EDGE=3 w5, 2", "FindLevel: /EDGE=3 is not one of 0, 1, 2"),
+            ("FindLevels/EDGE=-1 w5, 2", "FindLevels: /EDGE=-1 is not one of 0, 1, 2"),
+            ("Differentiate/METH=5 w5", "Differentiate: /METH=5 is not one of 0, 1, 2"),
+            ("Differentiate/EP=2 w5", "Differentiate: /EP=2 is not one of 0, 1"),
+            ("Integrate/METH=3 w5", "Integrate: /METH=3 is not one of 0, 1, 2"),
+            ("Differentiate/DIM=3 w5", "Differentiate: 'w5' has no dimension 3"),
+            ("Reverse/DIM=7 w5", "Reverse: /DIM=7 is not one of -1, 0, 1, 2, 3"),
+            ("WaveStats/M=7 w5", "WaveStats: /M=7 is not one of 1, 2"),
+            ("Redimension/E=2 w5", "Redimension: /E=2 is not one of 0, 1"),
+            ("InsertPoints/M=-1 0, 1, w5", "InsertPoints: /M=-1 is not one of 0, 1, 2, 3"),
+            ("Concatenate/NP=9 {w5, w5}, cc", "Concatenate: /NP=9 is not one of 0, 1, 2, 3"),
+        ):
+            with self.subTest(line=line):
+                output = self.run_lines(line)
+                self.assertIn(message, output)
+                self.assertNotIn("Traceback", output)
+        self.assertEqual(self.printed("Print w5; Print WaveExists(fl), WaveExists(cc)"), ["w5[0]= {0,1,2,3,4}", "0  0"])
+        # Commands that ignore their flags still take any (Sleep/S 1).
+        self.assertEqual(self.printed('Sleep/S 1; Beep; Execute/Q "Print 1"; DoAlert/T="t" 0, "hi"'), ["1", "hi"])
+
+    def test_operations_declare_the_flags_they_read(self) -> None:
+        # The flag check refuses what an operation does not declare, so a
+        # flag read in the code but not declared would be refused.
+        import ast
+
+        from pyathina import igor_operations
+
+        with open(igor_operations.__file__, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        readers = {"number", "numbers", "string", "raw", "name_node", "ranges", "choice"}
+
+        def flag_reads(name: str, seen: frozenset = frozenset()) -> set[str]:
+            names: set[str] = set()
+            for node in ast.walk(functions[name]):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    if isinstance(func, ast.Attribute) and func.attr in readers and node.args:
+                        first = node.args[0]
+                        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                            names.add(first.value.upper())
+                    if isinstance(func, ast.Name) and func.id in functions and func.id not in seen:
+                        passes_flags = any(isinstance(arg, ast.Name) and "flag" in arg.id for arg in node.args)
+                        if passes_flags:
+                            names |= flag_reads(func.id, seen | {name})
+                if isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+                    left, right = node.left, node.comparators[0]
+                    if isinstance(left, ast.Constant) and isinstance(right, ast.Name) and "flag" in right.id:
+                        names.add(str(left.value).upper())
+            return names
+
+        checked = 0
+        for name, impl in igor_operations.OPERATIONS.items():
+            taken = igor_operations.FLAGS.get(name)
+            if impl.__name__ not in functions or taken is None:
+                continue
+            with self.subTest(operation=name):
+                self.assertLessEqual(flag_reads(impl.__name__), set(taken))
+                checked += 1
+        self.assertGreater(checked, 40)
+
+    def test_findpeak_sets_v_flag_only_with_q(self) -> None:
+        # Igor's reference: V_flag is "Set only when using the /Q flag".
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=9 fq = -(p - 4)^2; Make/O/N=5 fz = p",
+                "V_flag = 7; FindPeak fq; Print V_flag",
+                "FindPeak/Q fq; Print V_flag",
+                "FindPeak/Q fz; Print V_flag",
+            )[1:],
+            ["7", "0", "1"],
+        )
+        self.assertIn("FindPeak: peak not found", self.run_lines("V_flag = 7; FindPeak fz"))
+        self.assertEqual(self.printed("Print V_flag"), ["7"])
+
     def test_a_nan_index_is_not_point_0(self) -> None:
         # numpy turns NaN into point 0 on Apple silicon (the smallest integer
         # on Intel): reading at NaN gives NaN on every computer, as 1D waves
