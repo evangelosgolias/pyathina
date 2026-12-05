@@ -29,6 +29,7 @@ from pyathina.igor_runtime import (
     _from_igor_array,
     _to_igor_array,
     cast_to,
+    check_wave_size,
     dims_of,
     format_number,
     igor_regex,
@@ -309,6 +310,7 @@ def op_redimension(runtime, cursor, name) -> None:
             if len(new_shape) > 4:
                 raise IgorError("Redimension: athina waves have up to four dimensions")
             numpy_shape = _igor_numpy_shape(new_shape)
+            check_wave_size(math.prod(numpy_shape), max(values.dtype.itemsize, np.dtype(dtype).itemsize))
             if reshape or dims.ndims == 1 or len(new_shape) == 1:
                 flat = values.ravel()  # Igor's memory order
                 result = np.zeros(int(np.prod(numpy_shape)), dtype=values.dtype)
@@ -481,16 +483,19 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
         while values.ndim <= dim:
             values = values[..., np.newaxis]
         size = values.shape[dim]
-        first = int(max(start, 0))
-        number = int(max(count, 0))
+        first = int(min(max(start, 0), size))
+        number = max(count, 0)
         if delete:
+            number = int(min(number, size))
             if first >= size or number == 0:
                 continue
             values = np.delete(values, np.arange(first, min(first + number, size)), axis=dim)
             if values.shape[dim] == 0:
                 values = np.zeros((0,), dtype=values.dtype)
         else:
-            first = min(first, size)
+            others = math.prod(values.shape[:dim] + values.shape[dim + 1 :])
+            check_wave_size(others * (size + number), values.dtype.itemsize)
+            number = int(number)
             block_shape = list(values.shape)
             block_shape[dim] = number
             block = np.full(block_shape, value, dtype=np.float64)
@@ -820,11 +825,21 @@ def _running_percentile(y: np.ndarray, width: int, percentile: float) -> np.ndar
     pad = [(0, 0)] * (y.ndim - 1) + [(before, after)]
     padded = np.pad(y.astype(np.float64), pad, constant_values=np.nan)
     windows = sliding_window_view(padded, width, axis=-1)
+    # The windows are a view, but the percentile copies them: a few
+    # million values at a time (all at once took the wave's size times the
+    # window's, gigabytes for a large wave and window).
+    out = np.empty(y.shape, dtype=np.float64)
+    rows = max(math.prod(y.shape[:-1]), 1)
+    step = max(1, (1 << 22) // (rows * width))
     with warnings.catch_warnings(), np.errstate(all="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
-        if percentile == 50:
-            return np.nanmedian(windows, axis=-1)
-        return np.nanpercentile(windows, percentile, axis=-1, method="weibull")
+        for start in range(0, y.shape[-1], step):
+            part = windows[..., start : start + step, :]
+            if percentile == 50:
+                out[..., start : start + step] = np.nanmedian(part, axis=-1)
+            else:
+                out[..., start : start + step] = np.nanpercentile(part, percentile, axis=-1, method="weibull")
+    return out
 
 
 @operation("Smooth", summary="Smooth [/B[=passes] /M=threshold /S=2|4 /E=e /DIM=d] num, wave, …")
@@ -836,6 +851,12 @@ def op_smooth(runtime, cursor, name) -> None:
     cursor.end()
     mode = _pad_mode(flags.number("E", 0))
     dim = int(flags.number("DIM", -1))
+    # Igor's limits: num (passes, or points in the window) and /B's passes
+    # are 1 to 32767; larger ones only took memory or time.
+    if "S" not in flags and not num <= 32767:
+        raise IgorError("Smooth: num is from 1 to 32767")
+    if "B" in flags and not (flags.number("B", 1) or 1) <= 32767:
+        raise IgorError("Smooth: /B=passes is from 1 to 32767")
     for item in items:
         wave = runtime.read(item)
         data = wave.xr
@@ -1061,8 +1082,13 @@ def _search_points(values: np.ndarray, start: int, stop: int) -> np.ndarray:
 
 
 def _odd_box(box) -> int:
-    """/B=box of FindLevel and FindPeak: an even box is the next odd one."""
-    box = int(box) if box is not None and math.isfinite(box) else 1
+    """/B=box of FindLevel and FindPeak: an even box is the next odd one;
+    1 to 32767, as Smooth's (a larger one only took memory)."""
+    if box is None:
+        return 1
+    if not box <= 32767:
+        raise IgorError("/B=box is a number of points from 1 to 32767")
+    box = int(box)
     if box <= 1:
         return 1
     return box + 1 - box % 2
@@ -1696,20 +1722,26 @@ def op_histogram(runtime, cursor, name) -> None:
         else:
             count_points = max(values.size, 1)
             low, high = (float(values.min()), float(values.max())) if values.size else (0.0, 1.0)
-            if mode == 4:
-                width = 3.49 * float(np.std(values)) * count_points ** (-1 / 3) if values.size > 1 else 1.0
-                count = max(int(math.ceil((high - low) / width)) if width else 1, 1)
-            elif mode == 5:
-                q75, q25 = np.percentile(values, [75, 25]) if values.size else (1.0, 0.0)
-                width = 2 * (q75 - q25) * count_points ** (-1 / 3) or 1.0
-                count = max(int(math.ceil((high - low) / width)), 1)
+            width = 0.0
+            if mode == 4 and values.size > 1:
+                width = 3.49 * float(np.std(values)) * count_points ** (-1 / 3)
+            elif mode == 5 and values.size:
+                q75, q25 = np.percentile(values, [75, 25])
+                width = 2 * float(q75 - q25) * count_points ** (-1 / 3)
+            if width > 0:
+                bins = math.ceil((high - low) / width)
+                check_wave_size(bins + 1)
+                count = max(int(bins), 1)
             else:
+                # Sturges (/B=3), also when the data give no width (no
+                # spread, or no interquartile range: the width was 1).
                 count = int(1 + math.log2(count_points))
                 width = (high - low) / count if count else 1.0
             start_bin = low
             width = width or 1.0
-    if width <= 0 or count <= 0:
+    if not (width > 0 and count > 0):
         raise IgorError("Histogram: the bins need a positive width and number")
+    check_wave_size(count + 1)
     edges = start_bin + width * np.arange(count + 1)
     if mode in (None, 2):
         counts, _ = np.histogram(values, bins=edges)

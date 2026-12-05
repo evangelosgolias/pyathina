@@ -778,6 +778,44 @@ class IgorEmulationTests(_ConsoleCase):
             ["h1[0]= {3,3,0,1}", "h2[0]= {3,3,0,1}", "1  2", "h3[0]= {3,3,0,0}"],
         )
 
+    def test_sizes_that_cannot_fit_and_infinite_counts_are_refused(self) -> None:
+        # A slip such as Make/N=1e10 or Smooth/B 1e9 made the console
+        # allocate it (the system stopped athina, losing unsaved work); an
+        # infinite count stopped with a Python traceback.
+        for line in (
+            "Make/O/N=1e15 big",
+            "Make/O/N=(1e8,1e8) big",
+            "Make/O/N=10 w10 = p; Redimension/N=1e15 w10",
+            "InsertPoints 0, 1e15, w10",
+            "InsertPoints 0, inf, w10",
+            "Histogram/B={0, 1, 1e15} w10",
+        ):
+            with self.subTest(line=line):
+                self.assertIn("does not fit in memory", self.run_lines(line))
+        self.assertEqual(self.printed('Print exists("big"), numpnts(w10)'), ["0  10"])
+        for line, message in (
+            ("Smooth 1e9, w10", "Smooth: num is from 1 to 32767"),
+            ("Smooth/B 1e9, w10", "Smooth: num is from 1 to 32767"),
+            ("Smooth/M=0 40000, w10", "Smooth: num is from 1 to 32767"),
+            ("Smooth/B=1e6 3, w10", "Smooth: /B=passes is from 1 to 32767"),
+            ("FindPeak/B=1e12 w10", "/B=box is a number of points from 1 to 32767"),
+            ("FindLevel/B=1e9 w10, 3", "/B=box is a number of points from 1 to 32767"),
+            ("Rotate inf, w10", "OverflowError"),
+            ("Make/O/N=(inf) big", "OverflowError"),
+        ):
+            with self.subTest(line=line):
+                output = self.run_lines(line)
+                self.assertIn(message, output)
+                self.assertNotIn("Traceback", output)
+        # Deleting an infinite count deletes to the end of the wave.
+        self.assertEqual(self.printed("DeletePoints 3, inf, w10; Print w10"), ["w10[0]= {0,1,2}"])
+        # Freedman-Diaconis bins with no interquartile range were 1 wide
+        # whatever the data's scale (10^12 bins here): Sturges' instead.
+        self.assertEqual(
+            self.printed("Make/O hz = {0, 0, 0, 0, 0, 0, 0, 0, 1e12}; Histogram/B=5 hz; Print numpnts(W_Histogram), sum(W_Histogram)"),
+            ["4  9"],
+        )
+
     def test_rotate_keeps_the_x_of_values_that_do_not_wrap(self) -> None:
         # Rotating by more than the wave's length moved the X scaling by
         # the whole rotation while the values moved by the rest.

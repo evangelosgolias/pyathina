@@ -23,6 +23,7 @@ one chunk a 3D wave.
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -57,6 +58,27 @@ from pyathina.igor_syntax import (
 
 class IgorError(Exception):
     """An error Igor would report (printed without a traceback)."""
+
+
+def _physical_memory() -> int | None:
+    """The computer's memory in bytes, or None where it cannot be read."""
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def check_wave_size(points, itemsize: int = 8) -> None:
+    """Refuse a wave larger than half the computer's memory: making it
+    would swap the computer to a halt or have the system stop athina, so a
+    slip such as Make/N=1e10 would lose unsaved work."""
+    memory = _physical_memory() or 2**41
+    size = float(points) * int(itemsize)
+    if not size <= memory / 2:
+        raise IgorError(
+            f"a wave of {float(points):g} points does not fit in memory "
+            f"({size / 2**30:.3g} GB; this computer has {memory / 2**30:.3g} GB)"
+        )
 
 
 # Coordinates of the destination point in a wave assignment.
@@ -398,8 +420,9 @@ class IgorRuntime:
             except (IgorError, IgorSyntaxError) as error:
                 self._report(error, statement.text)
                 return
-            except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, AttributeError) as error:
-                # An athina routine refused (for example a shape it cannot use).
+            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError, MemoryError) as error:
+                # An athina routine refused (for example a shape it cannot
+                # use, a number too large for a count, or memory running out).
                 self._report(IgorError(f"{type(error).__name__}: {error}"), statement.text)
                 return
             finally:
@@ -1653,6 +1676,7 @@ class IgorRuntime:
         if len(igor_shape) == 4 and igor_shape[2] == 0:
             raise IgorError("a wave with chunks needs at least one layer")
         dtype = np.dtype(dtype)
+        check_wave_size(math.prod(igor_shape), dtype.itemsize)
         if len(igor_shape) == 1:
             shape = (igor_shape[0],)
             dims = ("x",)

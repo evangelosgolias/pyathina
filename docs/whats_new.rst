@@ -99,7 +99,13 @@ Fixed
   bins set from the data count the maximum value (it was left out).
   ``Rotate`` by more points than the wave has keeps the X values of the
   values that do not wrap around (it moved the scaling by the whole
-  rotation).
+  rotation). A wave too large for the computer's memory (a slip such as
+  ``Make/N=1e10``, or ``Redimension``, ``InsertPoints`` and ``Histogram``
+  bins) is refused with a message (making it could stop athina), ``Smooth``
+  keeps Igor's limit of 1 to 32767 (``Smooth 1e9`` froze athina) and
+  ``Histogram/B=5`` with no interquartile range uses Sturges' bins (they
+  were 1 wide whatever the data's scale); an infinite count gives an error
+  instead of a Python traceback.
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).
