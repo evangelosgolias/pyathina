@@ -20,7 +20,7 @@ macOS
 
 macOS 13 or later, on a Mac with Apple silicon:
 
-1. Open the disk image (``athina-1.10.0.dmg``) and drag **athina** to
+1. Open the disk image (``athina-1.11.0.dmg``) and drag **athina** to
    **Applications**.
 2. The first time, macOS may say that it cannot check athina for malicious
    software: the app is not notarized by Apple. Open **System Settings >
@@ -32,7 +32,7 @@ Windows
 
 64-bit Windows 10 or 11:
 
-1. Open the installer (``athina-1.10.0.msi``).
+1. Open the installer (``athina-1.11.0.msi``).
 2. Windows may say that it protected your PC from an unrecognized app: the
    installer is not signed. Press **More info**, then **Run anyway**.
 3. Install athina for yourself alone (no administrator needed) or for
@@ -46,16 +46,16 @@ Linux
 A package for each distribution, as it runs on the distribution's own
 Python:
 
-- Debian 13: ``athina_1.10.0-1~debian-trixie_amd64.deb``
-- Ubuntu 24.04: ``athina_1.10.0-1~ubuntu-noble_amd64.deb``
-- Ubuntu 26.04: ``athina_1.10.0-1~ubuntu-resolute_amd64.deb``
+- Debian 13: ``athina_1.11.0-1~debian-trixie_amd64.deb``
+- Ubuntu 24.04: ``athina_1.11.0-1~ubuntu-noble_amd64.deb``
+- Ubuntu 26.04: ``athina_1.11.0-1~ubuntu-resolute_amd64.deb``
 
 Install it with apt, which also installs the system libraries athina needs
 (Qt's for windows, OpenGL and fonts):
 
 .. code-block:: console
 
-   sudo apt install ./athina_1.10.0-1~ubuntu-noble_amd64.deb
+   sudo apt install ./athina_1.11.0-1~ubuntu-noble_amd64.deb
 
 athina is then among the applications, and ``athina`` starts it from a
 terminal. ``sudo apt remove athina`` removes it. On other distributions,
