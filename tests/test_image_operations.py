@@ -287,21 +287,34 @@ class ImageOperationTests(unittest.TestCase):
     def test_rotate_needs_little_memory_besides_its_result(self) -> None:
         # Finding the pixels outside the image took four arrays of the
         # output's size in float64: 92 MB at the peak for a 17 MB result.
-        import tracemalloc
+        # Measured in a new Python, where no other test's threads allocate.
+        import subprocess
+        import sys
+        from pathlib import Path
 
-        stack = ImageStack(
-            np.random.default_rng(0).random((1, 1024, 1024)).astype(np.float32),
-            name="large",
+        script = (
+            "import tracemalloc, numpy as np\n"
+            "from pyathina.models import ImageStack\n"
+            "from pyathina.image_operations import rotate_stack\n"
+            "stack = ImageStack(np.random.default_rng(0).random((1, 1024, 1024))"
+            ".astype(np.float32), name='large')\n"
+            "rotate_stack(stack, 10.0)\n"
+            "tracemalloc.start()\n"
+            "result = rotate_stack(stack, 45.0)\n"
+            "peak = tracemalloc.get_traced_memory()[1]\n"
+            "print(result.data.shape, peak / result.data.nbytes)\n"
         )
-        rotate_stack(stack, 10.0)  # the imports, before measuring
-        tracemalloc.start()
-        try:
-            result = rotate_stack(stack, 45.0)
-            _current, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        self.assertEqual(result.data.shape, (1, 1448, 1448))
-        self.assertLess(peak, 3.5 * result.data.nbytes)
+        run = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            cwd=Path(__file__).resolve().parents[1],
+            timeout=120,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        shape, ratio = run.stdout.strip().rsplit(" ", 1)
+        self.assertEqual(shape, "(1, 1448, 1448)")
+        self.assertLess(float(ratio), 3.5)
 
     def test_rotate_marks_the_same_pixels_outside_in_blocks(self) -> None:
         # Rows of the output in blocks give the border the whole grid gave:

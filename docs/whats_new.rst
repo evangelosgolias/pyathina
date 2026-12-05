@@ -21,10 +21,10 @@ Fixed
 Changed
 ~~~~~~~
 
-* **Rotate** needs much less memory besides the rotated image: finding the
-  pixels outside the image took four arrays of the result's size (92 MB at
-  the peak for a 17 MB result; several GB for a large mosaic). The rotated
-  images are the same.
+* **Rotate** needs less than half the memory: 36 MB at the peak for a
+  17 MB result instead of 92 MB. Finding the pixels outside the image took
+  four arrays of the result's size, and each layer was turned into a copy
+  first. The rotated images are the same.
 
 1.14.0 — 5 December 2026
 ------------------------

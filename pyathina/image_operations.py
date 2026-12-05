@@ -627,24 +627,7 @@ def rotate_stack(
     # pixel beyond the first or last pixel centre still count as the image:
     # rounding put the border of a quarter turn just outside, and it came
     # out NaN.
-    # Rows of the output in blocks of about a million pixels: the whole
-    # grid took four arrays of the output's size.
-    tolerance = 1e-6
-    outside = np.empty((output_ny, output_nx), dtype=bool)
-    out_cols = np.arange(output_nx, dtype=np.float64)[None, :]
-    block = max(1, (1 << 20) // max(1, output_nx))
-    for first in range(0, output_ny, block):
-        out_rows = np.arange(
-            first, min(first + block, output_ny), dtype=np.float64
-        )[:, None]
-        source_rows = matrix[0, 0] * out_rows + matrix[0, 1] * out_cols + offset[0]
-        source_cols = matrix[1, 0] * out_rows + matrix[1, 1] * out_cols + offset[1]
-        outside[first:first + out_rows.shape[0]] = (
-            (source_rows < -tolerance)
-            | (source_rows > ny - 1 + tolerance)
-            | (source_cols < -tolerance)
-            | (source_cols > nx - 1 + tolerance)
-        )
+    outside = _outside_source(matrix, offset, (ny, nx), (output_ny, output_nx))
 
     def turned(values: np.ndarray, spline_order: int, _is_mask: bool) -> np.ndarray:
         # "mirror" is the spline's own boundary rule: inside the image a
@@ -662,11 +645,24 @@ def rotate_stack(
 
     rotated = np.empty((source.shape[0], output_ny, output_nx), dtype=np.float64)
     for index, image in enumerate(source):
-        # Pixels without a value stay a local gap (a cubic spline spread
-        # one NaN over the whole image).
-        layer = np.asarray(resample_with_gaps(image, turned, order), dtype=np.float64)
+        layer = rotated[index]
+        if np.isfinite(image).all():
+            # Straight into the result, without a copy of the layer.
+            ndimage.affine_transform(
+                image,
+                matrix=matrix,
+                offset=offset,
+                output_shape=(output_ny, output_nx),
+                output=layer,
+                order=order,
+                mode="mirror",
+                prefilter=order > 1,
+            )
+        else:
+            # Pixels without a value stay a local gap (a cubic spline
+            # spread one NaN over the whole image).
+            layer[...] = resample_with_gaps(image, turned, order)
         layer[outside] = np.nan
-        rotated[index] = layer
 
     x_center = float((x_values[0] + x_values[-1]) / 2.0)
     y_center = float((y_values[0] + y_values[-1]) / 2.0)
@@ -702,6 +698,40 @@ def rotate_stack(
         name=stack.name,
         source_path=stack.source_path,
     )
+
+
+def _outside_source(
+    matrix: np.ndarray,
+    offset: np.ndarray,
+    source_shape: tuple[int, int],
+    output_shape: tuple[int, int],
+) -> np.ndarray:
+    """The output pixels of an affine transform (``matrix``, ``offset``,
+    as ``ndimage.affine_transform`` takes them) whose source position lies
+    outside the image: beyond the first or last pixel centre by more than
+    a millionth of a pixel (rounding put the border of a quarter turn just
+    outside). Computed in blocks of about a million output pixels: the
+    positions of every output pixel at once took four arrays of the
+    output's size."""
+    ny, nx = source_shape
+    output_ny, output_nx = output_shape
+    tolerance = 1e-6
+    outside = np.empty((output_ny, output_nx), dtype=bool)
+    out_cols = np.arange(output_nx, dtype=np.float64)[None, :]
+    block = max(1, (1 << 20) // max(1, output_nx))
+    for first in range(0, output_ny, block):
+        out_rows = np.arange(
+            first, min(first + block, output_ny), dtype=np.float64
+        )[:, None]
+        source_rows = matrix[0, 0] * out_rows + matrix[0, 1] * out_cols + offset[0]
+        source_cols = matrix[1, 0] * out_rows + matrix[1, 1] * out_cols + offset[1]
+        outside[first:first + out_rows.shape[0]] = (
+            (source_rows < -tolerance)
+            | (source_rows > ny - 1 + tolerance)
+            | (source_cols < -tolerance)
+            | (source_cols > nx - 1 + tolerance)
+        )
+    return outside
 
 
 def _linear_axis_step(values: np.ndarray, axis: str) -> float:
