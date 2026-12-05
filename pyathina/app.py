@@ -190,6 +190,7 @@ from pyathina.io import (
 from pyathina.lineprofile import LineProfileWindow
 from pyathina import chunks as chunk_ops
 from pyathina.chunks import ChunkRunCancelled
+from pyathina.cursors import wait_cursor
 from pyathina.models import ImageStack
 from pyathina.xpsprofile import XPSProfileWindow
 from pyathina.processing import available_worker_count
@@ -3200,7 +3201,7 @@ class MainWindow(
         thread = threading.Thread(target=write, name="pyathina-save")
         dialog = None
         self._saving = True
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             thread.start()
             started = time.monotonic()
@@ -4068,7 +4069,7 @@ class MainWindow(
         added: list[str] = []
 
         def load() -> None:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.setOverrideCursor(wait_cursor())
             try:
                 stack = load_stacks_from_files(
                     matches,
@@ -5299,7 +5300,7 @@ class MainWindow(
                 )
             return fft_magnitude_stack(stack, source_name=item.name)
 
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             result = self._per_chunk(item, transform)
             region_pixel = (
@@ -7424,7 +7425,7 @@ class MainWindow(
                 return first
             return operation(chunk)
 
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             return full.map_chunks(run, primary=primary, progress=progress)
         finally:
@@ -11235,7 +11236,7 @@ class MainWindow(
         if context is None:
             return
         item, _display = context
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             result = chunk_ops.reduce_chunks(item.full_stack, how)
         finally:
@@ -11312,7 +11313,7 @@ class MainWindow(
             return
         mask, geometry_metadata, _roi = region
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             result = chunk_ops.tz_map(item.full_stack, mask, statistic=mode)
         finally:

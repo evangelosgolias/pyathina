@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.cursors import wait_cursor
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
@@ -599,7 +600,7 @@ class ParticleAnalysisWindow(QMainWindow):
     def update_analysis(self) -> None:
         """Run segmentation, refresh overlays, diagnostics, and measurements."""
         error = None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(wait_cursor())
         try:
             try:
                 self.result = analyze_particles(

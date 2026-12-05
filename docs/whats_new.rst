@@ -7,6 +7,21 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* On the Mac athina no longer quits when it shows the wait cursor: **FFT**
+  (Shift+F) in an image window did so every time, and **Save experiment**,
+  **Load files matching a pattern**, an operation run on every chunk of 4D
+  data, **Average chunks**, **Sum chunks**, the **t–z map** and **Particle
+  analysis** could, as could the four-way arrow over a drawn shape. Qt
+  6.11 draws these cursors from pictures that carry a colour profile and
+  handed macOS a colour space it had already released. athina now makes
+  them from the same pictures without the profile; they look the same.
+
 1.13.3 — 5 December 2026
 ------------------------
 

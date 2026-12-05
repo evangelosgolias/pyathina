@@ -94,6 +94,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
+from pyathina.cursors import safe_cursor
 from pyathina.color_wheel import (
     WHEEL_MARGIN,
     WHEEL_RADIUS,
@@ -1505,7 +1506,7 @@ class DrawingItem(pg.GraphicsObject):
         elif handle is not None:
             cursor = Qt.CursorShape.CrossCursor
         else:
-            cursor = Qt.CursorShape.SizeAllCursor
+            cursor = safe_cursor(Qt.CursorShape.SizeAllCursor)
         self.setCursor(cursor)
 
     def mouseClickEvent(self, event) -> None:  # noqa: N802 (pyqtgraph API)
