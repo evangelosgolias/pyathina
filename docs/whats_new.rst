@@ -7,8 +7,8 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.13.1 — 5 December 2026
+------------------------
 
 Changed
 ~~~~~~~
@@ -45,7 +45,7 @@ Fixed
   are not evenly spaced, and **Fit angles** shows the angles the fit uses.
 * **Fit XMLD map** with a model it does not solve exactly (the default and
   the other sine and cosine of 2x are) could end in a local minimum on some
-  pixels: on one in eight, with up to four times the best chi-square, for a
+  pixels, a far worse fit than the best one: on one pixel in eight for a
   model with a second harmonic in a test. Each pixel is now also fitted from
   the exact fit of K0 + K1·sin(2(x + K2)), which found the best fit of 25
   starts spread over the phase on every pixel of five models.
