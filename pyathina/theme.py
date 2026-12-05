@@ -27,6 +27,12 @@ import json
 
 import pyqtgraph as pg
 
+from pyathina.colormaps import read_matplotlib_maps_without_pyplot
+
+# Every module that makes a colour bar imports this one: their colormap
+# menus list matplotlib's colormaps without importing matplotlib.pyplot.
+read_matplotlib_maps_without_pyplot()
+
 
 ROLE_PROPERTY = "pyathina_role"
 ROLE_STYLE_PROPERTY = "pyathina_role_style"

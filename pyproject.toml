@@ -23,6 +23,9 @@ dependencies = [
     "psutil",
     "h5py",
     "igor2",
+    # Its colormaps in the colormap menu of images (pyqtgraph lists them
+    # when matplotlib is installed); loaded only when that menu opens.
+    "matplotlib",
     "tifffile",
     "pillow",
     "opencv-python-headless",

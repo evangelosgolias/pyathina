@@ -71,6 +71,10 @@ The pane groups persistent defaults into five tabs:
 the controls; choose Apply or OK to save the reset. **Cancel** discards changes
 made since the last Apply.
 
+Right-click the colour bar of an image window for its colormaps: pyqtgraph's
+preset gradients, its local and CET maps, and matplotlib's, by family
+(Sequential, Diverging, Cyclic, Qualitative, Miscellaneous and others).
+
 Native experiments and named workplace layouts retain each image window's
 colormap, contrast limits, contrast mode and display toggles. Saved project
 appearance takes precedence over application defaults. Numerical image values

@@ -1,11 +1,21 @@
-"""Colormaps used by athina that pyqtgraph does not ship.
+"""Colormaps used by athina that pyqtgraph does not ship, and matplotlib's
+colormaps in pyqtgraph's colormap menu.
 
-Tables are sampled from matplotlib so athina does not depend on it at run
-time; linear interpolation between the stored nodes reproduces the original
-510-entry tables to within 2/255 per channel.
+``twilight_shifted`` is sampled from matplotlib, so it needs no matplotlib:
+linear interpolation between the stored nodes reproduces the original
+510-entry table to within 2/255 per channel.
+
+pyqtgraph's colormap menu (right-click on an image's colour bar) lists
+matplotlib's colormaps when matplotlib is installed, and reads them through
+``matplotlib.pyplot``, whose first import builds matplotlib's font cache:
+11 s the first time, which the menu did when the first image window opened.
+:func:`read_matplotlib_maps_without_pyplot` gives pyqtgraph readers that
+take the same maps, under the same names, from ``matplotlib.colormaps``.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pyqtgraph as pg
@@ -38,3 +48,89 @@ def twilight_shifted() -> pg.ColorMap:
     colors = np.asarray(_TWILIGHT_SHIFTED_RGB, dtype=np.ubyte)
     positions = np.linspace(0.0, 1.0, len(colors))
     return pg.ColorMap(positions, colors, name="twilight_shifted")
+
+
+# ---------------------------------------------------- matplotlib's colormaps
+# pyqtgraph's own readers, which the ones below replace (kept to compare).
+PYQTGRAPH_READERS: dict[str, Callable] = {}
+
+
+def matplotlib_map_names() -> list[str]:
+    """The names of matplotlib's colormaps, as ``pyplot.colormaps()`` gives
+    them (an empty list without matplotlib)."""
+    try:
+        import matplotlib
+    except ModuleNotFoundError:
+        return []
+    return list(matplotlib.colormaps)
+
+
+def colormap_from_matplotlib(name: str) -> pg.ColorMap | None:
+    """matplotlib's colormap ``name`` as a pyqtgraph ColorMap, made as
+    ``pyqtgraph.colormap.getFromMatplotlib`` makes it (pyqtgraph 0.14), from
+    ``matplotlib.colormaps``. None without matplotlib; ValueError for a name
+    matplotlib does not have, as ``pyplot.get_cmap`` gives."""
+    try:
+        import matplotlib
+    except ModuleNotFoundError:
+        return None
+    if name not in matplotlib.colormaps:
+        raise ValueError(f"{name!r} is not a matplotlib colormap.")
+    col_map = matplotlib.colormaps[name]
+    cmap = None
+    if hasattr(col_map, "_segmentdata"):  # LinearSegmentedColormap
+        data = col_map._segmentdata
+        if "red" in data and isinstance(data["red"], (Sequence, np.ndarray)):
+            positions = set()  # every channel's handle positions
+            for key in ("red", "green", "blue"):
+                for entry in data[key]:
+                    positions.add(entry[0])
+            col_data = np.zeros((len(positions), 4))
+            col_data[:, -1] = sorted(positions)
+            for index, key in enumerate(("red", "green", "blue")):
+                handles = np.zeros(len(data[key]))
+                values = np.zeros(len(data[key]))
+                for index2, entry in enumerate(data[key]):
+                    handles[index2] = entry[0]
+                    values[index2] = entry[1]
+                col_data[:, index] = np.interp(col_data[:, 3], handles, values)
+            cmap = pg.ColorMap(pos=col_data[:, -1], color=255 * col_data[:, :3] + 0.5)
+        elif "red" in data and isinstance(data["red"], Callable):
+            # Defined by functions of the position (gnuplot and the like).
+            col_data = np.zeros((64, 4))
+            col_data[:, -1] = np.linspace(0.0, 1.0, 64)
+            for index, key in enumerate(("red", "green", "blue")):
+                col_data[:, index] = np.clip(data[key](col_data[:, -1]), 0, 1)
+            cmap = pg.ColorMap(pos=col_data[:, -1], color=255 * col_data[:, :3] + 0.5)
+    elif hasattr(col_map, "colors"):  # ListedColormap
+        col_data = np.array(col_map.colors)
+        cmap = pg.ColorMap(
+            name=name,
+            pos=np.linspace(0.0, 1.0, col_data.shape[0]),
+            color=255 * col_data[:, :3] + 0.5,
+        )
+    if cmap is not None:
+        cmap.name = name
+        pg.colormap._mapCache[name] = cmap
+    return cmap
+
+
+def read_matplotlib_maps_without_pyplot() -> None:
+    """Make pyqtgraph read matplotlib's colormaps with
+    :func:`matplotlib_map_names` and :func:`colormap_from_matplotlib`
+    (once; the other sources stay pyqtgraph's own)."""
+    module = pg.colormap
+    if getattr(module.listMaps, "_reads_matplotlib_directly", False):
+        return
+    pyqtgraph_list_maps = module.listMaps
+    PYQTGRAPH_READERS.update(listMaps=pyqtgraph_list_maps, getFromMatplotlib=module.getFromMatplotlib)
+
+    def listMaps(source=None):  # noqa: N802 (pyqtgraph's name)
+        if isinstance(source, str) and source.lower() == "matplotlib":
+            return matplotlib_map_names()
+        return pyqtgraph_list_maps(source)
+
+    listMaps.__doc__ = pyqtgraph_list_maps.__doc__
+    listMaps._reads_matplotlib_directly = True
+    module.listMaps = listMaps
+    module.getFromMatplotlib = colormap_from_matplotlib

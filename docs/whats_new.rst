@@ -7,6 +7,22 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* The colormap menu of image windows (right-click on the colour bar) has
+  matplotlib's colormaps, by family (Sequential, Diverging, Cyclic,
+  Qualitative, Miscellaneous and others), in the Mac app too. pyqtgraph
+  lists them only when matplotlib is installed, which athina did not
+  require: they were there when athina ran in a Python that had matplotlib,
+  and missing from the app. athina now requires matplotlib (the app grows by
+  about 60 MB) and reads the colormaps without loading matplotlib's plotting
+  module, which would build matplotlib's font cache the first time, a pause
+  of about 11 s when the first image window opened.
+
 1.13.4 — 5 December 2026
 ------------------------
 
