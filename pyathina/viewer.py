@@ -1257,6 +1257,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         reset_view: bool | None = None,
     ) -> None:
         first_image = self.current_image is None
+        # A view of the whole image follows an image that changes its extent
+        # (rotated, cropped, chunks removed); a zoomed view stays.
+        previous_rect = None if first_image else self._image_rect()
+        showed_whole = not first_image and self.zoomed_area() is None
         previous_levels = self.hist.getLevels()
         self.current_image = np.asarray(image)
         ny, nx = self.current_image.shape
@@ -1275,6 +1279,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.plot.setLabel("left", labels.get("y", "y"))
         self._update_line_profile_band()
         if reset_view is True or (reset_view is None and first_image):
+            self.fit_image_tight()
+        elif showed_whole and rect != previous_rect:
             self.fit_image_tight()
 
     def fit_image_tight(self) -> None:

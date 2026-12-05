@@ -15,7 +15,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
+from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PyQt6.QtWidgets import QApplication, QComboBox, QTableWidget
 
 from pyathina.app import MainWindow
@@ -149,6 +149,36 @@ class DropTests(unittest.TestCase):
         self.assertFalse(enter(viewport, text))  # not datasets: the table's own
         table.setEnabled(False)
         self.assertFalse(enter(viewport, dataset_mime(["spectrum 1"])))
+
+    def test_a_widget_is_asked_once_per_drag(self) -> None:
+        # Which datasets it takes is asked as the drag comes in and at the
+        # drop, not at every move (a list of every spectrum, say).
+        table = QTableWidget(0, 1)
+        asked = []
+
+        def usable(ids):
+            asked.append(list(ids))
+            return [i for i in ids if i.startswith("spectrum")]
+
+        got = []
+        accept_dataset_drops_on(table, usable, got.append)
+        viewport = table.viewport()
+        mime = dataset_mime(["spectrum 1", "image"])
+        self.assertTrue(enter(viewport, mime))
+        for x in range(6, 12):
+            move = QDragMoveEvent(
+                QPoint(x, 5), ACTIONS, mime, Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(viewport, move)
+            self.assertTrue(move.isAccepted())
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(drop(viewport, mime))  # enter and drop: asked again
+        self.assertEqual(got, [["spectrum 1"]])
+        # The next drag is asked about again.
+        self.assertFalse(enter(viewport, dataset_mime(["image"])))
+        self.assertEqual(asked[-1], ["image"])
+        dispose(table)
 
     def test_other_drags_are_not_taken(self) -> None:
         combo = dataset_list("a")

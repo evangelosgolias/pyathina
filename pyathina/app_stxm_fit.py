@@ -237,7 +237,13 @@ class STXMFitMixin:
                 self.statusBar().showMessage(f"{label}: failed.")
                 QMessageBox.warning(self, "Reference fit", f"No maps were made:\n{error}")
                 return
-            folder = self._save_reference_fit(fit, item, stack, folder_name)
+            try:
+                folder = self._save_reference_fit(fit, item, stack, folder_name)
+            except Exception as exc:  # noqa: BLE001 (said, not left running)
+                self.task_center.update_task(task_id, label, 0, 1, state="failed")
+                self.statusBar().showMessage(f"{label}: the maps were not saved.")
+                QMessageBox.warning(self, "Reference fit", f"The maps were not saved:\n{exc}")
+                return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             count = len(fit.references) + (1 if fit.offset is not None else 0) + 1
             message = f"Saved {count} maps of {item.name} in {self.experiment.folder_path(folder.folder_id)}"

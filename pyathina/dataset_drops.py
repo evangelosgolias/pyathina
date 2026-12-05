@@ -192,10 +192,14 @@ class _WidgetDropFilter(QObject):
         self._widget = widget
         self._usable = usable
         self._dropped = dropped
+        # The datasets of the drag over the widget now and those it takes:
+        # asked once as the drag comes in, not at every move.
+        self._drag: tuple[tuple[str, ...], list[str]] | None = None
 
     def eventFilter(self, _watched, event) -> bool:  # noqa: N802 (Qt API)
         kind = event.type()
         if kind == QEvent.Type.DragLeave:
+            self._drag = None
             _set_light(self._widget, False)
             return False
         if kind not in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
@@ -203,7 +207,16 @@ class _WidgetDropFilter(QObject):
         ids = dropped_dataset_ids(event.mimeData())
         if not ids:
             return False  # not datasets: the widget's own handling
-        ids = self._usable(ids) if self._widget.isEnabled() else []
+        if (
+            kind == QEvent.Type.DragMove
+            and self._drag is not None
+            and self._drag[0] == tuple(ids)
+        ):
+            ids = self._drag[1]
+        else:
+            asked = tuple(ids)
+            ids = self._usable(ids) if self._widget.isEnabled() else []
+            self._drag = (asked, ids) if kind != QEvent.Type.Drop else None
         if not ids:
             _set_light(self._widget, False)
             event.ignore()

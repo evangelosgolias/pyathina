@@ -922,6 +922,38 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertLessEqual(y0, rect.top() + 1e-6)
         self.assertGreaterEqual(y1, rect.bottom() - 1e-6)
 
+    def test_a_whole_view_follows_an_image_that_changes_its_size(self) -> None:
+        # Rotate axes (and the like) changes the image in its window: a view
+        # of the whole image fits the new one, so Tight and 1:1 show all of
+        # it; they kept the old view's part of it as a zoom.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 50, 120)), name="rotated")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.app.processEvents()
+        viewer = display.viewer
+        display.set_stack(ImageStack(np.zeros((2, 120, 50)), name="rotated"))
+        self.app.processEvents()
+        self.assertIsNone(viewer.zoomed_area())
+        viewer.fit_tight()
+        rect = viewer._image_rect()
+        target = viewer.plot.vb.targetRect()
+        for got, wanted in zip(
+            (target.left(), target.right(), target.top(), target.bottom()),
+            (rect.left(), rect.right(), rect.top(), rect.bottom()),
+        ):
+            self.assertAlmostEqual(got, wanted, places=6)
+
+        # A zoomed view stays where it was.
+        viewer.plot.vb.setRange(xRange=(5.0, 20.0), yRange=(10.0, 40.0), padding=0.0)
+        self.app.processEvents()
+        display.set_stack(ImageStack(np.zeros((2, 100, 60)), name="rotated"))
+        self.app.processEvents()
+        np.testing.assert_allclose(
+            viewer.plot.vb.viewRange(), [[5.0, 20.0], [10.0, 40.0]], atol=1e-6
+        )
+
     def test_tight_area_tracks_image_aspect_when_window_resizes(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(

@@ -67,7 +67,7 @@ KIND_TIPS = {
 COLORS = ("#0072b2", "#e69f00", "#009e73", "#d55e00", "#cc79a7", "#56b4e9", "#8c6d31", "#7f7f7f")
 COLUMNS = ("Reference", "Kind", "Density", "Shift", "Energies")
 FILE_FILTER = "Spectra (*.txt *.dat *.csv *.xas *.xmu *.nor *.asc *.ref);;All files (*)"
-ENERGY_DECIMALS = 3
+ENERGY_DECIMALS = 3  # 1 meV in eV (6 in keV: energy_decimals)
 # Energies within this of the end of the range typed count as in it: the
 # boxes round to ENERGY_DECIMALS.
 ENERGY_SLACK = 0.5 * 10.0 ** -ENERGY_DECIMALS + 1e-9
@@ -88,6 +88,15 @@ def guess_kind(values) -> str:
     if float(values.max()) < 0.1:
         return "od1"
     return "od"
+
+
+def is_kev(units: str) -> bool:
+    return str(units or "").strip().casefold() == "kev"
+
+
+def energy_decimals(units: str) -> int:
+    """The decimals of the energy boxes: 1 meV, in eV or keV."""
+    return ENERGY_DECIMALS + 3 if is_kev(units) else ENERGY_DECIMALS
 
 
 def in_stack_units(energies, units: str, stack_units: str, name: str) -> np.ndarray:
@@ -116,15 +125,19 @@ class ReferenceRow:
     source: str = ""
     use: bool = True
     color: str = COLORS[0]
+    units: str = ""  # of its energies and shift: the stack's when added
 
-    def reference(self) -> sf.Reference:
+    def reference(self, stack_units: str = "") -> sf.Reference:
+        """The reference, in the stack's units (eV and keV are converted);
+        ValueError when it cannot be."""
+        scale = float(in_stack_units([1.0], self.units, stack_units, self.name)[0])
         return sf.Reference(
             name=self.name,
-            energies=self.energies,
+            energies=self.energies * scale,
             values=self.values,
             kind=self.kind,
             density=self.density if self.kind == "mass" and self.density > 0 else None,
-            shift=self.shift,
+            shift=self.shift * scale,
             source=self.source,
         )
 
@@ -397,6 +410,8 @@ class ReferenceFitWindow(QMainWindow):
             )
             self.lbl_target.setToolTip(item.name)
             self._set_energy_limits(energies, units)
+        for row in self._rows:  # their units, if they had none
+            self._show_row(row)
         self._update_buttons()
         self._update_maps_text()
         self.schedule_try()
@@ -409,6 +424,8 @@ class ReferenceFitWindow(QMainWindow):
         for spin in (self.spin_low, self.spin_high):
             with signals_blocked(spin):
                 value = spin.value()
+                spin.setDecimals(energy_decimals(units))
+                spin.setSingleStep(0.0005 if is_kev(units) else 0.5)
                 spin.setRange(low, high)
                 spin.setSuffix(suffix)
                 spin.setValue(min(max(value, low), high))
@@ -430,7 +447,8 @@ class ReferenceFitWindow(QMainWindow):
         the boxes show rounded counts as in the range)."""
         energies = self.stack_energies()
         low, high = sorted((float(self.spin_low.value()), float(self.spin_high.value())))
-        low, high = low - ENERGY_SLACK, high + ENERGY_SLACK
+        slack = ENERGY_SLACK * 10.0 ** (ENERGY_DECIMALS - self.spin_low.decimals())
+        low, high = low - slack, high + slack
         if energies is None or not np.any(np.isfinite(energies)):
             return (low, high)
         if low <= float(np.nanmin(energies)) and high >= float(np.nanmax(energies)):
@@ -460,7 +478,8 @@ class ReferenceFitWindow(QMainWindow):
         twice = sorted({row.name for row in used if names.count(row.name.casefold()) > 1})
         if twice:
             raise ValueError(f"Two references are named {twice[0]}: rename one (double-click it).")
-        return [row.reference() for row in used]
+        stack_units = self.stack_units()
+        return [row.reference(stack_units) for row in used]
 
     def fit_options(self) -> dict:
         return {
@@ -495,9 +514,11 @@ class ReferenceFitWindow(QMainWindow):
         shift: float = 0.0,
         source: str = "",
         use: bool = True,
+        units: str | None = None,
     ) -> ReferenceRow:
         """Add a reference (its kind guessed from its values when not
-        given); ValueError when it holds no spectrum."""
+        given), its energies and shift in ``units`` (by default the
+        stack's); ValueError when it holds no spectrum."""
         kind = kind if kind in KIND_LABELS else guess_kind(values)
         # Cleaned as the fit will take it (sorted, finite, ≥ 2 energies).
         cleaned = sf.Reference(str(name) or "reference", energies, values, kind="od")
@@ -511,6 +532,7 @@ class ReferenceFitWindow(QMainWindow):
             source=str(source),
             use=bool(use),
             color=self._next_color(),
+            units=str(units if units is not None else self.stack_units()).strip(),
         )
         self._rows.append(row)
         self._add_table_row(row)
@@ -552,13 +574,8 @@ class ReferenceFitWindow(QMainWindow):
         density.setValue(row.density)
         density.setToolTip("The density of the material, for μ/ρ")
         density.setMinimumWidth(density.fontMetrics().horizontalAdvance("00.000 g/cm³") + 34)
-        shift = _ShiftSpin()
-        shift.setRange(-50.0, 50.0)
-        shift.setDecimals(2)
-        shift.setSingleStep(0.05)
-        shift.setSuffix(" eV" if not self.stack_units() else f" {self.stack_units()}")
+        shift = _ShiftSpin()  # its units and steps: _show_row
         shift.setKeyboardTracking(False)
-        shift.setValue(row.shift)
         shift.setToolTip("Added to the reference's energies")
         for widget in (kind, density, shift):
             widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -587,7 +604,17 @@ class ReferenceFitWindow(QMainWindow):
         kind = self.table.cellWidget(index, 1)
         if kind is not None:
             kind.setToolTip(KIND_TIPS[row.kind])
-        units = self.stack_units() or "eV"
+        units = row.units or self.stack_units() or "eV"
+        shift = self.table.cellWidget(index, 3)
+        if shift is not None and shift.suffix() != f" {units}":  # new units
+            kev = is_kev(units)
+            with signals_blocked(shift):
+                shift.setDecimals(5 if kev else 2)
+                shift.setRange(*((-0.05, 0.05) if kev else (-50.0, 50.0)))
+                shift.setSingleStep(0.00005 if kev else 0.05)
+                shift.setSuffix(f" {units}")
+                shift.setValue(row.shift)
+            row.shift = float(shift.value())  # as the box shows it
         low, high = row.energies[0] + row.shift, row.energies[-1] + row.shift
         item = self.table.item(index, 4)
         if item is not None:
@@ -719,8 +746,11 @@ class ReferenceFitWindow(QMainWindow):
     def add_dataset(self, item_id: str) -> ReferenceRow:
         """A saved spectrum as a reference; ValueError when it cannot be."""
         name, energies, values, units, path = self._spectrum_for(str(item_id))
-        energies = in_stack_units(energies, units, self.stack_units(), name)
-        return self.add_reference(name, energies, values, source=path or name)
+        stack_units = self.stack_units()
+        energies = in_stack_units(energies, units, stack_units, name)
+        return self.add_reference(
+            name, energies, values, source=path or name, units=stack_units or units
+        )
 
     def dataset_menu(self) -> QMenu:
         """The saved spectra, to add one."""
@@ -762,6 +792,8 @@ class ReferenceFitWindow(QMainWindow):
                 density=float(reference.density or 0.0),
                 shift=reference.shift,
                 source=reference.source,
+                # The units of the stack it was fitted on.
+                units=str(record.get("z_units") or "").strip() or None,
             )
         with signals_blocked(self.chk_nonnegative), signals_blocked(self.chk_offset):
             self.chk_nonnegative.setChecked(bool(record.get("nonnegative", True)))
@@ -771,6 +803,7 @@ class ReferenceFitWindow(QMainWindow):
             with signals_blocked(self.spin_low), signals_blocked(self.spin_high):
                 self.spin_low.setValue(float(span[0]))
                 self.spin_high.setValue(float(span[1]))
+        self._update_maps_text()  # the offset may have changed
         self.schedule_try()
         return len(rows)
 
@@ -798,6 +831,9 @@ class ReferenceFitWindow(QMainWindow):
         plot = self.plot_widget.getPlotItem()
         plot.clear()
         self.legend.clear()
+        # An ROI's fit fixed the ranges (room for the legend): follow the
+        # curves again unless it does so once more.
+        plot.enableAutoRange()
         item = self.target_item()
         energies = self.stack_energies()
         units = self.stack_units()
@@ -818,7 +854,7 @@ class ReferenceFitWindow(QMainWindow):
         if found is None:
             for row in used:
                 try:
-                    values = row.reference().at(energies)
+                    values = row.reference(units).at(energies)
                 except ValueError:
                     continue
                 peak = np.nanmax(np.abs(values)) if np.any(np.isfinite(values)) else 0.0

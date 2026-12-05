@@ -165,7 +165,9 @@ Fixed
 * **1:1** and **Tight** in an image window (and the XMCD window) no longer
   go back to the whole image: with 1:1 a zoomed view stays where it is, with
   square pixels (and stays there when 1:1 is turned off); Tight fits the
-  window to the area zoomed to, or to the whole image when not zoomed.
+  window to the area zoomed to, or to the whole image when not zoomed. A
+  view of the whole image now follows an image that changes its size in its
+  window (Rotate axes, Remove chunks…).
 
 1.10.0 — 1 December 2026
 ------------------------

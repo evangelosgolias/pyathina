@@ -48,14 +48,14 @@ FEO, FE2O3 = spectrum(707.0), spectrum(709.0)
 OD = FEO[:, None, None] * T1 + FE2O3[:, None, None] * T2
 
 
-def od_stack(name: str = "Fe_od", energies=E) -> ImageStack:
+def od_stack(name: str = "Fe_od", energies=E, units: str = "eV") -> ImageStack:
     array = xr.DataArray(
         OD.astype(np.float32),
         dims=("z", "y", "x"),
         coords={
             "z": xr.DataArray(
                 np.asarray(energies, dtype=float), dims=("z",),
-                attrs={"long_name": "Photon energy", "units": "eV"},
+                attrs={"long_name": "Photon energy", "units": units},
             ),
             "y": np.arange(12.0),
             "x": np.arange(16.0),
@@ -297,6 +297,15 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         window.spin_high.setValue(705.4)
         window.refresh_try()
         self.assertIn("more energies than unknowns", window.lbl_try.text())
+        # The ROI's fit fixed the ranges (room for the legend); without an
+        # ROI the references are drawn in ranges that follow them again.
+        window.use_all_energies()
+        window.refresh_try()
+        self.assertFalse(any(plot.vb.autoRangeEnabled()))
+        self.display.viewer.clear_roi()
+        window.refresh_try()
+        self.assertIn("Draw an ROI on Fe_od", window.lbl_try.text())
+        self.assertTrue(all(plot.vb.autoRangeEnabled()))
 
     def test_fit_all_saves_the_maps_in_a_new_folder(self) -> None:
         window = self.open_with_references()
@@ -338,10 +347,12 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         window = self.open_with_references()
         window.table.cellWidget(1, 3).setValue(0.3)
         window.spin_low.setValue(702.0)
+        window.chk_offset.setChecked(True)
         (folder,) = self.fit_all(window)
         maps = {item.name: item for item in self.window.experiment.items(folder.folder_id)}
         window.clear_references()
         window.chk_nonnegative.setChecked(False)
+        window.chk_offset.setChecked(False)
         window.use_all_energies()
         window.set_target(None)  # as a new window, or one on another stack
         self.window.display_experiment_item(maps["Fe2O3_mu"].item_id)
@@ -355,6 +366,8 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.assertAlmostEqual(rows[1].shift, 0.3)
         self.assertEqual(window.table.cellWidget(1, 2).value(), DENSITY)
         self.assertTrue(window.chk_nonnegative.isChecked())
+        self.assertTrue(window.chk_offset.isChecked())
+        self.assertIn(", the offset and the residual", window.lbl_maps.text())
         self.assertAlmostEqual(window.spin_low.value(), 702.0)
         self.assertEqual(window.target_id, self.item_id)
         # Its OD stack gone: the references still come back, and it says so.
@@ -366,6 +379,22 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.assertEqual(len(window.rows()), 2)
         self.assertIn("Fe_od it was fitted on is no longer in the experiment", window.lbl_status.text())
         self.assertFalse(window.btn_fit.isEnabled())
+
+    def test_maps_that_cannot_be_saved_are_said(self) -> None:
+        window = self.open_with_references()
+        failing = patch.object(
+            type(self.window), "_save_reference_fit", side_effect=RuntimeError("no room")
+        )
+        with failing, patch.object(QMessageBox, "warning") as warning:
+            window.btn_fit.click()
+            end = time.monotonic() + 30.0
+            while not warning.called and time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+        self.assertIn("The maps were not saved:\nno room", warning.call_args.args[2])
+        rows = self.window.task_center._rows
+        self.assertTrue(any(bar.format() == "Failed" for _title, bar in rows.values()))
+        self.assertEqual(window.btn_fit.text(), "Fit all")
 
     def test_what_stops_a_fit_is_said_before_it_runs(self) -> None:
         window = self.open_with_references()
@@ -393,3 +422,35 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         low, high = window.energy_range()
         self.assertLess(low, energies[1])
         self.assertGreater(high, energies[-1])
+
+    def test_references_keep_their_units(self) -> None:
+        # A reference's energies and shift are in the units of the stack it
+        # was added on; another stack in keV takes them converted, and the
+        # boxes keep 1 meV.
+        window = self.open_with_references()
+        window.table.cellWidget(0, 3).setValue(0.4)
+        kev = self.window.add_stack_to_experiment(od_stack("Fe_keV", E / 1000.0, "keV"))
+        self.window.display_experiment_item(kev)
+        self.activate(kev)
+        self.open()
+        self.assertEqual(window.target_id, kev)
+        self.assertEqual(window.spin_low.decimals(), 6)
+        self.assertAlmostEqual(window.spin_low.value(), 0.7)
+        shift = window.table.cellWidget(0, 3)
+        self.assertEqual(shift.text(), "+0.40 eV")  # as it was added
+        self.assertEqual(window.table.item(0, 4).text(), "690.4–730.4 eV")
+        feo, fe2o3 = window.references()
+        self.assertAlmostEqual(feo.shift, 0.0004)
+        np.testing.assert_allclose(feo.at(E / 1000.0), spectrum(707.4), rtol=1e-6)
+        np.testing.assert_allclose(fe2o3.at(E / 1000.0), FE2O3, rtol=1e-6)
+        window.refresh_try()
+        self.assertEqual(len(window.plot_widget.getPlotItem().listDataItems()), 2)
+        # A spectrum added on the keV stack: in keV, its shift to 0.01 meV.
+        row = window.add_reference("keV spectrum", E / 1000.0, FEO)
+        self.assertEqual(row.units, "keV")
+        self.assertEqual(window.table.cellWidget(2, 3).text(), "+0.00000 keV")
+        # One energy fewer, to 1 meV: the energy just below is left out.
+        window.spin_low.setValue(E[1] / 1000.0)
+        low, _high = window.energy_range()
+        self.assertGreater(low, E[0] / 1000.0)
+        self.assertLess(low, E[1] / 1000.0)

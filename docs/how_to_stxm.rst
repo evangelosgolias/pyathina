@@ -121,7 +121,10 @@ References
 ``Shift``
    Added to the reference's energies, for a spectrum measured on another
    beamline or taken from a table, often a few tenths of an eV off. Energies
-   outside a reference's range, shift included, are left out of the fit.
+   outside a reference's range, shift included, are left out of the fit. A
+   reference keeps the energy units of the stack it was added on (shown in
+   its row); on a stack in keV a reference in eV is converted, and the
+   other way round.
 ``Amounts``
    ``Not negative`` keeps every amount at zero or above (non-negative least
    squares, as aXis2000). ``Constant offset in each pixel`` adds a constant
