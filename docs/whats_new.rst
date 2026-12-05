@@ -105,7 +105,9 @@ Fixed
   keeps Igor's limit of 1 to 32767 (``Smooth 1e9`` froze athina) and
   ``Histogram/B=5`` with no interquartile range uses Sturges' bins (they
   were 1 wide whatever the data's scale); an infinite count gives an error
-  instead of a Python traceback.
+  instead of a Python traceback. ``IndexSort`` stops at an index with NaN
+  or INF values (on a Mac with Apple silicon a NaN was taken as point 0,
+  repeating a value).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

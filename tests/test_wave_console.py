@@ -807,6 +807,10 @@ class IgorEmulationTests(_ConsoleCase):
                 output = self.run_lines(line)
                 self.assertIn(message, output)
                 self.assertNotIn("Traceback", output)
+        # A NaN in IndexSort's index became point 0 on Apple silicon.
+        output = self.run_lines("Make/O ixnan = {NaN, 0}; Make/O/N=2 tgt = p + 10; IndexSort ixnan, tgt")
+        self.assertIn("IndexSort: the index wave 'ixnan' has NaN or INF values", output)
+        self.assertEqual(self.printed("Print tgt"), ["tgt[0]= {10,11}"])
         # Deleting an infinite count deletes to the end of the wave.
         self.assertEqual(self.printed("DeletePoints 3, inf, w10; Print w10"), ["w10[0]= {0,1,2}"])
         # Freedman-Diaconis bins with no interquartile range were 1 wide

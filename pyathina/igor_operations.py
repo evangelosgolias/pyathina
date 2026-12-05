@@ -1821,7 +1821,12 @@ def op_indexsort(runtime, cursor, name) -> None:
     cursor.expect(",")
     items = cursor.waves()
     cursor.end()
-    order = np.asarray(round_away(np.asarray(runtime.read(index_item).values).ravel()), dtype=np.int64)
+    raw = np.asarray(runtime.read(index_item).values, dtype=np.float64).ravel()
+    if not np.all(np.isfinite(raw)):
+        # Cast to integers, NaN became point 0 on Apple silicon (and a
+        # number beyond any wave elsewhere): repeated values, no error.
+        raise IgorError(f"IndexSort: the index wave '{index_item.name}' has NaN or INF values")
+    order = np.asarray(round_away(raw), dtype=np.int64)
     for item in items:
         wave = runtime.read(item)
         igor = _to_igor_array(np.asarray(wave.values), dims_of(wave))
