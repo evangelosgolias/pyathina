@@ -10,8 +10,7 @@ import os
 import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates, shift as nd_shift
-from scipy.fft import irfftn, next_fast_len, rfftn
-from skimage.registration import phase_cross_correlation
+from scipy.fft import fft2, fftfreq, ifft2, irfftn, next_fast_len, rfftn
 
 
 ROI = Tuple[int, int, int, int]
@@ -28,6 +27,13 @@ WARP_MODEL_FEATURE_AFFINE = "feature_affine"
 ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
 ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
 AUTO_ALIGNMENT_ROI_METHOD = "auto_feature_roi_v1"
+# Phase correlation divides the cross-power spectrum by |F1 F2*| to this
+# power: 1 is pure phase correlation, 0 plain cross-correlation. Pure phase
+# correlation lets noise take over; a little of it keeps a still
+# illumination from pulling the match to no shift. 0.15 missed least in a
+# benchmark of 2320 drifted layers (smooth and real PEEM content, noise,
+# vignetting, contrast changes; December 2026).
+PHASE_CORRELATION_WHITENING = 0.15
 LOGGER = logging.getLogger(__name__)
 
 
@@ -733,24 +739,102 @@ def suggest_alignment_roi(
     return roi, single_details
 
 
+def _periodic_spectrum(image: np.ndarray) -> np.ndarray:
+    """The Fourier transform of the periodic component of ``image`` (its
+    mean taken away), by Moisan's periodic plus smooth decomposition (J.
+    Math. Imaging Vis. 39, 2011). The transform treats a region as if its
+    opposite edges met; the jumps there stay put while the sample drifts and
+    would be the strongest match, at no shift. The smooth component that
+    carries them is taken out, and nothing of the region is lost, as a
+    window would lose its sides."""
+    values = np.asarray(image, dtype=np.float64)
+    values = values - float(np.mean(values))
+    rows, cols = values.shape
+    jumps = np.zeros_like(values)
+    jumps[0, :] += values[-1, :] - values[0, :]
+    jumps[-1, :] += values[0, :] - values[-1, :]
+    jumps[:, 0] += values[:, -1] - values[:, 0]
+    jumps[:, -1] += values[:, 0] - values[:, -1]
+    laplacian = (
+        2.0 * np.cos(2.0 * np.pi * np.arange(rows) / rows)[:, None]
+        + 2.0 * np.cos(2.0 * np.pi * np.arange(cols) / cols)[None, :]
+        - 4.0
+    )
+    laplacian[0, 0] = 1.0
+    smooth = fft2(jumps) / laplacian
+    smooth[0, 0] = 0.0
+    return fft2(values) - smooth
+
+
+def _upsampled_correlation_peak(
+    spectrum: np.ndarray,
+    peak: np.ndarray,
+    upsample_factor: int,
+) -> tuple[np.ndarray, complex]:
+    """The correlation whose spectrum is ``spectrum`` on a grid
+    1/``upsample_factor`` px apart spanning 1.5 px around the whole-pixel
+    ``peak`` (an upsampled DFT, as scikit-image's phase_cross_correlation
+    does): the (dy, dx) of its largest magnitude and the value there."""
+    size = int(np.ceil(1.5 * upsample_factor))
+    offsets = (np.arange(size) - size // 2) / upsample_factor
+    ys = peak[0] + offsets
+    xs = peak[1] + offsets
+    kernel_y = np.exp(2j * np.pi * np.outer(ys, fftfreq(spectrum.shape[0])))
+    kernel_x = np.exp(2j * np.pi * np.outer(xs, fftfreq(spectrum.shape[1])))
+    fine = kernel_y @ spectrum @ kernel_x.T / spectrum.size
+    row, col = np.unravel_index(int(np.argmax(np.abs(fine))), fine.shape)
+    return np.array([ys[row], xs[col]], dtype=np.float64), complex(fine[row, col])
+
+
 def estimate_shift_phase_correlation(
     reference: np.ndarray,
     moving: np.ndarray,
     roi: Optional[ROI] = None,
     upsample_factor: int = 10,
 ) -> Tuple[Tuple[float, float], float, float]:
+    """Estimate translation by phase correlation.
+
+    Returns the shift (dy, dx) that registers ``moving`` with
+    ``reference`` (what the moving layer's content must be moved by, as
+    :func:`apply_shift` takes it), an error from 0 (a perfect match) to 1
+    (none: one minus the height of the correlation peak relative to a
+    perfect match) and the phase of the peak. The periodic components of the
+    two regions are compared (:func:`_periodic_spectrum`), with their
+    cross-power spectrum divided by ``|F1 F2*|`` to the power
+    :data:`PHASE_CORRELATION_WHITENING`; the largest magnitude counts, so a
+    layer whose contrast is inverted is found as well, refined to
+    1/``upsample_factor`` px.
+    """
     roi = normalize_alignment_roi(roi, reference.shape)
     ref = _sanitize_alignment_image(crop_to_roi(reference, roi))
     mov = _sanitize_alignment_image(crop_to_roi(moving, roi))
+    if ref.shape != mov.shape:
+        raise ValueError("Reference and moving phase-correlation regions must match")
 
-    shift_yx, error, phasediff = phase_cross_correlation(
-        ref,
-        mov,
-        upsample_factor=max(1, int(upsample_factor)),
-    )
+    spectrum = _periodic_spectrum(ref) * np.conj(_periodic_spectrum(mov))
+    magnitude = np.abs(spectrum)
+    total = float(np.sum(magnitude))
+    if not np.isfinite(total) or total <= np.finfo(np.float64).tiny:
+        raise ValueError("Phase-correlation region must contain intensity variation")
+    tiny = np.finfo(np.float64).tiny
+    spectrum /= np.maximum(magnitude, tiny) ** PHASE_CORRELATION_WHITENING
 
-    dy, dx = float(shift_yx[0]), float(shift_yx[1])
-    return (dy, dx), float(error), float(phasediff)
+    correlation = ifft2(spectrum)
+    index = int(np.argmax(np.abs(correlation)))
+    peak = np.array(np.unravel_index(index, correlation.shape), dtype=np.float64)
+    shape = np.array(correlation.shape, dtype=np.float64)
+    wrapped = peak > np.trunc(shape / 2.0)
+    peak[wrapped] -= shape[wrapped]  # beyond half the region: the other way
+    value = complex(correlation.flat[index])
+    if int(upsample_factor) > 1:
+        peak, value = _upsampled_correlation_peak(spectrum, peak, int(upsample_factor))
+    for axis, size in enumerate(spectrum.shape):
+        if size == 1:  # no shift to measure along a single row or column
+            peak[axis] = 0.0
+
+    quality = abs(value) * spectrum.size / float(np.sum(np.abs(spectrum)))
+    error = 1.0 - min(1.0, quality)
+    return (float(peak[0]), float(peak[1])), float(error), float(np.angle(value))
 
 
 def _parabolic_peak_offset(

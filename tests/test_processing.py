@@ -22,6 +22,7 @@ from pyathina.processing import (
     available_worker_count,
     estimate_feature_transform,
     estimate_shift_correlation,
+    estimate_shift_phase_correlation,
     suggest_alignment_roi,
     suggest_alignment_rois,
 )
@@ -280,6 +281,95 @@ class CorrelationAlignmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhaseCorrelationTests(unittest.TestCase):
+    """Phase correlation measures a drift whatever the edges of the region,
+    a still illumination or an inverted contrast. scikit-image's, used
+    before, compared the region as if its opposite edges met; those edges do
+    not move with the sample, so it often found no drift at all."""
+
+    @staticmethod
+    def _sample(size: int, margin: int, seed: int = 7) -> np.ndarray:
+        """Smooth spots on a background, larger than the region by margin
+        on each side, so a drift brings new content in at the edges, as in
+        a microscope."""
+        rng = np.random.default_rng(seed)
+        side = size + 2 * margin
+        image = np.zeros((side, side))
+        for _ in range(60):
+            y, x = rng.integers(4, side - 4, size=2)
+            image[y - 2 : y + 3, x - 2 : x + 3] += rng.uniform(0.5, 1.5)
+        texture = gaussian_filter(rng.normal(size=image.shape), 3)
+        return gaussian_filter(image, 1.5) + 0.3 * texture + 2.0
+
+    def _drifted(self, drift, size: int = 128, margin: int = 16, seed: int = 7):
+        sample = self._sample(size, margin, seed)
+        moved = nd_shift(sample, drift, order=3, mode="nearest")
+        region = (slice(margin, margin + size), slice(margin, margin + size))
+        return sample[region], moved[region]
+
+    def test_a_drift_is_measured_whatever_the_edges_of_the_region(self) -> None:
+        for drift in ((2.3, -1.7), (-4.6, 3.2), (0.4, 5.5)):
+            with self.subTest(drift=drift):
+                reference, moving = self._drifted(drift)
+                shift, error, _phase = estimate_shift_phase_correlation(
+                    reference.astype(np.float32), moving.astype(np.float32)
+                )
+                np.testing.assert_allclose(shift, -np.array(drift), atol=0.15)
+                # The error says how well the regions match: an unrelated
+                # region matches worse.
+                unrelated = self._drifted(drift, seed=8)[1]
+                self.assertLess(
+                    error, estimate_shift_phase_correlation(reference, unrelated)[1]
+                )
+
+    def test_a_still_illumination_does_not_pull_the_match_to_no_shift(self) -> None:
+        size, margin, drift = 128, 16, np.array([3.4, -2.6])
+        sample = self._sample(size, margin)
+        moved = nd_shift(sample, drift, order=3, mode="nearest")
+        yy, xx = np.mgrid[0 : size + 2 * margin, 0 : size + 2 * margin] / (size + 2 * margin)
+        vignette = np.exp(-((yy - 0.45) ** 2 + (xx - 0.55) ** 2) / 0.18) * (0.7 + 0.6 * xx)
+        region = (slice(margin, margin + size), slice(margin, margin + size))
+        shift, _error, _phase = estimate_shift_phase_correlation(
+            (sample * vignette)[region], (moved * vignette)[region]
+        )
+        np.testing.assert_allclose(shift, -drift, atol=0.2)
+
+    def test_a_layer_with_inverted_contrast_is_found(self) -> None:
+        reference, moving = self._drifted((-1.5, 2.5))
+        shift, _error, _phase = estimate_shift_phase_correlation(
+            reference, 2.0 * moving.mean() - moving
+        )
+        np.testing.assert_allclose(shift, [1.5, -2.5], atol=0.15)
+
+    def test_a_whole_pixel_shift_that_wraps_around_is_measured(self) -> None:
+        image = gaussian_filter(np.random.default_rng(3).normal(size=(96, 96)), 2, mode="wrap")
+        shift, error, _phase = estimate_shift_phase_correlation(
+            image, np.roll(image, (3, -5), axis=(0, 1)), upsample_factor=20
+        )
+        np.testing.assert_allclose(shift, [-3.0, 5.0], atol=0.05)
+        self.assertLess(error, 0.05)
+
+    def test_a_flat_region_has_no_drift_to_measure(self) -> None:
+        flat = np.full((32, 32), 5.0, dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "intensity variation"):
+            estimate_shift_phase_correlation(flat, flat)
+
+    def test_phase_drift_correction_removes_the_drift_of_a_stack(self) -> None:
+        sample = self._sample(128, 16)
+        moved = np.array([(0.0, 0.0), (2.0, -3.0), (-3.5, 4.0), (5.0, 1.5)])
+        region = (slice(16, 144), slice(16, 144))
+        stack = np.stack(
+            [nd_shift(sample, step, order=3, mode="nearest")[region] for step in moved]
+        ).astype(np.float32)
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                _aligned, shifts, _transforms, models = align_stack_to_reference(
+                    stack, method=ALIGNMENT_METHOD_PHASE, num_workers=workers
+                )
+                self.assertFalse(any("fallback" in model for model in models), models)
+                np.testing.assert_allclose(shifts, -moved, atol=0.2)
 
 
 class DriftMatricesTests(unittest.TestCase):

@@ -235,7 +235,11 @@ Drift correction
    experiments.
 
 ``Phase``
-   Uses phase correlation for translation-only drift correction.
+   Uses phase correlation for translation-only drift correction. It
+   leaves out the edges of the region and evens out the spectrum only
+   partly, so noise and an illumination that stays put do not take over,
+   and it also finds a layer whose contrast is inverted, which
+   ``Correlation`` does not.
 
 ``Reference frame``
    Chooses the layer used as the drift reference. It follows the displayed

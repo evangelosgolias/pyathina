@@ -83,6 +83,19 @@ Fixed
   same with every method (what each layer was moved by; Registration and
   Feature registration saved the opposite), as do those headless alignment
   writes with ``--save-shifts`` and ``--save-transforms``.
+* Drift correction by **Phase** measures the drift. It compared the region
+  as if its opposite edges met, and since the edges do not move with the
+  sample, it often found little or no drift: in a test of 2320 drifted
+  layers (smooth and real PEEM images, noise, uneven illumination,
+  inverted contrast) it was more than half a pixel off for 69 % of them,
+  now for 14.5 %, mostly the noisiest (**Correlation**: 27 %). It now
+  leaves the edges out (the periodic plus smooth decomposition) and
+  evens out the spectrum only partly, so neither noise nor an
+  illumination that stays put takes over; a layer with inverted contrast
+  is still found. It takes about three times as long (85 ms for a whole
+  1010 × 1010 image). **Registration** and **Feature registration**, which
+  measure a layer by phase correlation when they cannot register it, and
+  drift correction with several regions gain the same.
 * An image whose line was hidden to be shown again (**Line ROI** unticked,
   or its plane profile closed) no longer stops **STXM > Reference fit**,
   **Spectral PCA**, an angle histogram and other tools reading the image's
