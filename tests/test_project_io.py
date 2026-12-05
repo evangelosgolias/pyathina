@@ -45,6 +45,28 @@ class ProjectIOTests(unittest.TestCase):
         self.assertEqual(restored.metadata["structured"].dtype, structured.dtype)
         self.assertEqual(restored.get(item.item_id).metadata["objects"][0, 0], "sample A")
 
+    def test_metadata_keys_that_are_numbers_stay_numbers(self) -> None:
+        # Domain segmentation counts pixels per label, keyed by the label;
+        # JSON objects take text keys only, so the keys came back as text.
+        from pyathina.xmcd import segment_domains
+
+        yy, xx = np.mgrid[0:16, 0:16]
+        source = ImageStack((np.sign(np.sin(xx / 3.0)) + 0.01 * yy)[None])
+        domains = segment_domains(source, mode="bright")
+        experiment = Experiment()
+        item = experiment.add_stack(domains)
+        experiment.metadata["by layer"] = {0: "first", 2: {(1, 2): [3.5]}, "name": "text"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "keys.h5"
+            save_experiment_hdf5(experiment, path)
+            restored = load_experiment_hdf5(path)
+        saved = item.stack.data_array.attrs["DomainSegmentation"]
+        loaded = restored.get(item.item_id).stack.data_array.attrs["DomainSegmentation"]
+        self.assertEqual(loaded["layers"][0]["labels"], {0: "background", 1: "bright domain"})
+        self.assertEqual(loaded["layers"][0]["pixel_counts"], saved["layers"][0]["pixel_counts"])
+        self.assertTrue(all(isinstance(key, int) for key in loaded["layers"][0]["pixel_counts"]))
+        self.assertEqual(restored.metadata["by layer"], {0: "first", 2: {(1, 2): [3.5]}, "name": "text"})
+
     def test_processing_experiment_copy_does_not_modify_source_file(self) -> None:
         original = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
         with tempfile.TemporaryDirectory() as directory:

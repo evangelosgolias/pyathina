@@ -76,9 +76,13 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_json_value(item) for item in value]
     if isinstance(value, dict):
+        if all(isinstance(key, str) for key in value):
+            return {key: _json_value(item) for key, item in value.items()}
+        # Keys that are not text (numbers, as a domain segmentation's
+        # labels): kept with their type, as JSON objects take text only.
         return {
-            str(key): _json_value(item)
-            for key, item in value.items()
+            "__type__": "dict",
+            "items": [[_json_value(key), _json_value(item)] for key, item in value.items()],
         }
     if isinstance(value, complex):
         return {
@@ -125,6 +129,8 @@ def _from_json_value(value: Any) -> Any:
         return base64.b64decode(value["data"])
     if value_type == "tuple":
         return tuple(_from_json_value(item) for item in value["items"])
+    if value_type == "dict":
+        return {_from_json_value(key): _from_json_value(item) for key, item in value["items"]}
     if value_type == "complex":
         return complex(value["real"], value["imag"])
     if value_type == "datetime":
