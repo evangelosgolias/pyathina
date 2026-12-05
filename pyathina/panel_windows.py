@@ -43,6 +43,11 @@ class _MonitorAwarePanelWindow(QMainWindow):
         defer_call(self, lambda: self.fit_to_current_screen(screen), 0)
 
     def fit_to_current_screen(self, screen=None) -> None:
+        # The screen that screenChanged named may be gone by the time this
+        # deferred call runs: Qt deletes a display's QScreen when the display
+        # is disconnected (asleep, unplugged), and lists only the live ones.
+        if screen is not None and screen not in QApplication.screens():
+            screen = None
         target_screen = screen or self.screen() or QApplication.primaryScreen()
         if target_screen is None:
             return
