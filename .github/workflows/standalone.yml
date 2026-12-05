@@ -15,17 +15,9 @@ permissions:
   contents: read
 
 jobs:
-  # The app and its disk image, for each kind of Mac.
+  # The app and its disk image, for Macs with Apple silicon only.
   macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64  # Apple silicon
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -33,14 +25,14 @@ jobs:
         with:
           python-version: "3.13"
       - run: python standalone/build_app.py --dist dist/standalone
-      - name: Name the disk image after the processor
+      - name: Say in its name that the disk image is for Apple silicon
         run: |
           for image in dist/standalone/*.dmg; do
-            mv "$image" "${image%.dmg}-macOS-${{ matrix.arch }}.dmg"
+            mv "$image" "${image%.dmg}-macOS-arm64.dmg"
           done
       - uses: actions/upload-artifact@v7
         with:
-          name: athina-macos-${{ matrix.arch }}
+          name: athina-macos-arm64
           path: dist/standalone/*.dmg
           if-no-files-found: error
           retention-days: 30
@@ -134,7 +126,7 @@ jobs:
 
           The app for your computer, with its own Python:
 
-          - macOS 13 or later: \`athina-${version}-macOS-arm64.dmg\` for Apple silicon, \`athina-${version}-macOS-x86_64.dmg\` for an Intel processor
+          - A Mac with Apple silicon, macOS 13 or later: \`athina-${version}-macOS-arm64.dmg\`
           - Windows 10 or 11, 64-bit: \`athina-${version}.msi\`
           - Debian 13, Ubuntu 24.04 and 26.04: the \`.deb\` named after the distribution
 

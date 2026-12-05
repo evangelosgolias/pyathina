@@ -25,7 +25,7 @@ icon = "icons/athina"
 requires = []
 
 [tool.briefcase.app.athina.macOS]
-# This Mac's architecture only (an Intel build is made on an Intel Mac).
+# Macs with Apple silicon only (build_app.py refuses an Intel Mac).
 universal_build = false
 # The oldest macOS the pinned requirements have wheels for (OpenCV).
 min_os_version = "13.0"

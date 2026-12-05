@@ -1,10 +1,10 @@
 # athina's standalone app
 
 athina with its own Python, built with [Briefcase](https://briefcase.readthedocs.io)
-for macOS (a disk image), Windows (an installer) and Linux (a package for
-each distribution, on its own Python). It updates itself from PyPI. How it
-works, and how to build it: the manual's page *The standalone app and
-updates* (`docs/standalone_app.rst`).
+for Macs with Apple silicon (a disk image), Windows (an installer) and Linux
+(a package for each distribution, on its own Python). It updates itself from
+PyPI. How it works, and how to build it: the manual's page *The standalone
+app and updates* (`docs/standalone_app.rst`).
 
 - `src/athina/`: the launcher, which is never updated. It starts athina, from
   an update in athina's own folder when there is one, and installs updates
@@ -18,7 +18,7 @@ updates* (`docs/standalone_app.rst`).
 
 ```console
 .venv/bin/python standalone/pin_requirements.py
-python3.13 standalone/build_app.py         # macOS
+python3.13 standalone/build_app.py         # macOS, on a Mac with Apple silicon
 py -3.13 standalone/build_app.py           # Windows
 /usr/bin/python3 standalone/build_app.py   # Linux, with the system Python
 ```

@@ -630,6 +630,12 @@ class BuildScriptTests(unittest.TestCase):
         self.assertEqual(build_app.app_python("macOS"), same_3x)
         self.assertEqual(build_app.app_python("windows"), same_3x)
         self.assertEqual(build_app.app_python("linux"), sys.version.split()[0])
+        # Macs with Apple silicon only: an Intel Mac is told so at once
+        # (GitHub's Intel build of 1.12.0 stopped at OpenCV instead).
+        build_app.check_apple_silicon("arm64")
+        with self.assertRaises(SystemExit) as refused:
+            build_app.check_apple_silicon("x86_64")
+        self.assertIn("Apple silicon only", str(refused.exception))
 
 
 if __name__ == "__main__":

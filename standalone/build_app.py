@@ -83,6 +83,16 @@ def target() -> list[str]:
     return ["linux", "system"]
 
 
+def check_apple_silicon(machine: str) -> None:
+    """The app is made for Macs with Apple silicon only (on an Intel Mac
+    Briefcase would stop at OpenCV, whose wheels there need macOS 14)."""
+    if machine != "arm64":
+        raise SystemExit(
+            "The app is made for Macs with Apple silicon only: install athina "
+            "with pip on this Mac."
+        )
+
+
 def app_python(platform: str) -> str:
     """The Python the app comes with: on Linux the system's, which runs this
     script; on macOS and Windows Briefcase's own release of the same 3.x."""
@@ -235,6 +245,8 @@ def main() -> int:
     platform, output = target()
     if platform == "linux":
         check_linux_python()
+    if platform == "macOS":
+        check_apple_silicon(os.uname().machine)
     print(f"athina {version} for {platform}, with Python {app_python(platform)}, in {work}")
     work.mkdir(parents=True, exist_ok=True)
     python = build_python(work)

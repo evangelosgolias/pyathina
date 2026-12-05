@@ -7,6 +7,18 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://gitlab.com/evangelosgolias/pyathina/-/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* The manual and the README say where to download the standalone app:
+  under **Assets** on the newest of `athina's releases on GitHub
+  <https://github.com/evangelosgolias/pyathina/releases>`_. The app for
+  macOS is made for Macs with Apple silicon only; on a Mac with an Intel
+  processor, install athina with pip (:doc:`standalone_app`).
+
 1.12.0 — 5 December 2026
 -------------------------
 
@@ -14,10 +26,9 @@ New
 ~~~
 
 * **Standalone apps on GitHub**: each tagged release's page on GitHub
-  offers the app for Macs with Apple silicon and, new, with Intel
-  processors, the Windows installer and the Linux packages, built there at
-  no cost. GitLab builds them only when a pipeline is run by hand
-  (:doc:`standalone_app`).
+  offers the app for Macs with Apple silicon, the Windows installer and the
+  Linux packages, built there at no cost. GitLab builds them only when a
+  pipeline is run by hand (:doc:`standalone_app`).
 
 Fixed
 ~~~~~

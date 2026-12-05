@@ -13,16 +13,18 @@ Install the app
 
 The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
 that athina's tests ran with. It shares its preferences, recent files and
-autosave copies with athina installed with pip. Download it for your
-computer from the page of a tagged release on GitHub (`athina's releases
-<https://github.com/evangelosgolias/pyathina/releases>`_).
+autosave copies with athina installed with pip.
+
+Download it from `athina's releases on GitHub
+<https://github.com/evangelosgolias/pyathina/releases>`_: open the newest
+release and pick the file for your computer under **Assets**.
 
 macOS
 ~~~~~
 
-macOS 13 or later, on a Mac with Apple silicon
-(``athina-1.12.0-macOS-arm64.dmg``) or an Intel processor
-(``athina-1.12.0-macOS-x86_64.dmg``):
+A Mac with Apple silicon and macOS 13 or later
+(``athina-1.12.0-macOS-arm64.dmg``). The app is made for these Macs only:
+on a Mac with an Intel processor, install athina with pip.
 
 1. Open the disk image and drag **athina** to **Applications**.
 2. The first time, macOS may say that it cannot check athina for malicious
@@ -49,16 +51,17 @@ Linux
 A package for each distribution, as it runs on the distribution's own
 Python:
 
-- Debian 13: ``athina_1.12.0-1~debian-trixie_amd64.deb``
-- Ubuntu 24.04: ``athina_1.12.0-1~ubuntu-noble_amd64.deb``
-- Ubuntu 26.04: ``athina_1.12.0-1~ubuntu-resolute_amd64.deb``
+- Debian 13: ``athina_1.12.0-1.debian-trixie_amd64.deb``
+- Ubuntu 24.04: ``athina_1.12.0-1.ubuntu-noble_amd64.deb``
+- Ubuntu 26.04: ``athina_1.12.0-1.ubuntu-resolute_amd64.deb``
 
-Install it with apt, which also installs the system libraries athina needs
-(Qt's for windows, OpenGL and fonts):
+(A package built here is named with ``~`` for the ``.`` after ``1``; GitHub
+changes it.) Install it with apt, which also installs the system libraries
+athina needs (Qt's for windows, OpenGL and fonts):
 
 .. code-block:: console
 
-   sudo apt install ./athina_1.12.0-1~ubuntu-noble_amd64.deb
+   sudo apt install ./athina_1.12.0-1.ubuntu-noble_amd64.deb
 
 athina is then among the applications, and ``athina`` starts it from a
 terminal. ``sudo apt remove athina`` removes it. On other distributions,
@@ -137,7 +140,7 @@ whose file attributes code signing refuses; ``--work-dir`` chooses another),
 and prints where the app and what to hand out are; ``--dist`` copies the
 latter to a folder of your choice.
 
-- **macOS** (a disk image), with Python 3.13:
+- **macOS** (a disk image), on a Mac with Apple silicon, with Python 3.13:
   ``python3.13 standalone/build_app.py``. Without ``--identity`` the app is
   signed ad hoc, which is why macOS asks before its first start on another
   Mac; a Developer ID (``--identity``, ``--notarize``) avoids that.
@@ -155,8 +158,8 @@ latter to a folder of your choice.
      /usr/bin/python3 standalone/build_app.py
 
 For each tagged release (``v1.12.0`` and the like), GitHub builds the disk
-images (for Apple silicon and for Intel), the installer and the packages on
-its own computers, at no cost for a public repository, and puts them on the
+image (for Apple silicon), the installer and the packages on its own
+computers, at no cost for a public repository, and puts them on the
 release's page (``.github/workflows/standalone.yml``). **Actions >
 Standalone apps > Run workflow** builds them at any time and keeps them for
 a month. GitLab's pipeline builds them only when a pipeline is started by

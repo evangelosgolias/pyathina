@@ -6,6 +6,15 @@ It installs as the Python package `pyathina`, which also names the command.
 
 ## Install
 
+The app, with its own Python and nothing else to install, for Macs with Apple
+silicon, Windows, Debian and Ubuntu: open the newest of [athina's releases on
+GitHub](https://github.com/evangelosgolias/pyathina/releases) and pick the
+file for your computer under **Assets** ([how to
+install it](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html)).
+It updates itself.
+
+Or with pip:
+
 ```bash
 pip install pyathina
 ```
