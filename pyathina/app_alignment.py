@@ -37,15 +37,56 @@ from pyathina.processing import (
     available_worker_count,
     normalize_alignment_roi,
     suggest_alignment_rois,
+    translation_transform_from_shift,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.workers import AlignmentWorker, create_alignment_thread
 from pyathina.workspace import StackDisplayWindow
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
+# Version 2: the matrix of a translation is the one apply_warp reads. Version
+# 1 stored it with the opposite sign (Correlation, Phase, and a layer that
+# Registration or Feature registration measured by phase correlation
+# instead), so Apply saved moved those layers the wrong way; their shifts
+# were right, and give the matrices again.
+SAVED_DRIFT_CORRECTIONS_VERSION = 2
 ALIGNMENT_SETTINGS_KEY = "alignment/options"
 ALIGNMENT_EXPERIMENT_METADATA_KEY = "pyathina_alignment_options"
 logger = logging.getLogger(__name__)
+
+
+def repaired_saved_drift_transforms(
+    metadata: dict,
+    transforms: np.ndarray,
+    shifts: np.ndarray,
+    models: list,
+) -> np.ndarray:
+    """The matrices of saved drift corrections as apply_warp reads them:
+    those of translations saved before version 2 rebuilt from their shifts
+    (frame-to-frame Registration with a phase-correlation layer cannot be
+    rebuilt and is left as saved)."""
+    try:
+        version = int(metadata.get("version", 0) or 0)
+    except (TypeError, ValueError):
+        return transforms
+    if (
+        version != 1
+        or np.ndim(transforms) != 3
+        or np.shape(shifts) != (len(transforms), 2)
+    ):
+        return transforms
+    method = str(metadata.get("method", ""))
+    cumulative = (
+        str(metadata.get("reference_mode", "")) == ALIGNMENT_REFERENCE_CUMULATIVE
+    )
+    repaired = np.array(transforms, dtype=np.float32, copy=True)
+    for index, shift in enumerate(shifts):
+        model = str(models[index]) if index < len(models) else ""
+        if method in (ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE) or (
+            not cumulative and "fallback" in model
+        ):
+            repaired[index] = translation_transform_from_shift(shift)
+    return repaired
 
 
 class AlignmentMixin:
@@ -934,6 +975,9 @@ class AlignmentMixin:
                 dtype=np.float64,
             )
             models = list(metadata.get("models", []))
+            transforms = repaired_saved_drift_transforms(
+                metadata, transforms, shifts, models
+            )
         except (KeyError, TypeError, ValueError) as exc:
             QMessageBox.warning(
                 self,
@@ -1424,7 +1468,7 @@ class AlignmentMixin:
                 attrs["alignment_transforms"] = np.asarray(transforms)
                 attrs["alignment_models"] = list(transform_models)
                 attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
-                    "version": 1,
+                    "version": SAVED_DRIFT_CORRECTIONS_VERSION,
                     "method": str(
                         self._alignment_operation_details.get("method", "")
                     ),

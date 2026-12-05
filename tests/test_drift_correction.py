@@ -27,7 +27,12 @@ from pyathina.image_operations import (
     LIST_OF_OPERATIONS_METADATA_KEY,
 )
 from pyathina.models import ImageStack
-from pyathina.processing import apply_warp
+from pyathina.processing import (
+    ALIGNMENT_METHOD_CORRELATION,
+    align_stack_to_reference,
+    apply_shift,
+    apply_warp,
+)
 from pyathina.settings import app_settings
 from pyathina.theme import widget_role
 from tests.main_window_case import MainWindowTestCase
@@ -998,6 +1003,107 @@ class DriftCorrectionTests(MainWindowTestCase):
         attrs = self.window.experiment.get(item_id).stack.data_array.attrs
         self.assertNotIn(SAVED_DRIFT_CORRECTIONS_METADATA_KEY, attrs)
         self.assertNotIn("alignment_transforms", attrs)
+
+    @staticmethod
+    def _drifting_stack(scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        """Three layers of one spotty image, moved by known (dy, dx)."""
+        from scipy.ndimage import gaussian_filter, shift as nd_shift
+
+        image = np.zeros((48, 56))
+        for y, x in ((10, 12), (14, 40), (30, 20), (36, 44), (24, 30)):
+            image[y - 2 : y + 3, x - 2 : x + 3] = 1.0
+        image = gaussian_filter(image, 1.0) * scale + 0.1
+        moved = np.array([(0.0, 0.0), (2.0, -3.0), (-3.0, 4.0)])
+        return (
+            np.stack([nd_shift(image, step, order=1, mode="nearest") for step in moved]),
+            moved,
+        )
+
+    def _correct_drift(self, item_id: str) -> None:
+        """Drift correction of the dataset by Correlation, as the worker
+        would return it."""
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.processing.radio_correlation.setChecked(True)
+        with (
+            patch("pyathina.app_alignment.AlignmentWorker", return_value=MagicMock()),
+            patch(
+                "pyathina.app_alignment.create_alignment_thread",
+                return_value=MagicMock(),
+            ),
+        ):
+            self.window.run_alignment()
+        stack = self.window.experiment.get(item_id).stack.data
+        self.window._on_alignment_finished(
+            *align_stack_to_reference(stack, method=ALIGNMENT_METHOD_CORRELATION)
+        )
+
+    def test_saved_drift_corrects_another_stack_that_drifted_alike(self) -> None:
+        """Apply saved drift correction moves each layer of the target back,
+        as the drift correction moved the layers of the dataset it was
+        saved in (before, a correction by Correlation or Phase moved them
+        the other way: twice the drift)."""
+        data, _moved = self._drifting_stack()
+        source_id = self.window.add_stack_to_experiment(ImageStack(data, name="drift"))
+        self._correct_drift(source_id)
+        corrected = self.window.experiment.get(source_id).stack.data
+        saved = self.window.experiment.get(source_id).stack.data_array.attrs[
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY
+        ]
+        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["method"], ALIGNMENT_METHOD_CORRELATION)
+
+        other, _moved = self._drifting_stack(scale=3.0)
+        target_id = self.window.add_stack_to_experiment(ImageStack(other, name="other"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+
+        result = self.window.experiment.get(target_id).stack.data
+        inner = (slice(None), slice(6, -6), slice(6, -6))
+        np.testing.assert_allclose(
+            result[inner], ((corrected - 0.1) * 3.0 + 0.1)[inner], atol=0.02
+        )
+        self.assertLess(
+            np.abs(result[2] - result[0])[inner[1:]].mean(),
+            0.2 * np.abs(other[2] - other[0])[inner[1:]].mean(),
+        )
+
+    def test_saved_drift_from_before_version_2_is_applied_the_right_way(self) -> None:
+        """Corrections saved by athina 1.12 and earlier with Correlation or
+        Phase hold the matrices of translations with the opposite sign; their
+        shifts give the right ones."""
+        data, moved = self._drifting_stack()
+        shifts = -moved
+        old_matrices = np.repeat(np.eye(3)[None, :, :], 3, axis=0)
+        old_matrices[:, 0, 2] = shifts[:, 1]
+        old_matrices[:, 1, 2] = shifts[:, 0]
+        source = ImageStack(np.zeros((3, 48, 56)), name="corrections")
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 1,
+            "method": "correlation",
+            "reference_mode": "global_reference",
+            "reference_index": 0,
+            "source_shape": [3, 48, 56],
+            "shifts_yx": shifts.tolist(),
+            "transforms": old_matrices.tolist(),
+            "models": ["translation"] * 3,
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_id = self.window.add_stack_to_experiment(ImageStack(data, name="target"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+
+        result = self.window.experiment.get(target_id).stack.data
+        expected = np.stack(
+            [apply_shift(layer, shift) for layer, shift in zip(data, shifts)]
+        )
+        np.testing.assert_allclose(result, expected, atol=1e-4)
 
     def test_selected_saved_drift_turns_button_green_and_applies(self) -> None:
         source = ImageStack(np.zeros((2, 5, 6)), name="corrections")

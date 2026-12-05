@@ -54,6 +54,17 @@ Fixed
 * A **Spaces** view no longer shows an empty panel window: the window of a
   tool opened on its own whose tool went back into the Operations window
   while the view hid it.
+* **Apply saved drift correction** moves each layer back as the drift
+  correction did. The matrices that drift correction by **Correlation**
+  (athina's default) or **Phase** saved in a dataset had the opposite sign
+  of a correction, so applying them to another stack doubled its drift
+  instead of removing it; corrections saved before keep working, put right
+  when applied. **Registration** and **Feature registration** frame to frame
+  also corrected the layers after one they had to measure by phase
+  correlation the wrong way. The shifts drift correction saves now mean the
+  same with every method (what each layer was moved by; Registration and
+  Feature registration saved the opposite), as do those headless alignment
+  writes with ``--save-shifts`` and ``--save-transforms``.
 
 1.12.0 — 5 December 2026
 -------------------------

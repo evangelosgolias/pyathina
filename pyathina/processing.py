@@ -70,9 +70,7 @@ def _align_single_image(
                 roi=roi,
                 upsample_factor=upsample_factor,
             )
-            transform = np.eye(3, dtype=np.float32)
-            transform[0, 2] = float(shift_yx[1])
-            transform[1, 2] = float(shift_yx[0])
+            transform = translation_transform_from_shift(shift_yx)
             aligned = apply_shift(
                 moving,
                 shift_yx,
@@ -101,9 +99,7 @@ def _align_single_image(
                 roi=roi,
                 prepared=correlation_reference,
             )
-            transform = np.eye(3, dtype=np.float32)
-            transform[0, 2] = float(shift_yx[1])
-            transform[1, 2] = float(shift_yx[0])
+            transform = translation_transform_from_shift(shift_yx)
             aligned = apply_shift(
                 moving,
                 shift_yx,
@@ -139,7 +135,7 @@ def _align_single_image(
                 allow_scale=allow_scale,
                 allow_skew=allow_skew,
             )
-            shift = np.array([float(full_warp[1, 2]), float(full_warp[0, 2])], dtype=np.float64)
+            shift = _shift_from_transform(full_warp)
             aligned = apply_warp(
                 moving,
                 full_warp,
@@ -159,9 +155,7 @@ def _align_single_image(
                     roi=roi,
                     upsample_factor=10,
                 )
-                transform = np.eye(3, dtype=np.float32)
-                transform[0, 2] = float(shift_yx[1])
-                transform[1, 2] = float(shift_yx[0])
+                transform = translation_transform_from_shift(shift_yx)
                 aligned = apply_shift(
                     moving,
                     shift_yx,
@@ -192,10 +186,7 @@ def _align_single_image(
                 allow_scale=allow_scale,
                 allow_skew=allow_skew,
             )
-            shift = np.array(
-                [float(full_warp[1, 2]), float(full_warp[0, 2])],
-                dtype=np.float64,
-            )
+            shift = _shift_from_transform(full_warp)
             aligned = apply_warp(
                 moving,
                 full_warp,
@@ -215,9 +206,7 @@ def _align_single_image(
                     roi=roi,
                     upsample_factor=max(1, int(upsample_factor)),
                 )
-                transform = np.eye(3, dtype=np.float32)
-                transform[0, 2] = float(shift_yx[1])
-                transform[1, 2] = float(shift_yx[0])
+                transform = translation_transform_from_shift(shift_yx)
                 aligned = apply_shift(
                     moving,
                     shift_yx,
@@ -1240,11 +1229,22 @@ def align_stack_correlation(
     return aligned, shifts, transforms, transform_models
 
 
-def _translation_transform_from_shift(shift_yx: Sequence[float]) -> np.ndarray:
+def translation_transform_from_shift(shift_yx: Sequence[float]) -> np.ndarray:
+    """The matrix of :func:`apply_shift` by ``shift_yx``, as
+    :func:`apply_warp` reads it: each output pixel comes from the input at
+    matrix · position, so the translation is the shift's opposite (the
+    content moves by the shift)."""
     transform = np.eye(3, dtype=np.float32)
-    transform[0, 2] = float(shift_yx[1])
-    transform[1, 2] = float(shift_yx[0])
+    transform[0, 2] = -float(shift_yx[1])
+    transform[1, 2] = -float(shift_yx[0])
     return transform
+
+
+def _shift_from_transform(transform: np.ndarray) -> np.ndarray:
+    """The (dy, dx) shift a matrix of :func:`apply_warp` moves the content
+    by: the opposite of its translation (exact for a translation)."""
+    matrix = np.asarray(transform, dtype=np.float64)
+    return np.array([-matrix[1, 2], -matrix[0, 2]], dtype=np.float64)
 
 
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
@@ -1371,7 +1371,7 @@ def _align_single_multi_roi_translation(
         mode=mode,
         cval=cval,
     )
-    transform = _translation_transform_from_shift(shift)
+    transform = translation_transform_from_shift(shift)
     model = (
         f"multi_roi_{method}"
         f" ({inlier_count}/{measurement_count} ROI inliers)"
@@ -1529,10 +1529,7 @@ def _align_stack_multi_roi_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[index - 1]
         )
-        shifts[index] = np.array(
-            [transforms[index, 1, 2], transforms[index, 0, 2]],
-            dtype=np.float64,
-        )
+        shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         aligned[index] = apply_shift(
             arr[index],
@@ -1560,10 +1557,7 @@ def _align_stack_multi_roi_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[index + 1]
         )
-        shifts[index] = np.array(
-            [transforms[index, 1, 2], transforms[index, 0, 2]],
-            dtype=np.float64,
-        )
+        shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         aligned[index] = apply_shift(
             arr[index],
@@ -1769,10 +1763,7 @@ def _align_stack_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[index - 1]
         )
-        shifts[index] = np.array(
-            [transforms[index, 1, 2], transforms[index, 0, 2]],
-            dtype=np.float64,
-        )
+        shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
@@ -1811,10 +1802,7 @@ def _align_stack_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[index + 1]
         )
-        shifts[index] = np.array(
-            [transforms[index, 1, 2], transforms[index, 0, 2]],
-            dtype=np.float64,
-        )
+        shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
@@ -1858,6 +1846,12 @@ def align_stack_to_reference(
 
     The ROI is used only to estimate the transform. The resulting shift/affine parameters are
     then applied to the full image.
+
+    Returns the aligned stack and, per layer, its shift (dy, dx: what the
+    layer's content was moved by, as :func:`apply_shift` takes it, for every
+    method), its matrix (as :func:`apply_warp` takes it, so
+    ``apply_warp(layer, matrix)`` corrects the layer again, as Apply saved
+    drift correction does) and the name of its model.
     """
     reference_mode_key = str(reference_mode).strip().casefold()
     if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:

@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter, shift as nd_shift
 
+from pyathina import processing
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
+    ALIGNMENT_METHOD_ECC,
     ALIGNMENT_METHOD_FEATURE,
+    ALIGNMENT_METHOD_PHASE,
     WARP_MODEL_TRANSLATION,
     ALIGNMENT_REFERENCE_CUMULATIVE,
+    ALIGNMENT_REFERENCE_GLOBAL,
     align_stack_multi_roi_translation,
     align_stack_to_reference,
     apply_warp,
@@ -61,7 +66,7 @@ class CorrelationAlignmentTests(unittest.TestCase):
         )
 
         np.testing.assert_allclose(shifts[1], [-4.0, 6.0], atol=0.15)
-        np.testing.assert_allclose(transforms[1, :2, 2], [6.0, -4.0], atol=0.15)
+        np.testing.assert_allclose(transforms[1, :2, 2], [-6.0, 4.0], atol=0.15)
         self.assertEqual(models, [WARP_MODEL_TRANSLATION] * 2)
         before = np.mean(np.abs(reference - moving))
         after = np.mean(np.abs(reference - aligned[1]))
@@ -138,7 +143,9 @@ class CorrelationAlignmentTests(unittest.TestCase):
             allow_scale=False,
         )
 
-        np.testing.assert_allclose(shifts[1], [-6.0, 4.0], atol=0.5)
+        # Moved by (dy, dx) = (-6, 4): shifted back by (6, -4), as every
+        # method reports it.
+        np.testing.assert_allclose(shifts[1], [6.0, -4.0], atol=0.5)
         np.testing.assert_allclose(transforms[1, :2, 2], [4.0, -6.0], atol=0.5)
         self.assertEqual(models, [WARP_MODEL_TRANSLATION] * 2)
         self.assertLess(
@@ -231,7 +238,7 @@ class CorrelationAlignmentTests(unittest.TestCase):
         np.testing.assert_allclose(shifts[1], -applied_shift, atol=0.5)
         np.testing.assert_allclose(
             transforms[1, :2, 2],
-            [-applied_shift[1], -applied_shift[0]],
+            [applied_shift[1], applied_shift[0]],
             atol=0.5,
         )
         self.assertIn("multi_roi_correlation", models[1])
@@ -261,7 +268,7 @@ class CorrelationAlignmentTests(unittest.TestCase):
         )
 
         np.testing.assert_allclose(shifts[3], [-6.0, 9.0], atol=0.5)
-        np.testing.assert_allclose(transforms[3, :2, 2], [9.0, -6.0], atol=0.5)
+        np.testing.assert_allclose(transforms[3, :2, 2], [-9.0, 6.0], atol=0.5)
         self.assertTrue(models[3].endswith("cumulative"))
         before = np.mean(np.abs(reference - stack[3]))
         after = np.mean(np.abs(reference - aligned[3]))
@@ -273,3 +280,98 @@ class CorrelationAlignmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DriftMatricesTests(unittest.TestCase):
+    """What a drift correction reports for each layer: the shift its content
+    was moved by (as apply_shift takes it) and the matrix that corrects it
+    again with apply_warp, as Apply saved drift correction does."""
+
+    INNER = (slice(12, -12), slice(12, -12))
+
+    @staticmethod
+    def _stack() -> tuple[np.ndarray, np.ndarray]:
+        reference = np.zeros((128, 136), dtype=np.float32)
+        for x, y, radius in (
+            (24, 26, 5), (70, 30, 7), (110, 40, 4), (36, 90, 8),
+            (96, 100, 6), (60, 112, 5), (118, 92, 7),
+        ):
+            cv2.circle(reference, (x, y), radius, 1.0, -1)
+        cv2.line(reference, (12, 66), (124, 74), 0.7, 2)
+        reference = gaussian_filter(reference, 1.0)
+        moved = np.array([(0.0, 0.0), (3.0, -4.0), (-2.0, 5.0), (5.0, 2.0)])
+        stack = np.stack(
+            [nd_shift(reference, step, order=1, mode="nearest") for step in moved]
+        ).astype(np.float32)
+        return stack, moved
+
+    def test_every_method_reports_shifts_and_matrices_alike(self) -> None:
+        stack, moved = self._stack()
+        for method in (
+            ALIGNMENT_METHOD_CORRELATION,
+            ALIGNMENT_METHOD_PHASE,
+            ALIGNMENT_METHOD_ECC,
+            ALIGNMENT_METHOD_FEATURE,
+        ):
+            for reference_mode in (
+                ALIGNMENT_REFERENCE_GLOBAL,
+                ALIGNMENT_REFERENCE_CUMULATIVE,
+            ):
+                for workers in (1, 2):
+                    with self.subTest(
+                        method=method, reference_mode=reference_mode, workers=workers
+                    ):
+                        aligned, shifts, transforms, models = align_stack_to_reference(
+                            stack,
+                            method=method,
+                            num_workers=workers,
+                            reference_mode=reference_mode,
+                        )
+                        self.assertFalse(any("fallback" in m for m in models), models)
+                        # Corrected by the opposite of what moved the content.
+                        np.testing.assert_allclose(shifts, -moved, atol=0.6)
+                        for index in range(1, len(stack)):
+                            again = apply_warp(stack[index], transforms[index])
+                            self.assertLess(
+                                np.abs(again - aligned[index])[self.INNER].mean(),
+                                0.005,
+                            )
+                            self.assertLess(
+                                np.abs(aligned[index] - stack[0])[self.INNER].mean(),
+                                0.25 * np.abs(stack[index] - stack[0])[self.INNER].mean(),
+                            )
+
+    def test_a_layer_registration_measures_by_phase_correlation_fits_in(self) -> None:
+        """Frame to frame: Registration measures a layer it could not
+        register by phase correlation, and the layers after it, whose
+        corrections build on it, are still corrected."""
+        stack, moved = self._stack()
+        register = processing.estimate_ecc_transform
+        calls = []
+
+        def second_fails(*args, **kwargs):
+            calls.append(None)
+            if len(calls) == 2:
+                raise RuntimeError("ECC did not converge")
+            return register(*args, **kwargs)
+
+        with patch(
+            "pyathina.processing.estimate_ecc_transform", side_effect=second_fails
+        ):
+            aligned, shifts, transforms, models = align_stack_to_reference(
+                stack,
+                method=ALIGNMENT_METHOD_ECC,
+                num_workers=1,
+                reference_mode=ALIGNMENT_REFERENCE_CUMULATIVE,
+            )
+        self.assertIn("fallback", models[2])
+        np.testing.assert_allclose(shifts, -moved, atol=0.6)
+        for index in range(1, len(stack)):
+            self.assertLess(
+                np.abs(apply_warp(stack[index], transforms[index]) - aligned[index])[self.INNER].mean(),
+                0.005,
+            )
+            self.assertLess(
+                np.abs(aligned[index] - stack[0])[self.INNER].mean(),
+                0.25 * np.abs(stack[index] - stack[0])[self.INNER].mean(),
+            )
