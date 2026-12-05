@@ -179,7 +179,8 @@ values.
 * The destination keeps its size, number type and scaling. Integer waves
   round, halves away from zero, as in Igor.
 * Indices past the ends of a source wave stop at the first or last point and
-  print a warning (Igor's "index out of range").
+  print a warning (Igor's "index out of range"). A NaN index reads NaN; on
+  the left side of an assignment it is an error.
 * 1D waves interpolate linearly between points (``w[1.75]``, ``w(x)``); waves
   with more dimensions return the nearest element. ``Interp2D`` and
   ``Interp3D`` interpolate in images and stacks.

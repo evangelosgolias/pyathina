@@ -999,20 +999,34 @@ class IgorRuntime:
             data = values.astype(np.float64, copy=False)
             return as_float(np.interp(position, np.arange(size, dtype=np.float64), data))
         index: list = []
+        missing = None
         for axis in range(values.ndim):
             dim = dims.dim_of_axis(axis)
             if dim is None:
                 index.append(0)
                 continue
-            position = positions[dim] if dim < len(positions) else 0
-            rounded = np.floor(np.asarray(position, dtype=np.float64) + 0.5).astype(np.int64)
-            index.append(self._clip(rounded, values.shape[axis], wave.name))
-        return as_float(values[tuple(index)])
+            position = np.asarray(positions[dim] if dim < len(positions) else 0, dtype=np.float64)
+            nan = np.isnan(position)
+            if nan.any():
+                # A NaN index reads NaN, as in 1D waves (numpy would make it point 0).
+                missing = nan if missing is None else missing | nan
+                position = np.where(nan, 0.0, position)
+            # Clip before the integer cast: INF would wrap around on some computers.
+            rounded = self._clip(np.floor(position + 0.5), values.shape[axis], wave.name)
+            index.append(np.asarray(rounded).astype(np.int64))
+        result = values[tuple(index)]
+        if missing is not None:
+            result = np.where(missing, np.nan, result)
+        return as_float(result)
 
     def _index_scalar(self, wave, values: np.ndarray, dims: Dims, positions: list[float]):
         """``w[i][j]`` with single numbers (point-by-point evaluation)."""
+        if any(math.isnan(position) for position in positions):
+            return math.nan  # a NaN index reads NaN, as with a wave of indices
         if dims.ndims == 1:
             size = values.shape[0]
+            if size == 0:
+                raise IgorError(f"wave '{wave.name}' has no points")
             position = positions[0] if positions else 0.0
             if position < 0 or position > size - 1:
                 self._out_of_range.append(wave.name)
@@ -1028,12 +1042,12 @@ class IgorRuntime:
             if dim is None:
                 index.append(0)
                 continue
-            point = int(math.floor((positions[dim] if dim < len(positions) else 0.0) + 0.5))
+            point = float(np.floor((positions[dim] if dim < len(positions) else 0.0) + 0.5))
             size = values.shape[axis]
             if point < 0 or point > size - 1:
                 self._out_of_range.append(wave.name)
-                point = min(max(point, 0), size - 1)
-            index.append(point)
+                point = min(max(point, 0.0), size - 1.0)
+            index.append(int(point))
         return as_float(values[tuple(index)])
 
     def slice_wave(self, wave, specs, ctx: Ctx):
@@ -1264,6 +1278,9 @@ class IgorRuntime:
             value = self.number(node, ctx)
             if kind == "(":
                 value = float(dims.to_index(dim, value))
+            if np.isnan(value):
+                # Not the first point: w[NaN] = 0 would quietly change it.
+                raise IgorError(f"index out of range for wave '{name}' (point NaN, {size} points)")
             if not np.isfinite(value):
                 return size - 1 if value > 0 else 0
             return int(math.floor(value + 0.5))
@@ -1271,17 +1288,18 @@ class IgorRuntime:
         if not span.is_range:
             index = point(span.start, 0)
             if index < 0 or index >= size:
-                raise IgorError(f"index out of range for wave '{name}' (point {index}, {size} points)")
+                raise IgorError(f"index out of range for wave '{name}' (point {index:g}, {size} points)")
             return np.array([index])
         start = point(span.start, 0)
         end = point(span.end, size - 1)
-        step = 1 if span.step in (None, STAR) else int(self.number(span.step, ctx))
-        if step <= 0:
+        step = 1.0 if span.step in (None, STAR) else self.number(span.step, ctx)
+        if not step >= 1:
             raise IgorError("the subrange increment must be positive")
+        step = int(min(step, max(size, 1)))
         if start > end:
             start, end = end, start
-        start = max(start, 0)
-        end = min(end, size - 1)
+        start = min(max(start, 0), size)
+        end = max(min(end, size - 1), -1)
         return np.arange(start, end + 1, step)
 
     def destination(self, item: ExperimentItem, wave, specs, ctx: Ctx) -> Destination:
@@ -1402,10 +1420,15 @@ class IgorRuntime:
         values = np.asarray(wave.values)
         indices = np.asarray(index_wave.values)
         index_dims = dims_of(index_wave)
+        # Igor wants valid point numbers; numpy would turn NaN into point 0
+        # on Apple silicon, so check before the integer cast.
+        if not np.all(np.isfinite(indices)):
+            raise IgorError(f"the index wave '{index_wave.name}' has NaN or INF values")
         if index_dims.ndims == 1:
-            linear = np.asarray(round_away(indices), dtype=np.int64).ravel()
-            if np.any((linear < 0) | (linear >= values.size)):
+            rounded = round_away(indices).ravel()
+            if np.any((rounded < 0) | (rounded >= values.size)):
                 raise IgorError(f"index out of range for wave '{wave.name}'")
+            linear = rounded.astype(np.int64)
             flat_positions = linear
             per_dim = []
             remaining = linear.copy()
@@ -1415,13 +1438,14 @@ class IgorRuntime:
             symbols_from = [linear] + [np.zeros_like(linear)] * (dims.ndims - 1)
         else:
             # Igor index wave: one row per point, one column per dimension.
-            table = np.asarray(round_away(_to_igor_array(indices, index_dims)), dtype=np.int64)
-            per_dim = [table[:, dim] for dim in range(min(table.shape[1], dims.ndims))]
+            table = round_away(_to_igor_array(indices, index_dims))
+            columns = [table[:, dim] for dim in range(min(table.shape[1], dims.ndims))]
+            for dim, column in enumerate(columns):
+                if np.any((column < 0) | (column >= dims.sizes[dim])):
+                    raise IgorError(f"index out of range for wave '{wave.name}'")
+            per_dim = [column.astype(np.int64) for column in columns]
             while len(per_dim) < dims.ndims:
                 per_dim.append(np.zeros(table.shape[0], dtype=np.int64))
-            for dim, vector in enumerate(per_dim):
-                if np.any((vector < 0) | (vector >= dims.sizes[dim])):
-                    raise IgorError(f"index out of range for wave '{wave.name}'")
             symbols_from = per_dim
             flat_positions = None
         count = len(per_dim[0])

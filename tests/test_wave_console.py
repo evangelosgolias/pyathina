@@ -820,6 +820,54 @@ class IgorEmulationTests(_ConsoleCase):
             ["4  9"],
         )
 
+    def test_a_nan_index_is_not_point_0(self) -> None:
+        # numpy turns NaN into point 0 on Apple silicon (the smallest integer
+        # on Intel): reading at NaN gives NaN on every computer, as 1D waves
+        # did, and writing at NaN stops instead of changing point 0.
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=(3,3) m33 = p + 10*q",
+                "Make/O/N=3 v1 = m33[p*NaN][1]; Print v1",
+                "Make/O/N=(2,2) v2 = m33[p][q*NaN]; Print v2",
+                "Print m33[NaN][1], m33[1][NaN], m33[2.4][1.6]",
+                "Make/O/N=5 w5 = p + 10; Make/O/N=2 v3 = w5[p*NaN]; Print v3; Print w5[NaN], w5(NaN)",
+            ),
+            [
+                "v1[0]= {NaN,NaN,NaN}",
+                "v2[0][0]= {NaN,NaN}", "v2[0][1]= {NaN,NaN}",
+                "NaN  NaN  22",
+                "v3[0]= {NaN,NaN}", "NaN  NaN",
+            ],
+        )
+        # INF is the last point (with a warning) on every computer too.
+        self.assertEqual(
+            self.printed("Make/O/N=3 v4 = m33[p*inf][1]; Print v4; Print m33[inf][1]"),
+            ["warning: index out of range for wave 'm33'; used the end point", "v4[0]= {NaN,12,12}",
+             "12", "warning: index out of range for wave 'm33'; used the end point"],
+        )
+        for line in ("c5[NaN] = 99", "c5[NaN, 2] = 99", "c5(NaN) = 99", "c5[0, 4; NaN] = 99"):
+            with self.subTest(line=line):
+                output = self.run_lines("Make/O/N=5 c5 = p", line)
+                self.assertTrue(
+                    "index out of range for wave 'c5' (point NaN, 5 points)" in output
+                    or "the subrange increment must be positive" in output,
+                    output,
+                )
+                self.assertEqual(self.printed("Print c5"), ["c5[0]= {0,1,2,3,4}"])
+        output = self.run_lines("Make/O ixw = {NaN, 1}; Make/O/N=5 d5 = p", "d5[ixw] = 99")
+        self.assertIn("the index wave 'ixw' has NaN or INF values", output)
+        self.assertEqual(self.printed("Print d5"), ["d5[0]= {0,1,2,3,4}"])
+        output = self.run_lines(
+            "Make/O/N=(4,4) d44 = 0; Make/O/N=(2,2) ix2 = {{1, NaN}, {2, 3}}", "d44[ix2] = 99"
+        )
+        self.assertIn("the index wave 'ix2' has NaN or INF values", output)
+        self.assertEqual(self.printed("Print sum(d44)"), ["0"])
+        # The point of a huge index was printed with all its 301 digits.
+        self.assertIn("(point 1e+300, 5 points)", self.run_lines("c5[1e300] = 99"))
+        self.assertNotIn("Traceback", self.run_lines("c5[1e300, 1e301] = 99; c5[0, 4; inf] = 7"))
+        self.assertEqual(self.printed("Print c5"), ["c5[0]= {7,1,2,3,4}"])
+        self.assertIn("wave 'e0' has no points", self.run_lines("Make/O/N=0 e0; Print e0[0]"))
+
     def test_rotate_keeps_the_x_of_values_that_do_not_wrap(self) -> None:
         # Rotating by more than the wave's length moved the X scaling by
         # the whole rotation while the values moved by the rest.

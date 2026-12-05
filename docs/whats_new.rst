@@ -107,7 +107,10 @@ Fixed
   were 1 wide whatever the data's scale); an infinite count gives an error
   instead of a Python traceback. ``IndexSort`` stops at an index with NaN
   or INF values (on a Mac with Apple silicon a NaN was taken as point 0,
-  repeating a value).
+  repeating a value). A NaN index reads NaN in waves of any number of
+  dimensions (``m[p*NaN][1]`` read row 0 on a Mac with Apple silicon), and
+  setting a wave at a NaN index, such as ``w[NaN] = 0``, ``w[NaN, 2] = 0``
+  or an index wave with NaN, stops with an error (it changed point 0).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).
