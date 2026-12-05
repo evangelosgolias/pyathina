@@ -46,8 +46,9 @@ the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens
 the online manual, **Keyboard Shortcuts** (⇧⌘H), the **Command Palette**
 (⌘K), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
-the issue page of the repository; on macOS its search field finds any menu
-entry.
+which opens a new `issue on GitHub
+<https://github.com/evangelosgolias/pyathina/issues>`_; on macOS its search
+field finds any menu entry.
 
 Compare and measure images
 --------------------------

@@ -38,7 +38,9 @@ Changed
 * **The manual is on GitHub**, at `evangelosgolias.github.io/pyathina
   <https://evangelosgolias.github.io/pyathina/>`_, where **Help > athina
   Manual** and **What's New in athina** open it; its old address on GitLab
-  sends each page there. GitHub also runs athina's tests for every change.
+  sends each page there. GitHub also runs athina's tests for every change,
+  and **Help > Report a Problem…** opens a new issue there (it opened one on
+  GitLab).
 
 * athina's page on GitHub, GitLab and PyPI (the README) is short: what
   athina is, how to download and install the app (and get past the warning

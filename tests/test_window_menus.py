@@ -120,6 +120,16 @@ class MenuEntryTests(unittest.TestCase):
         self.assertEqual(menu.actions(), [action])
 
 
+class ReportAProblemTests(unittest.TestCase):
+    def test_report_a_problem_opens_a_new_issue_on_github(self) -> None:
+        """Problems go where the code, the manual and the app downloads are:
+        GitHub (Report a Problem… opened a new issue on GitLab)."""
+        self.assertEqual(
+            REPORT_PROBLEM_URL,
+            "https://github.com/evangelosgolias/pyathina/issues/new",
+        )
+
+
 class WindowAndHelpMenuTests(MainWindowTestCase):
     def setUp(self) -> None:
         # The menu lists every window of the application: hide those left

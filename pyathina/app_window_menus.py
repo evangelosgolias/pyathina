@@ -30,7 +30,7 @@ from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
 MANUAL_URL = "https://evangelosgolias.github.io/pyathina/"
 WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
-REPORT_PROBLEM_URL = "https://gitlab.com/evangelosgolias/pyathina/-/issues/new"
+REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 
 # (command id, menu text), or None for a line. Entries run their command,
 # so the palette, the keys and the menu do the same thing.
