@@ -179,8 +179,10 @@ orbital and spin moments from two helicity spectra (stacks or z-profiles):
 :doc:`how_to_sum_rules`.
 
 For angular stacks, verify that Z contains the intended angles, choose
-**Fit XMLD map**, review the model/settings, and run the fit. Use **Inspect
-XMLD fit** on a saved result to check how the model describes the data.
+**Fit XMLD map**, review the model/settings (**Fit angles** shows the angles
+the fit uses; **List each angle** takes angles that are not evenly spaced),
+and run the fit. Use **Inspect XMLD fit** on a saved result to check how the
+model describes the data.
 **Segment** separates domains; **Polar plot** combines an angle map with a
 matching radius map; **Angle histogram** counts the pixels of an angle map
 per direction, as a rose that follows the image. Choose angle units and

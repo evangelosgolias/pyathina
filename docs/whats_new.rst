@@ -28,6 +28,12 @@ Fixed
   allowed, could end in a wrong correction without an error from about
   10 pixels of drift (8 with scale and skew), leaving the layers as far
   apart as before. It now starts from the shift phase correlation measures.
+* **Fit XMLD map** fits each layer at its own angle when the angles are not
+  evenly spaced. It took the first angle and the mean step of the stack's
+  angles and fitted evenly spaced ones instead (a stack at 0, 45, 60, 90,
+  135 and 180° got a phase 7° off). The dialog's new **List each angle**
+  takes one angle per layer, ticked with the stack's own angles when they
+  are not evenly spaced, and **Fit angles** shows the angles the fit uses.
 * Drift correction by **Feature registration** with **Allow rotation** but
   not **Allow scale** fits a rotation alone: it also fitted a scale (up to
   0.1 %, about half a pixel at the corners of a 1024-pixel image).

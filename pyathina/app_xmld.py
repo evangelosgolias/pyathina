@@ -85,11 +85,26 @@ class XMLDFitMixin:
         except (SyntaxError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid XMLD fit setup", str(exc))
             return
-        angles_degrees = (
-            settings["first_angle_degrees"]
-            + settings["angle_step_degrees"]
-            * np.arange(item.stack.n_images, dtype=np.float64)
-        )
+        if settings.get("angles_degrees") is not None:
+            # The dialog's angles: listed one by one, or first and step.
+            angles_degrees = np.asarray(
+                settings["angles_degrees"], dtype=np.float64
+            ).reshape(-1)
+        else:
+            angles_degrees = (
+                settings["first_angle_degrees"]
+                + settings["angle_step_degrees"]
+                * np.arange(item.stack.n_images, dtype=np.float64)
+            )
+        if angles_degrees.size != item.stack.n_images or not np.all(
+            np.isfinite(angles_degrees)
+        ):
+            QMessageBox.warning(
+                self,
+                "Invalid XMLD fit setup",
+                f"The fit needs one angle per layer ({item.stack.n_images}).",
+            )
+            return
         self._capture_xmld_fit_source(item)
         self._xmld_fit_settings = {
             **settings,
@@ -505,6 +520,7 @@ class XMLDFitMixin:
             first_angle_degrees=settings["first_angle_degrees"],
             angle_step_degrees=settings["angle_step_degrees"],
             angles_degrees=settings["angles_degrees"],
+            angle_list=bool(settings.get("angle_list", False)),
             multiple_initial_values=settings[
                 "multiple_initial_values"
             ],

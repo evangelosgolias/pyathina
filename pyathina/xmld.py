@@ -412,6 +412,32 @@ def parse_initial_guesses(text: str) -> tuple[float, ...]:
 
 
 
+
+def parse_angle_list(text: str, count: int) -> np.ndarray:
+    """The angles (degrees) of a typed list, one per layer, separated by
+    commas, semicolons or spaces; ValueError unless there are ``count``
+    numbers."""
+    tokens = [
+        token
+        for token in re.split(r"[,;\s]+", str(text).replace("\u2212", "-").strip())
+        if token
+    ]
+    values = []
+    for token in tokens:
+        try:
+            values.append(float(token))
+        except ValueError:
+            raise ValueError(f"The angles must be numbers: {token!r} is not.") from None
+    if len(values) != int(count):
+        raise ValueError(
+            f"Enter one angle per layer: {int(count)} needed, {len(values)} given."
+        )
+    angles = np.asarray(values, dtype=np.float64)
+    if not np.all(np.isfinite(angles)):
+        raise ValueError("The angles must be finite numbers.")
+    return angles
+
+
 # Pixels solved per closed-form block; bounds temporary memory on big maps.
 _CLOSED_FORM_BLOCK_PIXELS = 65536
 

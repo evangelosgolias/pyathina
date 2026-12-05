@@ -31,7 +31,11 @@ from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
-from pyathina.xmld import DEFAULT_XMLD_CONSTRAINTS, DEFAULT_XMLD_FIT_FUNCTION
+from pyathina.xmld import (
+    DEFAULT_XMLD_CONSTRAINTS,
+    DEFAULT_XMLD_FIT_FUNCTION,
+    parse_angle_list,
+)
 
 
 class DatasetScalingDialog(QDialog):
@@ -924,6 +928,9 @@ class XMLDFitDialog(QDialog):
         self.spin_angle_step.setRange(-1_000_000.0, 1_000_000.0)
         self.spin_angle_step.setDecimals(8)
         self.spin_angle_step.setValue(10.0)
+        self._layer_count = int(stack.n_images)
+        # The angles of the stack's z axis, when it is in degrees.
+        stack_angles = None
         if (
             stack.n_images > 1
             and stack.axis_units("z").strip().casefold()
@@ -931,10 +938,35 @@ class XMLDFitDialog(QDialog):
         ):
             z_values = np.asarray(stack.z_coords, dtype=np.float64)
             if np.all(np.isfinite(z_values)):
+                stack_angles = z_values
                 self.spin_first_angle.setValue(float(z_values[0]))
                 self.spin_angle_step.setValue(
                     float(np.mean(np.diff(z_values)))
                 )
+        # Angles not evenly spaced are listed one by one: first angle and
+        # step would replace them with evenly spaced ones.
+        uneven = stack_angles is not None and not np.allclose(
+            np.diff(stack_angles),
+            float(np.mean(np.diff(stack_angles))),
+            rtol=1e-9,
+            atol=1e-9,
+        )
+        self.chk_angle_list = QCheckBox("List each angle")
+        self.chk_angle_list.setToolTip(
+            "For angles that are not evenly spaced: one angle per layer, in "
+            "degrees, in Angles"
+        )
+        listed = stack_angles if stack_angles is not None else self._stepped_angles()
+        self.edit_angle_list = QLineEdit(
+            ", ".join(f"{value:.10g}" for value in listed)
+        )
+        self.edit_angle_list.setToolTip(
+            f"One angle per layer ({self._layer_count}), in degrees, separated "
+            "by commas"
+        )
+        self.label_fit_angles = QLabel()
+        self.label_fit_angles.setWordWrap(True)
+        self.chk_angle_list.setChecked(bool(uneven))
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
         self.spin_workers.setValue(min(8, self.spin_workers.maximum()))
@@ -949,6 +981,9 @@ class XMLDFitDialog(QDialog):
         )
         form.addRow("First angle (deg)", self.spin_first_angle)
         form.addRow("Angle step (deg)", self.spin_angle_step)
+        form.addRow("", self.chk_angle_list)
+        form.addRow("Angles (deg)", self.edit_angle_list)
+        form.addRow("Fit angles", self.label_fit_angles)
         form.addRow("Worker threads", self.spin_workers)
         form.addRow("", self.chk_multiple_initial_values)
         form.addRow("Initial K2 values", self.edit_initial_guesses)
@@ -978,10 +1013,56 @@ class XMLDFitDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        self.chk_angle_list.toggled.connect(self._update_angles)
+        self.edit_angle_list.textChanged.connect(self._update_angles)
+        self.spin_first_angle.valueChanged.connect(self._update_angles)
+        self.spin_angle_step.valueChanged.connect(self._update_angles)
+        self._update_angles()
+
+    def _stepped_angles(self) -> np.ndarray:
+        return float(self.spin_first_angle.value()) + float(
+            self.spin_angle_step.value()
+        ) * np.arange(self._layer_count, dtype=np.float64)
+
+    def fit_angles(self) -> np.ndarray:
+        """The angles (degrees) the fit uses, one per layer: the list, or
+        the first angle and step. ValueError for a list that is not one
+        number per layer."""
+        if self.chk_angle_list.isChecked():
+            return parse_angle_list(self.edit_angle_list.text(), self._layer_count)
+        return self._stepped_angles()
+
+    def _update_angles(self, *_args) -> None:
+        listed = self.chk_angle_list.isChecked()
+        self.spin_first_angle.setEnabled(not listed)
+        self.spin_angle_step.setEnabled(not listed)
+        self.edit_angle_list.setEnabled(listed)
+        try:
+            angles = self.fit_angles()
+        except ValueError as exc:
+            self.label_fit_angles.setText(str(exc))
+            set_label_role(self.label_fit_angles, "warning")
+            return
+        shown = [f"{value:.6g}" for value in angles]
+        if len(shown) > 12:
+            shown = shown[:6] + ["…"] + shown[-3:]
+        self.label_fit_angles.setText(f"{', '.join(shown)}° ({len(angles)} angles)")
+        set_label_role(self.label_fit_angles, "hint")
+
+    def accept(self) -> None:
+        try:
+            self.fit_angles()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Fit XMLD map", str(exc))
+            return
+        super().accept()
+
     def settings(self) -> dict:
         return {
             "first_angle_degrees": float(self.spin_first_angle.value()),
             "angle_step_degrees": float(self.spin_angle_step.value()),
+            "angle_list": bool(self.chk_angle_list.isChecked()),
+            "angles_degrees": self.fit_angles().tolist(),
             "fit_function": self.edit_fit_function.text().strip(),
             "constraints": self.edit_constraints.toPlainText().strip(),
             "multiple_initial_values": (

@@ -1080,6 +1080,75 @@ class OperationsUITests(MainWindowTestCase):
         finally:
             dialog.close()
 
+    @staticmethod
+    def _angle_stack(angles_degrees, values=None, name="angles"):
+        angles_degrees = np.asarray(angles_degrees, dtype=np.float64)
+        data = (
+            np.ones((angles_degrees.size, 2, 3))
+            if values is None
+            else np.asarray(values, dtype=np.float64)
+        )
+        array = xr.DataArray(
+            data,
+            dims=("z", "y", "x"),
+            coords={
+                "z": xr.DataArray(angles_degrees, dims=("z",), attrs={"units": "deg"}),
+                "y": np.arange(data.shape[1], dtype=np.float64),
+                "x": np.arange(data.shape[2], dtype=np.float64),
+            },
+        )
+        return ImageStack.from_xarray(array, name=name)
+
+    def test_xmld_dialog_lists_uneven_angles_one_by_one(self) -> None:
+        # Evenly spaced angles: first angle and step. Uneven ones are listed
+        # (first angle and the mean step replaced them with even ones).
+        even = XMLDFitDialog(self._angle_stack(np.arange(-90.0, 91.0, 30.0)))
+        uneven = XMLDFitDialog(self._angle_stack([0.0, 45.0, 60.0, 90.0, 135.0, 180.0]))
+        try:
+            self.assertFalse(even.chk_angle_list.isChecked())
+            np.testing.assert_allclose(even.settings()["angles_degrees"], np.arange(-90.0, 91.0, 30.0))
+            self.assertTrue(uneven.chk_angle_list.isChecked())
+            self.assertFalse(uneven.spin_first_angle.isEnabled())
+            np.testing.assert_allclose(uneven.settings()["angles_degrees"], [0, 45, 60, 90, 135, 180])
+            self.assertIn("6 angles", uneven.label_fit_angles.text())
+            uneven.chk_angle_list.setChecked(False)
+            np.testing.assert_allclose(uneven.settings()["angles_degrees"], 36.0 * np.arange(6))
+            uneven.chk_angle_list.setChecked(True)
+            uneven.edit_angle_list.setText("0, 45, 60, 90, 135")
+            self.assertIn("6 needed, 5 given", uneven.label_fit_angles.text())
+            with patch("pyathina.operation_dialogs.QMessageBox.warning") as warning:
+                uneven.accept()
+            warning.assert_called_once()
+            self.assertNotEqual(uneven.result(), QDialog.DialogCode.Accepted)
+        finally:
+            even.close()
+            uneven.close()
+
+    def test_xmld_fit_uses_the_uneven_angles_of_the_stack(self) -> None:
+        angles = np.array([0.0, 45.0, 60.0, 90.0, 135.0, 180.0])
+        values = np.stack(
+            [np.full((2, 3), 5.0 + 1.5 * np.sin(2.0 * (np.deg2rad(a) + 0.25))) for a in angles]
+        )
+        source_id = self.window.add_stack_to_experiment(
+            self._angle_stack(angles, values, name="uneven-angles")
+        )
+        with (
+            patch.object(self.window.workspace, "selected_item_ids", return_value=[source_id]),
+            patch("pyathina.app_xmld.XMLDFitDialog.exec", return_value=QDialog.DialogCode.Accepted),
+        ):
+            self.window.fit_selected_xmld_map()
+        deadline = time.monotonic() + 30.0
+        while self.window._xmld_fit_thread is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        phase = next(
+            item for item in self.window.experiment.items()
+            if item.name == "uneven-angles_xmld_phase"
+        )
+        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-8)
+        for window in list(self.window.xmld_inspection_windows):
+            window.close()
+
     def test_average_single_image_does_nothing(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 3, 4)), name="single")
