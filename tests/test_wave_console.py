@@ -905,6 +905,81 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertIn("FindPeak: peak not found", self.run_lines("V_flag = 7; FindPeak fz"))
         self.assertEqual(self.printed("Print V_flag"), ["7"])
 
+    def test_igor_list_text_math_and_noise_functions(self) -> None:
+        self.assertEqual(
+            self.printed(
+                # The examples of Igor's reference.
+                'Print RemoveListItem(1, "wave0;wave1;w2;")',
+                'Print FindListItem("w1", "w0;w1;w2,"), FindListItem("v2", "v1,v2,v3,", ","), '
+                'FindListItem("v2", "v0,v2,v2,", ",", 4), FindListItem("C", "a;c;C;"), '
+                'FindListItem("C", "a;c;C;", ";", 0, 0)',
+                "Make/O coefs = {1, 2, 3, 4}; Print poly(coefs, 2), poly(coefs, -1)",
+                # The last item without its separator, an index out of range,
+                # a list left with separators only, and an offset.
+                'Print RemoveListItem(2, "a;b;c"), RemoveListItem(5, "a;b;"), RemoveListItem(0, "a;;")',
+                'Print RemoveListItem(0, "a;b;c;", ";", 2), RemoveListItem(NaN, "a;b;")',
+                'Print FindListItem("", "a;;b;"), FindListItem("x", "a;b;"), FindListItem("a", "")',
+                # Byte offsets, as strlen counts: µ is two bytes.
+                'String units = "µm;nm;"; Print FindListItem("nm", units), StringFromList(0, units, ";", FindListItem("nm", units))',
+                'Print PadString("ab", 5, 0x2D), PadString("abcdef", 3, 32), strlen(PadString("ab", 6, 0))',
+                'Print strlen(PadString("aµ", 2, 32)), PadString("aµ", 2, 32)',
+                "Variable/C zc = cmplx(0, 1); Make/O co = {1, 0, 1}; Print poly(co, zc)",
+                "Print binomialNoise(10, 0), binomialNoise(10, 1), binomialNoise(10, 1.5), binomialNoise(-1, 0.5)",
+            ),
+            [
+                "wave0;w2;",
+                "3  3  6  4  2",
+                "49  -2",
+                "a;b;  a;b;  ",
+                "a;c;  a;b;",
+                "2  -1  -1",
+                "4  nm",
+                "ab---  abc  6",
+                "2  a ",
+                "(0,0)",
+                "0  10  NaN  NaN",
+            ],
+        )
+        for line, message in (
+            ('Print PadString("ab", 5, 200)', "PadString: padValue is a character code from 0 to 127"),
+            ('Print PadString("ab", NaN, 32)', "PadString: finalLength is a number of bytes"),
+            ("SetRandomSeed NaN", "SetRandomSeed: the seed is a number"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(message, self.run_lines(line))
+        # The same seed repeats the noise of every noise function.
+        self.run_lines(
+            "SetRandomSeed 0.5; Make/O/N=2000 r1 = gnoise(1) + enoise(1) + binomialNoise(10, 0.3)",
+            "SetRandomSeed 0.25; Make/O/N=2000 r2 = gnoise(1) + enoise(1) + binomialNoise(10, 0.3)",
+            "SetRandomSeed 0.5; Make/O/N=2000 r3 = gnoise(1) + enoise(1) + binomialNoise(10, 0.3)",
+            "SetRandomSeed 0.5; Make/O/N=2000 bn = binomialNoise(10, 0.3)",
+        )
+        np.testing.assert_array_equal(self.wave("r1"), self.wave("r3"))
+        self.assertFalse(np.array_equal(self.wave("r1"), self.wave("r2")))
+        counts = self.wave("bn")
+        np.testing.assert_array_equal(counts, np.round(counts))
+        self.assertTrue(0 <= counts.min() and counts.max() <= 10)
+        self.assertAlmostEqual(float(counts.mean()), 3.0, delta=0.2)
+
+    def test_list_offsets_count_bytes_and_nan_is_out_of_range(self) -> None:
+        # StringFromList's offset counts bytes, as strlen does, so stepping
+        # with offset += strlen(item) + 1 (Igor's quick iteration) reads
+        # "nm" after "µm" (it read "m"); a NaN index, offset or start is out
+        # of range instead of a ValueError.
+        self.assertEqual(
+            self.printed(
+                'String L = "µm;nm;"; Print StringFromList(0, L, ";", strlen("µm") + 1)',
+                'Print StringFromList(0, "a;b;c;", ";", -2), StringFromList(1, "a;b;c;", ";", 2)',
+                'Print StringFromList(NaN, "a;b;"), StringFromList(0, "a;b;", ";", NaN), StringFromList(0, "a;b;", ";", Inf)',
+                'Print WhichListItem("b", "a;b;", ";", NaN), strsearch("abc", "c", NaN)',
+                'Print AddListItem("x", "a;b;", ";", NaN), num2char(0x127)',
+            ),
+            ["nm", "a  c", "    ", "-1  -1", "x;a;b;  ħ"],
+        )
+        for line in ("Print num2char(NaN)", "Print num2char(-1)", "Print num2char(0xD800)"):
+            with self.subTest(line=line):
+                self.assertIn("num2char: num is a character code", self.run_lines(line))
+
     def test_a_nan_index_is_not_point_0(self) -> None:
         # numpy turns NaN into point 0 on Apple silicon (the smallest integer
         # on Intel): reading at NaN gives NaN on every computer, as 1D waves

@@ -225,6 +225,7 @@ _IGOR_OPERATIONS = (
             Entry("SplitString", "SplitString /E=regex str, s1, s2, …",
                   "groups of a regular expression into string variables", 'SplitString/E="'),
             Entry("Execute", 'Execute [/Z] "command line"', "run a command line given as text", 'Execute "'),
+            Entry("SetRandomSeed", "SetRandomSeed seed", "the same seed gives the same noise again (enoise, gnoise, …)"),
         ),
     ),
     Section(
@@ -283,17 +284,18 @@ _IGOR_OPERATIONS = (
 _IGOR_FUNCTION_GROUPS = (
     ("Functions: math", "abs sign sqrt exp ln log alog sin cos tan asin acos atan atan2 sinh cosh tanh "
      "asinh acosh atanh floor ceil round trunc mod min max limit numtype sinc sawtooth erf erfc gamma "
-     "gammln factorial binomial"),
+     "gammln factorial binomial poly"),
     ("Functions: constants and time", "Pi e NaN Inf DateTime ticks date time Secs2Date Secs2Time date2secs IgorVersion"),
     ("Functions: complex numbers", "cmplx real imag conj cabs magsqr"),
-    ("Functions: noise", "gnoise enoise poissonNoise expNoise"),
+    ("Functions: noise", "gnoise enoise poissonNoise expNoise binomialNoise"),
     ("Functions: wave properties", "numpnts WaveDims DimSize DimOffset DimDelta leftx rightx deltax pnt2x "
      "x2pnt ScaleToIndex IndexToScale WaveUnits WaveType NameOfWave WaveExists note"),
     ("Functions: wave statistics", "sum mean median Variance WaveMax WaveMin area faverage norm"),
     ("Functions: interpolation and search", "interp Interp2D Interp3D BinarySearch BinarySearchInterp"),
     ("Functions: text", "num2str num2istr str2num strlen strsearch ReplaceString UpperStr LowerStr "
-     "TrimString RemoveEnding char2num num2char CmpStr StringMatch GrepString SelectString SelectNumber"),
-    ("Functions: lists and keys", "ItemsInList StringFromList AddListItem RemoveFromList WhichListItem "
+     "TrimString RemoveEnding PadString char2num num2char CmpStr StringMatch GrepString SelectString SelectNumber"),
+    ("Functions: lists and keys", "ItemsInList StringFromList AddListItem RemoveFromList RemoveListItem "
+     "WhichListItem FindListItem "
      "ListMatch SortList StringByKey NumberByKey"),
     ("Functions: objects and folders", "WaveList VariableList StringList exists GetDataFolder "
      "DataFolderExists DataFolderDir CountObjects"),
@@ -302,7 +304,7 @@ _IGOR_FUNCTION_GROUPS = (
 _FUNCTION_NOTES = {
     "Functions: wave statistics": "Optional X range: mean(w, x1, x2). Images and stacks count as 1D, "
     "rows varying fastest.",
-    "Functions: noise": "A new value for every point of a wave assignment.",
+    "Functions: noise": "A new value for every point of a wave assignment; SetRandomSeed repeats them.",
 }
 
 

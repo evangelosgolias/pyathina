@@ -151,6 +151,19 @@ def _sawtooth(call, num):
     return np.mod(np.asarray(num, dtype=np.float64), 2 * np.pi) / (2 * np.pi)
 
 
+@igor("poly", "w,n")
+def _poly(call, coefs, x):
+    """poly(coefsWave, x1): coefs[0] + coefs[1]*x1 + coefs[2]*x1^2 + …"""
+    terms = np.real(np.asarray(coefs.values)).astype(np.float64).ravel()
+    x = np.asarray(x)
+    x = x if np.iscomplexobj(x) else x.astype(np.float64)
+    result = np.zeros_like(x)
+    with np.errstate(all="ignore"):
+        for term in terms[::-1]:
+            result = result * x + term
+    return result
+
+
 @igor("binomial", "n,n")
 def _binomial(call, n, k):
     """binomial(n, k): n!/(k!(n-k)!)"""
@@ -265,6 +278,25 @@ def _poisson(call, mean):
 def _expnoise(call, mean):
     """expNoise(num): exponentially distributed value with mean num"""
     return _RNG.exponential(1.0, _noise_shape(call, mean)) * mean
+
+
+@igor("binomialNoise", "n,n")
+def _binomialnoise(call, trials, chance):
+    """binomialNoise(n, p): random number of successes in n trials of probability p (NaN for p outside 0…1)"""
+    shape = _noise_shape(call, trials, chance)
+    trials = np.broadcast_to(np.asarray(trials, dtype=np.float64), shape)
+    chance = np.broadcast_to(np.asarray(chance, dtype=np.float64), shape)
+    valid = (trials >= 0) & np.isfinite(trials) & (chance >= 0) & (chance <= 1)
+    count = np.where(valid, np.minimum(np.trunc(trials), 2.0**62), 0).astype(np.int64)
+    values = np.asarray(_RNG.binomial(count, np.where(valid, chance, 0.0)), dtype=np.float64)
+    return np.where(valid, values, np.nan)
+
+
+def reseed(seed: float) -> None:
+    """SetRandomSeed: the same seed gives the same noise again (every bit
+    of the seed counts, not only the 16 that Igor keeps)."""
+    global _RNG
+    _RNG = np.random.default_rng(int.from_bytes(np.float64(seed).tobytes(), "little"))
 
 
 # ------------------------------------------------------------- waves
@@ -717,11 +749,27 @@ def _strlen(call, text):
     return float(len(text.encode("utf-8")))
 
 
+@igor("PadString", "s,n,n", returns="s")
+def _padstring(call, text, length, pad):
+    """PadString(str, finalLength, padValue): str padded to finalLength bytes with the character padValue (0x20 a space), or cut"""
+    if not math.isfinite(length):
+        raise IgorError("PadString: finalLength is a number of bytes")
+    if not 0 <= pad < 128:
+        # Text is UTF-8: a byte from 128 to 255 is not a character on its own.
+        raise IgorError("PadString: padValue is a character code from 0 to 127 (0x20 is a space)")
+    length = max(int(length), 0)
+    # A cut inside a character drops that character's bytes; padding makes up the length.
+    text = text.encode("utf-8")[:length].decode("utf-8", errors="ignore")
+    return text + chr(int(pad)) * (length - len(text.encode("utf-8")))
+
+
 @igor("strsearch", "s,s,n,n?")
 def _strsearch(call, text, find, start, options=0):
     """strsearch(str, findThisStr, start [, options]): position or -1"""
     options = int(options)
     haystack, needle = (text.lower(), find.lower()) if options & 2 else (text, find)
+    if math.isnan(start):
+        return -1.0
     if math.isinf(start):
         start = len(text) - 1 if start > 0 else 0
     start = int(min(max(start, 0), max(len(text) - 1, 0)))
@@ -768,6 +816,8 @@ def _char2num(call, text):
 @igor("num2char", "n,n?", returns="s")
 def _num2char(call, num, options=0):
     """num2char(num [, options]): the character with this code"""
+    if not 0 <= num < 0x110000 or 0xD800 <= num < 0xE000:
+        raise IgorError("num2char: num is a character code, 0 to 0x10FFFF (but not 0xD800 to 0xDFFF)")
     return chr(int(num))
 
 
@@ -835,10 +885,15 @@ def _itemsinlist(call, text, separator=";"):
 
 @igor("StringFromList", "n,s,s?,n?", returns="s")
 def _stringfromlist(call, index, text, separator=";", offset=0):
-    """StringFromList(index, listStr [, listSepStr [, offset]]): item number index of a list ("a;b;c;")"""
-    items = _items(text[int(offset):], separator)
-    index = int(index)
-    return items[index] if 0 <= index < len(items) else ""
+    """StringFromList(index, listStr [, listSepStr [, offset]]): item number index of a list ("a;b;c;"), from offset bytes on"""
+    if not (index >= 0 and math.isfinite(offset)):
+        return ""
+    if offset > 0:
+        # offset counts bytes, as strlen does: offset += strlen(item) + 1 steps through a list.
+        data = text.encode("utf-8")
+        text = data[int(min(offset, len(data))):].decode("utf-8", errors="replace")
+    items = _items(text, separator)
+    return items[int(index)] if index < len(items) else ""
 
 
 @igor("AddListItem", "s,s,s?,n?", returns="s")
@@ -847,7 +902,7 @@ def _addlistitem(call, item, text, separator=";", index=0):
     if separator == "":
         return text
     items = _items(text, separator)
-    position = 0 if index <= 0 else len(items) if index >= len(items) else int(index)
+    position = 0 if not index > 0 else len(items) if index >= len(items) else int(index)
     items.insert(position, item)
     return separator.join(items) + separator
 
@@ -877,13 +932,53 @@ def _removefromlist(call, remove, text, separator=";", match_case=1):
 def _whichlistitem(call, item, text, separator=";", start=0, match_case=1):
     """WhichListItem(itemStr, listStr [, listSepStr [, startIndex [, matchCase]]]): index of an item, or -1"""
     items = _items(text, separator)
-    start = int(start)
     if not 0 <= start < max(len(items), 1):
         return -1.0
+    start = int(start)
     key = (lambda s: s) if match_case else str.casefold
     for index in range(start, len(items)):
         if key(items[index]) == key(item):
             return float(index)
+    return -1.0
+
+
+@igor("RemoveListItem", "n,s,s?,n?", returns="s")
+def _removelistitem(call, index, text, separator=";", offset=0):
+    """RemoveListItem(index, listStr [, listSepStr [, offset]]): the list without item number index"""
+    if separator != "" and text != "" and text.replace(separator, "") == "":
+        return ""
+    if separator == "" or not math.isfinite(offset):
+        return text
+    data, sep = text.encode("utf-8"), separator.encode("utf-8")
+    first = int(min(max(offset, 0), len(data)))
+    head, tail = data[:first], data[first:]
+    pieces = tail.split(sep) if tail else []
+    count = len(pieces) - (1 if len(pieces) > 1 and pieces[-1] == b"" else 0)
+    if not 0 <= index < count:
+        return text
+    number = int(index)
+    begin = sum(len(piece) + len(sep) for piece in pieces[:number])
+    end = begin + len(pieces[number]) + (len(sep) if number < len(pieces) - 1 else 0)
+    result = (head + tail[:begin] + tail[end:]).decode("utf-8", errors="replace")
+    return "" if result.replace(separator, "") == "" else result
+
+
+@igor("FindListItem", "s,s,s?,n?,n?")
+def _findlistitem(call, item, text, separator=";", start=0, match_case=1):
+    """FindListItem(itemStr, listStr [, listSepStr [, start [, matchCase]]]): byte offset where the item starts, or -1"""
+    data, sep = text.encode("utf-8"), separator.encode("utf-8")
+    if not data or not sep or not 0 <= start <= len(data) - 1:
+        return -1.0
+    key = (lambda value: value) if match_case else (lambda value: value.decode("utf-8", errors="replace").casefold())
+    wanted = key(item.encode("utf-8"))
+    pieces = data.split(sep)
+    position = 0
+    for number, piece in enumerate(pieces):
+        if number == len(pieces) - 1 and piece == b"" and number > 0:
+            break
+        if position >= start and key(piece) == wanted:
+            return float(position)
+        position += len(piece) + len(sep)
     return -1.0
 
 

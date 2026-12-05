@@ -1988,6 +1988,18 @@ def op_quiet(runtime, cursor, name) -> None:
     return
 
 
+@operation("SetRandomSeed", summary="SetRandomSeed [/BETR] seed (the same seed repeats enoise, gnoise, …)")
+def op_setrandomseed(runtime, cursor, name) -> None:
+    cursor.flags()  # /BETR: athina's generator is seeded well anyway
+    seed = cursor.number()
+    cursor.end()
+    if not math.isfinite(seed):
+        raise IgorError("SetRandomSeed: the seed is a number, usually from 0 to 1")
+    from pyathina import igor_functions
+
+    igor_functions.reseed(seed)
+
+
 # Common Igor operations athina does not provide: a clear message instead
 # of a syntax error.
 UNSUPPORTED = (

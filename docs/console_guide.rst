@@ -362,6 +362,8 @@ Operations: text and variables
      - groups of a regular expression into string variables
    * - ``Execute [/Z] "command line"``
      - run a command line given as text
+   * - ``SetRandomSeed seed``
+     - the same seed gives the same noise again (enoise, gnoise, …)
 
 Operations: data folders
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -532,6 +534,8 @@ Functions: math
      - n!
    * - ``binomial(n, k)``
      - n!/(k!(n-k)!)
+   * - ``poly(coefsWave, x1)``
+     - coefs[0] + coefs[1]\*x1 + coefs[2]\*x1^2 + …
 
 Functions: constants and time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -586,7 +590,7 @@ Functions: complex numbers
 Functions: noise
 ~~~~~~~~~~~~~~~~
 
-A new value for every point of a wave assignment.
+A new value for every point of a wave assignment; SetRandomSeed repeats them.
 
 .. list-table::
    :widths: 45 55
@@ -599,6 +603,8 @@ A new value for every point of a wave assignment.
      - Poisson-distributed value with mean num
    * - ``expNoise(num)``
      - exponentially distributed value with mean num
+   * - ``binomialNoise(n, p)``
+     - random number of successes in n trials of probability p (NaN for p outside 0…1)
 
 Functions: wave properties
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -711,6 +717,8 @@ Functions: text
      - whitespace removed at the ends
    * - ``RemoveEnding(str [, endingStr])``
      - str without the ending (or its last character, accents included)
+   * - ``PadString(str, finalLength, padValue)``
+     - str padded to finalLength bytes with the character padValue (0x20 a space), or cut
    * - ``char2num(str)``
      - code of the first character
    * - ``num2char(num [, options])``
@@ -735,13 +743,17 @@ Functions: lists and keys
    * - ``ItemsInList(listStr [, listSepStr])``
      - number of items
    * - ``StringFromList(index, listStr [, listSepStr [, offset]])``
-     - item number index of a list ("a;b;c;")
+     - item number index of a list ("a;b;c;"), from offset bytes on
    * - ``AddListItem(itemStr, listStr [, listSepStr [, itemNum]])``
      - the list with an item inserted (at the start by default)
    * - ``RemoveFromList(itemOrListStr, listStr [, listSepStr [, matchCase]])``
      - the list without these items
+   * - ``RemoveListItem(index, listStr [, listSepStr [, offset]])``
+     - the list without item number index
    * - ``WhichListItem(itemStr, listStr [, listSepStr [, startIndex [, matchCase]]])``
      - index of an item, or -1
+   * - ``FindListItem(itemStr, listStr [, listSepStr [, start [, matchCase]]])``
+     - byte offset where the item starts, or -1
    * - ``ListMatch(listStr, matchStr [, listSepStr])``
      - items matching (\* wildcard)
    * - ``SortList(listStr [, listSepStr [, options]])``

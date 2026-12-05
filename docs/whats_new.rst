@@ -18,6 +18,10 @@ New
   processing and 4D data processing can be tabs there too. STXM, 1D and 4D
   data processing are out unless chosen, and a tab left out still opens on
   its own from the **Operations** menu (:doc:`user_guide`).
+* **Console**, Igor Pro emulation: the functions ``PadString``,
+  ``RemoveListItem``, ``FindListItem``, ``poly`` and ``binomialNoise``, and
+  ``SetRandomSeed``, which gives the same ``gnoise``, ``enoise`` and other
+  noise again for the same seed (:doc:`console_guide`).
 
 Changed
 ~~~~~~~
@@ -117,7 +121,11 @@ Fixed
   ``FindLevel/EDGE``, ``Differentiate/METH`` and ``/EP``,
   ``Integrate/METH``, ``/DIM``, ``WaveStats/M``, ``Redimension/E``,
   ``InsertPoints/M`` and ``Concatenate/NP``). ``FindPeak`` sets ``V_flag``
-  only with ``/Q``, as in Igor.
+  only with ``/Q``, as in Igor. The offset of ``StringFromList`` counts
+  bytes, as ``strlen`` does (stepping through a list with ``µ`` or accents
+  skipped letters), and a NaN index, offset or start is out of range in
+  ``StringFromList``, ``WhichListItem``, ``AddListItem`` and ``strsearch``
+  (they stopped with a ValueError).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).
