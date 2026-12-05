@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
+import inspect
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -37,6 +38,65 @@ PYATHINA_SCRIPTING_VERSION = "0.4-dev"
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# The parameters each operation of PyAthinaSession.apply takes: (required,
+# optional). filter and edges take those of the function they call.
+_OPERATION_PARAMETERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "average": ((), ()),
+    "bin": ((), ("factors", "z", "y", "x")),
+    "crop": ((), ("roi", "roi_pixel", "frame_index")),
+    "remove_layers": (("indices",), ()),
+    "resample": ((), ("shape", "target_shape", "method")),
+    "reverse": ((), ()),
+    "rotate_axes": (("permutation",), ()),
+    "select_layers": (("indices",), ()),
+}
+
+
+def _operation_key(operation: str) -> str:
+    return str(operation).strip().casefold().replace("-", "_")
+
+
+def _operation_parameters(key: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """An operation's (required, optional) parameters; None if there is no
+    such operation."""
+    function = {"filter": apply_image_filter, "edges": detect_image_edges}.get(key)
+    if function is None:
+        return _OPERATION_PARAMETERS.get(key)
+    parameters = [
+        parameter
+        for name, parameter in inspect.signature(function).parameters.items()
+        if name != "stack"
+    ]
+    empty = inspect.Parameter.empty
+    return (
+        tuple(parameter.name for parameter in parameters if parameter.default is empty),
+        tuple(parameter.name for parameter in parameters if parameter.default is not empty),
+    )
+
+
+def _check_parameters(operation: str, parameters: Mapping[str, Any]) -> None:
+    """Refuse a parameter the operation does not take (a misspelt one would
+    leave the operation at its default without a word), and say which one it
+    needs when one is missing."""
+    key = _operation_key(operation)
+    spec = _operation_parameters(key)
+    if spec is None:
+        return  # no such operation: _run_operation says so
+    required, optional = spec
+    unknown = sorted(set(parameters) - set(required) - set(optional))
+    if unknown:
+        given = ", ".join(unknown)
+        if not (required or optional):
+            raise ValueError(f"{key} takes no parameters ({given} given).")
+        raise ValueError(
+            f"{key} does not take {given} (its parameters: "
+            f"{', '.join((*required, *optional))})."
+        )
+    missing = [name for name in required if name not in parameters]
+    if missing:
+        raise ValueError(f"{key} needs {', '.join(missing)}.")
 
 
 class DatasetCollection(Mapping[str, xr.DataArray]):
@@ -275,6 +335,7 @@ class PyAthinaSession:
         4D data are processed chunk by chunk (every chunk).
         """
         source_item = self.resolve(source)
+        _check_parameters(operation, parameters)
         if source_item.full_stack is None:
             raise ValueError("Image operations require an image dataset.")
         result = source_item.full_stack.map_chunks(
@@ -523,7 +584,7 @@ class PyAthinaSession:
         source_name: str,
         parameters: dict[str, Any],
     ) -> ImageStack:
-        key = str(operation).strip().casefold().replace("-", "_")
+        key = _operation_key(operation)
         values = dict(parameters)
         if key == "average":
             return average_stack(stack)

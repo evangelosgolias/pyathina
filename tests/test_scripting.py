@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import tempfile
 import unittest
@@ -131,6 +131,71 @@ class ScriptingTests(unittest.TestCase):
                 item for item in restored.items() if item.name == "binned"
             )
             self.assertEqual(result.stack.data.shape, (1, 2, 2))
+
+    def test_cli_says_what_is_wrong_without_a_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "experiment.h5"
+            source = root / "image.npy"
+            np.save(source, np.zeros((1, 4, 6)))
+
+            def run(*arguments: str) -> tuple[int, str]:
+                errors = StringIO()
+                with redirect_stdout(StringIO()), redirect_stderr(errors):
+                    code = cli_main(list(arguments))
+                return code, errors.getvalue()
+
+            self.assertEqual(run("new", str(project)), (0, ""))
+            self.assertEqual(run("import", str(project), str(source)), (0, ""))
+            # An imported file keeps its name, extension included.
+            self.assertEqual(run("info", str(project), "image.npy"), (0, ""))
+            self.assertEqual(
+                run("info", str(project), "image"),
+                (1, "pyathina cli: error: No dataset matches 'image'.\n"),
+            )
+            code, error = run("list", str(root / "missing.h5"))
+            self.assertEqual(code, 1)
+            self.assertIn("There is no experiment", error)
+            code, error = run(
+                "apply", str(project), "bin", "image.npy", "--param", "Z=2"
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("bin does not take Z", error)
+            code, error = run("import", str(project), str(root / "missing.npy"))
+            self.assertEqual(code, 1)
+            self.assertIn("missing.npy", error)
+            self.assertNotIn("Traceback", error)
+            self.assertEqual(len(load_experiment_hdf5(project)), 1)
+
+    def test_apply_refuses_a_parameter_the_operation_does_not_take(self) -> None:
+        # A misspelt parameter used to leave the operation at its default.
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.zeros((2, 4, 6)), name="source"))
+        session = PyAthinaSession(experiment)
+
+        with self.assertRaisesRegex(
+            ValueError, r"^bin does not take Z \(its parameters: factors, z, y, x\)\.$"
+        ):
+            session.apply("bin", "source", Z=2)
+        with self.assertRaisesRegex(ValueError, r"^average takes no parameters \(z given\)\.$"):
+            session.apply("average", "source", z=2)
+        with self.assertRaisesRegex(ValueError, r"^rotate_axes needs permutation\.$"):
+            session.apply("rotate_axes", "source")
+        # filter and edges take what the functions they call take.
+        with self.assertRaisesRegex(ValueError, r"^filter does not take radius "):
+            session.apply(
+                "filter", "source", method="median", size=3, passes=1, radius=2
+            )
+        with self.assertRaisesRegex(ValueError, r"^filter needs method, size, passes\.$"):
+            session.apply("filter", "source")
+        with self.assertRaisesRegex(ValueError, r"^edges needs method\.$"):
+            session.apply("edges", "source", size=3)
+        self.assertEqual(len(experiment), 1)  # nothing was added
+
+        session.apply("bin", "source", z=1, y=2, x=2)
+        session.apply("filter", "source", method="median", size=3, passes=1)
+        session.apply("Remove-Layers", "source", indices=[0])
+        self.assertEqual(len(experiment), 4)
 
     def test_session_save_updates_project_path(self) -> None:
         experiment = Experiment()

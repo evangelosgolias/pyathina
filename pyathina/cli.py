@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,8 @@ def _parameter(value: str) -> tuple[str, Any]:
 
 def _load_session(path: str | Path) -> PyAthinaSession:
     project = Path(path).expanduser().resolve()
+    if not project.is_file():
+        raise FileNotFoundError(f"There is no experiment {project}.")
     experiment = load_experiment_hdf5(project)
     return PyAthinaSession(
         experiment,
@@ -90,6 +93,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except (KeyError, ValueError, OSError) as error:
+        # A dataset, file or parameter that is not right: said in a line, as
+        # argparse says what it cannot parse, not as a Python traceback.
+        message = error.args[0] if isinstance(error, KeyError) and error.args else error
+        print(f"pyathina cli: error: {message}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "new":
         destination = save_experiment_hdf5(
             Experiment(),

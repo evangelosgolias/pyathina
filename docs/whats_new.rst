@@ -19,6 +19,16 @@ Changed
   macOS is made for Macs with Apple silicon only; on a Mac with an Intel
   processor, install athina with pip (:doc:`standalone_app`).
 
+Fixed
+~~~~~
+
+* **Scripting**: an operation refuses a parameter it does not take and
+  names those it takes (``session.apply("bin", "image", Z=2)`` binned with
+  the defaults), and names the one it needs when it is missing.
+* The command line (``python -m pyathina cli``) says in one line what is
+  wrong, a dataset or file that is not there or a parameter an operation
+  does not take, instead of showing a Python traceback.
+
 1.12.0 — 5 December 2026
 -------------------------
 
