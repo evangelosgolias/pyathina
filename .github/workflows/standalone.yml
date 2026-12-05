@@ -1,0 +1,146 @@
+# athina's standalone apps (standalone/build_app.py, docs/standalone_app.rst),
+# built on GitHub's runners, free for a public repository: for each tagged
+# release (v1.12.0 and the like), whose page on GitHub then offers them for
+# download, and when the workflow is run by hand (Actions > Standalone apps >
+# Run workflow), which keeps them as the run's artifacts for a month.
+# GitLab runs the tests and builds the manual.
+name: Standalone apps
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The app and its disk image, for each kind of Mac.
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64  # Apple silicon
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python standalone/build_app.py --dist dist/standalone
+      - name: Name the disk image after the processor
+        run: |
+          for image in dist/standalone/*.dmg; do
+            mv "$image" "${image%.dmg}-macOS-${{ matrix.arch }}.dmg"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: athina-macos-${{ matrix.arch }}
+          path: dist/standalone/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  # The installer (.msi) for 64-bit Windows.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python standalone/build_app.py --dist dist/standalone
+      - uses: actions/upload-artifact@v7
+        with:
+          name: athina-windows
+          path: dist/standalone/*.msi
+          if-no-files-found: error
+          retention-days: 30
+
+  # A package for each distribution, built in its own image with its own
+  # Python, which the package runs on.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: "debian:trixie"
+            name: debian-13
+          - image: "ubuntu:24.04"
+            name: ubuntu-24.04
+          - image: "ubuntu:26.04"
+            name: ubuntu-26.04
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install the build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates python3 \
+            python3-dev python3-venv build-essential dpkg-dev > /dev/null
+      - uses: actions/checkout@v7
+      - name: Install the libraries the package depends on
+        # Briefcase checks that they are here.
+        run: |
+          apt-get install -y -qq --no-install-recommends \
+            $(python3 standalone/build_app.py --linux-requires) > /dev/null
+      - run: python3 standalone/build_app.py --work-dir /tmp/athina-standalone --dist dist/standalone
+      - uses: actions/upload-artifact@v7
+        with:
+          name: athina-linux-${{ matrix.name }}
+          path: dist/standalone/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+  # The release's page on GitHub offers what was built (an app that failed
+  # to build is left out, and its job shows why).
+  release:
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: athina-*
+          merge-multiple: true
+          path: dist
+      - name: Put the apps on the release's page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No app was built."
+            exit 1
+          fi
+          ls -l "${files[@]}"
+          version="${TAG#v}"
+          manual="https://evangelosgolias.gitlab.io/pyathina"
+          cat > notes.md <<EOF
+          athina ${version}: [what's new](${manual}/whats_new.html).
+
+          The app for your computer, with its own Python:
+
+          - macOS 13 or later: \`athina-${version}-macOS-arm64.dmg\` for Apple silicon, \`athina-${version}-macOS-x86_64.dmg\` for an Intel processor
+          - Windows 10 or 11, 64-bit: \`athina-${version}.msi\`
+          - Debian 13, Ubuntu 24.04 and 26.04: the \`.deb\` named after the distribution
+
+          [How to install it](${manual}/standalone_app.html), and what to do the first time macOS or Windows asks about it. The app updates itself. athina installed with pip: \`pip install --upgrade pyathina\`.
+          EOF
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "athina ${version}" --notes-file notes.md
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber

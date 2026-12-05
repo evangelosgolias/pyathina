@@ -31,9 +31,12 @@ sudo apt install git python3-dev python3-venv build-essential dpkg-dev \
     $(python3 standalone/build_app.py --linux-requires)
 ```
 
+GitHub builds them all for each tagged release and puts them on the
+release's page (`.github/workflows/standalone.yml`, free for a public
+repository); it also runs by hand (Actions > Standalone apps > Run workflow).
 GitLab's pipeline (`.gitlab-ci.yml`, the `standalone-*` jobs) builds them
-after the tests pass, for a tagged release on GitLab.com and when a
-pipeline is run by hand, and keeps them as the jobs' artifacts; the macOS job
+only when a pipeline is run by hand, after the tests pass, and keeps them
+as the jobs' artifacts; the macOS job
 needs a macOS runner named by the CI/CD variable `MACOS_RUNNER_TAG`.
 
 The launcher's tests are in `tests/test_standalone_launcher.py`.

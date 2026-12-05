@@ -13,15 +13,18 @@ Install the app
 
 The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
 that athina's tests ran with. It shares its preferences, recent files and
-autosave copies with athina installed with pip.
+autosave copies with athina installed with pip. Download it for your
+computer from the page of a tagged release on GitHub (`athina's releases
+<https://github.com/evangelosgolias/pyathina/releases>`_).
 
 macOS
 ~~~~~
 
-macOS 13 or later, on a Mac with Apple silicon:
+macOS 13 or later, on a Mac with Apple silicon
+(``athina-1.11.0-macOS-arm64.dmg``) or an Intel processor
+(``athina-1.11.0-macOS-x86_64.dmg``):
 
-1. Open the disk image (``athina-1.11.0.dmg``) and drag **athina** to
-   **Applications**.
+1. Open the disk image and drag **athina** to **Applications**.
 2. The first time, macOS may say that it cannot check athina for malicious
    software: the app is not notarized by Apple. Open **System Settings >
    Privacy & Security**, press **Open Anyway** next to the message about
@@ -151,10 +154,13 @@ latter to a folder of your choice.
          $(python3 standalone/build_app.py --linux-requires)
      /usr/bin/python3 standalone/build_app.py
 
-GitLab's pipeline builds them after the tests pass, for each tagged release
-(``v1.11.0`` and the like) on GitLab.com and whenever a pipeline is started
-by hand (**Build > Pipelines > Run pipeline**), and keeps the disk
-image, the installer and the packages as the jobs' artifacts for a month
-(``.gitlab-ci.yml``). The installer is built only on GitLab.com, whose
-runners include Windows; the disk image needs a macOS runner, named by the
-CI/CD variable ``MACOS_RUNNER_TAG``.
+For each tagged release (``v1.11.0`` and the like), GitHub builds the disk
+images (for Apple silicon and for Intel), the installer and the packages on
+its own computers, at no cost for a public repository, and puts them on the
+release's page (``.github/workflows/standalone.yml``). **Actions >
+Standalone apps > Run workflow** builds them at any time and keeps them for
+a month. GitLab's pipeline builds them only when a pipeline is started by
+hand (**Build > Pipelines > Run pipeline**, ``.gitlab-ci.yml``), after the
+tests pass: the installer only on GitLab.com, whose runners include
+Windows, and the disk image only on a macOS runner named by the CI/CD
+variable ``MACOS_RUNNER_TAG``.

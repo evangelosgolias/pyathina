@@ -10,11 +10,14 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
-Changed
-~~~~~~~
+New
+~~~
 
-* GitLab builds the standalone apps only for a tagged release and when a
-  pipeline is run by hand, not at every release (:doc:`standalone_app`).
+* **Standalone apps on GitHub**: each tagged release's page on GitHub
+  offers the app for Macs with Apple silicon and, new, with Intel
+  processors, the Windows installer and the Linux packages, built there at
+  no cost. GitLab builds them only when a pipeline is run by hand
+  (:doc:`standalone_app`).
 
 Fixed
 ~~~~~
