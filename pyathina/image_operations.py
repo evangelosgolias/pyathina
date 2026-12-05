@@ -627,17 +627,24 @@ def rotate_stack(
     # pixel beyond the first or last pixel centre still count as the image:
     # rounding put the border of a quarter turn just outside, and it came
     # out NaN.
-    out_rows, out_cols = np.indices((output_ny, output_nx), dtype=np.float64)
-    source_rows = matrix[0, 0] * out_rows + matrix[0, 1] * out_cols + offset[0]
-    source_cols = matrix[1, 0] * out_rows + matrix[1, 1] * out_cols + offset[1]
+    # Rows of the output in blocks of about a million pixels: the whole
+    # grid took four arrays of the output's size.
     tolerance = 1e-6
-    outside = (
-        (source_rows < -tolerance)
-        | (source_rows > ny - 1 + tolerance)
-        | (source_cols < -tolerance)
-        | (source_cols > nx - 1 + tolerance)
-    )
-    del out_rows, out_cols, source_rows, source_cols
+    outside = np.empty((output_ny, output_nx), dtype=bool)
+    out_cols = np.arange(output_nx, dtype=np.float64)[None, :]
+    block = max(1, (1 << 20) // max(1, output_nx))
+    for first in range(0, output_ny, block):
+        out_rows = np.arange(
+            first, min(first + block, output_ny), dtype=np.float64
+        )[:, None]
+        source_rows = matrix[0, 0] * out_rows + matrix[0, 1] * out_cols + offset[0]
+        source_cols = matrix[1, 0] * out_rows + matrix[1, 1] * out_cols + offset[1]
+        outside[first:first + out_rows.shape[0]] = (
+            (source_rows < -tolerance)
+            | (source_rows > ny - 1 + tolerance)
+            | (source_cols < -tolerance)
+            | (source_cols > nx - 1 + tolerance)
+        )
 
     def turned(values: np.ndarray, spline_order: int, _is_mask: bool) -> np.ndarray:
         # "mirror" is the spline's own boundary rule: inside the image a

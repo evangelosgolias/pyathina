@@ -284,6 +284,38 @@ class ImageOperationTests(unittest.TestCase):
             9.0,
         )
 
+    def test_rotate_needs_little_memory_besides_its_result(self) -> None:
+        # Finding the pixels outside the image took four arrays of the
+        # output's size in float64: 92 MB at the peak for a 17 MB result.
+        import tracemalloc
+
+        stack = ImageStack(
+            np.random.default_rng(0).random((1, 1024, 1024)).astype(np.float32),
+            name="large",
+        )
+        rotate_stack(stack, 10.0)  # the imports, before measuring
+        tracemalloc.start()
+        try:
+            result = rotate_stack(stack, 45.0)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(result.data.shape, (1, 1448, 1448))
+        self.assertLess(peak, 3.5 * result.data.nbytes)
+
+    def test_rotate_marks_the_same_pixels_outside_in_blocks(self) -> None:
+        # Rows of the output in blocks give the border the whole grid gave:
+        # a quarter turn keeps every pixel, a 30 degree turn has NaN corners.
+        data = np.arange(1 * 6 * 9, dtype=np.float64).reshape(1, 6, 9)
+        stack = ImageStack(data, name="turned")
+        quarter = rotate_stack(stack, 90.0)
+        self.assertFalse(np.isnan(quarter.data).any())
+        np.testing.assert_allclose(np.sort(quarter.data.ravel()), np.sort(data.ravel()))
+        turned = rotate_stack(stack, 30.0)
+        corners = turned.data[0, [0, 0, -1, -1], [0, -1, 0, -1]]
+        self.assertTrue(np.isnan(corners).all())
+        self.assertTrue(np.isfinite(turned.data[0, turned.data.shape[1] // 2, turned.data.shape[2] // 2]))
+
     def test_rotate_image_from_metadata_rejects_mixed_stack_angles(
         self,
     ) -> None:

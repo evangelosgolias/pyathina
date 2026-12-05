@@ -180,6 +180,28 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(labels[30, 30], outer)
             self.assertTrue(np.all(labels[5, 32:34] == outer))
 
+    def test_a_hole_takes_the_sign_of_the_domain_around_it(self) -> None:
+        # A neutral hole in a negative domain that lies in a positive one is
+        # enclosed by both signs: it is negative, the domain around it (it
+        # came out positive). And the other way round.
+        image = np.ones((40, 40))
+        image[10:30, 10:30] = -1.0  # negative inside positive
+        image[17:23, 17:23] = 0.0  # a neutral hole inside the negative one
+        image[3, 3] = 0.0  # a neutral hole in the positive domain
+        for data, inner, outer in ((image, 1, 2), (-image, 2, 1)):
+            labels = segment_domains(
+                ImageStack(data[None], name="nested holes"),
+                method="manual",
+                mode="signed",
+                manual_threshold=0.5,
+                min_size=1,
+                fill_holes=True,
+            ).data[0]
+            self.assertTrue(np.all(labels[10:30, 10:30] == inner))
+            self.assertTrue(np.all(labels[17:23, 17:23] == inner))
+            self.assertEqual(labels[3, 3], outer)
+            self.assertEqual(labels[0, 0], outer)
+
     def test_connected_domain_segmentation_removes_small_objects(self) -> None:
         source = ImageStack(
             np.array(

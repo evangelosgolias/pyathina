@@ -201,6 +201,34 @@ def _clean_domain_mask(
     return np.asarray(cleaned, dtype=bool)
 
 
+def _fill_signed_holes(
+    negative: np.ndarray, positive: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The two domain masks with their holes filled: each hole (pixels of
+    neither sign that domains of one sign enclose) takes the sign of the
+    domain around it, the sign of most of its neighbours. A hole in a
+    negative domain that lies in a positive one is enclosed by both signs,
+    and is negative. A hole touched as much by both stays unassigned."""
+    undecided = ~(negative | positive)
+    holes = undecided & (
+        ndi.binary_fill_holes(negative) | ndi.binary_fill_holes(positive)
+    )
+    regions, count = ndi.label(holes)
+    if count == 0:
+        return negative, positive
+    index = np.arange(1, count + 1)
+    # The pixels around each hole (its 8 neighbours), by the hole.
+    around = ndi.grey_dilation(regions, size=(3, 3))
+    border = (around > 0) & (regions == 0)
+    touching_negative = np.asarray(ndi.sum_labels(negative & border, around, index))
+    touching_positive = np.asarray(ndi.sum_labels(positive & border, around, index))
+    to_negative = np.zeros(count + 1, dtype=bool)
+    to_positive = np.zeros(count + 1, dtype=bool)
+    to_negative[1:] = touching_negative > touching_positive
+    to_positive[1:] = touching_positive > touching_negative
+    return negative | to_negative[regions], positive | to_positive[regions]
+
+
 def _segment_domain_image(
     image: np.ndarray,
     *,
@@ -251,11 +279,9 @@ def _segment_domain_image(
         if fill_holes:
             # Each sign's holes are filled, but not with domains of the other
             # sign: a negative domain inside a positive one stays negative
-            # (filling the positive mask made it positive).
-            negative, positive = (
-                ndi.binary_fill_holes(negative) & (~positive | negative),
-                ndi.binary_fill_holes(positive) & (~negative | positive),
-            )
+            # (filling the positive mask made it positive), and a hole takes
+            # the sign of the domain around it.
+            negative, positive = _fill_signed_holes(negative, positive)
         labels[negative] = 1
         labels[positive] = 2
         details.update(
