@@ -93,8 +93,8 @@ Updates
   was. Only the new athina, and whichever of its requirements it needs
   newer, are downloaded.
 * **Restart now** closes athina, asking to save the open experiment first,
-  and starts the new release. **Later** keeps the running one until athina
-  starts again.
+  and once it has quit starts the new release. **Later** keeps the running
+  one until athina starts again.
 
 An update never changes the app itself. It goes to athina's own folder:
 

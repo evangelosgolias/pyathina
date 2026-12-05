@@ -39,6 +39,9 @@ Fixed
 * The command line (``python -m pyathina cli``) says in one line what is
   wrong, a dataset or file that is not there or a parameter an operation
   does not take, instead of showing a Python traceback.
+* **Restart now** after an update, in the Mac app, no longer starts athina
+  as a second app with a second icon in the Dock: athina starts again once
+  the one that quit has gone, in its own icon.
 
 1.12.0 — 5 December 2026
 -------------------------

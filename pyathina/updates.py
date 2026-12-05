@@ -12,7 +12,7 @@ small launcher that is never updated itself. It sets these variables:
     the program that installs an update (``--athina-update <version>``)
     and starts athina again;
 ``PYATHINA_APP_BUNDLE`` (macOS)
-    the app itself, which ``open -n`` starts again;
+    the app itself, which ``open`` starts again once this athina has quit;
 ``PYATHINA_RUNNING_UPDATE``
     the version of the update athina runs from, if it runs from one;
 ``PYATHINA_UPDATE_FAILED``
@@ -62,6 +62,18 @@ CHECK_TIMEOUT_MS = 15000
 # for this long (Help > Check for Updates… always does).
 LATER_SECONDS = 24 * 3600
 LATER_KEY = "updates/later"
+
+# Restart now on macOS: /bin/sh waits (a minute at most) until the athina
+# that quits ($1, its process id) is gone, and half a second more for macOS
+# to see that it has quit, then opens the app ($3) with $2. Opened once that
+# athina is gone, the app starts as its one instance, in its own Dock icon;
+# `open -n`, run while it was still quitting, started a second instance of
+# the app, with a second icon in the Dock.
+OPEN_COMMAND = "/usr/bin/open"
+RESTART_SCRIPT = (
+    'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 600 ]; do '
+    'sleep 0.1; i=$((i + 1)); done; sleep 0.5; exec "$2" "$3"'
+)
 
 # The launcher's own lines while it installs (what it does, or what went
 # wrong after "error: ").
@@ -173,11 +185,15 @@ def update_failure() -> str:
     return os.environ.get(UPDATE_FAILED_ENV, "").strip()
 
 
-def restart_command() -> tuple[str, list[str]] | None:
-    """The program (and its arguments) that starts athina again."""
+def restart_command(pid: int | None = None) -> tuple[str, list[str]] | None:
+    """The program (and its arguments) that starts athina again once this
+    athina (process ``pid``, by default this process) has quit."""
     bundle = os.environ.get(BUNDLE_ENV)
     if bundle and Path(bundle).exists():
-        return "/usr/bin/open", ["-n", bundle]
+        pid = os.getpid() if pid is None else pid
+        return "/bin/sh", [
+            "-c", RESTART_SCRIPT, "athina-restart", str(pid), OPEN_COMMAND, bundle,
+        ]
     executable = os.environ.get(EXECUTABLE_ENV)
     if executable and Path(executable).exists():
         return executable, []

@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -410,6 +411,59 @@ class UpdateWindowTests(MainWindowTestCase):
     def task_title(self) -> str:
         title, _bar = self.window.task_center._rows["athina_update"]
         return title.text()
+
+
+class RestartOnMacTests(unittest.TestCase):
+    """Restart now in the Mac app: the app is opened again (a plain open,
+    never ``open -n``) only once the athina that quit has gone, so that it
+    starts as the app's one instance, in its own Dock icon."""
+
+    def setUp(self) -> None:
+        saved = os.environ.get(updates.BUNDLE_ENV)
+
+        def restore() -> None:
+            if saved is None:
+                os.environ.pop(updates.BUNDLE_ENV, None)
+            else:
+                os.environ[updates.BUNDLE_ENV] = saved
+
+        self.addCleanup(restore)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.bundle = self.folder / "athina.app"
+        self.bundle.mkdir()
+        os.environ[updates.BUNDLE_ENV] = str(self.bundle)
+
+    def test_the_app_opens_once_the_athina_that_quit_has_gone(self) -> None:
+        # A stand-in for /usr/bin/open that writes down what it opens.
+        opened = self.folder / "opened"
+        fake_open = self.folder / "open"
+        fake_open.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > "{opened}"\n', encoding="utf-8"
+        )
+        fake_open.chmod(fake_open.stat().st_mode | stat.S_IXUSR)
+        # The athina that quits: still running for a second.
+        old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.0)"])
+        self.addCleanup(old.wait)
+        with patch.object(updates, "OPEN_COMMAND", str(fake_open)):
+            program, arguments = updates.restart_command(old.pid)
+        helper = subprocess.Popen([program, *arguments])
+        self.addCleanup(helper.kill)
+        time.sleep(0.5)
+        self.assertFalse(opened.exists(), "opened while the old athina still ran")
+        old.wait()
+        self.assertEqual(helper.wait(timeout=10), 0)
+        self.assertEqual(
+            opened.read_text(encoding="utf-8").splitlines(), [str(self.bundle)]
+        )
+
+    def test_this_athina_by_default(self) -> None:
+        program, arguments = updates.restart_command()
+        self.assertEqual(program, "/bin/sh")
+        self.assertEqual(
+            arguments[-3:], [str(os.getpid()), updates.OPEN_COMMAND, str(self.bundle)]
+        )
 
 
 if __name__ == "__main__":

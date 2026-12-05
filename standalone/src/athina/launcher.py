@@ -106,7 +106,8 @@ def app_executable() -> str:
 
 
 def app_bundle() -> Path | None:
-    """The .app the launcher runs in (macOS), which ``open -n`` starts again."""
+    """The .app the launcher runs in (macOS), which ``open`` starts again
+    once the athina that installed an update has quit."""
     if sys.platform != "darwin":
         return None
     executable = Path(sys.executable).resolve()
