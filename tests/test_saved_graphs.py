@@ -26,6 +26,7 @@ from pyathina.saved_graphs import (
     SAVED_GRAPHS_METADATA_KEY,
     SaveGraphDialog,
     add_graph,
+    existing_name,
     find_graph,
     graph_records,
     name_problem,
@@ -66,21 +67,19 @@ class GraphNameTests(unittest.TestCase):
         self.assertEqual(next_graph_name(["Graph", "Graph1"]), "Graph0")
         self.assertEqual(next_graph_name(["Graph0", "Overview"]), "Graph")
 
-    def test_a_name_must_be_given_and_free(self) -> None:
+    def test_a_name_must_be_given_and_may_be_one_in_use(self) -> None:
         taken = ["Graph", "Overview"]
         self.assertEqual(name_problem("", taken), "Type a name.")
         self.assertEqual(name_problem("   ", taken), "Type a name.")
-        self.assertEqual(
-            name_problem("graph", taken), "“graph” is taken: type another name."
-        )
-        self.assertEqual(
-            name_problem(" Overview ", taken),
-            "“Overview” is taken: type another name.",
-        )
+        # A name in use is no problem: saving replaces that graph.
+        self.assertIsNone(name_problem("graph", taken))
         self.assertIsNone(name_problem("Graph0", taken))
         self.assertIsNone(name_problem("Fe & Co", taken))
+        self.assertEqual(existing_name("graph", taken), "Graph")
+        self.assertEqual(existing_name(" Overview ", taken), "Overview")
+        self.assertIsNone(existing_name("Graph0", taken))
 
-    def test_the_dialog_offers_the_next_free_name_and_refuses_a_taken_one(self) -> None:
+    def test_the_dialog_offers_the_next_free_name_and_asks_to_replace(self) -> None:
         dialog = SaveGraphDialog(["Graph", "Graph0"], "Fe_L3")
         self.addCleanup(dispose, dialog)
         self.assertEqual(dialog.edit_name.text(), "Graph1")
@@ -88,19 +87,44 @@ class GraphNameTests(unittest.TestCase):
         self.assertIn("Fe_L3", dialog.lbl_what.text())
         self.assertTrue(dialog.btn_save.isEnabled())
         self.assertEqual(dialog.lbl_problem.text().strip(), "")
+        # A name in use: Save replaces that graph, after asking.
         dialog.edit_name.setText("GRAPH0")
-        self.assertFalse(dialog.btn_save.isEnabled())
+        self.assertTrue(dialog.btn_save.isEnabled())
         self.assertEqual(
-            dialog.lbl_problem.text(), "“GRAPH0” is taken: type another name."
+            dialog.lbl_problem.text(), "“Graph0” exists: Save replaces it."
         )
-        dialog.accept()  # Return with a taken name does nothing
+        with patch(
+            "pyathina.saved_graphs.ask_replace_graph", return_value=False
+        ) as asked:
+            dialog.accept()  # No: the dialog stays, for another name
+        asked.assert_called_once()
+        self.assertEqual(asked.call_args.args[1], "Graph0")
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
         dialog.edit_name.setText("  ")
         self.assertFalse(dialog.btn_save.isEnabled())
+        with patch("pyathina.saved_graphs.ask_replace_graph") as asked:
+            dialog.accept()  # Return without a name does nothing
+        asked.assert_not_called()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        dialog.edit_name.setText("  graph0\t")
+        self.assertEqual(dialog.name(), "graph0")
+        with patch(
+            "pyathina.saved_graphs.ask_replace_graph", return_value=True
+        ) as asked:
+            dialog.accept()
+        asked.assert_called_once()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_a_new_name_is_saved_without_a_question(self) -> None:
+        dialog = SaveGraphDialog(["Graph"], "Fe_L3")
+        self.addCleanup(dispose, dialog)
         dialog.edit_name.setText("  Overview\t")
         self.assertTrue(dialog.btn_save.isEnabled())
+        self.assertEqual(dialog.lbl_problem.text().strip(), "")
         self.assertEqual(dialog.name(), "Overview")
-        dialog.accept()
+        with patch("pyathina.saved_graphs.ask_replace_graph") as asked:
+            dialog.accept()
+        asked.assert_not_called()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
 
     def test_the_list_of_saved_graphs_in_the_experiment_metadata(self) -> None:
@@ -116,6 +140,13 @@ class GraphNameTests(unittest.TestCase):
             add_graph(metadata, {"name": "graph", "item_id": "c"})
         with self.assertRaises(ValueError):
             add_graph(metadata, {"name": "  ", "item_id": "c"})
+        # Replacing keeps the place in the list.
+        add_graph(metadata, {"name": "graph", "item_id": "c"}, replace=True)
+        self.assertEqual(
+            [(r["name"], r["item_id"]) for r in metadata[SAVED_GRAPHS_METADATA_KEY]],
+            [("graph", "c"), ("Graph0", "b")],
+        )
+        add_graph(metadata, {"name": "Graph", "item_id": "a"}, replace=True)
         self.assertEqual(find_graph(metadata, "Graph0")["item_id"], "b")
         self.assertEqual(find_graph(metadata, "GRAPH0")["item_id"], "b")
         self.assertIsNone(find_graph(metadata, "Graph1"))
@@ -355,6 +386,24 @@ class SavedGraphWindowTests(MainWindowTestCase):
         # The next one is offered Graph0.
         _record, ask = self.save_graph(display, name="Graph0")
         self.assertEqual(ask.call_args.args[1], ["Graph"])
+
+    def test_saving_under_a_name_in_use_replaces_that_graph(self) -> None:
+        item_id, display = self.show_image()
+        display.set_frame(3)
+        self.save_graph(display, "Graph")
+        self.save_graph(display, "Graph0")
+        display.set_frame(1)
+        record, ask = self.save_graph(display, "graph")  # the dialog asked
+        self.assertEqual(ask.call_args.args[1], ["Graph", "Graph0"])
+        records = graph_records(self.window.experiment.metadata)
+        self.assertEqual([r["name"] for r in records], ["graph", "Graph0"])
+        self.assertIs(records[0], record)
+        self.assertEqual(records[0]["layer"], 1)
+        self.assertEqual(records[1]["layer"], 3)
+        self.assertEqual(
+            self.saved_entries(),
+            ["graph  (Fe_L3)", "Graph0  (Fe_L3)", "--", "Delete"],
+        )
 
     def test_plot_saved_graphs_lists_them(self) -> None:
         self.assertEqual(self.saved_entries(), ["None (off)"])

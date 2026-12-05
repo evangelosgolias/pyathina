@@ -262,9 +262,10 @@ Like Igor's window recreation macros, a saved graph keeps an image window
 under a name, so you can open it again as it is now. Click the disk icon at
 the right end of the window's toolbar, before the **Active** badge, or
 choose **Plot > Save graph…** for the front image window, and give it a
-name. athina offers **Graph**, then **Graph0**, **Graph1**, …; you can type
-any other name that no saved graph has (case does not count, as in Igor:
-``graph`` is taken when ``Graph`` is). A saved graph keeps:
+name. athina offers **Graph**, then **Graph0**, **Graph1**, …, the first
+one not in use, and you can type any other name. A name in use replaces
+that saved graph, after asking (case does not count, as in Igor: ``graph``
+is the same name as ``Graph``). A saved graph keeps:
 
 * the colour table;
 * the zoom and pan;

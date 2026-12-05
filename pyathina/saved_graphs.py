@@ -7,13 +7,14 @@ experiment file keeps it: the dataset (its id, and its name when saved),
 the window's size and place, the layer shown, the chunk of 4D data, the
 view (zoom and pan), the display state (colour table, levels, Auto or µ±3σ,
 Lock, Hist, 1:1, Tight) and the dataset's drawing. Names are unique
-ignoring case, as Igor's names are; the default names are Graph, then
-Graph0, Graph1, …
+ignoring case, as Igor's names are: saving under a name in use replaces
+that graph, after asking (Igor's Replace). The default names are Graph,
+then Graph0, Graph1, …
 
-This module holds the names, the list and the two questions (the name, and
-what to do with a drawing changed since). The windows' side, Plot > Save
-graph…, Plot > Saved graphs and the save button of image windows, is
-:mod:`pyathina.app_saved_graphs`.
+This module holds the names, the list and the questions (the name, whether
+to replace a graph, and what to do with a drawing changed since). The
+windows' side, Plot > Save graph…, Plot > Saved graphs and the save button
+of image windows, is :mod:`pyathina.app_saved_graphs`.
 """
 
 from __future__ import annotations
@@ -66,19 +67,29 @@ def next_graph_name(taken: Iterable[str]) -> str:
     return next(name for name in candidates if name.casefold() not in keys)
 
 
-def name_problem(name, taken: Iterable[str]) -> str | None:
-    """Why ``name`` cannot be a saved graph's name, or None when it can."""
-    cleaned = clean_name(name)
-    if not cleaned:
+def name_problem(name, taken: Iterable[str] = ()) -> str | None:
+    """Why ``name`` cannot be a saved graph's name, or None when it can (a
+    name in use can: saving replaces that graph)."""
+    if not clean_name(name):
         return "Type a name."
-    if cleaned.casefold() in {name_key(other) for other in taken}:
-        shown = (
-            cleaned
-            if len(cleaned) <= _SHOWN_NAME_LENGTH
-            else cleaned[: _SHOWN_NAME_LENGTH - 1] + "…"
-        )
-        return f"“{shown}” is taken: type another name."
     return None
+
+
+def existing_name(name, taken: Iterable[str]) -> str | None:
+    """The name in ``taken`` that ``name`` is (case ignored), or None."""
+    key = name_key(name)
+    if not key:
+        return None
+    return next((str(other) for other in taken if name_key(other) == key), None)
+
+
+def _shown(name: str) -> str:
+    """A name in a message, shortened when long."""
+    return (
+        name
+        if len(name) <= _SHOWN_NAME_LENGTH
+        else name[: _SHOWN_NAME_LENGTH - 1] + "…"
+    )
 
 
 def _usable(record) -> bool:
@@ -120,18 +131,27 @@ def find_graph(metadata, name) -> dict | None:
     )
 
 
-def add_graph(metadata: MutableMapping, record: dict) -> None:
-    """Keep a saved graph after the others; ValueError when its name is
-    empty or taken."""
-    taken = [other["name"] for other in graph_records(metadata)]
-    problem = name_problem(record.get("name"), taken)
+def add_graph(metadata: MutableMapping, record: dict, *, replace: bool = False) -> None:
+    """Keep a saved graph after the others. A graph of the same name (case
+    ignored) is replaced in its place with ``replace``; without it, or
+    when the name is empty, ValueError."""
+    problem = name_problem(record.get("name"))
     if problem is not None:
         raise ValueError(problem)
     values = metadata.get(SAVED_GRAPHS_METADATA_KEY)
     if not isinstance(values, list):
         values = list(values) if isinstance(values, tuple) else []
         metadata[SAVED_GRAPHS_METADATA_KEY] = values
-    values.append(record)
+    old = find_graph(metadata, record.get("name"))
+    if old is None:
+        values.append(record)
+        return
+    if not replace:
+        raise ValueError(f"A saved graph is named “{_shown(old['name'])}”.")
+    # The graph listed under that name (the first, as graph_records reads
+    # them): the new one takes its place.
+    position = next(index for index, value in enumerate(values) if value is old)
+    values[position] = record
 
 
 def remove_graph(metadata: MutableMapping, name) -> bool:
@@ -153,8 +173,9 @@ def remove_graph(metadata: MutableMapping, name) -> bool:
 
 
 class SaveGraphDialog(QDialog):
-    """Save graph: the name, with the next free default name selected, and
-    Save off while the name is empty or taken."""
+    """Save graph: the name, with the next free default name selected. Save
+    is off while the name is empty; a name in use says that Save replaces
+    that graph, and Save asks before it does."""
 
     def __init__(self, taken: Iterable[str], dataset_name: str, parent=None) -> None:
         super().__init__(parent)
@@ -200,21 +221,38 @@ class SaveGraphDialog(QDialog):
         """The name typed (without spaces around it)."""
         return clean_name(self.edit_name.text())
 
-    def _problem(self) -> str | None:
-        return name_problem(self.edit_name.text(), self._taken)
-
     def _check_name(self, *_args) -> None:
-        problem = self._problem()
+        problem = name_problem(self.edit_name.text())
+        existing = existing_name(self.edit_name.text(), self._taken)
+        if problem is None and existing is not None:
+            problem = f"“{_shown(existing)}” exists: Save replaces it."
         self.lbl_problem.setText(problem or " ")
-        self.btn_save.setEnabled(problem is None)
+        self.btn_save.setEnabled(name_problem(self.edit_name.text()) is None)
 
     def accept(self) -> None:
-        if self._problem() is None:  # Return with a taken name: nothing
-            super().accept()
+        if name_problem(self.edit_name.text()) is not None:
+            return  # Return without a name: nothing
+        existing = existing_name(self.edit_name.text(), self._taken)
+        if existing is not None and not ask_replace_graph(self, existing):
+            return  # stays open, for another name
+        super().accept()
+
+
+def ask_replace_graph(parent, name: str) -> bool:
+    """Replace the saved graph ``name``? (Saving under a name in use.)"""
+    answer = QMessageBox.question(
+        parent,
+        "Replace saved graph",
+        f"A saved graph is named {name}. Replace it with this window?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Cancel,
+    )
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def ask_graph_name(parent, taken: Iterable[str], dataset_name: str) -> str | None:
-    """Ask for a new saved graph's name; None when cancelled."""
+    """Ask for a saved graph's name; None when cancelled. A name in use
+    comes back only when the user agreed to replace that graph."""
     dialog = SaveGraphDialog(taken, dataset_name, parent)
     try:
         if dialog.exec() != QDialog.DialogCode.Accepted:

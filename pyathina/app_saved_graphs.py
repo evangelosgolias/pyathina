@@ -128,8 +128,9 @@ class SavedGraphsMixin:
 
     def save_graph(self, window: StackDisplayWindow | None = None) -> dict | None:
         """Keep an image window (the active one by default) as a saved
-        graph: ask for its name, then keep its recipe with the experiment.
-        The saved record, or None when nothing was saved."""
+        graph: ask for its name, then keep its recipe with the experiment,
+        in place of a graph of that name (the dialog asked). The saved
+        record, or None when nothing was saved."""
         if window is None:
             window = self._graph_target()
             if window is None:
@@ -159,7 +160,8 @@ class SavedGraphsMixin:
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
         try:
-            graphs.add_graph(self.experiment.metadata, record)
+            # A name in use: the dialog asked before replacing that graph.
+            graphs.add_graph(self.experiment.metadata, record, replace=True)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save graph", str(exc))
             return None

@@ -17,13 +17,13 @@ New
   an image window (before the **Active** badge), or **Plot > Save graph…**,
   keeps the window under a name: its colour table, zoom and pan, display
   range (levels, Auto or µ±3σ, Lock, Hist, 1:1, Tight), layer, drawing,
-  size and place. athina offers the names Graph, Graph0, Graph1, …; any
-  other name works when no saved graph has it (case does not count).
-  **Plot > Saved graphs** lists them; choosing one opens a new window of its
-  dataset as it was saved. A drawing belongs to its dataset, so when the
-  dataset's drawing changed since, athina asks whether to put the saved one
-  back. Saved graphs are saved with the experiment; **Plot > Saved graphs >
-  Delete** forgets one (:ref:`saved-graphs`).
+  size and place. athina offers the names Graph, Graph0, Graph1, …, or type
+  any name; a name in use (case does not count) replaces that graph, after
+  asking. **Plot > Saved graphs** lists them; choosing one opens a new
+  window of its dataset as it was saved. A drawing belongs to its dataset,
+  so when the dataset's drawing changed since, athina asks whether to put
+  the saved one back. Saved graphs are saved with the experiment; **Plot >
+  Saved graphs > Delete** forgets one (:ref:`saved-graphs`).
 
 1.13.5 — 5 December 2026
 ------------------------
