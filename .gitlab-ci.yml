@@ -1,3 +1,9 @@
+# GitHub runs the tests for every push, publishes the manual and builds the
+# standalone apps (.github/workflows/), at no cost for a public repository,
+# where GitLab.com's compute minutes are few. Here a pipeline runs only when
+# started by hand (Build > Pipelines > Run pipeline), apart from the page
+# that sends the manual's old address to GitHub (the pages job).
+
 # Debian trixie: recent enough (glibc 2.41) for ready-made PyQt6 wheels on
 # both x86_64 (gitlab.com) and arm64 (the MAX IV runner on an Apple Silicon
 # Mac). On bookworm, arm64 falls back to building PyQt6 from source and fails.
@@ -29,6 +35,8 @@ stages:
 
 tests:
   stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
   before_script:
     - *qt_runtime
     - python -m pip install -e .
@@ -36,20 +44,50 @@ tests:
     - python -m compileall -q pyathina
     - python -m unittest discover -s tests -q
 
+# The manual is published by GitHub (.github/workflows/manual.yml) at
+# https://evangelosgolias.github.io/pyathina/. Its old address here, which
+# athina 1.12.0 and earlier open from the Help menu and the update window,
+# sends every page there: index.html for the manual's own address, 404.html
+# (GitLab Pages' answer for any page it does not have) for the others, both
+# keeping the page's path and anchor. Published again only when this file
+# changes on GitLab.com's default branch, or by hand.
 pages:
   stage: deploy
-  # Publish the manual even when the test job fails.
   needs: []
-  before_script:
-    - *qt_runtime
-    - python -m pip install -r requirements-docs.txt
+  image: alpine:3
+  cache: []
   script:
-    - sphinx-build -W --keep-going -b html docs public
+    - mkdir -p public
+    - |
+      cat > public/index.html <<'EOF'
+      <!doctype html>
+      <html lang="en">
+      <meta charset="utf-8">
+      <meta name="robots" content="noindex">
+      <title>athina's manual has moved</title>
+      <link rel="canonical" href="https://evangelosgolias.github.io/pyathina/">
+      <script>
+        // The same page on GitHub: what follows /pyathina/ in this address.
+        var path = location.pathname, at = path.indexOf("/pyathina/");
+        var page = at < 0 ? "" : path.slice(at + "/pyathina/".length);
+        location.replace("https://evangelosgolias.github.io/pyathina/" + page + location.search + location.hash);
+      </script>
+      <meta http-equiv="refresh" content="1; url=https://evangelosgolias.github.io/pyathina/">
+      <p>athina's manual has moved to
+        <a href="https://evangelosgolias.github.io/pyathina/">evangelosgolias.github.io/pyathina</a>.</p>
+      </html>
+      EOF
+    - cp public/index.html public/404.html
   artifacts:
     paths:
       - public
   rules:
+    - if: '$CI_SERVER_HOST != "gitlab.com"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - .gitlab-ci.yml
+    - if: '$CI_PIPELINE_SOURCE == "web"'
 
 # The standalone app (standalone/build_app.py, docs/standalone_app.rst):
 # GitHub builds it for each tagged release (.github/workflows/standalone.yml),

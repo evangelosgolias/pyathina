@@ -7,9 +7,9 @@ Python successor to the [athina package for Igor
 Pro](https://gitlab.com/evangelosgolias/athina).
 
 **[Download the app](https://github.com/evangelosgolias/pyathina/releases/latest)** ·
-**[Manual](https://evangelosgolias.gitlab.io/pyathina/)** ·
-**[Getting started](https://evangelosgolias.gitlab.io/pyathina/getting_started.html)** ·
-**[What's new](https://evangelosgolias.gitlab.io/pyathina/whats_new.html)** ·
+**[Manual](https://evangelosgolias.github.io/pyathina/)** ·
+**[Getting started](https://evangelosgolias.github.io/pyathina/getting_started.html)** ·
+**[What's new](https://evangelosgolias.github.io/pyathina/whats_new.html)** ·
 **[PyPI](https://pypi.org/project/pyathina/)**
 
 ## Standalone app
@@ -45,7 +45,7 @@ sudo apt install ./athina_*_amd64.deb
 ```
 
 More on the app, its updates and how to remove it: the manual's page on the
-[standalone app](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html).
+[standalone app](https://evangelosgolias.github.io/pyathina/standalone_app.html).
 
 ## Install with pip
 
@@ -59,35 +59,35 @@ pyathina
 
 ## Documentation
 
-The [manual](https://evangelosgolias.gitlab.io/pyathina/) explains what
+The [manual](https://evangelosgolias.github.io/pyathina/) explains what
 athina does and how: start with [Getting
-started](https://evangelosgolias.gitlab.io/pyathina/getting_started.html).
-[What's new](https://evangelosgolias.gitlab.io/pyathina/whats_new.html)
+started](https://evangelosgolias.github.io/pyathina/getting_started.html).
+[What's new](https://evangelosgolias.github.io/pyathina/whats_new.html)
 lists the changes in each release.
 
 ## What athina does
 
-- [Import](https://evangelosgolias.gitlab.io/pyathina/basics/importing.html)
+- [Import](https://evangelosgolias.github.io/pyathina/basics/importing.html)
   of images, stacks and spectra, and a [Data
-  Browser](https://evangelosgolias.gitlab.io/pyathina/basics/data_browser.html)
+  Browser](https://evangelosgolias.github.io/pyathina/basics/data_browser.html)
   to organise them
-- [Contrast, zoom and regions](https://evangelosgolias.gitlab.io/pyathina/basics/image_window.html);
-  [z](https://evangelosgolias.gitlab.io/pyathina/basics/z_profile.html),
-  [line](https://evangelosgolias.gitlab.io/pyathina/basics/line_profile.html)
-  and [plane](https://evangelosgolias.gitlab.io/pyathina/basics/plane_profile.html)
+- [Contrast, zoom and regions](https://evangelosgolias.github.io/pyathina/basics/image_window.html);
+  [z](https://evangelosgolias.github.io/pyathina/basics/z_profile.html),
+  [line](https://evangelosgolias.github.io/pyathina/basics/line_profile.html)
+  and [plane](https://evangelosgolias.github.io/pyathina/basics/plane_profile.html)
   profiles
-- [Drift correction and other operations](https://evangelosgolias.gitlab.io/pyathina/how_to_operations.html),
-  [XMCD and XMLD](https://evangelosgolias.gitlab.io/pyathina/basics/xmcd.html),
-  [sum rules](https://evangelosgolias.gitlab.io/pyathina/how_to_sum_rules.html)
-- [XPS and XAS peak fitting](https://evangelosgolias.gitlab.io/pyathina/how_to_peak_fitting.html),
-  [STXM](https://evangelosgolias.gitlab.io/pyathina/how_to_stxm.html),
-  [spectral PCA](https://evangelosgolias.gitlab.io/pyathina/how_to_spectral_pca.html),
-  [element composites](https://evangelosgolias.gitlab.io/pyathina/how_to_rgb_composite.html)
-- [Scripting](https://evangelosgolias.gitlab.io/pyathina/scripting.html): a
+- [Drift correction and other operations](https://evangelosgolias.github.io/pyathina/how_to_operations.html),
+  [XMCD and XMLD](https://evangelosgolias.github.io/pyathina/basics/xmcd.html),
+  [sum rules](https://evangelosgolias.github.io/pyathina/how_to_sum_rules.html)
+- [XPS and XAS peak fitting](https://evangelosgolias.github.io/pyathina/how_to_peak_fitting.html),
+  [STXM](https://evangelosgolias.github.io/pyathina/how_to_stxm.html),
+  [spectral PCA](https://evangelosgolias.github.io/pyathina/how_to_spectral_pca.html),
+  [element composites](https://evangelosgolias.github.io/pyathina/how_to_rgb_composite.html)
+- [Scripting](https://evangelosgolias.github.io/pyathina/scripting.html): a
   Python console with Igor Pro emulation, Jupyter and a command line
-- [Saving](https://evangelosgolias.gitlab.io/pyathina/basics/saving.html)
+- [Saving](https://evangelosgolias.github.io/pyathina/basics/saving.html)
   experiments, with autosave and the
-  [history](https://evangelosgolias.gitlab.io/pyathina/provenance.html) of
+  [history](https://evangelosgolias.github.io/pyathina/provenance.html) of
   every dataset
 
 ## Source
@@ -102,9 +102,9 @@ python -m pyathina
 ```
 
 Building the manual and the app: the manual's [program
-reference](https://evangelosgolias.gitlab.io/pyathina/program_reference.html)
+reference](https://evangelosgolias.github.io/pyathina/program_reference.html)
 and [standalone
-app](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html#build-the-app)
+app](https://evangelosgolias.github.io/pyathina/standalone_app.html#build-the-app)
 pages.
 
 ## License

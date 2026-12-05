@@ -28,7 +28,7 @@ from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.ui_features import UserCommand, add_menu_entry, menu_text
 from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
-MANUAL_URL = "https://evangelosgolias.gitlab.io/pyathina/"
+MANUAL_URL = "https://evangelosgolias.github.io/pyathina/"
 WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
 REPORT_PROBLEM_URL = "https://gitlab.com/evangelosgolias/pyathina/-/issues/new"
 

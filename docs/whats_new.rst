@@ -5,13 +5,18 @@ What's new
 
 What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
-<https://gitlab.com/evangelosgolias/pyathina/-/commits/main>`_.
+<https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
 Next release
 ------------
 
 Changed
 ~~~~~~~
+
+* **The manual is on GitHub**, at `evangelosgolias.github.io/pyathina
+  <https://evangelosgolias.github.io/pyathina/>`_, where **Help > athina
+  Manual** and **What's New in athina** open it; its old address on GitLab
+  sends each page there. GitHub also runs athina's tests for every change.
 
 * athina's page on GitHub, GitLab and PyPI (the README) is short: what
   athina is, how to download and install the app (and get past the warning

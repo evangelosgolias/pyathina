@@ -47,6 +47,8 @@ Build this manual
    .venv/bin/pip install -r requirements-docs.txt
    .venv/bin/sphinx-build -W -b html docs docs/_build/html
 
-Open ``docs/_build/html/index.html`` to read the result. GitLab Pages builds
-the same Sphinx sources into ``public``; Read the Docs uses
-``.readthedocs.yaml``.
+Open ``docs/_build/html/index.html`` to read the result. GitHub builds the
+same Sphinx sources for every push to ``main`` and publishes them at
+https://evangelosgolias.github.io/pyathina/ (``.github/workflows/manual.yml``;
+the repository's **Settings > Pages** has **GitHub Actions** as the source);
+Read the Docs uses ``.readthedocs.yaml``.

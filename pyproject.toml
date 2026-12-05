@@ -58,7 +58,7 @@ docs = [
 pyathina = "pyathina.__main__:main"
 
 [project.urls]
-Documentation = "https://evangelosgolias.gitlab.io/pyathina/"
+Documentation = "https://evangelosgolias.github.io/pyathina/"
 Repository = "https://gitlab.com/evangelosgolias/pyathina"
 GitHub = "https://github.com/evangelosgolias/pyathina"
 

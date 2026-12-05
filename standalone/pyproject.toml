@@ -5,7 +5,7 @@
 project_name = "athina"
 bundle = "io.gitlab.evangelosgolias"
 version = "0.0.0"  # set by build_app.py: the version of athina in the app
-url = "https://evangelosgolias.gitlab.io/pyathina/"
+url = "https://evangelosgolias.github.io/pyathina/"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]  # copied from the repository by build_app.py
 author = "athina contributors"
