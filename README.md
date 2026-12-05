@@ -12,14 +12,11 @@ Pro](https://gitlab.com/evangelosgolias/athina).
 **[What's new](https://evangelosgolias.gitlab.io/pyathina/whats_new.html)** ·
 **[PyPI](https://pypi.org/project/pyathina/)**
 
-## Install
-
-### The app
+## Standalone app
 
 The app comes with its own Python, needs nothing else and updates itself.
 [Download it](https://github.com/evangelosgolias/pyathina/releases/latest)
-and, under **Assets**, pick the file for your computer ([how to install
-it](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html)):
+and, under **Assets**, pick the file for your computer:
 
 | Computer | File ending in |
 | --- | --- |
@@ -29,15 +26,44 @@ it](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html)):
 | Ubuntu 24.04 | `ubuntu-noble_amd64.deb` |
 | Ubuntu 26.04 | `ubuntu-resolute_amd64.deb` |
 
-### With pip
+**macOS**: open the disk image and drag **athina** to **Applications**. The
+app is not notarized by Apple, so the first time you open it macOS refuses
+to: press **Done** (or **OK**), open **System Settings > Privacy &
+Security**, press **Open Anyway** next to the message about athina and
+confirm with your password. From then on athina opens directly.
+
+**Windows**: open the installer. It is not signed, so Windows may say that
+it protected your PC: press **More info**, then **Run anyway**. Install
+athina for yourself (no administrator needed) or for everyone; it is then in
+the **Start** menu.
+
+**Debian and Ubuntu**: in the folder you downloaded the package to, install
+it with apt, which also installs the system libraries athina needs:
+
+```bash
+sudo apt install ./athina_*_amd64.deb
+```
+
+More on the app, its updates and how to remove it: the manual's page on the
+[standalone app](https://evangelosgolias.gitlab.io/pyathina/standalone_app.html).
+
+## Install with pip
 
 On any computer with Python 3.10 or later, a Mac with an Intel processor
-included:
+or another Linux included:
 
 ```bash
 pip install pyathina
 pyathina
 ```
+
+## Documentation
+
+The [manual](https://evangelosgolias.gitlab.io/pyathina/) explains what
+athina does and how: start with [Getting
+started](https://evangelosgolias.gitlab.io/pyathina/getting_started.html).
+[What's new](https://evangelosgolias.gitlab.io/pyathina/whats_new.html)
+lists the changes in each release.
 
 ## What athina does
 
@@ -63,8 +89,6 @@ pyathina
   experiments, with autosave and the
   [history](https://evangelosgolias.gitlab.io/pyathina/provenance.html) of
   every dataset
-
-The [manual](https://evangelosgolias.gitlab.io/pyathina/) has the details.
 
 ## Source
 
