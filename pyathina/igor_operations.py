@@ -2023,99 +2023,49 @@ for _name in UNSUPPORTED:
     OPERATIONS.setdefault(_name.casefold(), _unsupported)
 
 
-# --------------------------------------------------------- MatrixOp subset
+# ----------------------------------------------------------------- MatrixOp
 
 
-def _matrix_values(value) -> np.ndarray:
-    return np.asarray(value.values if hasattr(value, "values") and not isinstance(value, np.ndarray) else value, dtype=np.float64)
-
-
-def _matrixop_functions() -> dict:
-    """MatrixOp's own functions (numpy order in, numpy order out)."""
-    from pyathina.igor_runtime import Function
-
-    def keep(function):
-        return lambda call, value: function(_matrix_values(value))
-
-    table = {
-        "sumCols": keep(lambda a: np.sum(a, axis=-1, keepdims=True)),
-        "sumRows": keep(lambda a: np.sum(a, axis=-2, keepdims=True) if a.ndim > 1 else np.sum(a)),
-        # The sum of the layers (of each chunk of a 4D wave).
-        "sumBeams": keep(lambda a: np.sum(a, axis=-3, keepdims=True) if a.ndim >= 3 else a),
-        "maxVal": keep(lambda a: float(np.nanmax(a))),
-        "minVal": keep(lambda a: float(np.nanmin(a))),
-        "averageCols": keep(lambda a: np.mean(a, axis=-1, keepdims=True)),
-        "normalize": keep(lambda a: a / np.sqrt(np.sum(a * a))),
-    }
-    functions = {name.casefold(): Function(name, impl, "a") for name, impl in table.items()}
-    def layer(call, value, n, chunk=None):
-        values = _matrix_values(value)
-        if values.ndim == 4:
-            values = values[int(chunk or 0)]  # chunk 0 unless given
-        elif chunk is not None:
-            raise IgorError("MatrixOp layer: a chunk needs a 4D wave")
-        return values[int(n) : int(n) + 1]
-
-    def chunk(call, value, n):
-        values = _matrix_values(value)
-        if values.ndim != 4:
-            raise IgorError("MatrixOp chunk: needs a 4D wave")
-        return values[int(n)]
-
-    def layer_stack(call, value, n):
-        values = _matrix_values(value)
-        if values.ndim != 4:
-            raise IgorError("MatrixOp layerStack: needs a 4D wave")
-        return values[:, int(n)]  # layer n of every chunk, as layers
-
-    functions["layer"] = Function("layer", layer, "a,n,n?")
-    functions["chunk"] = Function("chunk", chunk, "a,n")
-    functions["layerstack"] = Function("layerStack", layer_stack, "a,n")
-    def beam(call, value, row, col, chunk=None):
-        values = _matrix_values(value)
-        if values.ndim == 4:
-            values = values[int(chunk or 0)]  # chunk 0 unless given
-        elif chunk is not None:
-            raise IgorError("MatrixOp beam: a chunk needs a 4D wave")
-        return values[:, int(col), int(row)]
-
-    functions["beam"] = Function("beam", beam, "a,n,n,n?")
-    functions["row"] = Function("row", lambda call, value, row: _matrix_values(value)[..., int(row) : int(row) + 1], "a,n")
-    functions["col"] = Function("col", lambda call, value, col: _matrix_values(value)[..., int(col) : int(col) + 1, :], "a,n")
-    return functions
-
-
-@operation("MatrixOp", summary="MatrixOp [/O] dest = expression (whole-wave arithmetic)")
+@operation(
+    "MatrixOp",
+    summary="MatrixOp [/O /KCLS /P=1|2 /S] dest = expression (x matrix product, . dot product, "
+    "^t transpose; layer by layer)",
+    flags="AT C FS NPRM NTHR NV",
+)
 def op_matrixop(runtime, cursor, name) -> None:
-    flags = cursor.flags()
+    from pyathina import igor_matrixop
+    from pyathina.igor_runtime import Ctx, dims_of
+    from pyathina.wave_console import Wave
+
+    flags = cursor.flags()  # /C /NTHR /FS /NPRM /NV /AT change nothing in athina
+    print_mode = flags.choice("P", (0, 1, 2), 0)
     node = cursor.name_node()
     folder, dest_name = cursor.target(node)
     cursor.expect("=", "'='")
-    expression = cursor.expression()
+    expression = igor_matrixop.parse(cursor)
     cursor.end()
     existing = runtime.find_wave(dest_name, folder, alias=False)
-    if existing is not None and "O" not in flags:
-        sources = _refs(expression)
-        if dest_name.casefold() not in sources:
-            raise IgorError(f"MatrixOp: '{dest_name}' already exists (use /O)")
-    from pyathina.igor_runtime import Ctx
-
-    saved = runtime.functions
-    runtime.functions = {**saved, **_matrixop_functions()}
-    try:
-        value = runtime.eval(expression, Ctx(cursor.ctx.folder_id))
-    finally:
-        runtime.functions = saved
-    from pyathina.wave_console import Wave
-
-    if isinstance(value, Wave):
-        data = value.xr.copy(deep=True)
+    if existing is not None and "O" not in flags and dest_name.casefold() not in _refs(expression):
+        raise IgorError(f"MatrixOp: '{dest_name}' already exists (use /O)")
+    value = igor_matrixop.evaluate(runtime, expression, Ctx(cursor.ctx.folder_id))
+    array = igor_matrixop.result(value, keep_dims="KCLS" in flags)
+    if print_mode:
+        for line in igor_matrixop.printed(dest_name, array):
+            runtime.write(line)
+        if print_mode == 2:
+            return  # printed only
+    sizes = array.shape[::-1]
+    data = array
+    if isinstance(value, Wave) and dims_of(value).sizes == sizes:
+        data = value.xr.copy(deep=True)  # a copy of a wave or of its layers
     else:
-        array = np.asarray(runtime.numeric(value, Ctx(cursor.ctx.folder_id)))
-        if array.ndim == 0:
-            array = array.reshape(1)
-        template = next((w for w in runtime._templates if w.shape == array.shape), None)
-        data = template.xr.copy(deep=True, data=array) if template is not None else array
+        # The scaling of the destination (/S) or of a wave of the same size.
+        templates = list(runtime._templates)
+        if "S" in flags and existing is not None:
+            templates.insert(0, runtime.read(existing))
+        template = next((w for w in templates if dims_of(w).sizes == sizes), None)
+        if template is not None:
+            data = template.xr.copy(deep=True, data=array.reshape(template.xr.shape))
     runtime.create_wave(folder, dest_name, data, overwrite=True)
 
 

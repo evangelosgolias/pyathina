@@ -275,8 +275,9 @@ window commands such as ``Display/K=1`` ignore their flags.
        x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols,
        flipPlanes, removeZplane, transposeVol), ``MatrixFilter`` /
        ``ImageFilter`` (avg, gauss, median, min, max, sharpen, point,
-       FindEdges), ``MatrixTranspose``, ``MatrixOp`` (arithmetic and
-       sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col)
+       FindEdges), ``MatrixTranspose``, ``MatrixOp`` (``x``, ``.``, ``^t``,
+       ``^h`` and Igor's matrix, layer, row and column functions, listed in
+       :doc:`console_guide`)
    * - Text and variables
      - ``Print``, ``printf``, ``sprintf``, ``Variable``, ``String``,
        ``KillVariables``, ``KillStrings``, ``SplitString``, ``Execute``
@@ -287,9 +288,10 @@ window commands such as ``Display/K=1`` ignore their flags.
      - ``Display``, ``NewImage``, ``AppendToGraph``, ``AppendImage`` open a
        athina viewer per wave; ``Edit`` opens Edit data
    * - Others
-     - ``FastOp`` and ``MultiThread`` (run the assignment), ``Abort``,
-       ``DoAlert`` (prints its message), ``Silent``, ``PauseUpdate``,
-       ``ResumeUpdate``, ``DoUpdate``, ``Beep``, ``Sleep`` (no effect),
+     - ``FastOp`` and ``MultiThread`` (run the assignment),
+       ``SetRandomSeed``, ``Abort``, ``DoAlert`` (prints its message),
+       ``Silent``, ``PauseUpdate``, ``ResumeUpdate``, ``DoUpdate``, ``Beep``,
+       ``Sleep`` (no effect),
        ``WAVE``/``NVAR``/``SVAR``/``DFREF`` (accepted, as on Igor's command
        line)
 
@@ -377,8 +379,12 @@ Differences from Igor Pro
 * Graph, table and layout commands (``ModifyGraph``, ``SetAxis``, ``Label``…)
   and some analysis operations (``CurveFit``, ``Resample``, ``Interpolate2``,
   ``Convolve``…) are not available; they report so.
-* ``MatrixOp`` evaluates element-wise arithmetic and the functions listed
-  above; matrix products and its other functions are missing.
+* ``MatrixOp`` has Igor's operators and the functions listed in
+  :doc:`console_guide`; others (FFT, convolution, quaternions, bitwise and
+  number types, …) are missing. As in Igor, operators of the same precedence
+  group from right to left (``a - b - c`` is ``a - (b - c)``). Its result is
+  real, as athina waves are, and takes the scaling of a wave of the same size
+  in the expression (Igor's has none).
 * ``Differentiate`` and ``Integrate`` work along rows by default (Igor's
   default for 1D waves); ``Smooth`` treats a multidimensional wave as 1D
   unless ``/DIM`` is given, as in Igor.

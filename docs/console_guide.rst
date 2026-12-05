@@ -331,8 +331,8 @@ Operations: images and stacks
      - the same as MatrixFilter
    * - ``MatrixTranspose [/DEST=d] matrix``
      - swap rows and columns
-   * - ``MatrixOp [/O] dest = expression``
-     - whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, row, col; for 4D waves chunk(w,n), layerStack(w,n), layer(w,n,chunk) and beam(w,row,col,chunk) (chunk 0 when left out)
+   * - ``MatrixOp [/O /KCLS /P=1|2 /S] dest = expression``
+     - matrix expressions, layer by layer: a x b (matrix product), a . b (dot product), a^t and a^h (transposes) and MatrixOp's functions (below); an M×1 result is 1D unless /KCLS, /P=1 prints it, /P=2 only prints it, /S keeps dest's scaling
    * - ``FastOp dest = expression``
      - the same as the assignment
    * - ``MultiThread dest = expression``
@@ -785,6 +785,223 @@ Functions: objects and folders
      - FOLDERS, WAVES, VARIABLES and STRINGS of the current folder
    * - ``CountObjects(sourceFolderStr, objectType)``
      - 1 waves, 2 variables, 3 strings, 4 folders
+
+MatrixOp: matrices
+~~~~~~~~~~~~~~~~~~
+
+Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the same precedence group from right to left, as in Igor: a - b - c is a - (b - c). The console's other functions (abs, sqrt, exp, sin, …) work point by point.
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``inv(w)``
+     - inverse of a square matrix (NaN where it has none)
+   * - ``det(w)``
+     - determinant of a real square matrix
+   * - ``Trace(w)``
+     - sum of the diagonal
+   * - ``chol(w)``
+     - Cholesky factor U of a positive definite matrix, w = U^t x U (its upper triangle is used)
+   * - ``expm(w)``
+     - matrix exponential
+   * - ``identity(n [, m])``
+     - n×n (or n×m) identity matrix
+   * - ``const(rows, cols, val)``
+     - a matrix with every point val
+   * - ``zeroMat(rows, cols, type)``
+     - a matrix of zeros
+   * - ``outerProduct(w1, w2)``
+     - matrix of w1[i]\*conj(w2[j])
+   * - ``kronProd(u, v)``
+     - Kronecker product of two matrices
+   * - ``getDiag(w, d)``
+     - diagonal d (0 the main one, above it d > 0) as a column
+   * - ``diagonal(w)``
+     - square matrix with the first column of w on its diagonal
+   * - ``diagRC(w, rows, cols)``
+     - rows×cols matrix with the points of w on its diagonal
+   * - ``triDiag(w1, w2, w3)``
+     - tridiagonal matrix, w1 above the diagonal w2 and w3 below
+   * - ``backwardSub(U, c)``
+     - the column v with U x v = c, for an upper triangular U
+   * - ``forwardSub(L, b)``
+     - the column v with L x v = b, for a lower triangular L
+   * - ``productDiagonal(w, d)``
+     - product of the points of diagonal d
+   * - ``Frobenius(w)``
+     - square root of the sum of the squared magnitudes
+   * - ``oneNorm(w)``
+     - the largest sum of magnitudes of a column
+   * - ``normP(w, p)``
+     - (sum of \|w\|^p)^(1/p)
+   * - ``covariance(w)``
+     - sample covariance matrix of the columns
+
+MatrixOp: each layer
+~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``sum(w)``
+     - sum of each layer
+   * - ``mean(w)``
+     - mean of each layer
+   * - ``maxVal(w)``
+     - largest value of each layer (magnitude if complex)
+   * - ``minVal(w)``
+     - smallest value of each layer (magnitude if complex)
+   * - ``sumSqr(w)``
+     - sum of the squared magnitudes
+   * - ``sumND(w)``
+     - sum of every point, all layers together
+   * - ``numPoints(w)``
+     - points in a layer
+   * - ``numRows(w)``
+     - number of rows
+   * - ``numCols(w)``
+     - number of columns (1 for a 1D wave)
+
+MatrixOp: rows and columns
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``sumCols(w)``
+     - 1×columns: the sum of each column
+   * - ``sumRows(w)``
+     - rows×1: the sum of each row
+   * - ``averageCols(w)``
+     - 1×columns: the mean of each column
+   * - ``varCols(w)``
+     - 1×columns: the variance of each column
+   * - ``productCols(w)``
+     - 1×columns: the product of each column
+   * - ``productRows(w)``
+     - 1×rows: the product of each row
+   * - ``maxCols(w)``
+     - the largest value of each column
+   * - ``minCols(w)``
+     - the smallest value of each column
+   * - ``maxRows(w)``
+     - the largest value of each row
+   * - ``minRows(w)``
+     - the smallest value of each row
+   * - ``normalize(w)``
+     - each layer divided by its magnitude (unchanged if all zero)
+   * - ``normalizeCols(w)``
+     - each column divided by its magnitude
+   * - ``normalizeRows(w)``
+     - each row divided by its magnitude
+   * - ``subtractMean(w, opt)``
+     - w minus its mean (0), each column's (1) or each row's (2)
+   * - ``subtractMin(w)``
+     - w minus the smallest value of each layer
+   * - ``scaleCols(w1, w2)``
+     - each column of w1 times the point of w2 with its number
+   * - ``scaleRows(w1, w2)``
+     - each row of w1 times the point of w2 with its number
+   * - ``catCols(w1, w2)``
+     - the columns of w2 after those of w1
+   * - ``catRows(w1, w2)``
+     - the rows of w2 after those of w1
+   * - ``rowRepeat(w, n)``
+     - n rows, each holding the points of w
+   * - ``colRepeat(w, n)``
+     - n columns, each holding the points of w
+   * - ``redimension(w, rows, cols)``
+     - the points of each layer as rows×cols (zeros added, or cut)
+   * - ``subRange(w, rs, re, cs, ce)``
+     - rows rs to re of columns cs to ce
+   * - ``rotateRows(w, n)``
+     - the last n rows moved to the top
+   * - ``rotateCols(w, n)``
+     - the last n columns moved to the front
+   * - ``removeCol(w, c)``
+     - w without column c
+   * - ``row(w, r)``
+     - row r as a 1×columns matrix
+   * - ``col(w, c)``
+     - column c
+   * - ``intMatrix(w)``
+     - each point the sum of the points above and to the left of it, itself included
+   * - ``transposeVol(w, mode)``
+     - a 3D wave with its dimensions swapped (mode 1 to 5)
+
+MatrixOp: layers, chunks and beams
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``layer(w, n [, chunk])``
+     - layer n (of chunk 0 of a 4D wave unless given)
+   * - ``chunk(w, n)``
+     - chunk n of a 4D wave
+   * - ``layerStack(w, n)``
+     - layer n of every chunk of a 4D wave, as layers
+   * - ``beam(w, row, col [, chunk])``
+     - every layer at row, col (of every chunk of a 4D wave: layers×chunks)
+   * - ``sumBeams(w)``
+     - the sum of the layers (of each chunk of a 4D wave)
+
+MatrixOp: point by point
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``sq(w)``
+     - w\*w
+   * - ``rec(w)``
+     - 1/w
+   * - ``powR(x, y)``
+     - x to the power y (real)
+   * - ``powC(w1, w2)``
+     - w1 to the power w2 (complex)
+   * - ``sgn(w)``
+     - -1 for negative values, 1 otherwise
+   * - ``mag(w)``
+     - magnitude
+   * - ``magSqr(w)``
+     - squared magnitude
+   * - ``phase(w)``
+     - phase, atan2(imag, real)
+   * - ``cbrt(w)``
+     - cube root
+   * - ``log2(w)``
+     - logarithm base 2
+   * - ``hypot(w1, w2)``
+     - sqrt(w1^2 + w2^2)
+   * - ``maxAB(a, b)``
+     - the larger of a and b
+   * - ``minAB(a, b)``
+     - the smaller of a and b
+   * - ``equal(w1, w2)``
+     - 1 where w1 == w2, else 0
+   * - ``greater(a, b)``
+     - 1 where a > b, else 0
+   * - ``greaterOrEqual(a, b)``
+     - 1 where a >= b, else 0
+   * - ``not(w)``
+     - 1 where w is 0, else 0
+   * - ``replaceNaNs(w, val)``
+     - w with val for NaN
+   * - ``setNaNs(w, mask)``
+     - w with NaN where mask is not 0
+   * - ``replace(w, findVal, replacementVal)``
+     - w with replacementVal for findVal
+   * - ``clip(w, low, high)``
+     - w limited to low…high (NaN and INF left alone)
+   * - ``within(w, low, high [, opt])``
+     - 1 where low <= w <= high, else 0 (or opt)
+   * - ``scale(w, low, high)``
+     - each layer stretched to low…high (NaN and INF left alone)
+   * - ``zapNaNs(w)``
+     - the points of w that are not NaN, as a 1D wave
+   * - ``zapZeros(w)``
+     - the points of w that are not 0, as a 1D wave
 
 athina additions
 ~~~~~~~~~~~~~~~~

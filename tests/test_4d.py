@@ -552,7 +552,8 @@ class ConsoleTests(unittest.TestCase):
             "MatrixOp/O b3 = beam(h3, 2, 3)",
             "Print b3[1]",
         )
-        # beam: every layer at row 2, column 3 (chunk 0 unless given).
+        # beam: every layer at row 2, column 3; of a 4D wave a layers×chunks
+        # matrix, as in Igor (b0[1] is layer 1 of chunk 0), or one chunk's.
         self.assertEqual(out[0], "4  132  2132")
         # sumBeams: the layers of each chunk summed.
         self.assertEqual(out[1], "4  3  " + str(sum(100 * r + 1000 for r in range(4))))

@@ -218,7 +218,7 @@ class ConsoleWindowTests(unittest.TestCase):
 
 class ConsoleGuideTests(unittest.TestCase):
     def test_every_command_has_a_guide_entry(self) -> None:
-        from pyathina import console_help, igor_functions, igor_operations
+        from pyathina import console_help, igor_functions, igor_matrixop, igor_operations
 
         igor = {entry.name.casefold() for entry in console_help.entries("igor")}
         operations = {
@@ -228,6 +228,8 @@ class ConsoleGuideTests(unittest.TestCase):
         }
         self.assertEqual(sorted(operations - igor), [])
         self.assertEqual(sorted(set(igor_functions.FUNCTIONS) - igor), [])
+        matrixop = {name for name in igor_matrixop.functions() if not name.startswith("matrixop ")}
+        self.assertEqual(sorted(matrixop - igor), [])
         console = WaveConsole(PyAthinaSession(Experiment()))
         python = {entry.name.casefold() for entry in console_help.entries("python")}
         self.assertEqual(sorted(set(console._helpers) - python), [])
@@ -979,6 +981,132 @@ class IgorEmulationTests(_ConsoleCase):
         for line in ("Print num2char(NaN)", "Print num2char(-1)", "Print num2char(0xD800)"):
             with self.subTest(line=line):
                 self.assertIn("num2char: num is a character code", self.run_lines(line))
+
+    def test_matrixop_products_and_igors_precedence(self) -> None:
+        # Igor's reference: x is the matrix product (a 1D wave is a column),
+        # . the dot product and ^t the transpose; operators of the same
+        # precedence group from right to left ("a * b / c is equivalent to
+        # a * (b / c)"); an (M×1) result is a 1D wave unless /KCLS.
+        self.assertEqual(
+            self.printed(
+                # A = [[4, 1], [2, 3]]: a list fills the columns.
+                "Make/O/N=(2,2) A = {{4, 2}, {1, 3}}; Make/O v = {1, 2}",
+                "MatrixOp/O/P=1 Ai = inv(A)",
+                "MatrixOp/O/P=1 Av = A x v",
+                "MatrixOp/O/P=1 vA = v^t x A",
+                "MatrixOp/O/P=1 vv = v . v",
+                "MatrixOp/O/P=1 outer = v x v^t",
+                "MatrixOp/O/P=1 r = det(A) + Trace(A) + sum(identity(3)) x 1",
+                "MatrixOp/O/P=1 r = 2 - 1 - 1",
+                "MatrixOp/O/P=1 r = 8 / 4 * 2",
+                "Print WaveDims(Av), WaveDims(vA), DimSize(vA, 1), WaveDims(vv)",
+                "MatrixOp/O/KCLS k = A x v; Print WaveDims(k), DimSize(k, 0), DimSize(k, 1)",
+                # Igor's Cholesky factor U: A = U^t x U.
+                "Make/O/N=(2,2) P2 = {{4, 2}, {2, 3}}; MatrixOp/O/P=1 U = chol(P2)",
+                "MatrixOp/O/P=1 back = U^t x U",
+                "MatrixOp/O x2 = backwardSub(U, forwardSub(U^t, v)); Print x2",
+                "MatrixOp/O/P=1 kp = kronProd(identity(2), A)",
+                "Make/O a3 = {1, 2, 3}; MatrixOp/O/P=1 op = outerProduct(a3, v)",
+                "MatrixOp/O/P=1 td = triDiag(v, a3, v)",
+            ),
+            [
+                "Ai={0.3,-0.2,-0.1,0.4}",
+                "Av={6,8}",
+                "vA={8,7}",
+                "vv={5}",
+                "outer={1,2,2,4}",
+                "r={20}",
+                "r={2}",
+                "r={1}",
+                "1  2  2  1",
+                "2  2  1",
+                "U={2,0,1,1.414213562373095}",
+                "back={4,2,2,3}",
+                # P2 x2 = v: 4a + 2b = 1, 2a + 3b = 2.
+                "x2[0]= {-0.125,0.75}",
+                "kp={4,2,0,0,1,3,0,0,0,0,4,2,0,0,1,3}",
+                "op={1,2,3,2,4,6}",
+                "td={1,1,0,1,2,2,0,2,3}",
+            ],
+        )
+        for line, message in (
+            ("MatrixOp/O t = A^2", "MatrixOp takes ^ only as ^t and ^h"),
+            ("Make/O/N=(2,3) m23 = p + 10*q; MatrixOp/O t = inv(m23)", "inv: needs a square matrix"),
+            ("MatrixOp/O t = m23 x m23", "the left matrix has 3 columns and the right one 2 rows"),
+            ("MatrixOp/O t = v . a3", "the two sides have 2 and 3 points"),
+            ("MatrixOp/O t = A * cmplx(0, 1)", "the result is complex"),
+            ("MatrixOp/O t = chol(A - 9)", "the matrix is not positive definite"),
+            ("MatrixOp/O t = sum(A) x", "MatrixOp: unexpected 'x'"),
+            ("MatrixOp/O/Q t = A", "MatrixOp: unknown flag /Q"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(message, self.run_lines(line))
+        # A singular matrix has no inverse: NaN, as in Igor.
+        self.assertEqual(self.printed("Make/O/N=(2,2) sing = 1; MatrixOp/O/P=1 Si = inv(sing)"), ["Si={NaN,NaN,NaN,NaN}"])
+
+    def test_matrixop_works_layer_by_layer(self) -> None:
+        # 3D waves are layers of matrices: sums, means, maxVal and minVal give
+        # one value per layer (a 1×1×layers wave; maxVal took the whole wave),
+        # normalize leaves an all-zero layer as it is (it gave NaN), and the
+        # index of row, col and layer must be in the wave (row(w, -1) made a
+        # wave of no points).
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=(3,4,2) s3 = p + 10*q + 100*r",
+                "MatrixOp/O/P=1 m = mean(s3)",
+                "Print WaveDims(m), DimSize(m, 0), DimSize(m, 1), DimSize(m, 2)",
+                "MatrixOp/O/P=1 span = maxVal(s3) - minVal(s3)",
+                "MatrixOp/O/P=1 c = sumCols(s3)^t",
+                "Print WaveDims(c), DimSize(c, 0), DimSize(c, 1), DimSize(c, 2)",
+                "MatrixOp/O/P=1 g = getDiag(s3, 1)",
+                "MatrixOp/O/P=1 z = normalize(s3 * 0)",
+                "MatrixOp/O/P=1 d = s3[][][1] - minVal(s3[][][1])",
+                "Make/O/N=(2,2,2,3) h4 = p + 10*q + 100*r + 1000*s",
+                "MatrixOp/O b = beam(h4, 1, 1); Print WaveDims(b), DimSize(b, 0), DimSize(b, 1), b[1][2]",
+                "MatrixOp/O b = beam(h4, 1, 1, 2); Print WaveDims(b), b[1]",
+            ),
+            [
+                "m={16}",
+                "m={116}",
+                "3  1  1  2",
+                "span={32}",
+                "span={32}",
+                "c={3,33,63,93}",
+                "c={303,333,363,393}",
+                "3  4  1  2",
+                "g={10,21,32}",
+                "g={110,121,132}",
+                "z={0,0,0,0,0,0,0,0,0,0,0,0}",
+                "z={0,0,0,0,0,0,0,0,0,0,0,0}",
+                "d={0,1,2,10,11,12,20,21,22,30,31,32}",
+                "2  2  3  2111",
+                "1  2111",
+            ],
+        )
+        for line, message in (
+            ("MatrixOp/O t = row(s3, -1)", "MatrixOp row: row -1 is outside 0 to 2"),
+            ("MatrixOp/O t = col(s3, 4)", "MatrixOp col: column 4 is outside 0 to 3"),
+            ("MatrixOp/O t = layer(s3, 2)", "MatrixOp layer: layer 2 is outside 0 to 1"),
+            ("MatrixOp/O t = beam(s3, 0, 0, 1)", "MatrixOp beam: a chunk needs a 4D wave"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(message, self.run_lines(line))
+        self.assertFalse(any(item.name == "t" for item in self.experiment.items()))
+        # /P=2 prints without storing; a wave of the same size lends its
+        # scaling, and /S keeps the destination's.
+        self.assertEqual(self.printed("MatrixOp/O/P=2 s3 = s3 * 0", "Print s3[1][1][1]"), ["s3={0,0,0,0,0,0,0,0,0,0,0,0}", "s3={0,0,0,0,0,0,0,0,0,0,0,0}", "111"])
+        self.run_lines(
+            'SetScale/P x, 5, 2, "eV", s3',
+            "Make/O/N=(3,4,2) kept = 0",
+            'SetScale/P y, 7, 3, "mm", kept',
+            "MatrixOp/O twice = s3 * 2",
+            "MatrixOp/O/S kept = s3 * 2",
+        )
+        self.assertEqual(
+            self.printed("Print leftx(twice), WaveUnits(twice, 0), DimOffset(kept, 1), WaveUnits(kept, 1), leftx(kept)"),
+            ["5  eV  7  mm  0"],
+        )
+        np.testing.assert_array_equal(self.wave("kept"), self.wave("twice"))
 
     def test_a_nan_index_is_not_point_0(self) -> None:
         # numpy turns NaN into point 0 on Apple silicon (the smallest integer

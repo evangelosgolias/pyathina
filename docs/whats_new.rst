@@ -22,6 +22,15 @@ New
   ``RemoveListItem``, ``FindListItem``, ``poly`` and ``binomialNoise``, and
   ``SetRandomSeed``, which gives the same ``gnoise``, ``enoise`` and other
   noise again for the same seed (:doc:`console_guide`).
+* **Console**, Igor Pro emulation: ``MatrixOp`` multiplies matrices
+  (``a x b``), takes dot products (``a . b``) and transposes (``a^t``,
+  ``a^h``), and has many more of Igor's MatrixOp functions: ``inv``,
+  ``det``, ``Trace``, ``chol``, ``expm``, ``identity``, ``outerProduct``,
+  ``kronProd``, ``backwardSub`` and others for matrices, sums, means and
+  extremes of each layer, row and column functions such as ``maxCols``,
+  ``normalizeCols``, ``catCols`` and ``subRange``, and point-by-point ones
+  such as ``powR``, ``replaceNaNs`` and ``within``, with ``/KCLS``, ``/P``
+  and ``/S`` (:doc:`console_guide`).
 
 Changed
 ~~~~~~~
@@ -125,7 +134,15 @@ Fixed
   bytes, as ``strlen`` does (stepping through a list with ``µ`` or accents
   skipped letters), and a NaN index, offset or start is out of range in
   ``StringFromList``, ``WhichListItem``, ``AddListItem`` and ``strsearch``
-  (they stopped with a ValueError).
+  (they stopped with a ValueError). ``MatrixOp`` follows Igor's rules:
+  operators of the same precedence group from right to left (``a - b - c``
+  was ``(a - b) - c``); 3D waves go layer by layer, so ``sum``, ``mean``,
+  ``maxVal`` and ``minVal`` give one value per layer (they gave one for the
+  whole wave); ``beam`` of a 4D wave gives every chunk (it gave chunk 0); an
+  M×1 result, such as ``col(w, 1)``, is a 1D wave; ``normalize`` leaves an
+  all-zero layer as it is (it gave NaN); and ``row``, ``col`` and ``layer``
+  refuse a number outside the wave (``row(w, -1)`` made a wave of no
+  points).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

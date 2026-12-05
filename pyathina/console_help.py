@@ -202,10 +202,11 @@ _IGOR_OPERATIONS = (
             Entry("ImageFilter", "ImageFilter [/N=n /P=passes] filter image", "the same as MatrixFilter",
                   "ImageFilter/N=3 gauss "),
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
-            Entry("MatrixOp", "MatrixOp [/O] dest = expression",
-                  "whole-wave arithmetic, with sumCols, sumRows, sumBeams, maxVal, minVal, layer, beam, "
-                  "row, col; for 4D waves chunk(w,n), layerStack(w,n), layer(w,n,chunk) and "
-                  "beam(w,row,col,chunk) (chunk 0 when left out)", "MatrixOp/O "),
+            Entry("MatrixOp", "MatrixOp [/O /KCLS /P=1|2 /S] dest = expression",
+                  "matrix expressions, layer by layer: a x b (matrix product), a . b (dot product), "
+                  "a^t and a^h (transposes) and MatrixOp's functions (below); an M×1 result is 1D "
+                  "unless /KCLS, /P=1 prints it, /P=2 only prints it, /S keeps dest's scaling",
+                  "MatrixOp/O "),
             Entry("FastOp", "FastOp dest = expression", "the same as the assignment"),
             Entry("MultiThread", "MultiThread dest = expression", "the same as the assignment"),
         ),
@@ -306,6 +307,41 @@ _FUNCTION_NOTES = {
     "rows varying fastest.",
     "Functions: noise": "A new value for every point of a wave assignment; SetRandomSeed repeats them.",
 }
+
+
+_MATRIXOP_GROUPS = (
+    ("MatrixOp: matrices", "inv det Trace chol expm identity const zeroMat outerProduct kronProd getDiag "
+     "diagonal diagRC triDiag backwardSub forwardSub productDiagonal Frobenius oneNorm normP covariance"),
+    ("MatrixOp: each layer", "sum mean maxVal minVal sumSqr sumND numPoints numRows numCols"),
+    ("MatrixOp: rows and columns", "sumCols sumRows averageCols varCols productCols productRows maxCols "
+     "minCols maxRows minRows normalize normalizeCols normalizeRows subtractMean subtractMin scaleCols "
+     "scaleRows catCols catRows rowRepeat colRepeat redimension subRange rotateRows rotateCols removeCol "
+     "row col intMatrix transposeVol"),
+    ("MatrixOp: layers, chunks and beams", "layer chunk layerStack beam sumBeams"),
+    ("MatrixOp: point by point", "sq rec powR powC sgn mag magSqr phase cbrt log2 hypot maxAB minAB equal "
+     "greater greaterOrEqual not replaceNaNs setNaNs replace clip within scale zapNaNs zapZeros"),
+)
+
+_MATRIXOP_NOTE = (
+    "Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the "
+    "same precedence group from right to left, as in Igor: a - b - c is a - (b - c). The console's other "
+    "functions (abs, sqrt, exp, sin, …) work point by point."
+)
+
+
+def _matrixop_sections() -> tuple:
+    from pyathina.igor_matrixop import functions
+
+    table = functions()
+    sections = []
+    for number, (title, names) in enumerate(_MATRIXOP_GROUPS):
+        entries = []
+        for name in names.split():
+            function = table[name.casefold()]
+            syntax, _, text = function.doc.partition(": ")
+            entries.append(Entry(function.name, syntax, text, function.name + "("))
+        sections.append(Section(title, _MATRIXOP_NOTE if number == 0 else "", entries=tuple(entries)))
+    return tuple(sections)
 
 
 def _function_sections() -> tuple:
@@ -429,7 +465,7 @@ def sections(mode: str) -> tuple:
     if mode == "python":
         return _PYTHON_SECTIONS
     if mode == "igor":
-        return _IGOR_RULES + _IGOR_OPERATIONS + _function_sections() + _IGOR_EXTRAS
+        return _IGOR_RULES + _IGOR_OPERATIONS + _function_sections() + _matrixop_sections() + _IGOR_EXTRAS
     raise ValueError(f"Unknown console mode: {mode!r}")
 
 
