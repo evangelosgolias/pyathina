@@ -151,8 +151,9 @@ latter to a folder of your choice.
          $(python3 standalone/build_app.py --linux-requires)
      /usr/bin/python3 standalone/build_app.py
 
-GitLab's pipeline builds them after the tests pass, for each release on
-GitLab.com and whenever a pipeline is started by hand, and keeps the disk
+GitLab's pipeline builds them after the tests pass, for each tagged release
+(``v1.11.0`` and the like) on GitLab.com and whenever a pipeline is started
+by hand (**Build > Pipelines > Run pipeline**), and keeps the disk
 image, the installer and the packages as the jobs' artifacts for a month
 (``.gitlab-ci.yml``). The installer is built only on GitLab.com, whose
 runners include Windows; the disk image needs a macOS runner, named by the

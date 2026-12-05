@@ -10,6 +10,12 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+Changed
+~~~~~~~
+
+* GitLab builds the standalone apps only for a tagged release and when a
+  pipeline is run by hand, not at every release (:doc:`standalone_app`).
+
 Fixed
 ~~~~~
 
