@@ -15,6 +15,14 @@ In the development version now, and in the next release on PyPI.
 New
 ~~~
 
+* **Standalone app** (macOS): athina with its own Python, nothing to install
+  first. It updates itself from PyPI in the background, into athina's own
+  folder, and starts the new release after **Restart now**
+  (:doc:`standalone_app`).
+* **Updates**: athina asks PyPI for a newer release a few seconds after it
+  starts (**Preferences > Workspace** turns this off) and with **Help >
+  Check for Updates…**; athina installed with pip shows the command that
+  updates it.
 * **Window menu**: **Minimize** (⌘M) and **Zoom** for the front window,
   **Spaces**, **Background Tasks**, **Bring All to Front**, and every open
   window by its title, the front one ticked; choose one to bring it to the

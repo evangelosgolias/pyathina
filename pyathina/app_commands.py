@@ -738,6 +738,7 @@ class CommandsMixin:
                 "Workspace",
             ),
             *self._window_and_help_commands(),
+            *self._update_commands(),
         ]
         # Commands that change the active dataset's data are unavailable for
         # the dataset that drift correction is still working on.

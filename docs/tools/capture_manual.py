@@ -686,6 +686,26 @@ capture(
 )
 prefs.close()
 
+# ------------------------------------------------------------- update window
+from pyathina.update_window import UpdateWindow  # noqa: E402
+
+update = UpdateWindow()
+update.show_offer("1.11.0", "1.10.0", installable=True, check_at_start=True)
+update.show()
+capture(
+    "update-window",
+    update,
+    "A newer athina",
+    [
+        (update.button("What's new"), "What's new", "The changes, on the manual's What's new page."),
+        (update.button("Later"), "Later", "Not offered again at start for a day."),
+        (update.button("Update"), "Update", "Download and install in the background."),
+        ((update.chk_at_start, QPoint(update.chk_at_start.sizeHint().width() + 14, 10)),
+         "At start", "The check at start (also in Preferences > Workspace)."),
+    ],
+)
+update.close()
+
 # ------------------------------------------------------ 15 angle histogram
 # Last, so the extra dataset stays out of the other captures.
 from pyathina.colormaps import twilight_shifted  # noqa: E402

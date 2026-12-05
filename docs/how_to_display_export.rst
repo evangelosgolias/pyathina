@@ -60,8 +60,9 @@ The pane groups persistent defaults into five tabs:
   (:ref:`plot-defaults`).
 * **Processing:** worker threads, interpolation and a memory budget. These
   affect the next calculation; current calculations retain their settings.
-* **Workspace:** show the Operations Panel on startup and restore saved
-  experiment windows when opening a project.
+* **Workspace:** show the Operations Panel on startup, restore saved
+  experiment windows when opening a project, and check for updates when
+  athina starts (:doc:`standalone_app`).
 * **Saving:** autosave (:doc:`basics/saving`).
 
 **Apply** saves changes without closing the pane. **Restore Defaults** resets

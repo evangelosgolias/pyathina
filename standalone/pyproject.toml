@@ -1,0 +1,31 @@
+# Briefcase settings of athina's standalone app. Build it with
+# build_app.py, which sets the version and the athina wheel the app
+# comes with (see README.md).
+[tool.briefcase]
+project_name = "athina"
+bundle = "io.gitlab.evangelosgolias"
+version = "0.0.0"  # set by build_app.py: the version of athina in the app
+url = "https://evangelosgolias.gitlab.io/pyathina/"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]  # copied from the repository by build_app.py
+author = "athina contributors"
+
+[tool.briefcase.app.athina]
+formal_name = "athina"
+description = "Photoemission electron microscopy image processing"
+long_description = """athina analyses photoemission electron microscopy (PEEM),
+XPS, XAS, XMCD and STXM data. The app comes with its own Python and updates
+itself from PyPI."""
+# The launcher (never updated): it starts athina, from an update installed
+# in athina's own folder when there is one, and installs updates.
+sources = ["src/athina"]
+icon = "icons/athina"
+# Set by build_app.py: the athina wheel, and pip (which installs updates),
+# with constraints.txt (pin_requirements.py) fixing the versions of the rest.
+requires = []
+
+[tool.briefcase.app.athina.macOS]
+# This Mac's architecture only (an Intel build is made on an Intel Mac).
+universal_build = false
+# The oldest macOS the pinned requirements have wheels for (OpenCV).
+min_os_version = "13.0"

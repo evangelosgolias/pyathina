@@ -326,6 +326,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "Command Palette…\tCtrl+K",
                 "-",
                 "What's New in athina",
+                "Check for Updates…",
                 "Report a Problem…",
             ],
         )
@@ -398,7 +399,12 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             for action in menu.actions():
                 if not action.isSeparator():
                     self.assertEqual(
-                        action.menuRole(), QAction.MenuRole.NoRole, action.text()
+                        action.menuRole(),
+                        # The one entry meant for the application menu.
+                        QAction.MenuRole.ApplicationSpecificRole
+                        if action.text() == "Check for Updates…"
+                        else QAction.MenuRole.NoRole,
+                        action.text(),
                     )
 
     def test_no_menu_bar_entry_moves_to_the_application_menu(self) -> None:
@@ -437,7 +443,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             ],
             [],
         )
-        # The one entry athina itself puts in the application menu.
+        # The entries athina itself puts in the application menu.
         self.assertEqual(
             [
                 (action.text(), action.menuRole()) for action in entries
@@ -445,7 +451,10 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                     QAction.MenuRole.TextHeuristicRole, QAction.MenuRole.NoRole
                 )
             ],
-            [("Preferences...", QAction.MenuRole.PreferencesRole)],
+            [
+                ("Preferences...", QAction.MenuRole.PreferencesRole),
+                ("Check for Updates…", QAction.MenuRole.ApplicationSpecificRole),
+            ],
         )
 
     def test_commands_in_the_palette_and_the_cheatsheet(self) -> None:

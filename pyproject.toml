@@ -27,6 +27,7 @@ dependencies = [
     "pillow",
     "opencv-python-headless",
     "xarray",
+    "packaging",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",

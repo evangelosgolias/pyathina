@@ -5,9 +5,10 @@ Tasks, Bring All to Front, then every open athina window by its title, the
 front one ticked; choosing one brings it to the front. The windows stay
 separate windows: the menu only switches between them.
 
-Help: the manual, the keyboard shortcuts, the command palette, what is new
-and where to report a problem (online pages open in the browser). On macOS
-the system adds its search field to the Help menu.
+Help: the manual, the keyboard shortcuts, the command palette, what is new,
+Check for Updates… (in the application menu on macOS) and where to report a
+problem (online pages open in the browser). On macOS the system adds its
+search field to the Help menu.
 
 MainWindow takes these methods from :class:`WindowMenusMixin`.
 """
@@ -24,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profileoverview import SavedProfilesOverviewWindow
-from pyathina.ui_features import UserCommand, add_menu_entry
+from pyathina.ui_features import UserCommand, add_menu_entry, menu_text
 from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
 MANUAL_URL = "https://evangelosgolias.gitlab.io/pyathina/"
@@ -48,8 +49,11 @@ HELP_MENU = (
     ("command_palette", "Command Palette…"),
     None,
     ("whats_new", "What's New in athina"),
+    ("check_updates", "Check for Updates…"),
     ("report_problem", "Report a Problem…"),
 )
+# On the Mac these go to the application menu (athina), as Mac apps do.
+APPLICATION_MENU_COMMANDS = frozenset({"check_updates"})
 # The command palette is not a command of its own: its key is fixed.
 COMMAND_PALETTE_KEY = "Ctrl+K"
 
@@ -140,7 +144,13 @@ class WindowMenusMixin:
                 menu.addSeparator()
                 continue
             command_id, text = entry
-            action = add_menu_entry(menu, text)
+            if command_id in APPLICATION_MENU_COMMANDS:
+                # The role before the entry joins the menu (add_menu_entry).
+                action = QAction(menu_text(text), menu)
+                action.setMenuRole(QAction.MenuRole.ApplicationSpecificRole)
+                menu.addAction(action)
+            else:
+                action = add_menu_entry(menu, text)
             if command_id == "command_palette":
                 action.setText(f"{text}\t{COMMAND_PALETTE_KEY}")
                 action.triggered.connect(self.show_command_palette)

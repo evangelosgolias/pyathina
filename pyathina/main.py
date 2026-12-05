@@ -98,6 +98,8 @@ def main() -> None:
     win.show()
     # Offer autosaved copies left by a session that did not close normally.
     QTimer.singleShot(0, win.offer_autosave_recovery)
+    # A newer athina on PyPI (Preferences > Workspace turns this off).
+    QTimer.singleShot(3000, win.check_for_updates_at_start)
     sys.exit(app.exec())
 
 

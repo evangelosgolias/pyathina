@@ -138,6 +138,7 @@ from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sets import SetsMixin
 from pyathina.app_stxm_fit import STXMFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
+from pyathina.app_updates import UpdatesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
@@ -404,6 +405,7 @@ IMPORT_SHORTCUT = "Ctrl+Shift+I"
 class MainWindow(
     PeakFitMixin,
     STXMFitMixin,
+    UpdatesMixin,
     SetsMixin,
     SumRulesMixin,
     DrawingMixin,
@@ -538,6 +540,7 @@ class MainWindow(
         self.angle_histogram_window: AngleHistogramWindow | None = None
         self.rgb_composite_window: RGBCompositeWindow | None = None
         self._init_reference_fit()
+        self._init_updates()
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.additional_saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.saved_profile_registry = SavedProfileWindowRegistry(
@@ -11584,3 +11587,4 @@ class MainWindow(
         self.autosave.shutdown()
         QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)
+        self._updates_on_close()

@@ -26,7 +26,7 @@ from pyathina.profile_style import (
     stored_profile_curve_payload,
 )
 from pyathina.settings import app_settings
-from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark
+from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark, set_label_role
 from pyathina.qt_signals import signals_blocked
 
 PREFERENCES_KEY = "application/preferences"
@@ -63,6 +63,7 @@ class Preferences:
     line_profile_width: int = 1
     autosave_enabled: bool = False
     autosave_minutes: int = 10
+    check_updates: bool = True
 
     @classmethod
     def load(cls, settings=None):
@@ -172,6 +173,15 @@ class PreferencesDialog(QDialog):
         self.show_processing = QCheckBox("Show Operations Panel on startup")
         workspace.addRow(self.restore_layout)
         workspace.addRow(self.show_processing)
+        self.check_updates = QCheckBox("Check for updates when athina starts")
+        workspace.addRow(self.check_updates)
+        updates_note = QLabel(
+            "Asks PyPI for the newest version number; nothing about you or "
+            "your data is sent."
+        )
+        updates_note.setWordWrap(True)
+        set_label_role(updates_note, "hint")
+        workspace.addRow(updates_note)
 
         saving = page(
             "Saving",

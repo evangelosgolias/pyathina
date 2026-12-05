@@ -1,0 +1,28 @@
+# The versions of athina's requirements the standalone app comes with:
+# those athina's tests ran with. Written by pin_requirements.py.
+colorama==0.4.6
+h5py==3.16.0
+igor2==0.5.13
+imageio==2.37.3
+joblib==1.5.3
+lazy-loader==0.5
+narwhals==2.22.1
+networkx==3.6.1
+numpy==2.4.6
+opencv-python-headless==4.13.0.92
+packaging==26.2
+pandas==3.0.3
+pillow==12.2.0
+psutil==7.2.2
+pyqt6==6.11.0
+pyqt6-qt6==6.11.1
+pyqt6-sip==13.11.1
+pyqtgraph==0.14.0
+python-dateutil==2.9.0.post0
+scikit-image==0.26.0
+scikit-learn==1.9.0
+scipy==1.17.1
+six==1.17.0
+threadpoolctl==3.6.0
+tifffile==2026.6.1
+xarray==2026.4.0

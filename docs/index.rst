@@ -45,6 +45,8 @@ I want to…
      - :ref:`cleanup-experiment`
    * - Work faster with the keyboard
      - :doc:`basics/shortcuts`
+   * - Use athina without installing Python; keep it up to date
+     - :doc:`standalone_app`
    * - See what changed in a release
      - :doc:`whats_new`
    * - Align, filter, normalise, export…
@@ -56,6 +58,7 @@ I want to…
    :hidden:
 
    getting_started
+   standalone_app
 
 .. toctree::
    :maxdepth: 1

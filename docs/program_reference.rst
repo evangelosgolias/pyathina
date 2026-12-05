@@ -37,7 +37,7 @@ From the source checkout:
    .venv/bin/python -m pyathina
 
 On Windows, use the executables under ``.venv\Scripts`` instead of
-``.venv/bin``.
+``.venv/bin``. To build the standalone app, see :doc:`standalone_app`.
 
 Build this manual
 ------------------
