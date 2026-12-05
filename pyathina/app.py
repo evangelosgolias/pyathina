@@ -718,6 +718,16 @@ class MainWindow(
         if window is not None and page is not None:
             window.set_panel_widget(page)
 
+    def _close_operations_panel_window(self, panel_id: str) -> None:
+        """A layout restore closes a panel's own window: as when the user
+        closes it, the panel goes back to the Operations window if it is
+        one of its tabs (hide() alone left it in the hidden window)."""
+        window = self._operations_panel_window(panel_id)
+        if window is None:
+            return
+        window.hide()
+        self._panel_back_to_operations_window(panel_id)
+
     def _panel_back_to_operations_window(self, panel_id: str) -> None:
         """A panel's own window was closed: back to the Operations window,
         if the panel is one of its tabs."""
@@ -2362,7 +2372,7 @@ class MainWindow(
                 self.one_d_operations_window,
                 layout.get("one_d_operations_geometry"),
             )
-        self.one_d_operations_window.hide()
+        self._close_operations_panel_window("one_d")
         if layout.get("four_d_processing_visible", False):
             self._show_4d_processing_window()
             self._restore_geometry_text(
@@ -2370,7 +2380,7 @@ class MainWindow(
                 layout.get("four_d_processing_geometry"),
             )
         else:
-            self.four_d_processing_window.hide()
+            self._close_operations_panel_window("four_d")
         panel_states = layout.get("individual_processing_panels", {})
         if isinstance(panel_states, dict):
             for panel_id, state in panel_states.items():

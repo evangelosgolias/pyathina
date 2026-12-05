@@ -218,6 +218,38 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertIs(one_d_window.centralWidget(), one_d_panel)
         self.assertEqual(self.tab_texts(), FIVE_TABS)
 
+    def test_a_layout_restore_closing_their_windows_puts_tabs_back(self) -> None:
+        # Opening an experiment saved with the 1D and 4D windows and the
+        # Operations window closed hides those windows by code, without the
+        # close the user makes: the panels stayed in the hidden windows and
+        # were missing from the Operations window's tabs.
+        from pyathina.app import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
+
+        window = self.window
+        self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "one_d", "four_d")
+        self.menu_action("1D data processing").trigger()
+        window.action_show_4d_processing.trigger()
+        self.assertFalse(window.processing.is_tab("one_d"))
+        self.assertFalse(window.processing.is_tab("four_d"))
+        window.experiment.metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = {
+            "schema_version": 1,
+            "processing_visible": False,
+        }
+        window._restore_current_workspace_layout()
+        self.assertFalse(window.one_d_operations_window.isVisible())
+        self.assertFalse(window.four_d_processing_window.isVisible())
+        self.assertTrue(window.processing.is_tab("one_d"))
+        self.assertTrue(window.processing.is_tab("four_d"))
+        self.assertIsNone(window.one_d_operations_window.centralWidget())
+        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data", "4D data"])
+        # Not tabs: they stay in their own (hidden) windows.
+        self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS)
+        self.menu_action("1D data processing").trigger()
+        window._restore_current_workspace_layout()
+        self.assertFalse(window.one_d_operations_window.isVisible())
+        self.assertIs(window.one_d_operations_window.centralWidget(), window.one_d_operations)
+        self.assertEqual(self.tab_texts(), FIVE_TABS)
+
     def test_the_choice_holds_at_the_next_start(self) -> None:
         self.choose("stxm", "one_d")
         self.window._suppress_close_save_prompt = True
