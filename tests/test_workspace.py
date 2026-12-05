@@ -48,6 +48,7 @@ class WorkspaceTests(MainWindowTestCase):
         self.assertTrue(workspace.data_browser_page.isAncestorOf(workspace.data_tree))
         self.assertTrue(workspace.import_window.isAncestorOf(workspace.file_tree))
         self.assertEqual(workspace.import_window.windowTitle(), "Import")
+        # STXM opens on its own unless chosen in Preferences > Workspace.
         self.assertEqual(
             [
                 processing_tabs.tabText(index)
@@ -59,7 +60,6 @@ class WorkspaceTests(MainWindowTestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
-                "STXM",
             ],
         )
         self.assertEqual(

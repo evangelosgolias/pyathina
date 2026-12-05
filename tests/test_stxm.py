@@ -164,8 +164,10 @@ class STXMPanelTests(MainWindowTestCase):
         return [item for item in self.window.experiment.items() if item.name.endswith(suffix)]
 
     def test_tab_follows_the_target(self) -> None:
-        tabs = self.panel.tabs
-        self.assertEqual(tabs.tabText(tabs.count() - 1), "STXM")
+        # Operations > STXM: on its own, as it is not a tab of the
+        # Operations window unless chosen in Preferences > Workspace.
+        self.assertFalse(self.panel.is_tab("stxm"))
+        self.assertEqual(self.panel.tab_pages["stxm"][1], "STXM")
         self.assertEqual(
             self.panel.lbl_stxm_target.text(),
             "Target: Fe_stack (11 layers, 700 eV – 720 eV)",

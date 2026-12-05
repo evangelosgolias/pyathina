@@ -61,8 +61,10 @@ The pane groups persistent defaults into five tabs:
 * **Processing:** worker threads, interpolation and a memory budget. These
   affect the next calculation; current calculations retain their settings.
 * **Workspace:** show the Operations Panel on startup, restore saved
-  experiment windows when opening a project, and check for updates when
-  athina starts (:doc:`standalone_app`).
+  experiment windows when opening a project, the tabs of the Operations
+  window (STXM and the 1D and 4D data processing panels are out unless
+  chosen; a tab left out opens on its own from the **Operations** menu), and
+  check for updates when athina starts (:doc:`standalone_app`).
 * **Saving:** autosave (:doc:`basics/saving`).
 
 **Apply** saves changes without closing the pane. **Restore Defaults** resets

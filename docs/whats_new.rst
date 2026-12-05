@@ -10,6 +10,15 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+New
+~~~
+
+* **Tabs in the Operations window** (**Preferences > Workspace**) chooses
+  the tools that **Operations > Operations window (all tabs)** shows; 1D data
+  processing and 4D data processing can be tabs there too. STXM, 1D and 4D
+  data processing are out unless chosen, and a tab left out still opens on
+  its own from the **Operations** menu (:doc:`user_guide`).
+
 Changed
 ~~~~~~~
 
@@ -42,6 +51,9 @@ Fixed
 * **Restart now** after an update, in the Mac app, no longer starts athina
   as a second app with a second icon in the Dock: athina starts again once
   the one that quit has gone, in its own icon.
+* A **Spaces** view no longer shows an empty panel window: the window of a
+  tool opened on its own whose tool went back into the Operations window
+  while the view hid it.
 
 1.12.0 — 5 December 2026
 -------------------------

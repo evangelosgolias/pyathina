@@ -11,8 +11,9 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMenu,
-    QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+    QMenu, QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from pyathina.plot_defaults import GRID_ALPHA
@@ -40,6 +41,35 @@ PLOT_FIELDS = (
 # Combo boxes that keep their value as item data, not as their text.
 _DATA_COMBOS = frozenset({"contrast_mode", "appearance", "zprofile_statistic"})
 TEXT_COLOR = "Text color"
+# Preferences > Workspace > Tabs in the Operations window: the panels that
+# Operations > Operations window (all tabs) can show, in their order there,
+# as (panel id, check box, shown unless changed). A panel left out still
+# opens on its own from the Operations menu.
+OPERATIONS_WINDOW_PANELS = (
+    ("profilers", "Profilers", True),
+    ("drift", "Drift", True),
+    ("image_processing", "Processing", True),
+    ("explore_images", "Explore", True),
+    ("xmcd", "Magnetism", True),
+    ("stxm", "STXM", False),
+    ("one_d", "1D data processing", False),
+    ("four_d", "4D data processing", False),
+)
+DEFAULT_OPERATIONS_WINDOW_PANELS = tuple(
+    panel_id for panel_id, _text, shown in OPERATIONS_WINDOW_PANELS if shown
+)
+
+
+def _operations_window_panels(value, default: tuple[str, ...]) -> tuple[str, ...]:
+    """The panels chosen, in the Operations window's order; ``default``
+    when there is no valid choice (the window shows at least one)."""
+    if not isinstance(value, (list, tuple)):
+        return default
+    chosen = tuple(
+        panel_id for panel_id, _text, _shown in OPERATIONS_WINDOW_PANELS
+        if panel_id in value
+    )
+    return chosen or default
 
 
 @dataclass(frozen=True)
@@ -54,6 +84,7 @@ class Preferences:
     memory_percent: int = 75
     restore_layout: bool = True
     show_processing: bool = True
+    operations_window_panels: tuple[str, ...] = DEFAULT_OPERATIONS_WINDOW_PANELS
     appearance: str = "system"
     plots_white: bool = False
     plot_grid: bool = True
@@ -84,6 +115,8 @@ class Preferences:
             value = values.get(key, default)
             if key in choices:
                 clean[key] = value if value in choices[key] else default
+            elif key == "operations_window_panels":
+                clean[key] = _operations_window_panels(value, default)
             elif isinstance(default, bool):
                 clean[key] = value if isinstance(value, bool) else default
             else:
@@ -109,6 +142,45 @@ class Preferences:
     @property
     def interpolation_order(self):
         return {"nearest": 0, "linear": 1, "cubic": 3}[self.interpolation]
+
+
+class OperationsWindowPanels(QGroupBox):
+    """Preferences > Workspace: the panels the Operations window shows as
+    tabs. The last one left cannot be turned off."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__("Tabs in the Operations window", parent)
+        grid = QGridLayout(self)
+        self.checks: dict[str, QCheckBox] = {}
+        for index, (panel_id, text, _shown) in enumerate(OPERATIONS_WINDOW_PANELS):
+            check = QCheckBox(text)
+            check.toggled.connect(self._keep_one)
+            grid.addWidget(check, index // 3, index % 3)
+            self.checks[panel_id] = check
+        hint = QLabel(
+            "Applies at once. A tab left out still opens on its own from "
+            "the Operations menu."
+        )
+        hint.setWordWrap(True)
+        set_label_role(hint, "hint")
+        grid.addWidget(hint, grid.rowCount(), 0, 1, 3)
+
+    def value(self) -> tuple[str, ...]:
+        return tuple(
+            panel_id for panel_id, check in self.checks.items() if check.isChecked()
+        )
+
+    def setValue(self, panel_ids) -> None:
+        chosen = set(panel_ids)
+        for panel_id, check in self.checks.items():
+            with signals_blocked(check):
+                check.setChecked(panel_id in chosen)
+        self._keep_one()
+
+    def _keep_one(self, *_args) -> None:
+        checked = [check for check in self.checks.values() if check.isChecked()]
+        for check in self.checks.values():
+            check.setEnabled(len(checked) != 1 or not check.isChecked())
 
 
 class PreferencesDialog(QDialog):
@@ -173,6 +245,8 @@ class PreferencesDialog(QDialog):
         self.show_processing = QCheckBox("Show Operations Panel on startup")
         workspace.addRow(self.restore_layout)
         workspace.addRow(self.show_processing)
+        self.operations_window_panels = OperationsWindowPanels()
+        workspace.addRow(self.operations_window_panels)
         self.check_updates = QCheckBox("Check for updates when athina starts")
         workspace.addRow(self.check_updates)
         updates_note = QLabel(
@@ -454,7 +528,7 @@ class PreferencesDialog(QDialog):
             widget = getattr(self, key)
             if isinstance(widget, QCheckBox):
                 widget.setChecked(value)
-            elif isinstance(widget, QSpinBox):
+            elif isinstance(widget, (QSpinBox, OperationsWindowPanels)):
                 widget.setValue(value)
             elif key in _DATA_COMBOS:
                 widget.setCurrentIndex(max(0, widget.findData(value)))
@@ -466,7 +540,7 @@ class PreferencesDialog(QDialog):
         for key in asdict(Preferences()):
             widget = getattr(self, key)
             values[key] = (widget.isChecked() if isinstance(widget, QCheckBox) else
-                           widget.value() if isinstance(widget, QSpinBox) else
+                           widget.value() if isinstance(widget, (QSpinBox, OperationsWindowPanels)) else
                            widget.currentData() if key in _DATA_COMBOS
                            else widget.currentText())
         return Preferences(**values)

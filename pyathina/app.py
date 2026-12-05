@@ -664,6 +664,69 @@ class MainWindow(
             str,
             IndividualProcessingWindow,
         ] = {}
+        # Either can also be a tab of the Operations window (Preferences >
+        # Workspace > Tabs in the Operations window).
+        self.processing.add_panel_page(
+            "one_d",
+            self.one_d_operations,
+            "1D data",
+            "The curve of the profile window in front: operations, "
+            "smoothing, baseline and background, peak fitting.",
+        )
+        self.processing.add_panel_page(
+            "four_d", self.processing.four_d_page, "4D data"
+        )
+        self._apply_operations_window_panels(
+            Preferences.load(self.settings).operations_window_panels
+        )
+
+    def _operations_panel_window(self, panel_id: str):
+        """The window a panel of the Operations window opens in on its own
+        (None for a tab not yet opened on its own)."""
+        if panel_id == "one_d":
+            return self.one_d_operations_window
+        if panel_id == "four_d":
+            return self.four_d_processing_window
+        return self.individual_processing_windows.get(panel_id)
+
+    def _apply_operations_window_panels(self, panel_ids) -> None:
+        """Preferences > Workspace > Tabs in the Operations window: the
+        panels chosen are its tabs (one open on its own comes back when its
+        window closes); the others leave it, and open on their own from the
+        Operations menu."""
+        processing = self.processing
+        processing.set_included_panels(panel_ids)
+        for panel_id in processing.panel_order():
+            page = processing.panel_page(panel_id)
+            window = self._operations_panel_window(panel_id)
+            in_window = window is not None and window.centralWidget() is page
+            if panel_id in processing.included_panels:
+                if in_window and window.isVisible():
+                    continue  # back in the Operations window once closed
+                if in_window:
+                    window.take_panel_widget()
+                processing.attach_tab(panel_id)
+            elif panel_id in ("one_d", "four_d") and not in_window:
+                # Out of the Operations window: in its own (hidden) window.
+                window.set_panel_widget(page)
+
+    def _panel_in_its_own_window(self, panel_id: str) -> None:
+        """Operations > 1D (4D) data processing: the panel in its own
+        window, out of the Operations window if it is a tab there."""
+        window = self._operations_panel_window(panel_id)
+        page = self.processing.detach_tab(panel_id)
+        if window is not None and page is not None:
+            window.set_panel_widget(page)
+
+    def _panel_back_to_operations_window(self, panel_id: str) -> None:
+        """A panel's own window was closed: back to the Operations window,
+        if the panel is one of its tabs."""
+        if panel_id not in self.processing.included_panels:
+            return
+        window = self._operations_panel_window(panel_id)
+        if window is not None and window.centralWidget() is self.processing.panel_page(panel_id):
+            window.take_panel_widget()
+        self.processing.attach_tab(panel_id)
 
     def _create_file_menu(self) -> None:
         """File: new, open (recent, Igor .h5xp, HDF5), save, revert and
@@ -984,6 +1047,8 @@ class MainWindow(
         preferences.save(self.settings)
         # New graphs take the plot defaults; open ones keep their own.
         set_plot_defaults(preferences)
+        if preferences.operations_window_panels != previous.operations_window_panels:
+            self._apply_operations_window_panels(preferences.operations_window_panels)
         if preferences.zprofile_statistic != previous.zprofile_statistic:
             self._set_zprofile_statistic(preferences.zprofile_statistic)
         if (
@@ -1276,9 +1341,7 @@ class MainWindow(
             self._one_d_operations_window_user_hidden
         )
         self.four_d_processing_window.user_hidden.connect(
-            lambda: self._mark_experiment_layout_dirty(
-                "four_d_processing_hidden"
-            )
+            self._four_d_processing_window_user_hidden
         )
 
     def _connect_image_tools(self) -> None:
@@ -1560,6 +1623,7 @@ class MainWindow(
         elif self._one_d_operations_user_hidden:
             self.one_d_operations_window.hide()
             return
+        self._panel_in_its_own_window("one_d")
         show_remembered(
             self.one_d_operations_window,
             "operations_1d_panel",
@@ -1568,6 +1632,7 @@ class MainWindow(
 
     def _show_4d_processing_window(self, _checked: bool = False) -> None:
         """Operations > 4D data processing."""
+        self._panel_in_its_own_window("four_d")
         show_remembered(
             self.four_d_processing_window,
             "operations_4d_panel",
@@ -1576,13 +1641,23 @@ class MainWindow(
 
     def _one_d_operations_window_user_hidden(self) -> None:
         self._one_d_operations_user_hidden = True
+        self._panel_back_to_operations_window("one_d")
         self._mark_experiment_layout_dirty("one_d_operations_hidden")
+
+    def _four_d_processing_window_user_hidden(self) -> None:
+        self._panel_back_to_operations_window("four_d")
+        self._mark_experiment_layout_dirty("four_d_processing_hidden")
 
     def _show_1d_operations_for(self, target, section: str | None = None) -> None:
         """Open 1D data processing on ``target``'s curve, at ``section``
-        ("operations", "smoothing", "baseline" or "fitting")."""
+        ("operations", "smoothing", "baseline" or "fitting"): its tab, if it
+        is one in the Operations window, or else its own window."""
         self._set_1d_operations_target(target)
-        self._show_1d_operations_window()
+        if self.processing.is_tab("one_d"):
+            show_remembered(self.processing_window, "operations_panel", self)
+            self.processing.select_tab("one_d")
+        else:
+            self._show_1d_operations_window()
         if section:
             # After the panel's layout has settled, so the scroll is right.
             QTimer.singleShot(0, lambda: self.one_d_operations.show_section(section))
@@ -1999,10 +2074,17 @@ class MainWindow(
             self._stop_manual_drift_session()
 
     def _reattach_all_processing_tabs(self) -> None:
-        for panel_id, window in self.individual_processing_windows.items():
-            if window.centralWidget() is not None:
-                window.take_panel_widget()
-            window.hide()
+        """Operations > Operations window (all tabs): each of its tabs that
+        is open on its own comes back; a panel that is not one of its tabs
+        (Preferences > Workspace) stays where it is."""
+        for panel_id in self.processing.panel_order():
+            if panel_id not in self.processing.included_panels:
+                continue
+            window = self._operations_panel_window(panel_id)
+            if window is not None:
+                if window.centralWidget() is self.processing.panel_page(panel_id):
+                    window.take_panel_widget()
+                window.hide()
             self.processing.attach_tab(panel_id)
 
     def _show_task_center(self) -> None:

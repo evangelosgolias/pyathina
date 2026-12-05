@@ -227,6 +227,13 @@ class ProcessingPanel(QWidget):
             panel_id: tooltip
             for panel_id, (_content, _title, tooltip) in content_pages.items()
         }
+        # Panels with windows of their own elsewhere (1D and 4D data
+        # processing) that can also be tabs here, after these (add_panel_page).
+        self.extra_pages: dict[str, tuple[QWidget, str]] = {}
+        # The panels shown as tabs here (Preferences > Workspace > Tabs in
+        # the Operations window; set_included_panels). The others open on
+        # their own from the Operations menu.
+        self.included_panels: set[str] = set(self.tab_pages)
         for panel_id, (page, title) in self.tab_pages.items():
             index = self.tabs.addTab(page, title)
             page.setToolTip(self.tab_tooltips.get(panel_id, ""))
@@ -348,11 +355,40 @@ class ProcessingPanel(QWidget):
         """Accent tint when a state is set; neutral otherwise."""
         set_button_state(button, on, off_role=off_role, padding="2px 8px")
 
+    def add_panel_page(
+        self, panel_id: str, page: QWidget, title: str, tooltip: str = ""
+    ) -> None:
+        """A panel with a window of its own that can also be a tab here,
+        after the others, when chosen in Preferences (out by default)."""
+        self.extra_pages[str(panel_id)] = (page, title)
+        self.tab_tooltips[str(panel_id)] = tooltip or page.toolTip()
+
+    def panel_order(self) -> list[str]:
+        """Every panel that can be a tab here, in the order of the tabs."""
+        return [*self.tab_pages, *self.extra_pages]
+
+    def panel_page(self, panel_id: str) -> QWidget | None:
+        entry = self.tab_pages.get(str(panel_id)) or self.extra_pages.get(str(panel_id))
+        return entry[0] if entry is not None else None
+
+    def is_tab(self, panel_id: str) -> bool:
+        """Whether the panel is one of the tabs here now."""
+        page = self.panel_page(panel_id)
+        return page is not None and self.tabs.indexOf(page) >= 0
+
+    def set_included_panels(self, panel_ids) -> None:
+        """The panels shown as tabs here: the others leave (each still
+        opens on its own); the caller attaches those newly included, as only
+        it knows whether one is open on its own."""
+        self.included_panels = {str(panel_id) for panel_id in panel_ids}
+        for panel_id in self.panel_order():
+            if panel_id not in self.included_panels:
+                self.detach_tab(panel_id)
+
     def detach_tab(self, panel_id: str) -> QWidget | None:
-        entry = self.tab_pages.get(str(panel_id))
-        if entry is None:
+        page = self.panel_page(panel_id)
+        if page is None:
             return None
-        page, _title = entry
         index = self.tabs.indexOf(page)
         if index >= 0:
             self.tabs.removeTab(index)
@@ -360,29 +396,30 @@ class ProcessingPanel(QWidget):
         return page
 
     def attach_tab(self, panel_id: str) -> None:
-        entry = self.tab_pages.get(str(panel_id))
-        if entry is None:
+        """Back to its place among the tabs, if it is one of them."""
+        key = str(panel_id)
+        page = self.panel_page(key)
+        if page is None or key not in self.included_panels:
             return
-        page, title = entry
         if self.tabs.indexOf(page) >= 0:
             return
-        ordered_ids = list(self.tab_pages)
+        ordered_ids = self.panel_order()
         target_position = sum(
-            self.tabs.indexOf(self.tab_pages[key][0]) >= 0
-            for key in ordered_ids[: ordered_ids.index(str(panel_id))]
+            self.is_tab(other) for other in ordered_ids[: ordered_ids.index(key)]
         )
+        title = (self.tab_pages.get(key) or self.extra_pages[key])[1]
         self.tabs.insertTab(target_position, page, title)
         self.tabs.setTabToolTip(
             target_position,
-            self.tab_tooltips.get(str(panel_id), page.toolTip()),
+            self.tab_tooltips.get(key, page.toolTip()),
         )
 
     def attach_all_tabs(self) -> None:
-        for panel_id in self.tab_pages:
+        for panel_id in self.panel_order():
             self.attach_tab(panel_id)
 
     def select_tab(self, panel_id: str) -> bool:
-        entry = self.tab_pages.get(str(panel_id))
+        entry = self.tab_pages.get(str(panel_id)) or self.extra_pages.get(str(panel_id))
         if entry is None:
             return False
         page, _title = entry

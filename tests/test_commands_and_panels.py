@@ -477,7 +477,8 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.window._show_processing_window()
 
         self.assertFalse(individual.isVisible())
-        self.assertEqual(self.window.processing.tabs.count(), 6)
+        # STXM is not one of its tabs unless chosen in Preferences.
+        self.assertEqual(self.window.processing.tabs.count(), 5)
         self.assertEqual(
             [
                 self.window.processing.tabs.tabText(index)
@@ -489,7 +490,6 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
-                "STXM",
             ],
         )
 

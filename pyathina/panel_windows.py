@@ -21,6 +21,25 @@ class _MonitorAwarePanelWindow(QMainWindow):
         self.setMinimumSize(260, 220)
         self.resize(self._preferred_panel_size)
 
+    def set_panel_widget(self, widget: QWidget) -> None:
+        """The panel back in this window, from a tab of the Operations
+        window (Preferences > Workspace > Tabs in the Operations window)."""
+        if self.centralWidget() is widget:
+            return
+        widget.setWindowFlags(Qt.WindowType.Widget)
+        widget.setParent(self)
+        self.setCentralWidget(widget)
+        widget.show()
+
+    def take_panel_widget(self) -> QWidget | None:
+        """The panel out of this window (hidden, without a parent), to be a
+        tab of the Operations window."""
+        widget = self.takeCentralWidget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+        return widget
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         handle = self.windowHandle()
@@ -226,13 +245,6 @@ class IndividualProcessingWindow(_MonitorAwarePanelWindow):
         )
         self.resize(self._preferred_panel_size)
         widget.show()
-
-    def take_panel_widget(self) -> QWidget | None:
-        widget = self.takeCentralWidget()
-        if widget is not None:
-            widget.hide()
-            widget.setParent(None)
-        return widget
 
     def closeEvent(self, event) -> None:
         if self._allow_close:

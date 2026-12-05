@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from pyathina.analysis import get_analysis_metadata
+from pyathina.panel_windows import IndividualProcessingWindow
 from pyathina.ui_features import defer_call
 from pyathina.window_placement import show_remembered
 from pyathina.spaces import SpacesPanel
@@ -628,6 +629,16 @@ class SpacesMixin:
             else:
                 visible = assignment in {active_name, PINNED_SPACE_TAG}
             try:
+                if (
+                    visible
+                    and isinstance(window, IndividualProcessingWindow)
+                    and window.centralWidget() is None
+                ):
+                    # Its tab went back to the Operations window while a
+                    # view hid it (Operations window (all tabs)): showing
+                    # it again would show an empty window.
+                    setattr(window, "_hidden_by_spaces_view", False)
+                    continue
                 if (
                     not visible
                     and window.isVisible()

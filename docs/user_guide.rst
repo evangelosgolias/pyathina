@@ -12,11 +12,17 @@ Panels
 ------
 
 **Operations > Operations window (all tabs)** holds the image tools in tabs
-(Profilers, Drift, Processing, Explore, Magnetism, STXM); each tab also opens
+(Profilers, Drift, Processing, Explore, Magnetism); each tool also opens
 on its own from the **Operations** menu (**Profilers**, **Drift correction**,
 **Image processing**, **Explore datasets**, **Magnetism**, **STXM**).
 **Operations > 1D data processing** holds the curve tools, and **Operations >
 4D data processing** the tools for 4D data.
+**Preferences > Workspace > Tabs in the Operations window** chooses its tabs:
+STXM, 1D data processing and 4D data processing can join them, and any tab
+can be left out. A tab left out still opens on its own from the
+**Operations** menu. A tool opened on its own goes back into the Operations
+window when its window is closed, if it is one of its tabs; **Operations
+window (all tabs)** brings them all back.
 Tools act on the front image window or the Data Browser selection: check the
 **Target** line at the top of the panel.
 
