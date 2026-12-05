@@ -16,10 +16,10 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
-from pyathina import qt_gc
+from pyathina import qt_gc, updates
 from pyathina.diagnostics import configure_logging, install_exception_hooks
 from pyathina.preferences import Preferences
-from pyathina.settings import migrate_legacy_names
+from pyathina.settings import app_settings, migrate_legacy_names
 from pyathina.theme import apply_appearance, configure_plot_theme
 
 
@@ -75,7 +75,19 @@ def _install_macos_tsm_stderr_filter() -> None:
     thread.start()
 
 
+def _started_again_alone() -> bool:
+    """Started as a second instance of the Mac app by athina 1.12.0 or
+    earlier (Restart now): the app starts again as its one instance, and
+    this athina quits before it opens a window (updates.STARTED_KEY)."""
+    try:
+        return updates.started_by_an_older_restart(app_settings()) and updates.start_again_alone()
+    except Exception:  # never stop athina from starting
+        return False
+
+
 def main() -> None:
+    if _started_again_alone():
+        return
     _install_macos_tsm_stderr_filter()
     # Before logging makes its folder: settings, autosaves and logs saved
     # under the old name pyAthina (Linux only; elsewhere they are the same).

@@ -63,17 +63,33 @@ CHECK_TIMEOUT_MS = 15000
 LATER_SECONDS = 24 * 3600
 LATER_KEY = "updates/later"
 
-# Restart now on macOS: /bin/sh waits (a minute at most) until the athina
-# that quits ($1, its process id) is gone, and half a second more for macOS
-# to see that it has quit, then opens the app ($3) with $2. Opened once that
-# athina is gone, the app starts as its one instance, in its own Dock icon;
-# `open -n`, run while it was still quitting, started a second instance of
-# the app, with a second icon in the Dock.
+# Restart now on macOS: /bin/sh waits until the athinas that quit (their
+# process ids, from $4 on) are gone, RESTART_WAIT tenths of a second ($3) at
+# most, and half a second more for macOS to see that they have quit, then
+# opens the app ($2) with $1. Opened once they are gone, the app starts as
+# its one instance, in its own Dock icon; `open -n`, run while athina was
+# still quitting, started a second instance of the app, with a second icon
+# in the Dock. An athina still running after the wait would only come to
+# the front with a plain open: then the app starts with `open -n`.
 OPEN_COMMAND = "/usr/bin/open"
+RESTART_WAIT = 600
 RESTART_SCRIPT = (
-    'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 600 ]; do '
-    'sleep 0.1; i=$((i + 1)); done; sleep 0.5; exec "$2" "$3"'
+    'opener=$1; app=$2; limit=$3; shift 3; i=0; '
+    'for pid in "$@"; do '
+    'while kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$limit" ]; do '
+    'sleep 0.1; i=$((i + 1)); done; done; sleep 0.5; '
+    'for pid in "$@"; do '
+    'if kill -0 "$pid" 2>/dev/null; then exec "$opener" -n "$app"; fi; done; '
+    'exec "$opener" "$app"'
 )
+# athina 1.12.0 and earlier started the Mac app again (Restart now) with
+# `open -n` while they were still quitting, so the athina they started is a
+# second instance of the app, with an icon of its own in the Dock. Each
+# athina that starts in the Mac app now notes its version here; the older
+# ones do not. An athina that runs from an update with no such note was
+# installed by one of them, and perhaps started so: it starts the app again
+# as its one instance, once every athina of the app has quit, and quits.
+STARTED_KEY = "updates/started_in_app"
 
 # The launcher's own lines while it installs (what it does, or what went
 # wrong after "error: ").
@@ -185,19 +201,82 @@ def update_failure() -> str:
     return os.environ.get(UPDATE_FAILED_ENV, "").strip()
 
 
-def restart_command(pid: int | None = None) -> tuple[str, list[str]] | None:
-    """The program (and its arguments) that starts athina again once this
-    athina (process ``pid``, by default this process) has quit."""
+def mac_app() -> str | None:
+    """The app athina runs in, in the standalone app on macOS."""
     bundle = os.environ.get(BUNDLE_ENV)
-    if bundle and Path(bundle).exists():
+    return bundle if bundle and Path(bundle).exists() else None
+
+
+def restart_command(
+    pid: int | None = None, others: tuple[int, ...] | list[int] = ()
+) -> tuple[str, list[str]] | None:
+    """The program (and its arguments) that starts athina again once this
+    athina (process ``pid``, by default this process) has quit and, in the
+    Mac app, the athinas ``others`` (process ids) too."""
+    bundle = mac_app()
+    if bundle is not None:
         pid = os.getpid() if pid is None else pid
         return "/bin/sh", [
-            "-c", RESTART_SCRIPT, "athina-restart", str(pid), OPEN_COMMAND, bundle,
+            "-c", RESTART_SCRIPT, "athina-restart", OPEN_COMMAND, bundle,
+            str(RESTART_WAIT), str(pid), *(str(other) for other in others),
         ]
     executable = os.environ.get(EXECUTABLE_ENV)
     if executable and Path(executable).exists():
         return executable, []
     return None
+
+
+def started_by_an_older_restart(settings) -> bool:
+    """Whether this athina, in the Mac app, runs from an update that an
+    athina older than STARTED_KEY installed (and may have started as a
+    second instance of the app). Notes that this athina has started."""
+    if mac_app() is None or not is_standalone():
+        return False
+    noted = settings.value(STARTED_KEY, "")
+    settings.setValue(STARTED_KEY, current_version())
+    settings.sync()
+    return not noted and bool(os.environ.get(RUNNING_UPDATE_ENV))
+
+
+def other_instances() -> list[int]:
+    """The other processes of this user (their ids) that run this process's
+    program: in the Mac app, the app's other athinas."""
+    import psutil
+
+    try:
+        this = psutil.Process()
+        program, user = this.exe(), this.uids().real
+    except (psutil.Error, OSError):
+        return []
+    found = []
+    for process in psutil.process_iter(["pid", "exe", "uids"]):
+        info = process.info
+        uids = info.get("uids")
+        if info["pid"] != this.pid and info.get("exe") == program and uids and uids.real == user:
+            found.append(info["pid"])
+    return found
+
+
+def start_again_alone() -> bool:
+    """Start the Mac app again as its one instance once this athina and the
+    app's other athinas have quit (this one quits at once). Whether that
+    could be started."""
+    if mac_app() is None:
+        return False
+    import subprocess
+
+    program, arguments = restart_command(others=other_instances())
+    try:
+        subprocess.Popen(
+            [program, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    return True
 
 
 def later_recently(settings, version: str, now: float | None = None) -> bool:

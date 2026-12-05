@@ -413,19 +413,20 @@ class UpdateWindowTests(MainWindowTestCase):
         return title.text()
 
 
-class RestartOnMacTests(unittest.TestCase):
-    """Restart now in the Mac app: the app is opened again (a plain open,
-    never ``open -n``) only once the athina that quit has gone, so that it
-    starts as the app's one instance, in its own Dock icon."""
+class MacAppCase(unittest.TestCase):
+    """athina in the Mac app, with a stand-in for /usr/bin/open."""
 
     def setUp(self) -> None:
-        saved = os.environ.get(updates.BUNDLE_ENV)
+        saved = {key: os.environ.get(key) for key in STANDALONE}
+        for key in STANDALONE:
+            os.environ.pop(key, None)
 
         def restore() -> None:
-            if saved is None:
-                os.environ.pop(updates.BUNDLE_ENV, None)
-            else:
-                os.environ[updates.BUNDLE_ENV] = saved
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
         self.addCleanup(restore)
         folder = tempfile.TemporaryDirectory()
@@ -434,36 +435,171 @@ class RestartOnMacTests(unittest.TestCase):
         self.bundle = self.folder / "athina.app"
         self.bundle.mkdir()
         os.environ[updates.BUNDLE_ENV] = str(self.bundle)
-
-    def test_the_app_opens_once_the_athina_that_quit_has_gone(self) -> None:
         # A stand-in for /usr/bin/open that writes down what it opens.
-        opened = self.folder / "opened"
-        fake_open = self.folder / "open"
-        fake_open.write_text(
-            f'#!/bin/sh\nprintf "%s\\n" "$@" > "{opened}"\n', encoding="utf-8"
+        self.opened = self.folder / "opened"
+        self.fake_open = self.folder / "open"
+        self.fake_open.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.opened}"\n', encoding="utf-8"
         )
-        fake_open.chmod(fake_open.stat().st_mode | stat.S_IXUSR)
-        # The athina that quits: still running for a second.
-        old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.0)"])
-        self.addCleanup(old.wait)
-        with patch.object(updates, "OPEN_COMMAND", str(fake_open)):
-            program, arguments = updates.restart_command(old.pid)
+        self.fake_open.chmod(self.fake_open.stat().st_mode | stat.S_IXUSR)
+
+    def athina_that_quits(self, seconds: float) -> subprocess.Popen:
+        """A stand-in for an athina that is quitting: it runs for a while."""
+        process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def restart(self, pid: int, others=()) -> subprocess.Popen:
+        with patch.object(updates, "OPEN_COMMAND", str(self.fake_open)):
+            program, arguments = updates.restart_command(pid, others)
         helper = subprocess.Popen([program, *arguments])
         self.addCleanup(helper.kill)
+        return helper
+
+
+class RestartOnMacTests(MacAppCase):
+    """Restart now in the Mac app: the app is opened again (a plain open,
+    never ``open -n``) only once the athina that quit has gone, so that it
+    starts as the app's one instance, in its own Dock icon."""
+
+    def test_the_app_opens_once_the_athina_that_quit_has_gone(self) -> None:
+        old = self.athina_that_quits(1.0)
+        helper = self.restart(old.pid)
         time.sleep(0.5)
-        self.assertFalse(opened.exists(), "opened while the old athina still ran")
+        self.assertFalse(self.opened.exists(), "opened while the old athina still ran")
         old.wait()
         self.assertEqual(helper.wait(timeout=10), 0)
         self.assertEqual(
-            opened.read_text(encoding="utf-8").splitlines(), [str(self.bundle)]
+            self.opened.read_text(encoding="utf-8").splitlines(), [str(self.bundle)]
         )
 
     def test_this_athina_by_default(self) -> None:
         program, arguments = updates.restart_command()
         self.assertEqual(program, "/bin/sh")
         self.assertEqual(
-            arguments[-3:], [str(os.getpid()), updates.OPEN_COMMAND, str(self.bundle)]
+            arguments[3:],
+            [updates.OPEN_COMMAND, str(self.bundle), str(updates.RESTART_WAIT), str(os.getpid())],
         )
+
+    def test_the_app_opens_once_every_athina_given_has_gone(self) -> None:
+        first, second = self.athina_that_quits(0.4), self.athina_that_quits(1.4)
+        helper = self.restart(first.pid, [second.pid])
+        first.wait()
+        time.sleep(0.6)
+        self.assertFalse(self.opened.exists(), "opened while an athina still ran")
+        second.wait()
+        self.assertEqual(helper.wait(timeout=10), 0)
+        self.assertEqual(
+            self.opened.read_text(encoding="utf-8").splitlines(), [str(self.bundle)]
+        )
+
+    def test_an_athina_that_does_not_quit_gets_a_new_instance_beside_it(self) -> None:
+        """A plain open would only bring the athina that still runs to the
+        front, and athina would not start again."""
+        stuck = self.athina_that_quits(30)
+        with patch.object(updates, "RESTART_WAIT", 5):
+            helper = self.restart(os.getpid() + 10**6, [stuck.pid])
+        self.assertEqual(helper.wait(timeout=10), 0)
+        self.assertEqual(
+            self.opened.read_text(encoding="utf-8").splitlines(), ["-n", str(self.bundle)]
+        )
+
+
+class StartedByAnOlderRestartTests(MacAppCase):
+    """athina 1.12.0 and earlier started the Mac app again after an update
+    with `open -n` while they were quitting: a second instance of the app,
+    with a Dock icon of its own. The first athina that runs from an update
+    they installed (no note of a newer athina having started in the app)
+    starts the app again as its one instance and quits."""
+
+    def mac_app(self, *, update: str | None = "1.13.0") -> None:
+        os.environ[updates.STANDALONE_ENV] = "1.12.0"
+        os.environ[updates.EXECUTABLE_ENV] = str(self.bundle / "Contents" / "MacOS" / "athina")
+        if update:
+            os.environ[updates.RUNNING_UPDATE_ENV] = update
+
+    def settings(self):
+        settings = app_settings()
+        settings.remove(updates.STARTED_KEY)
+        self.addCleanup(settings.remove, updates.STARTED_KEY)
+        return settings
+
+    def test_the_first_start_from_an_update_an_older_athina_installed(self) -> None:
+        self.mac_app()
+        settings = self.settings()
+        self.assertTrue(updates.started_by_an_older_restart(settings))
+        self.assertEqual(settings.value(updates.STARTED_KEY), updates.current_version())
+        # The athina it starts, and every one after it, is noted: no loop.
+        self.assertFalse(updates.started_by_an_older_restart(settings))
+        self.assertFalse(updates.started_by_an_older_restart(settings))
+
+    def test_athina_as_the_app_came_with_it_is_noted(self) -> None:
+        """Not from an update: nothing older restarted it; from now on its
+        own Restart now restarts athina, as the one instance."""
+        self.mac_app(update=None)
+        settings = self.settings()
+        self.assertFalse(updates.started_by_an_older_restart(settings))
+        self.assertEqual(settings.value(updates.STARTED_KEY), updates.current_version())
+        os.environ[updates.RUNNING_UPDATE_ENV] = "1.13.0"
+        self.assertFalse(updates.started_by_an_older_restart(settings))
+
+    def test_only_in_the_mac_app(self) -> None:
+        settings = self.settings()
+        os.environ[updates.RUNNING_UPDATE_ENV] = "1.13.0"
+        self.assertFalse(updates.started_by_an_older_restart(settings))  # not standalone
+        self.mac_app()
+        os.environ.pop(updates.BUNDLE_ENV)  # Windows and Linux: no restart with open -n
+        self.assertFalse(updates.started_by_an_older_restart(settings))
+        self.assertIsNone(settings.value(updates.STARTED_KEY))
+
+    def test_the_other_athinas_are_the_processes_of_this_program(self) -> None:
+        other = self.athina_that_quits(30)
+        deadline = time.monotonic() + 10
+        while other.pid not in updates.other_instances() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        found = updates.other_instances()
+        self.assertIn(other.pid, found)
+        self.assertNotIn(os.getpid(), found)
+
+    def test_the_app_starts_again_once_every_athina_has_quit(self) -> None:
+        self.mac_app()
+        started = []
+        with patch.object(updates, "other_instances", return_value=[4321]), patch(
+            "subprocess.Popen", side_effect=lambda *args, **kwargs: started.append((args, kwargs))
+        ):
+            self.assertTrue(updates.start_again_alone())
+        (command,), options = started[0]
+        self.assertEqual(command[0], "/bin/sh")
+        self.assertEqual(
+            command[4:],
+            [updates.OPEN_COMMAND, str(self.bundle), str(updates.RESTART_WAIT), str(os.getpid()), "4321"],
+        )
+        self.assertTrue(options["start_new_session"])  # it outlives this athina
+        os.environ.pop(updates.BUNDLE_ENV)
+        self.assertFalse(updates.start_again_alone())
+
+    def test_athina_quits_before_it_opens_a_window(self) -> None:
+        import pyathina.main as athina_main
+
+        with patch.object(updates, "started_by_an_older_restart", return_value=True), patch.object(
+            updates, "start_again_alone", return_value=True
+        ) as again, patch.object(athina_main, "QApplication") as application, patch.object(
+            athina_main, "configure_logging"
+        ) as logging, patch.object(athina_main, "_install_macos_tsm_stderr_filter") as stderr_filter:
+            self.assertIsNone(athina_main.main())
+        again.assert_called_once_with()
+        application.assert_not_called()
+        logging.assert_not_called()
+        stderr_filter.assert_not_called()
+        # Not started again (it could not be, or no older athina started
+        # this one): athina starts as usual.
+        with patch.object(updates, "started_by_an_older_restart", side_effect=OSError("no settings")):
+            self.assertFalse(athina_main._started_again_alone())
+        with patch.object(updates, "started_by_an_older_restart", return_value=True), patch.object(
+            updates, "start_again_alone", return_value=False
+        ):
+            self.assertFalse(athina_main._started_again_alone())
 
 
 if __name__ == "__main__":

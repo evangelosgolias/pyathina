@@ -65,7 +65,10 @@ Fixed
   does not take, instead of showing a Python traceback.
 * **Restart now** after an update, in the Mac app, no longer starts athina
   as a second app with a second icon in the Dock: athina starts again once
-  the one that quit has gone, in its own icon.
+  the one that quit has gone, in its own icon. athina 1.12.0 and earlier
+  still restart the old way, so the first time athina starts from an update
+  one of them installed, it quits at once and starts the app again by
+  itself, in its own icon (it takes a moment longer, once).
 * A **Spaces** view no longer shows an empty panel window: the window of a
   tool opened on its own whose tool went back into the Operations window
   while the view hid it.
