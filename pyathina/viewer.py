@@ -1811,6 +1811,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 "point": [float(point.x()), float(point.y())],
             }
         if selection_type == "line":
+            if not self.line_roi.isVisible():
+                # Hidden (Line ROI unticked, its plane profile closed): kept
+                # to be shown again, no selection meanwhile.
+                return None
             start, end = self.get_line_profile_points()
             return {"type": "line", "points": [list(start), list(end)]}
         if selection_type == "polygon" and self.polygon_roi is not None:

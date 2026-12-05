@@ -65,6 +65,11 @@ Fixed
   same with every method (what each layer was moved by; Registration and
   Feature registration saved the opposite), as do those headless alignment
   writes with ``--save-shifts`` and ``--save-transforms``.
+* An image whose line was hidden to be shown again (**Line ROI** unticked,
+  or its plane profile closed) no longer stops **STXM > Reference fit**,
+  **Spectral PCA**, an angle histogram and other tools reading the image's
+  selection with "Line ROI is not visible": the hidden line is no selection
+  until it is shown.
 
 1.12.0 — 5 December 2026
 -------------------------

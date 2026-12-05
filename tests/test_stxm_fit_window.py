@@ -18,7 +18,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.dataset_drops import dataset_mime
@@ -125,6 +125,29 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         viewer.set_rectangle_roi(rect)
         self.app.processEvents()
         return np.asarray(viewer.selection_mask(), dtype=bool)
+
+    def test_a_hidden_line_is_no_roi(self) -> None:
+        """A line kept to be shown again (Line ROI unticked, its plane
+        profile closed) is no selection: the window draws the references
+        (before, drawing its try raised "Line ROI is not visible")."""
+        from pyathina.angle_histogram import area_selection
+
+        viewer = self.display.viewer
+        viewer._set_line_roi_points(QPointF(1.0, 1.0), QPointF(12.0, 9.0))
+        viewer.set_line_profile_defined(True)
+        viewer.hide_line_profile_roi()
+        self.assertEqual(viewer.active_selection_type(), "line")
+        self.assertIsNone(viewer.selection_geometry())
+        self.assertFalse(np.asarray(viewer.selection_mask()).any())
+        self.assertIsNone(area_selection(viewer))
+
+        window = self.open_with_references()
+        window.refresh_try()
+        self.assertIsNone(self.window._reference_fit_roi(self.item_id))
+        self.assertIn("Draw an ROI", window.lbl_try.text())
+
+        viewer.show_line_profile_roi()  # shown again, it is the selection
+        self.assertEqual(viewer.selection_geometry()["type"], "line")
 
     def fit_all(self, window) -> list:
         before = {folder.folder_id for folder in self.window.experiment.folders("root")}
