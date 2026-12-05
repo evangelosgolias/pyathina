@@ -20,10 +20,10 @@ from pyathina.stxm import STXM_METADATA_KEY
 E = np.linspace(700.0, 720.0, 81)
 
 
-def peak(center: float, width: float = 1.2) -> np.ndarray:
+def peak(center: float, width: float = 1.2, energies=E) -> np.ndarray:
     """An edge with a white line, per nm of material (small ODs)."""
-    edge = 0.002 * (0.5 + np.arctan((E - center) / 0.6) / np.pi)
-    return 0.001 + edge + 0.006 * np.exp(-0.5 * ((E - center - 0.8) / width) ** 2)
+    edge = 0.002 * (0.5 + np.arctan((energies - center) / 0.6) / np.pi)
+    return 0.001 + edge + 0.006 * np.exp(-0.5 * ((energies - center - 0.8) / width) ** 2)
 
 
 R1 = sf.Reference("FeO", E, peak(707.0), kind="od1")
@@ -119,6 +119,21 @@ class FitTests(unittest.TestCase):
         np.testing.assert_allclose(fit.maps[:, 0, 0], [10.0, 4.0], atol=1e-8)
         fit = sf.fit_references(od, E, [short, R2], energy_range=(705.0, 712.0))
         self.assertEqual(int(fit.used.sum()), int(np.count_nonzero((E >= 705) & (E <= 712))))
+
+    def test_a_reference_shifted_in_energy(self) -> None:
+        fine = np.linspace(699.0, 719.5, 4101)
+        measured = sf.Reference("FeO", fine, peak(706.6, energies=fine), kind="od1")  # 0.4 eV low
+        od = od_stack(np.full((1, 1), 10.0), np.full((1, 1), 4.0))
+        off = sf.fit_references(od, E, [measured, R2])
+        self.assertGreater(float(off.residual[0, 0]), 1e-3)
+        measured.shift = 0.4
+        fit = sf.fit_references(od, E, [measured, R2])
+        np.testing.assert_allclose(fit.maps[:, 0, 0], [10.0, 4.0], atol=2e-3)
+        self.assertFalse(fit.used[-1])  # 720 eV − 0.4 lies beyond its range
+        self.assertTrue(fit.used[-2])
+        self.assertEqual(measured.record()["shift_eV"], 0.4)
+        with self.assertRaisesRegex(ValueError, "shift"):
+            sf.Reference("x", E, R1.values, shift=float("nan"))
 
     def test_pixels_without_a_value(self) -> None:
         od = od_stack(np.full((2, 2), 10.0), np.full((2, 2), 4.0))

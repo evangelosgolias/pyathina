@@ -21,8 +21,10 @@ What a map means depends on its reference:
   as in that area).
 
 References are read from text files (two columns: energy and value) or
-taken from 1D datasets. They are interpolated at the stack's energies;
-energies outside the range of a reference are left out of the fit.
+taken from 1D datasets, and may be shifted in energy (a reference measured
+on another beamline is often off by a few tenths of an eV). They are
+interpolated at the stack's energies; energies outside the range of a
+reference are left out of the fit.
 Pixels with no value at an energy fitted (a border left by drift
 correction) have no value in the maps.
 """
@@ -68,12 +70,16 @@ class Reference:
     kind: str = "od"
     density: float | None = None  # g/cm³, for "mass"
     source: str = ""  # the file or the dataset it came from
+    shift: float = 0.0  # eV added to its energies
 
     def __post_init__(self) -> None:
         energies, values = _clean_spectrum(self.energies, self.values)
         self.energies, self.values = energies, values
         if self.kind not in REFERENCE_KINDS:
             raise ValueError(f"Unknown kind of reference: {self.kind!r}")
+        self.shift = float(self.shift)
+        if not np.isfinite(self.shift):
+            raise ValueError(f"{self.name}: the energy shift is not a number.")
         if self.kind == "mass":
             density = float(self.density) if self.density is not None else float("nan")
             if not (np.isfinite(density) and density > 0.0):
@@ -92,8 +98,8 @@ class Reference:
         return self.values
 
     def at(self, energies) -> np.ndarray:
-        """Its OD at ``energies``; NaN outside its range."""
-        energies = np.asarray(energies, dtype=np.float64)
+        """Its OD at ``energies`` (with its shift); NaN outside its range."""
+        energies = np.asarray(energies, dtype=np.float64) - self.shift
         values = np.interp(energies, self.energies, self.od_values())
         outside = (energies < self.energies[0]) | (energies > self.energies[-1])
         values[outside] = np.nan
@@ -106,6 +112,7 @@ class Reference:
             "source": self.source,
             "energy_range": [float(self.energies[0]), float(self.energies[-1])],
             "points": int(self.energies.size),
+            "shift_eV": self.shift,
         }
         if self.kind == "mass":
             record["density_g_cm3"] = float(self.density)
