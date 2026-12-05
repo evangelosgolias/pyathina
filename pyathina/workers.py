@@ -152,9 +152,9 @@ class XMLDFitWorker(QObject):
                 fit_function=self.settings["fit_function"],
                 constraints=self.settings["constraints"],
                 multiple_initial_values=bool(
-                    self.settings["multiple_initial_values"]
+                    self.settings.get("multiple_initial_values", False)
                 ),
-                initial_guesses=tuple(self.settings["initial_guesses"]),
+                initial_guesses=tuple(self.settings.get("initial_guesses", ())),
                 num_workers=int(self.settings["num_workers"]),
                 progress_callback=self.progress.emit,
                 cancelled=self._cancel_event.is_set,

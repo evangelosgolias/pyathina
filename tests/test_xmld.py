@@ -100,6 +100,33 @@ class XMLDFitTests(unittest.TestCase):
         self.assertEqual(result.error_count, 0)
         self.assertEqual(progress[-1], (4, 4))
 
+    def test_other_models_find_the_best_fit_without_initial_values(self) -> None:
+        # A model the exact solver does not cover (a second harmonic sharing
+        # K2) fitted from one start ended in a local minimum on about one
+        # pixel in ten; the fit now also starts from the exact two-fold fit
+        # and reaches the best of 25 starts spread over the phase range.
+        rng = np.random.default_rng(31)
+        angles = np.deg2rad(np.arange(-90.0, 91.0, 15.0))
+        expression = "K0 + K1*sin(2*(x + K2)) + K3*sin(4*(x + K2))"
+        k = (
+            rng.uniform(0.5, 2, (1, 8, 10)),
+            rng.uniform(0.2, 1, (1, 8, 10)),
+            rng.uniform(-np.pi / 2 + 0.05, np.pi / 2, (1, 8, 10)),
+            rng.uniform(-0.3, 0.3, (1, 8, 10)),
+        )
+        x = angles[:, None, None]
+        data = k[0] + k[1] * np.sin(2 * (x + k[2])) + k[3] * np.sin(4 * (x + k[2]))
+        data = data + rng.normal(scale=0.03, size=data.shape)
+        fitted = fit_xmld_map(data, angles, fit_function=expression)
+        reference = fit_xmld_map(
+            data,
+            angles,
+            fit_function=expression,
+            multiple_initial_values=True,
+            initial_guesses=tuple(np.linspace(-np.pi / 2 + 1e-3, np.pi / 2, 25)),
+        )
+        np.testing.assert_allclose(fitted.chi_square, reference.chi_square, rtol=1e-6, atol=1e-12)
+
     def test_multiple_initial_values_choose_lowest_chi_square(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 13))
         phase = 0.7

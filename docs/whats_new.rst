@@ -10,6 +10,15 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+Changed
+~~~~~~~
+
+* **Fit XMLD map** has the **FoV rotation** of athina for Igor again (0 by
+  default): added to every angle, so the phase map is referred to the
+  image's x axis. **Fit angles** shows the angles with it. The option
+  **Multiple initial values** is gone, since no fit needs it (see Fixed), and
+  the constraints are headed **Constraints**.
+
 Fixed
 ~~~~~
 
@@ -34,6 +43,12 @@ Fixed
   135 and 180° got a phase 7° off). The dialog's new **List each angle**
   takes one angle per layer, ticked with the stack's own angles when they
   are not evenly spaced, and **Fit angles** shows the angles the fit uses.
+* **Fit XMLD map** with a model it does not solve exactly (the default and
+  the other sine and cosine of 2x are) could end in a local minimum on some
+  pixels: on one in eight, with up to four times the best chi-square, for a
+  model with a second harmonic in a test. Each pixel is now also fitted from
+  the exact fit of K0 + K1·sin(2(x + K2)), which found the best fit of 25
+  starts spread over the phase on every pixel of five models.
 * Drift correction by **Feature registration** with **Allow rotation** but
   not **Allow scale** fits a rotation alone: it also fitted a scale (up to
   0.1 %, about half a pixel at the corners of a 1024-pixel image).

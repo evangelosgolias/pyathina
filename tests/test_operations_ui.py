@@ -19,7 +19,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.drawing import DRAWING_METADATA_KEY
@@ -944,9 +944,8 @@ class OperationsUITests(MainWindowTestCase):
             "first_angle_degrees": -90.0,
             "angle_step_degrees": 30.0,
             "angles_degrees": np.rad2deg(angles).tolist(),
-            "multiple_initial_values": True,
-            "initial_guesses": [-np.pi / 4, 0.0, np.pi / 4],
-            "initial_guesses_text": "-pi/4, 0, pi/4",
+            "angle_list": False,
+            "fov_rotation_degrees": 0.0,
             "num_workers": 2,
             "fit_id": "fit-123",
         }
@@ -1040,11 +1039,8 @@ class OperationsUITests(MainWindowTestCase):
             restored_operation["fit_function"],
             "K0 + K1*sin(2*(x + K2))",
         )
-        self.assertTrue(restored_operation["multiple_initial_values"])
-        np.testing.assert_allclose(
-            restored_operation["initial_guesses"],
-            [-np.pi / 4, 0.0, np.pi / 4],
-        )
+        self.assertEqual(restored_operation["fov_rotation_degrees"], 0.0)
+        self.assertFalse(restored_operation["angle_list"])
         self.assertEqual(
             restored_operation["source"]["system_path"],
             "/data/xmld.h5",
@@ -1059,26 +1055,65 @@ class OperationsUITests(MainWindowTestCase):
             self.window.xmld_inspection_windows[0].lbl_pixel.text(),
         )
 
-    def test_xmld_dialog_defaults_to_one_initial_value(self) -> None:
-        dialog = XMLDFitDialog(
-            ImageStack(np.ones((7, 2, 3)), name="angles")
-        )
+    def test_xmld_dialog_turns_the_angles_by_the_fov_rotation(self) -> None:
+        # As athina's Igor dialog: the FoV rotation (0 by default) is added
+        # to every angle. No initial values to choose: the fit needs none.
+        dialog = XMLDFitDialog(self._angle_stack(np.arange(-90.0, 91.0, 30.0)))
         try:
-            self.assertFalse(
-                dialog.chk_multiple_initial_values.isChecked()
-            )
-            self.assertFalse(dialog.edit_initial_guesses.isEnabled())
-            dialog.chk_multiple_initial_values.setChecked(True)
-            self.assertTrue(dialog.edit_initial_guesses.isEnabled())
-            dialog.edit_initial_guesses.setText("-pi/3, 0, pi/3")
+            self.assertEqual(dialog.spin_fov_rotation.value(), 0.0)
+            dialog.spin_fov_rotation.setValue(12.5)
+            np.testing.assert_allclose(dialog.fit_angles(), np.arange(-90.0, 91.0, 30.0) + 12.5)
             settings = dialog.settings()
-            self.assertTrue(settings["multiple_initial_values"])
-            self.assertEqual(
-                settings["initial_guesses_text"],
-                "-pi/3, 0, pi/3",
-            )
+            self.assertEqual(settings["fov_rotation_degrees"], 12.5)
+            np.testing.assert_allclose(settings["angles_degrees"], np.arange(-90.0, 91.0, 30.0) + 12.5)
+            dialog.chk_angle_list.setChecked(True)
+            dialog.edit_angle_list.setText("0, 10, 20, 30, 40, 50, 70")
+            np.testing.assert_allclose(dialog.fit_angles(), [12.5, 22.5, 32.5, 42.5, 52.5, 62.5, 82.5])
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            self.assertIn("Constraints", labels)
+            self.assertNotIn("ATH_Constraints", labels)
+            self.assertFalse(hasattr(dialog, "chk_multiple_initial_values"))
+            self.assertNotIn("multiple_initial_values", settings)
         finally:
             dialog.close()
+
+    def test_xmld_fit_with_a_fov_rotation(self) -> None:
+        # The polarization at (angle + rotation) in the image's frame: with
+        # the rotation given, the phase map is the true phase.
+        angles = np.arange(-90.0, 91.0, 30.0)
+        rotation = 20.0
+        values = np.stack(
+            [np.full((2, 3), 4.0 + np.sin(2.0 * (np.deg2rad(a + rotation) + 0.4))) for a in angles]
+        )
+        source_id = self.window.add_stack_to_experiment(
+            self._angle_stack(angles, values, name="rotated-fov")
+        )
+        dialog_init = XMLDFitDialog.__init__
+
+        def with_rotation(dialog, *args, **kwargs):
+            dialog_init(dialog, *args, **kwargs)
+            dialog.spin_fov_rotation.setValue(rotation)
+
+        with (
+            patch.object(self.window.workspace, "selected_item_ids", return_value=[source_id]),
+            patch("pyathina.app_xmld.XMLDFitDialog.exec", return_value=QDialog.DialogCode.Accepted),
+            patch("pyathina.app_xmld.XMLDFitDialog.__init__", with_rotation),
+        ):
+            self.window.fit_selected_xmld_map()
+        deadline = time.monotonic() + 30.0
+        while self.window._xmld_fit_thread is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        phase = next(
+            item for item in self.window.experiment.items()
+            if item.name == "rotated-fov_xmld_phase"
+        )
+        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.4), atol=1e-8)
+        operation = phase.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(operation["fov_rotation_degrees"], rotation)
+        np.testing.assert_allclose(operation["angles_degrees"], angles + rotation)
+        for window in list(self.window.xmld_inspection_windows):
+            window.close()
 
     @staticmethod
     def _angle_stack(angles_degrees, values=None, name="angles"):

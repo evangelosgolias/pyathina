@@ -28,7 +28,6 @@ from pyathina.xmld import (
     XMLDFitResult,
     compile_fit_function,
     parse_constraints,
-    parse_initial_guesses,
 )
 
 
@@ -77,11 +76,6 @@ class XMLDFitMixin:
                 settings["fit_function"]
             )
             parse_constraints(settings["constraints"], parameter_names)
-            settings["initial_guesses"] = list(
-                parse_initial_guesses(settings["initial_guesses_text"])
-                if settings["multiple_initial_values"]
-                else (0.0,)
-            )
         except (SyntaxError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid XMLD fit setup", str(exc))
             return
@@ -95,6 +89,7 @@ class XMLDFitMixin:
                 settings["first_angle_degrees"]
                 + settings["angle_step_degrees"]
                 * np.arange(item.stack.n_images, dtype=np.float64)
+                + float(settings.get("fov_rotation_degrees", 0.0))
             )
         if angles_degrees.size != item.stack.n_images or not np.all(
             np.isfinite(angles_degrees)
@@ -521,11 +516,7 @@ class XMLDFitMixin:
             angle_step_degrees=settings["angle_step_degrees"],
             angles_degrees=settings["angles_degrees"],
             angle_list=bool(settings.get("angle_list", False)),
-            multiple_initial_values=settings[
-                "multiple_initial_values"
-            ],
-            initial_guesses=settings["initial_guesses"],
-            initial_guesses_text=settings["initial_guesses_text"],
+            fov_rotation_degrees=float(settings.get("fov_rotation_degrees", 0.0)),
             num_workers=settings["num_workers"],
             parameter_names=list(result.parameter_names),
             output_quantity=quantity,

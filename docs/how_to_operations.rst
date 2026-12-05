@@ -576,11 +576,13 @@ Magnetism and ferroelectric tools
    signal has a 180 degree period); it and the
    related two-fold sine and cosine forms are solved
    exactly by linear least squares, while other models use iterative
-   fitting. The angles are the first angle plus a step per layer, or,
-   with ``List each angle``, one typed for each layer (ticked with the
-   stack's own angles when they are not evenly spaced); ``Fit angles``
-   shows the angles the fit uses. Press ``Abort`` in the progress dialog
-   to stop a running fit.
+   fitting, from two starts: the usual one and the exact two-fold fit. The
+   angles are the first angle plus a step per layer, or, with ``List each
+   angle``, one typed for each layer (ticked with the stack's own angles
+   when they are not evenly spaced); ``FoV rotation`` (0 by default) is
+   added to every angle, so the phase map is referred to the image's x
+   axis, and ``Fit angles`` shows the angles the fit uses. Press ``Abort``
+   in the progress dialog to stop a running fit.
 
 ``Inspect XMLD fit``
    Opens the XMLD fit inspection window for a saved fit result.

@@ -664,6 +664,26 @@ def _closed_form_xmld_fit(
     return solved
 
 
+
+def _two_fold_start(x: np.ndarray, y: np.ndarray, start: np.ndarray) -> np.ndarray | None:
+    """``start`` with K0, K1 and K2 of K0 + K1*sin(2*(x + K2)) fitted
+    exactly to ``y`` (linear least squares in 1, cos 2x and sin 2x; K2 in
+    -pi/2 .. pi/2): a start near the best fit of models built on that term."""
+    design = np.column_stack([np.ones_like(x), np.cos(2.0 * x), np.sin(2.0 * x)])
+    try:
+        (offset, cosine, sine), *_rest = np.linalg.lstsq(design, y, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite((offset, cosine, sine))):
+        return None
+    seed = np.array(start, dtype=np.float64, copy=True)
+    seed[0] = offset
+    seed[1] = float(np.hypot(cosine, sine))
+    # K1 sin(2x + 2K2) = K1 sin 2K2 cos 2x + K1 cos 2K2 sin 2x
+    seed[2] = (0.5 * float(np.arctan2(cosine, sine)) + 0.5 * np.pi) % np.pi - 0.5 * np.pi
+    return seed
+
+
 def fit_xmld_map(
     data: np.ndarray,
     angles_radians: np.ndarray,
@@ -726,8 +746,15 @@ def fit_xmld_map(
         if len(initial) > 1:
             initial[1] = max(0.5 * float(np.max(y) - np.min(y)), 1e-3)
         guesses = [initial]
+        if len(initial) > 2:
+            # Also from the exact fit of K0 + K1*sin(2*(x + K2)): one start
+            # can end in a local minimum (one pixel in ten of a model with a
+            # second harmonic in a test); with this one too none did, as
+            # many starts over the whole phase range.
+            seed = _two_fold_start(x, y, initial)
+            if seed is not None:
+                guesses.append(seed)
         if multiple_initial_values and len(initial) > 2:
-            guesses = []
             for phase in initial_guesses:
                 candidate = initial.copy()
                 candidate[2] = float(phase)

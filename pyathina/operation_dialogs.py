@@ -964,35 +964,34 @@ class XMLDFitDialog(QDialog):
             f"One angle per layer ({self._layer_count}), in degrees, separated "
             "by commas"
         )
+        self.spin_fov_rotation = QDoubleSpinBox()
+        self.spin_fov_rotation.setRange(-360.0, 360.0)
+        self.spin_fov_rotation.setDecimals(4)
+        self.spin_fov_rotation.setValue(0.0)
+        self.spin_fov_rotation.setToolTip(
+            "The rotation of the field of view (FoVRot in the metadata), "
+            "added to every angle: the phase map is then referred to the "
+            "image's x axis"
+        )
         self.label_fit_angles = QLabel()
         self.label_fit_angles.setWordWrap(True)
         self.chk_angle_list.setChecked(bool(uneven))
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
         self.spin_workers.setValue(min(8, self.spin_workers.maximum()))
-        self.chk_multiple_initial_values = QCheckBox(
-            "Multiple initial values"
-        )
-        self.chk_multiple_initial_values.setChecked(False)
-        self.edit_initial_guesses = QLineEdit("-pi/4, 0, pi/4")
-        self.edit_initial_guesses.setEnabled(False)
-        self.chk_multiple_initial_values.toggled.connect(
-            self.edit_initial_guesses.setEnabled
-        )
         form.addRow("First angle (deg)", self.spin_first_angle)
         form.addRow("Angle step (deg)", self.spin_angle_step)
         form.addRow("", self.chk_angle_list)
         form.addRow("Angles (deg)", self.edit_angle_list)
+        form.addRow("FoV rotation (deg)", self.spin_fov_rotation)
         form.addRow("Fit angles", self.label_fit_angles)
         form.addRow("Worker threads", self.spin_workers)
-        form.addRow("", self.chk_multiple_initial_values)
-        form.addRow("Initial K2 values", self.edit_initial_guesses)
         layout.addLayout(form)
 
         layout.addWidget(QLabel("Fit function"))
         self.edit_fit_function = QLineEdit(DEFAULT_XMLD_FIT_FUNCTION)
         layout.addWidget(self.edit_fit_function)
-        layout.addWidget(QLabel("ATH_Constraints"))
+        layout.addWidget(QLabel("Constraints"))
         self.edit_constraints = QPlainTextEdit(DEFAULT_XMLD_CONSTRAINTS)
         self.edit_constraints.setMaximumHeight(120)
         layout.addWidget(self.edit_constraints)
@@ -1017,6 +1016,7 @@ class XMLDFitDialog(QDialog):
         self.edit_angle_list.textChanged.connect(self._update_angles)
         self.spin_first_angle.valueChanged.connect(self._update_angles)
         self.spin_angle_step.valueChanged.connect(self._update_angles)
+        self.spin_fov_rotation.valueChanged.connect(self._update_angles)
         self._update_angles()
 
     def _stepped_angles(self) -> np.ndarray:
@@ -1026,11 +1026,13 @@ class XMLDFitDialog(QDialog):
 
     def fit_angles(self) -> np.ndarray:
         """The angles (degrees) the fit uses, one per layer: the list, or
-        the first angle and step. ValueError for a list that is not one
-        number per layer."""
+        the first angle and step, each turned by the FoV rotation.
+        ValueError for a list that is not one number per layer."""
         if self.chk_angle_list.isChecked():
-            return parse_angle_list(self.edit_angle_list.text(), self._layer_count)
-        return self._stepped_angles()
+            angles = parse_angle_list(self.edit_angle_list.text(), self._layer_count)
+        else:
+            angles = self._stepped_angles()
+        return angles + float(self.spin_fov_rotation.value())
 
     def _update_angles(self, *_args) -> None:
         listed = self.chk_angle_list.isChecked()
@@ -1062,12 +1064,9 @@ class XMLDFitDialog(QDialog):
             "first_angle_degrees": float(self.spin_first_angle.value()),
             "angle_step_degrees": float(self.spin_angle_step.value()),
             "angle_list": bool(self.chk_angle_list.isChecked()),
+            "fov_rotation_degrees": float(self.spin_fov_rotation.value()),
             "angles_degrees": self.fit_angles().tolist(),
             "fit_function": self.edit_fit_function.text().strip(),
             "constraints": self.edit_constraints.toPlainText().strip(),
-            "multiple_initial_values": (
-                self.chk_multiple_initial_values.isChecked()
-            ),
-            "initial_guesses_text": self.edit_initial_guesses.text().strip(),
             "num_workers": int(self.spin_workers.value()),
         }
