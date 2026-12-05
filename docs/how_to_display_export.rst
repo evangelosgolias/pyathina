@@ -39,8 +39,9 @@ appear under the toolbar while ``Hist`` is on):
    screen length. This is useful for calibrated spatial images.
 
 ``Tight`` (``t`` in a filled square)
-   Fit the plotted image tightly into the available graph area. Toggle it when
-   you want the window to behave more like a compact figure view.
+   Fit the plotted image tightly into the available graph area (zoomed in,
+   the area shown). Toggle it when you want the window to behave more like a
+   compact figure view.
 
 A new image window opens with square pixels and fitted to its image (when X
 and Y have the same units and the image is at most 5 times longer than it is

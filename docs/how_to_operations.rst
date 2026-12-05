@@ -103,7 +103,8 @@ Image display windows
    Locks the X and Y axis scales to equal screen spacing.
 
 ``Tight`` (``t`` in a filled square)
-   Fits the image tightly inside the graph area to reduce margins.
+   Fits the image (zoomed in, the area shown) tightly inside the graph area
+   to reduce margins.
 
 ``Show saved profiles``
    Opens an overview of the image's saved line, z, plane and XPS profiles,

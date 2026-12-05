@@ -276,7 +276,8 @@ Good to know
   than it is wide; other images fill the window.
 * The **1:1** and **Tight** buttons start off, so you can resize and zoom
   freely. Turn on **1:1** to keep the pixels square (a zoomed view stays
-  where it is), **Tight** to keep the window fitted to the image.
+  where it is), **Tight** to keep the window fitted to the image (zoomed
+  in, to the area shown).
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
 * **Processing > Stack/image operations > Partition wave / Partition layer**
   cut the marquee (or the ROI) from all layers or the shown layer.

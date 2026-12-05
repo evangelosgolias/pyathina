@@ -1308,25 +1308,50 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         """1:1 on or off. A zoomed view stays where it is (1:1 widens one
         axis around it, so the pixels come out square); a view of the whole
         image fits the image again."""
-        whole = self._shows_whole_image()
+        zoomed = self.zoomed_area() is not None
         self.plot.setAspectLocked(bool(locked), ratio=1.0)
-        if whole:
+        if not zoomed:
             self.fit_image_tight()
 
-    def _shows_whole_image(self) -> bool:
-        """Whether the view holds all of the image (it is not zoomed in)."""
+    def zoomed_area(self) -> QRectF | None:
+        """The part of the image the view was zoomed to: the area the last
+        zoom or pan asked for (not the margins 1:1 adds around it), within
+        the image; None when that holds all of the image."""
         if self.current_image is None:
-            return True
-        rect = self._image_rect().normalized()
-        (x0, x1), (y0, y1) = self.plot.vb.viewRange()
-        slack_x = 1e-6 * max(float(rect.width()), 1e-12)
-        slack_y = 1e-6 * max(float(rect.height()), 1e-12)
-        return (
-            x0 <= rect.left() + slack_x
-            and x1 >= rect.right() - slack_x
-            and y0 <= rect.top() + slack_y
-            and y1 >= rect.bottom() - slack_y
-        )
+            return None
+        image = self._image_rect().normalized()
+        asked = self.plot.vb.targetRect().normalized()
+        slack_x = 1e-6 * max(float(image.width()), 1e-12)
+        slack_y = 1e-6 * max(float(image.height()), 1e-12)
+        if (
+            asked.left() <= image.left() + slack_x
+            and asked.right() >= image.right() - slack_x
+            and asked.top() <= image.top() + slack_y
+            and asked.bottom() >= image.bottom() - slack_y
+        ):
+            return None
+        area = asked.intersected(image)
+        if not (area.width() > 0.0 and area.height() > 0.0):
+            return None
+        return area
+
+    def tight_area(self) -> QRectF:
+        """What Tight fits the window to: the area zoomed to, else the
+        whole image."""
+        area = self.zoomed_area()
+        return area if area is not None else self._image_rect()
+
+    def fit_tight(self) -> None:
+        """Fit the view to tight_area(): the area zoomed to, or the whole
+        image when the view is not zoomed into it."""
+        if self.current_image is None:
+            return
+        area = self.zoomed_area()
+        if area is None:
+            self.fit_image_tight()
+            return
+        self.plot.vb.enableAutoRange(x=False, y=False)
+        self.plot.vb.setRange(rect=area, padding=0.0, update=True, disableAutoRange=True)
 
     def clear_image(self) -> None:
         self.current_image = None

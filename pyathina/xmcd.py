@@ -1249,7 +1249,7 @@ class InteractiveXMCDWindow(QMainWindow):
         if not self.chk_lock_levels.isChecked():
             self._set_histogram_mean_sigma()
         if self.chk_tight_display.isChecked():
-            self.viewer.fit_image_tight()
+            self.viewer.fit_tight()
 
     def _show_sum(self, *, reset_view: bool = False) -> None:
         if not self.chk_show_sum.isChecked():
@@ -1266,7 +1266,7 @@ class InteractiveXMCDWindow(QMainWindow):
             reset_view=reset_view,
         )
         if self.chk_tight_display.isChecked():
-            self.sum_viewer.fit_image_tight()
+            self.sum_viewer.fit_tight()
 
     def _show_sum_toggled(self, visible: bool) -> None:
         self.sum_viewer.setVisible(bool(visible))
@@ -1276,7 +1276,7 @@ class InteractiveXMCDWindow(QMainWindow):
                 self.chk_aspect_1_to_1.isChecked()
             )
             if self.chk_tight_display.isChecked():
-                self.sum_viewer.fit_image_tight()
+                self.sum_viewer.fit_tight()
         else:
             self.sum_viewer.clear_image()
         self._schedule_tight_display_resize()
@@ -1451,9 +1451,9 @@ class InteractiveXMCDWindow(QMainWindow):
             return
         if not self.chk_aspect_1_to_1.isChecked():
             self.chk_aspect_1_to_1.setChecked(True)
-        self.viewer.fit_image_tight()
+        self.viewer.fit_tight()  # a zoomed view keeps its area
         if self.sum_viewer.current_image is not None:
-            self.sum_viewer.fit_image_tight()
+            self.sum_viewer.fit_tight()
         self._schedule_tight_display_resize("width")
 
     def _schedule_tight_display_resize(
@@ -1474,7 +1474,7 @@ class InteractiveXMCDWindow(QMainWindow):
             or self.viewer.current_image is None
         ):
             return
-        image_rect = self.viewer._image_rect()
+        image_rect = self.viewer.tight_area()  # the area zoomed to, or all
         image_width = abs(float(image_rect.width()))
         image_height = abs(float(image_rect.height()))
         plot_rect = self.viewer.plot.vb.sceneBoundingRect()

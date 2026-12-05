@@ -879,6 +879,49 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertFalse(box.state["aspectLocked"])
         np.testing.assert_allclose(box.viewRange(), [[10.0, 40.0], [10.0, 30.0]], atol=1e-6)
 
+    def test_tight_keeps_a_zoomed_view(self) -> None:
+        # Tight fits the window to the area zoomed to (it went back to the
+        # whole image, as if autoscaled); not zoomed, to the whole image.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 80, 120)), name="tight-zoom")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self._wait_until(lambda: display._tight_resize_ready)
+        box = display.viewer.plot.vb
+        box.setRange(xRange=(10.0, 50.0), yRange=(10.0, 30.0), padding=0.0)  # 2:1
+        self.app.processEvents()
+
+        def plot_ratio() -> float:
+            rect = box.sceneBoundingRect()
+            return float(rect.width()) / float(rect.height())
+
+        display.chk_tight_area.click()
+        self.assertTrue(display.chk_lock_aspect.isChecked())
+        self.assertTrue(self._wait_until(lambda: abs(plot_ratio() / 2.0 - 1.0) <= 0.035))
+        QTest.qWait(50)
+        (x0, x1), (y0, y1) = box.viewRange()
+        # The area fills the graph: in view, and little more than it.
+        self.assertLessEqual(x0, 10.0 + 1e-6)
+        self.assertGreaterEqual(x1, 50.0 - 1e-6)
+        self.assertLessEqual(y0, 10.0 + 1e-6)
+        self.assertGreaterEqual(y1, 30.0 - 1e-6)
+        self.assertLess((x1 - x0) * (y1 - y0), 1.08 * 40.0 * 20.0)
+
+        # Back to the whole image: Tight fits the window to it again.
+        display.chk_tight_area.click()
+        display.viewer.fit_image_tight()
+        self.app.processEvents()
+        display.chk_tight_area.click()
+        self.assertTrue(self._wait_until(lambda: abs(plot_ratio() / 1.5 - 1.0) <= 0.035))
+        QTest.qWait(50)
+        rect = display.viewer._image_rect()
+        (x0, x1), (y0, y1) = box.viewRange()
+        self.assertLessEqual(x0, rect.left() + 1e-6)
+        self.assertGreaterEqual(x1, rect.right() - 1e-6)
+        self.assertLessEqual(y0, rect.top() + 1e-6)
+        self.assertGreaterEqual(y1, rect.bottom() - 1e-6)
+
     def test_tight_area_tracks_image_aspect_when_window_resizes(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(

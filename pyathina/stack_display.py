@@ -810,7 +810,7 @@ class StackDisplayWindow(QMainWindow):
             self._tight_resize_ready = True
             if not self.chk_lock_aspect.isChecked():
                 self.chk_lock_aspect.setChecked(True)
-            self.viewer.fit_image_tight()
+            self.viewer.fit_tight()  # a zoomed view keeps its area
             self._schedule_tight_area_resize()
         else:
             self._tight_resize_timer.stop()
@@ -941,7 +941,7 @@ class StackDisplayWindow(QMainWindow):
         # The graphics layout updates after the toggle signal returns. Fit the
         # view on the next event-loop pass and let the existing delayed resize
         # use the histogram's settled width.
-        defer_call(self, self.viewer.fit_image_tight, 0)
+        defer_call(self, self.viewer.fit_tight, 0)
         self._schedule_tight_area_resize("width")
 
     def _schedule_tight_area_resize(self, axis: str | None = None) -> None:
@@ -957,7 +957,7 @@ class StackDisplayWindow(QMainWindow):
             or self.viewer.current_image is None
         ):
             return
-        image_rect = self.viewer._image_rect()
+        image_rect = self.viewer.tight_area()  # the area zoomed to, or all
         image_width = abs(float(image_rect.width()))
         image_height = abs(float(image_rect.height()))
         plot_rect = self.viewer.plot.vb.sceneBoundingRect()
