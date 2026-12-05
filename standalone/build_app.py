@@ -83,6 +83,14 @@ def target() -> list[str]:
     return ["linux", "system"]
 
 
+def app_python(platform: str) -> str:
+    """The Python the app comes with: on Linux the system's, which runs this
+    script; on macOS and Windows Briefcase's own release of the same 3.x."""
+    if platform == "linux":
+        return sys.version.split()[0]
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
 def linux_requires(vendor_base: str = "debian") -> list[str]:
     """The system packages the Linux app needs (pyproject.toml)."""
     import tomllib
@@ -198,6 +206,9 @@ def signing_options(platform: str, identity: str | None, notarize: bool) -> list
 
 
 def main() -> int:
+    # Each line at once, so that in a log (CI) this script's lines come in
+    # order with what Briefcase and pip print, not all at the end.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Build athina's standalone app.")
     parser.add_argument("--work-dir", type=Path, default=default_work_directory(),
                         help="where to build (default: %(default)s)")
@@ -224,7 +235,7 @@ def main() -> int:
     platform, output = target()
     if platform == "linux":
         check_linux_python()
-    print(f"athina {version} for {platform}, with Python {sys.version.split()[0]}, in {work}")
+    print(f"athina {version} for {platform}, with Python {app_python(platform)}, in {work}")
     work.mkdir(parents=True, exist_ok=True)
     python = build_python(work)
     wheel = build_wheel(python, work)

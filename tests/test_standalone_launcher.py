@@ -615,5 +615,22 @@ class StartTests(LauncherTestCase):
         )
 
 
+class BuildScriptTests(unittest.TestCase):
+    """standalone/build_app.py's account of what it builds."""
+
+    def test_the_python_the_app_comes_with(self) -> None:
+        # On macOS and Windows the app has Briefcase's Python of the same 3.x,
+        # not the patch release that runs the script (3.13.0 said for 3.13.17).
+        spec = importlib.util.spec_from_file_location(
+            "athina_build_app_under_test", LAUNCHER_PATH.parents[2] / "build_app.py",
+        )
+        build_app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build_app)
+        same_3x = f"{sys.version_info.major}.{sys.version_info.minor}"
+        self.assertEqual(build_app.app_python("macOS"), same_3x)
+        self.assertEqual(build_app.app_python("windows"), same_3x)
+        self.assertEqual(build_app.app_python("linux"), sys.version.split()[0])
+
+
 if __name__ == "__main__":
     unittest.main()
