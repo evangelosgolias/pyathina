@@ -23,7 +23,7 @@ macOS
 ~~~~~
 
 A Mac with Apple silicon and macOS 13 or later
-(``athina-1.13.4-macOS-arm64.dmg``). The app is made for these Macs only:
+(``athina-1.13.5-macOS-arm64.dmg``). The app is made for these Macs only:
 on a Mac with an Intel processor, install athina with pip.
 
 1. Open the disk image and drag **athina** to **Applications**.
@@ -37,7 +37,7 @@ Windows
 
 64-bit Windows 10 or 11:
 
-1. Open the installer (``athina-1.13.4.msi``).
+1. Open the installer (``athina-1.13.5.msi``).
 2. Windows may say that it protected your PC from an unrecognized app: the
    installer is not signed. Press **More info**, then **Run anyway**.
 3. Install athina for yourself alone (no administrator needed) or for
@@ -51,9 +51,9 @@ Linux
 A package for each distribution, as it runs on the distribution's own
 Python:
 
-- Debian 13: ``athina_1.13.4-1.debian-trixie_amd64.deb``
-- Ubuntu 24.04: ``athina_1.13.4-1.ubuntu-noble_amd64.deb``
-- Ubuntu 26.04: ``athina_1.13.4-1.ubuntu-resolute_amd64.deb``
+- Debian 13: ``athina_1.13.5-1.debian-trixie_amd64.deb``
+- Ubuntu 24.04: ``athina_1.13.5-1.ubuntu-noble_amd64.deb``
+- Ubuntu 26.04: ``athina_1.13.5-1.ubuntu-resolute_amd64.deb``
 
 (A package built here is named with ``~`` for the ``.`` after ``1``; GitHub
 changes it.) Install it with apt, which also installs the system libraries
@@ -61,7 +61,7 @@ athina needs (Qt's for windows, OpenGL and fonts):
 
 .. code-block:: console
 
-   sudo apt install ./athina_1.13.4-1.ubuntu-noble_amd64.deb
+   sudo apt install ./athina_1.13.5-1.ubuntu-noble_amd64.deb
 
 athina is then among the applications, and ``athina`` starts it from a
 terminal. ``sudo apt remove athina`` removes it. On other distributions,
@@ -157,7 +157,7 @@ latter to a folder of your choice.
          $(python3 standalone/build_app.py --linux-requires)
      /usr/bin/python3 standalone/build_app.py
 
-For each tagged release (``v1.13.4`` and the like), GitHub builds the disk
+For each tagged release (``v1.13.5`` and the like), GitHub builds the disk
 image (for Apple silicon), the installer and the packages on its own
 computers, at no cost for a public repository, and puts them on the
 release's page (``.github/workflows/standalone.yml``). **Actions >
