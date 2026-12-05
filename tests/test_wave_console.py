@@ -778,6 +778,24 @@ class IgorEmulationTests(_ConsoleCase):
             ["h1[0]= {3,3,0,1}", "h2[0]= {3,3,0,1}", "1  2", "h3[0]= {3,3,0,0}"],
         )
 
+    def test_rotate_keeps_the_x_of_values_that_do_not_wrap(self) -> None:
+        # Rotating by more than the wave's length moved the X scaling by
+        # the whole rotation while the values moved by the rest.
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=5 ra = p; SetScale/P x 10, 2, ra; Rotate 2, ra; Print ra; Print leftx(ra)",
+                "Make/O/N=5 rb = p; SetScale/P x 10, 2, rb; Rotate 7, rb; Print rb; Print leftx(rb)",
+                "Make/O/N=5 rc = p; SetScale/P x 10, 2, rc; Rotate -6, rc; Print rc; Print leftx(rc)",
+                "Make/O/N=5 rd = p; SetScale/P x 10, 2, rd; Rotate 5, rd; Print rd; Print leftx(rd)",
+            ),
+            [
+                "ra[0]= {3,4,0,1,2}", "6",
+                "rb[0]= {3,4,0,1,2}", "6",
+                "rc[0]= {1,2,3,4,0}", "12",
+                "rd[0]= {0,1,2,3,4}", "10",
+            ],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])

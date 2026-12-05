@@ -651,8 +651,12 @@ def op_rotate(runtime, cursor, name) -> None:
         if dims.ndims == 1:
             new = data.copy(deep=False, data=np.roll(values, shift))
             offset, delta = dims.scaling(0)
-            if dims.uniform(0):
-                new = _set_coords(new, dims.name(0), offset - shift * delta + delta * np.arange(dims.sizes[0]))
+            if dims.uniform(0) and values.size:
+                # Values that don't wrap around keep their X: a rotation
+                # by more than the wave's length moves them by the rest,
+                # in the rotation's direction.
+                moved = shift % values.size if shift >= 0 else -(-shift % values.size)
+                new = _set_coords(new, dims.name(0), offset - moved * delta + delta * np.arange(dims.sizes[0]))
         else:
             new = data.copy(deep=False, data=np.roll(values.ravel(), shift).reshape(values.shape))
         _store(runtime, item, new)

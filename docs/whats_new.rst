@@ -97,6 +97,9 @@ Fixed
   finds nothing stops with an error. ``Histogram`` without ``/B`` sets its
   bins from the data as ``/B=1`` (it used the destination's scaling), and
   bins set from the data count the maximum value (it was left out).
+  ``Rotate`` by more points than the wave has keeps the X values of the
+  values that do not wrap around (it moved the scaling by the whole
+  rotation).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).
