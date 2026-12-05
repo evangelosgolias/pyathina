@@ -708,6 +708,76 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_level_and_peak_searches_as_in_igor(self) -> None:
+        self.assertEqual(
+            self.printed(
+                # The reference's example: a crossing across NaNs is
+                # interpolated between the finite values on either side.
+                "Make/O wave0 = {0, 1, NaN, NaN, 4, 5}; FindLevel/Q wave0, 2.5; Print V_flag, V_LevelX",
+                # /R searches in the order given; /R=[a] runs to the end.
+                "Make/O zz = {0, 2, 0, 2, 0}; FindLevel/Q/P/R=[4,0] zz, 1; Print V_LevelX, V_rising",
+                "FindLevel/Q/P/R=[2] zz, 1; Print V_LevelX, V_rising",
+                "SetScale/P x 10, 2, zz; FindLevels/Q/R=(18,10) zz, 1; Print W_FindLevels",
+                # /M: the next search starts minWidthX beyond a crossing.
+                "FindLevels/Q/M=3/R=(18,10) zz, 1; Print W_FindLevels",
+                # /B averages; an even box is the next odd one, and the
+                # first and last (box-1)/2 points have no average.
+                "Make/O ramp = {0, 0, 0, 3, 3, 3}; FindLevel/Q/P ramp, 0.5; Print V_LevelX",
+                "FindLevel/Q/P/B=3 ramp, 0.5; Print V_LevelX",
+                "FindLevel/Q/P/B=2 ramp, 0.5; Print V_LevelX",
+                "FindLevel/Q/P/B=5 ramp, 0.5; Print V_flag",
+                # /T: halfway to the last crossing within dx.
+                "Make/O nz = {0, 0.4, 0.6, 0.4, 0.6, 1, 1, 0.6, 0.4, 0.6, 0.4, 0}",
+                "FindLevel/Q/P/T=3 nz, 0.5; Print V_LevelX",
+                "FindLevels/Q/P/M=4/T=3 nz, 0.5; Print W_FindLevels",
+            ),
+            [
+                "0  2.5",
+                "3.5  0",
+                "2.5  1",
+                "W_FindLevels[0]= {17,15,13,11}",
+                "W_FindLevels[0]= {17,13}",
+                "2.16667",
+                "1.5",
+                "1.5",
+                "1",
+                "2.5",
+                "W_FindLevels[0]= {2.5,8.5}",
+            ],
+        )
+        # Without /Q a search that finds nothing stops with an error.
+        self.assertIn("FindLevel: level not found", self.run_lines("FindLevel zz, 10"))
+        self.assertIn("FindLevels: no level crossings found", self.run_lines("FindLevels zz, 10"))
+        self.assertEqual(
+            self.printed(
+                # The first peak from the start of the search, not the
+                # highest; edges where the second derivative crosses zero.
+                "Make/O pk = {0, 1, 3, 1, 0, 2, 5, 2, 0}",
+                "FindPeak/Q/P pk; Print V_PeakLoc, V_PeakVal, V_LeadingEdgeLoc, V_TrailingEdgeLoc, V_PeakWidth",
+                # Backwards the leading edge is the one nearer the start.
+                "FindPeak/Q/P/R=[8,0] pk; Print V_PeakLoc, V_PeakVal, V_LeadingEdgeLoc, V_TrailingEdgeLoc",
+                "FindPeak/Q/P/N pk; Print V_PeakLoc, V_PeakVal",
+                # /M: two successive values above minLevel, one with /I.
+                "FindPeak/Q/P/M=1.5 pk; Print V_PeakLoc",
+                "FindPeak/Q/P/M=4 pk; Print V_flag",
+                "FindPeak/Q/P/M=4/I pk; Print V_flag, V_PeakLoc",
+                # V_PeakVal: the greater unsmoothed value beside the centre.
+                "Make/O e3 = {5, 4, 3, 4, 6, 2}; FindPeak/Q/P e3; Print V_PeakVal",
+            ),
+            ["2  3  1.2  2.8  1.6", "6  5  6.85714  5.14286", "3.83333  0", "6", "1", "0  6", "6"],
+        )
+        self.assertEqual(
+            self.printed(
+                # Data binning (/B=1, also without /B and /A) counts the
+                # maximum; bins set by hand are open at the top.
+                "Make/O hd = {1, 2, 2, 3, 3, 3, 9}; Make/O/N=4 h1; Histogram/B=1 hd, h1; Print h1",
+                "Make/O/N=4 h2; SetScale/P x 0, 1, h2; Histogram hd, h2; Print h2",
+                "Print leftx(h2), deltax(h2)",
+                "Make/O/N=1 h3; Histogram/B={1, 2, 4} hd, h3; Print h3",
+            ),
+            ["h1[0]= {3,3,0,1}", "h2[0]= {3,3,0,1}", "1  2", "h3[0]= {3,3,0,0}"],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])
@@ -787,7 +857,7 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.igor("W_FindLevels").size, 4)
         self.assertEqual(
             self.printed("Make/O/N=201 pk; SetScale/I x -5, 5, pk; pk = exp(-x^2); FindPeak pk"),
-            ["V_PeakLoc= 0; V_PeakVal= 1; V_PeakWidth= 1.4;"],
+            ["V_PeakLoc= 0; V_PeakVal= 1; V_PeakWidth= 1.41527;"],
         )
         self.run_lines("Make/O/N=(2,3) mt = p + 10*q; MatrixTranspose mt")
         self.assertEqual(self.igor("mt").shape, (3, 2))

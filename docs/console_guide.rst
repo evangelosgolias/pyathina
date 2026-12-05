@@ -306,12 +306,12 @@ Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W
      - values (/INDX point numbers) where the condition is true
    * - ``Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]``
      - histogram into dest or W\_Histogram
-   * - ``FindLevel [/P /Q /R=(x1,x2) /EDGE=1|2] wave, level``
-     - first crossing → V\_LevelX
-   * - ``FindLevels [/D=dest /N=max /P /Q /R=(x1,x2) /EDGE=1|2] wave, level``
+   * - ``FindLevel [/B=box /EDGE=1|2 /P /Q /R=(x1,x2) /T=dx] wave, level``
+     - first crossing → V\_LevelX (/R=(x2,x1) searches backwards)
+   * - ``FindLevels [/B=box /D=dest /EDGE=1|2 /M=minWidthX /N=max /P /Q /R=(x1,x2)] wave, level``
      - every crossing → W\_FindLevels
-   * - ``FindPeak [/B=box /M=min /N /P /Q /R=(x1,x2)] wave``
-     - a peak → V\_PeakLoc, V\_PeakVal, V\_PeakWidth (/N a minimum)
+   * - ``FindPeak [/B=box /I /M=min /N /P /Q /R=(x1,x2)] wave``
+     - the first peak → V\_PeakLoc, V\_PeakVal, V\_PeakWidth (/N a minimum)
    * - ``FFT [/MAG /MAGS /REAL /OUT=2…7 /DEST=d /ROWS /COLS /WINF=Hanning] wave``
      - Fourier transform with a real output → W\_FFT or M\_FFT
 

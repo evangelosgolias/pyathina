@@ -88,7 +88,15 @@ Fixed
   writes the day without a leading zero, as Igor (Sat, Dec 5, 2026).
   ``WaveStats`` and ``ImageStats`` give where ``V_min`` and ``V_max`` are
   (``V_minloc``, ``V_minRowLoc``, …), which pointed at an ``-Inf`` or
-  ``Inf`` in the wave.
+  ``Inf`` in the wave. ``FindPeak`` finds the first peak from the start of
+  the search, as Igor (it gave the highest), finds minima with ``/N`` (it
+  found none), puts the edges where the second derivative crosses zero and
+  takes ``/I``; ``FindLevel`` and ``FindLevels`` find a crossing across
+  NaNs, search backwards with ``/R=(x2,x1)`` and take ``/B``, ``/T`` and
+  (``FindLevels``) ``/M``, which they ignored; without ``/Q`` a search that
+  finds nothing stops with an error. ``Histogram`` without ``/B`` sets its
+  bins from the data as ``/B=1`` (it used the destination's scaling), and
+  bins set from the data count the maximum value (it was left out).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

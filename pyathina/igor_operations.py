@@ -1009,8 +1009,9 @@ def op_wavestats(runtime, cursor, name) -> None:
         runtime.create_wave(runtime.current_folder(), "M_WaveStats", runtime.new_data((column.size,), np.float64, values=column))
 
 
-def _flat_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
-    """/R=[a,b] (points) or /R=(x1,x2) (X of dimension 0) on the wave as 1D."""
+def _range_ends(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
+    """/R=[a,b] (points) or /R=(x1,x2) (X of dimension 0) on the wave as 1D:
+    the points of a and b in the order given, not clipped."""
     kind, span = spec
     offset, delta = dims.scaling(0)
 
@@ -1026,9 +1027,123 @@ def _flat_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int
 
     first = point(span.start, 0)
     last = point(span.end, count - 1) if span.is_range else first
+    return first, last
+
+
+def _flat_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
+    """/R=[a,b] (points) or /R=(x1,x2) (X of dimension 0) on the wave as 1D."""
+    first, last = _range_ends(runtime, cursor, dims, count, spec)
     if first > last:
         first, last = last, first
     return max(first, 0), min(last, count - 1)
+
+
+def _search_range(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
+    """/R of FindLevel, FindLevels and FindPeak: the first and last points
+    of the search, in the order given (b before a searches backwards);
+    /R=[a] or /R=(x) runs to the end of the wave."""
+    first, last = _range_ends(runtime, cursor, dims, count, spec)
+    return min(max(first, 0), count - 1), min(max(last, 0), count - 1)
+
+
+def _search_points(values: np.ndarray, start: int, stop: int) -> np.ndarray:
+    """Points from start to stop (either way round), in that order, whose
+    values are finite: searches skip NaN and INF."""
+    if values.size == 0:
+        return np.zeros(0, dtype=np.int64)
+    step = 1 if stop >= start else -1
+    order = np.arange(start, stop + step, step)
+    return order[np.isfinite(values[order])]
+
+
+def _odd_box(box) -> int:
+    """/B=box of FindLevel and FindPeak: an even box is the next odd one."""
+    box = int(box) if box is not None and math.isfinite(box) else 1
+    if box <= 1:
+        return 1
+    return box + 1 - box % 2
+
+
+class _LevelSearch:
+    """The search of FindLevel and FindLevels: values derived from the
+    wave's by a sliding average (/B, the first and last (box-1)/2 points
+    have none), the search range (/R, either direction) and the level
+    crossings in it."""
+
+    def __init__(self, runtime, cursor, flags, item) -> None:
+        wave = runtime.read(item)
+        self.dims = dims_of(wave)
+        y = np.asarray(wave.values, dtype=np.float64).ravel()
+        self.xs = self.dims.coords(0) if self.dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
+        box = _odd_box(flags.number("B", 1))
+        if box > 1:
+            half = box // 2
+            derived = np.full(y.shape, np.nan)
+            if y.size > 2 * half:
+                derived[half:-half] = _boxcar(y, box, 1, "edge")[half:-half]
+            y = derived
+        self.values = y
+        self.start, self.stop = 0, y.size - 1
+        specs = flags.ranges("R")
+        if specs and y.size:
+            self.start, self.stop = _search_range(runtime, cursor, self.dims, y.size, specs[0])
+        self.step = 1 if self.stop >= self.start else -1
+        self.edge = int(flags.number("EDGE", 0))
+
+    def crossings(self, level: float, start: int, stop: int, *, touch: bool) -> list[tuple[float, float, bool, int]]:
+        """Crossings of level searching from point start to point stop, in
+        search order: (point, X, rising, the point before it in search
+        order). Rising and falling are as seen from the wave's start. A
+        crossing between two finite values with NaNs between them is
+        interpolated between those two (Igor 8 and later); with touch, a
+        value equal to the level followed by one beyond it is a crossing."""
+        order = _search_points(self.values, start, stop)
+        if order.size < 2:
+            return []
+        left = np.minimum(order[:-1], order[1:])
+        right = np.maximum(order[:-1], order[1:])
+        a, b = self.values[left], self.values[right]
+        rising = (a < level) & (level <= b)
+        falling = (a > level) & (level >= b)
+        if touch:
+            rising |= (a == level) & (b > a)
+            falling |= (a == level) & (b < a)
+        keep = np.zeros(a.shape, dtype=bool)
+        if self.edge != 2:
+            keep |= rising
+        if self.edge != 1:
+            keep |= falling
+        found = []
+        for index in np.flatnonzero(keep):
+            low, high, va, vb = int(left[index]), int(right[index]), a[index], b[index]
+            fraction = 0.0 if vb == va else (level - va) / (vb - va)
+            point = low + (high - low) * fraction
+            x = self.xs[low] + (self.xs[high] - self.xs[low]) * fraction
+            found.append((float(point), float(x), bool(rising[index]), int(order[index])))
+        return found
+
+    def beyond(self, point: float, x: float, distance: float) -> float:
+        """The point |distance| X units beyond a crossing in the search
+        direction."""
+        if self.dims.ndims == 1 and self.xs.size >= 2:
+            direction = self.step * (1.0 if self.xs[-1] >= self.xs[0] else -1.0)
+            return float(self.dims.to_index(0, x + direction * abs(distance)))
+        return point + self.step * abs(distance)
+
+    def confirm(self, level: float, crossing, distance: float, *, touch: bool):
+        """/T=dx: search again from dx beyond a crossing back towards it;
+        the (point, X) halfway between the two crossings, or the crossing's
+        own when the second search finds none."""
+        point, x, _rising, before = crossing
+        target = self.beyond(point, x, distance)
+        if not math.isfinite(target):
+            return point, x
+        start = int(math.floor(target + 0.5))
+        start = min(start, self.stop) if self.step > 0 else max(start, self.stop)
+        second = self.crossings(level, start, before, touch=touch)
+        if not second:
+            return point, x
+        return (point + second[0][0]) / 2, (x + second[0][1]) / 2
 
 
 def _roi_mask(runtime, cursor, flags, image_shape_yx) -> np.ndarray | None:
@@ -1350,40 +1465,28 @@ def op_matrixfilter(runtime, cursor, name) -> None:
     _store(runtime, item, data.copy(deep=False, data=cast_to(result, values.dtype)))
 
 
-@operation("FindLevel", summary="FindLevel [/P /Q /R=(x1,x2) /EDGE=1|2] wave, level")
+@operation("FindLevel", summary="FindLevel [/B=box /EDGE=1|2 /P /Q /R=(x1,x2) /T=dx] wave, level")
 def op_findlevel(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
     cursor.expect(",")
     level = cursor.number()
     cursor.end()
-    wave = runtime.read(item)
-    dims = dims_of(wave)
-    y = np.asarray(wave.values, dtype=np.float64).ravel()
-    xs = dims.coords(0) if dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
-    first, last = 0, y.size - 1
-    specs = flags.ranges("R")
-    if specs:
-        vector = runtime.span_vector(specs[0][1], specs[0][0], dims, 0, cursor.ctx, name=item.name)
-        first, last = int(vector[0]), int(vector[-1])
-    edge = int(flags.number("EDGE", 0))
-    found = None
-    for index in range(first, last):
-        a, b = y[index], y[index + 1]
-        rising = a < level <= b or (a == level and b > a)
-        falling = a > level >= b or (a == level and b < a)
-        if (edge in (0, 1) and rising) or (edge in (0, 2) and falling):
-            fraction = 0.0 if b == a else (level - a) / (b - a)
-            found = (index + fraction, rising)
-            break
-    if found is None:
+    search = _LevelSearch(runtime, cursor, flags, item)
+    crossings = search.crossings(level, search.start, search.stop, touch=True)
+    if not crossings:
         dict.__setitem__(runtime.variables, "V_flag", 1.0)
         dict.__setitem__(runtime.variables, "V_LevelX", math.nan)
         if "Q" not in flags:
-            runtime.write("  level not found")
+            raise IgorError("FindLevel: level not found")
         return
-    position, rising = found
-    x_value = position if "P" in flags else float(np.interp(position, np.arange(xs.size), xs))
+    crossing = crossings[0]
+    point, x = crossing[0], crossing[1]
+    distance = flags.number("T", None)
+    if distance:
+        point, x = search.confirm(level, crossing, distance, touch=True)
+    x_value = point if "P" in flags else x
+    rising = crossing[2]
     dict.__setitem__(runtime.variables, "V_flag", 0.0)
     dict.__setitem__(runtime.variables, "V_LevelX", float(x_value))
     dict.__setitem__(runtime.variables, "V_rising", 1.0 if rising else 0.0)
@@ -1391,34 +1494,31 @@ def op_findlevel(runtime, cursor, name) -> None:
         runtime.write(f"  V_Flag= 0; V_LevelX= {format_number(x_value)}; V_rising= {int(rising)};")
 
 
-@operation("FindLevels", summary="FindLevels [/D=dest /EDGE=1|2 /N=max /P /Q /R=(x1,x2)] wave, level")
+@operation("FindLevels", summary="FindLevels [/B=box /D=dest /EDGE=1|2 /M=minWidthX /N=max /P /Q /R=(x1,x2) /T=dx] wave, level")
 def op_findlevels(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
     cursor.expect(",")
     level = cursor.number()
     cursor.end()
-    wave = runtime.read(item)
-    dims = dims_of(wave)
-    y = np.asarray(wave.values, dtype=np.float64).ravel()
-    xs = dims.coords(0) if dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
-    first, last = 0, y.size - 1
-    specs = flags.ranges("R")
-    if specs:
-        first, last = _flat_range(runtime, cursor, dims, y.size, specs[0])
-    edge = int(flags.number("EDGE", 0))
-    limit = int(flags.number("N", y.size))
+    search = _LevelSearch(runtime, cursor, flags, item)
+    limit = flags.number("N", None)
+    limit = abs(search.stop - search.start) + 1 if limit is None or not math.isfinite(limit) else int(limit)
+    min_width = abs(flags.number("M", 0.0) or 0.0)
+    # /T searches no further than where the search for the next crossing starts.
+    distance = min(abs(flags.number("T", 0.0) or 0.0), min_width)
     found = []
-    for index in range(first, last):
-        a, b = y[index], y[index + 1]
-        rising = a < level <= b
-        falling = a > level >= b
-        if (edge in (0, 1) and rising) or (edge in (0, 2) and falling):
-            fraction = 0.0 if b == a else (level - a) / (b - a)
-            position = index + fraction
-            found.append(position if "P" in flags else float(np.interp(position, np.arange(xs.size), xs)))
-            if len(found) >= limit:
-                break
+    last_x = None
+    for crossing in search.crossings(level, search.start, search.stop, touch=False):
+        if len(found) >= limit:
+            break
+        point, x = crossing[0], crossing[1]
+        if last_x is not None and abs(x - last_x) < min_width:
+            continue
+        last_x = x
+        if distance:
+            point, x = search.confirm(level, crossing, distance, touch=False)
+        found.append(point if "P" in flags else x)
     dest_node = flags.name_node("DEST") or flags.name_node("D")
     folder, dest_name = cursor.target(dest_node) if dest_node is not None else (runtime.current_folder(), "W_FindLevels")
     runtime.create_wave(folder, dest_name, runtime.new_data((len(found),), np.float64, values=np.array(found, dtype=np.float64)))
@@ -1426,10 +1526,74 @@ def op_findlevels(runtime, cursor, name) -> None:
     dict.__setitem__(runtime.variables, "V_flag", flag)
     dict.__setitem__(runtime.variables, "V_LevelsFound", float(len(found)))
     if "Q" not in flags:
+        if not found:
+            raise IgorError("FindLevels: no level crossings found")
         runtime.write(f"  V_Flag= {int(flag)}; V_LevelsFound= {len(found)};")
 
 
-@operation("FindPeak", summary="FindPeak [/B=box /M=minLevel /N /P /Q /R=(x1,x2)] wave")
+def _second_derivative_zero(s2: np.ndarray, centre: float, direction: int) -> float:
+    """Where the second derivative s2 (at whole points; NaN where there is
+    none) crosses from negative to zero or above, walking from centre in
+    direction, linearly interpolated; NaN if it doesn't."""
+    low = math.floor(centre)
+    walk = []
+    if centre != low and low + 1 < s2.size:
+        walk.append((centre, s2[low] + (s2[low + 1] - s2[low]) * (centre - low)))
+    index = low if (direction < 0 or centre == low) else low + 1
+    while 0 <= index < s2.size:
+        walk.append((float(index), s2[index]))
+        index += direction
+    previous = None
+    for position, value in walk:
+        if math.isnan(value):
+            if position == centre and previous is None:
+                continue
+            return math.nan
+        if value < 0:
+            previous = (position, value)
+        elif previous is not None:
+            before, negative = previous
+            return before + (position - before) * negative / (negative - value)
+    return math.nan
+
+
+def _find_peak(s: np.ndarray, start: int, stop: int, level, single: bool):
+    """FindPeak's search from point start to point stop (either way round)
+    for the first maximum of s: (centre, leading edge, trailing edge) in
+    points, an edge NaN when it isn't found, or None. The centre is where
+    the derivative crosses zero, the edges where the second derivative
+    does, both linearly interpolated; the leading edge is the one nearer
+    start. With a level the peak needs two successive values above it (one
+    when single). NaN and INF values are skipped."""
+    order = _search_points(s, start, stop)
+    if order.size < 3:
+        return None
+    v = s[order]
+    d = np.diff(v)
+    moving = np.flatnonzero(d)
+    turns = (d[moving[:-1]] > 0) & (d[moving[1:]] < 0)
+    s2 = np.full(v.size, np.nan)
+    s2[1:-1] = v[:-2] - 2 * v[1:-1] + v[2:]
+    steps = np.arange(order.size, dtype=np.float64)
+
+    def to_point(u: float) -> float:
+        return float(np.interp(u, steps, order)) if math.isfinite(u) else math.nan
+
+    for rise, fall in zip(moving[:-1][turns], moving[1:][turns]):
+        top = rise + 1
+        if level is not None:
+            if not v[top] > level:
+                continue
+            if not single and not (v[rise] > level or (top + 1 < v.size and v[top + 1] > level)):
+                continue
+        centre = (rise + 0.5) + (fall - rise) * d[rise] / (d[rise] - d[fall])
+        leading = _second_derivative_zero(s2, centre, -1)
+        trailing = _second_derivative_zero(s2, centre, 1)
+        return to_point(centre), to_point(leading), to_point(trailing)
+    return None
+
+
+@operation("FindPeak", summary="FindPeak [/B=box /I /M=minLevel /N /P /Q /R=(x1,x2)] wave")
 def op_findpeak(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
@@ -1438,25 +1602,16 @@ def op_findpeak(runtime, cursor, name) -> None:
     dims = dims_of(wave)
     y = np.asarray(wave.values, dtype=np.float64).ravel()
     xs = dims.coords(0) if dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
-    first, last = 0, y.size - 1
+    start, stop = 0, y.size - 1
     specs = flags.ranges("R")
-    if specs:
-        first, last = _flat_range(runtime, cursor, dims, y.size, specs[0])
-    box = max(int(flags.number("B", 1)), 1)
+    if specs and y.size:
+        start, stop = _search_range(runtime, cursor, dims, y.size, specs[0])
+    box = _odd_box(flags.number("B", 1))
     smooth = _boxcar(y, box, 1, "edge") if box > 1 else y
     sign = -1.0 if "N" in flags else 1.0
-    segment = sign * smooth[first : last + 1]
     minimum = flags.number("M", None)
+    peak = _find_peak(sign * smooth, start, stop, None if minimum is None else sign * minimum, "I" in flags)
     names = ("V_PeakLoc", "V_PeakVal", "V_PeakWidth", "V_LeadingEdgeLoc", "V_TrailingEdgeLoc")
-    if segment.size < 3 or np.all(np.isnan(segment)):
-        peak = None
-    else:
-        index = int(np.nanargmax(segment))
-        peak = index if 0 < index < segment.size - 1 else None
-        if peak is not None and minimum is not None and sign * segment[index] <= minimum * (1 if sign > 0 else 1) and sign > 0:
-            peak = None
-        if peak is not None and minimum is not None and sign < 0 and smooth[first + index] >= minimum:
-            peak = None
     if peak is None:
         for key in names:
             dict.__setitem__(runtime.variables, key, math.nan)
@@ -1464,29 +1619,28 @@ def op_findpeak(runtime, cursor, name) -> None:
         if "Q" not in flags:
             raise IgorError("FindPeak: peak not found")
         return
-    a, b, c = segment[peak - 1], segment[peak], segment[peak + 1]
-    denominator = a - 2 * b + c
-    offset = 0.5 * (a - c) / denominator if denominator else 0.0
-    position = first + peak + offset
-    value = sign * (b - 0.25 * (a - c) * offset)
-    slope = np.gradient(segment)
-    leading = first + int(np.nanargmax(slope[: peak + 1])) if peak > 0 else math.nan
-    trailing = first + peak + int(np.nanargmin(slope[peak:]))
+    centre, leading, trailing = peak
 
-    def place(point):
-        if isinstance(point, float) and math.isnan(point):
+    def place(point: float) -> float:
+        if math.isnan(point):
             return math.nan
         return float(point) if "P" in flags else float(np.interp(point, np.arange(xs.size), xs))
 
+    # The peak value: the greater (with /N the lesser) of the two
+    # unsmoothed values on either side of the centre.
+    low = int(math.floor(centre))
+    pair = y[low : low + 2]
+    pair = pair[np.isfinite(pair)]
+    value = (float(pair.min()) if sign < 0 else float(pair.max())) if pair.size else math.nan
     results = {
-        "V_PeakLoc": place(position),
-        "V_PeakVal": float(value),
+        "V_PeakLoc": place(centre),
+        "V_PeakVal": value,
         "V_LeadingEdgeLoc": place(leading),
         "V_TrailingEdgeLoc": place(trailing),
     }
     results["V_PeakWidth"] = abs(results["V_TrailingEdgeLoc"] - results["V_LeadingEdgeLoc"])
-    for key, value in results.items():
-        dict.__setitem__(runtime.variables, key, value)
+    for key, number in results.items():
+        dict.__setitem__(runtime.variables, key, number)
     dict.__setitem__(runtime.variables, "V_flag", 0.0)
     if "Q" not in flags:
         runtime.write(
@@ -1511,12 +1665,19 @@ def op_histogram(runtime, cursor, name) -> None:
     values = values[np.isfinite(values)]
     raw = flags.raw("B")
     existing = runtime.find_wave(dest_name, dest_folder, alias=False) if dest_name else None
-    mode = 2 if raw is None else None
+    mode = None
     if raw is not None and raw[0] == "list":
         start_bin, width, count = flags.numbers("B")
         count = int(count)
     else:
-        mode = int(flags.number("B", 2)) if raw is not None else (2 if "A" in flags or existing is not None else 3)
+        # Igor: without /B, /A bins as the destination is scaled (/B=2) and
+        # anything else as /B=1; with no destination athina uses /B=3.
+        if raw is not None:
+            mode = int(flags.number("B", 2))
+        elif "A" in flags:
+            mode = 2
+        else:
+            mode = 1 if existing is not None else 3
         if mode in (1, 2):
             if existing is None:
                 raise IgorError("Histogram: /B=1 and /B=2 use an existing destination wave's bins")
@@ -1524,7 +1685,7 @@ def op_histogram(runtime, cursor, name) -> None:
             count = dest_dims.sizes[0]
             if mode == 1:
                 low, high = (float(values.min()), float(values.max())) if values.size else (0.0, 1.0)
-                width = (high - low) / count if count else 1.0
+                width = ((high - low) / count if count else 1.0) or 1.0
                 start_bin = low
             else:
                 start_bin, width = dest_dims.scaling(0)
@@ -1546,10 +1707,17 @@ def op_histogram(runtime, cursor, name) -> None:
     if width <= 0 or count <= 0:
         raise IgorError("Histogram: the bins need a positive width and number")
     edges = start_bin + width * np.arange(count + 1)
-    counts, _ = np.histogram(values, bins=edges)
+    if mode in (None, 2):
+        counts, _ = np.histogram(values, bins=edges)
+        # Bins set by hand or by the destination are open at the top, the
+        # last one too.
+        counts[-1] -= np.count_nonzero(values == edges[-1])
+    else:
+        # Bins set from the data cover all of it, the maximum included.
+        if values.size:
+            edges[-1] = max(edges[-1], float(values.max()))
+        counts, _ = np.histogram(values, bins=edges)
     counts = counts.astype(np.float64)
-    # Igor's last bin is open at the top too.
-    counts[-1] -= np.count_nonzero(values == edges[-1])
     if "CUM" in flags:
         counts = np.cumsum(counts)
     if "P" in flags:
