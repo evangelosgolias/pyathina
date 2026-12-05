@@ -24,6 +24,9 @@ menu.
    (:doc:`four_d`).
 5. **Marquee** — drag to draw. Click inside for its menu.
 6. **ROI** — the region used by profiles and ROI-based operations.
+7. **Save graph** — the disk icon before the **Active** badge: keeps the
+   window as it is, to open it again later from **Plot > Saved graphs**
+   (:ref:`below <saved-graphs>`).
 
 The mouse
 ---------
@@ -250,6 +253,42 @@ tool or a measurement closes the drawing tools.
 
 .. rst-class:: clearfix
 
+.. _saved-graphs:
+
+Saved graphs
+------------
+
+Like Igor's window recreation macros, a saved graph keeps an image window
+under a name, so you can open it again as it is now. Click the disk icon at
+the right end of the window's toolbar, before the **Active** badge, or
+choose **Plot > Save graph…** for the front image window, and give it a
+name. athina offers **Graph**, then **Graph0**, **Graph1**, …; you can type
+any other name that no saved graph has (case does not count, as in Igor:
+``graph`` is taken when ``Graph`` is). A saved graph keeps:
+
+* the colour table;
+* the zoom and pan;
+* the display range: the levels, **Auto** or **µ±3σ**, **Lock**, and
+  whether **Hist**, **1:1** and **Tight** are on;
+* the layer shown, and the chunk of 4D data;
+* the drawing, measurement marks included;
+* the window's size and place.
+
+**Plot > Saved graphs** lists them by name, each with its dataset in
+brackets. Choose one and a new window of the dataset opens as it was saved;
+windows already open stay as they are. The graph follows its dataset when
+the dataset is renamed. A graph whose dataset was removed stays in the
+list, greyed out, until you delete it with **Plot > Saved graphs > Delete**,
+which asks first.
+
+A drawing belongs to its dataset, and every window of the dataset shows it.
+So when the dataset's drawing changed after the graph was saved, athina
+asks first: **Put back saved drawing** (⌘Z with the drawing tools open
+undoes it), **Keep current drawing**, or **Cancel**.
+
+Saved graphs are saved with the experiment and come back when you open it
+again; a new experiment starts with none.
+
 .. _remove-from-window:
 
 Removing data from the window
@@ -279,6 +318,8 @@ Good to know
   where it is), **Tight** to keep the window fitted to the image (zoomed
   in, to the area shown).
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
+* The disk icon and the **Active** badge never make the window wider: in a
+  very narrow window they move to a line of their own under the toolbar.
 * **Processing > Stack/image operations > Partition wave / Partition layer**
   cut the marquee (or the ROI) from all layers or the shown layer.
 

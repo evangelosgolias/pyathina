@@ -86,6 +86,9 @@ class PlotMenuTests(MainWindowTestCase):
                 "-- Images",
                 "RGB composite…",
                 "Linked view\tShift+L",
+                "-- Graphs",
+                "Save graph…",
+                "Saved graphs",  # a submenu: the saved graphs by name
             ],
         )
         self.assertTrue(self.window.plot_actions["linked_view"].isCheckable())

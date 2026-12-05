@@ -40,13 +40,16 @@ class FlowLayout(QLayout):
     """Lay widgets out in a row that wraps onto new lines when narrow.
 
     Toolbars stay on one line in normal windows and still let the window
-    shrink: the minimum width is that of the widest single item.
+    shrink: the minimum width is that of the widest single item. Widgets
+    added after :meth:`addStretch` sit together at the right end of the
+    last line, or of a line of their own when that line has no room.
     """
 
     def __init__(self, parent=None, *, spacing: int = 4) -> None:
         super().__init__(parent)
         self._items = []
         self._gaps: dict[int, int] = {}
+        self._right_from: int | None = None
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(spacing)
 
@@ -56,6 +59,11 @@ class FlowLayout(QLayout):
     def addSpacing(self, size: int) -> None:  # noqa: N802 (Qt API)
         """Add extra space before the next widget, dropped at line starts."""
         self._gaps[len(self._items)] = int(size)
+
+    def addStretch(self) -> None:  # noqa: N802 (Qt API)
+        """The widgets added from now on go to the right end of the last
+        line (once only)."""
+        self._right_from = len(self._items)
 
     def count(self) -> int:
         return len(self._items)
@@ -76,6 +84,13 @@ class FlowLayout(QLayout):
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 (Qt API)
         return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def height_for_width(self, width: int, *, shown=()) -> int:
+        """:meth:`heightForWidth` with the hidden widgets in ``shown``
+        counted as shown."""
+        return self._do_layout(
+            QRect(0, 0, width, 0), test_only=True, shown=tuple(shown)
+        )
 
     def setGeometry(self, rect) -> None:  # noqa: N802 (Qt API)
         super().setGeometry(rect)
@@ -112,16 +127,21 @@ class FlowLayout(QLayout):
             if item.widget() is None or not item.widget().isHidden()
         ]
 
-    def _do_layout(self, rect, *, test_only: bool) -> int:
+    def _do_layout(self, rect, *, test_only: bool, shown=()) -> int:
         margins = self.contentsMargins()
         area = rect.adjusted(
             margins.left(), margins.top(), -margins.right(), -margins.bottom()
         )
+
+        def visible(item) -> bool:
+            widget = item.widget()
+            return widget is None or not widget.isHidden() or widget in shown
+
+        right_from = len(self._items) if self._right_from is None else self._right_from
         lines: list[list[tuple[object, int]]] = [[]]
         x = area.x()
-        for index, item in enumerate(self._items):
-            widget = item.widget()
-            if widget is not None and widget.isHidden():
+        for index, item in enumerate(self._items[:right_from]):
+            if not visible(item):
                 continue
             width = item.sizeHint().width()
             gap = self._gaps.get(index, 0) if lines[-1] else 0
@@ -131,6 +151,29 @@ class FlowLayout(QLayout):
                 start = area.x()
             lines[-1].append((item, start))
             x = start + width + self.spacing()
+        group = [
+            item for item in self._items[right_from:] if visible(item)
+        ]
+        if group:
+            widths = [item.sizeHint().width() for item in group]
+            start = area.right() + 1 - (
+                sum(widths) + self.spacing() * (len(widths) - 1)
+            )
+            if lines[-1] and start < x:  # no room after the others
+                lines.append([])
+            if start < area.x():
+                # Wider than the row: one widget after the other, wrapping.
+                start = area.x()
+                for item, width in zip(group, widths):
+                    if lines[-1] and start + width > area.right() + 1:
+                        lines.append([])
+                        start = area.x()
+                    lines[-1].append((item, start))
+                    start += width + self.spacing()
+            else:
+                for item, width in zip(group, widths):
+                    lines[-1].append((item, start))
+                    start += width + self.spacing()
         y = area.y()
         for line in lines:
             if not line:

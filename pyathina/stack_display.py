@@ -245,6 +245,9 @@ class StackDisplayWindow(QMainWindow):
     drawing_changed = pyqtSignal(str, object)
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
+    # The save button: keep this window as a saved graph (the app asks for
+    # its name; Plot > Saved graphs recreates it).
+    save_graph_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -330,18 +333,33 @@ class StackDisplayWindow(QMainWindow):
         self.btn_copy_display.setToolTip(
             "Copy the displayed image with axes and annotations"
         )
+        # Right of the toolbar, before the Active badge, as Copy: an icon.
+        self.btn_save_graph = QPushButton()
+        self.btn_save_graph.setToolTip(
+            "Save graph…: keep this window's colours, zoom and pan, display "
+            "range, layer and drawing under a name. Plot > Saved graphs "
+            "recreates it."
+        )
+        self.btn_save_graph.setAccessibleName("Save graph")
         for button, width in (
             (self.btn_auto_contrast, 50),
             (self.btn_hist_mean_sigma, 54),
             (self.btn_hist, 66),
             (self.btn_copy_display, 34),
+            (self.btn_save_graph, 34),
         ):
             button.setFixedWidth(width)
         self.btn_copy_display.setText("")
         self.btn_copy_display.setAccessibleName("Copy")
         set_icon(self.btn_copy_display, "copy", size=15)
         set_icon(self.btn_hist, "histogram", size=14)
-        for button in (self.btn_auto_contrast, self.btn_hist_mean_sigma, self.btn_copy_display):
+        set_icon(self.btn_save_graph, "save", size=15)
+        for button in (
+            self.btn_auto_contrast,
+            self.btn_hist_mean_sigma,
+            self.btn_copy_display,
+            self.btn_save_graph,
+        ):
             set_button_role(button, "neutral", **HISTOGRAM_TOGGLE_METRICS)
         self.chk_lock_levels = QCheckBox("Lock")
         self.chk_lock_levels.setChecked(False)
@@ -398,8 +416,10 @@ class StackDisplayWindow(QMainWindow):
         set_label_role(self.lbl_active, "badge")
         self.lbl_active.hide()
         # One toolbar row: contrast, histogram and copy, then the view
-        # options. The histogram level fields get their own row, shown only
-        # while the histogram is visible.
+        # options; at its right end Save graph and the Active badge (on a
+        # line of their own when the window is too narrow, so they never
+        # make it wider). The histogram level fields get their own row,
+        # shown only while the histogram is visible.
         primary_controls.addWidget(self.btn_hist)
         primary_controls.addWidget(self.chk_lock_aspect)
         primary_controls.addWidget(self.chk_tight_area)
@@ -408,15 +428,14 @@ class StackDisplayWindow(QMainWindow):
         primary_controls.addSpacing(8)
         primary_controls.addWidget(self.btn_show_acquisition)
         primary_controls.addWidget(self.btn_show_profiles)
+        primary_controls.addStretch()
+        primary_controls.addWidget(self.btn_save_graph)
+        primary_controls.addWidget(self.lbl_active)
         self.toolbar.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
         )
         toolbar_row.addWidget(self.toolbar, stretch=1)
-        toolbar_row.addWidget(
-            self.lbl_active,
-            alignment=Qt.AlignmentFlag.AlignTop,
-        )
         self.histogram_row = build_histogram_row(
             buttons=(self.btn_auto_contrast, self.btn_hist_mean_sigma),
             lock=self.chk_lock_levels,
@@ -431,7 +450,12 @@ class StackDisplayWindow(QMainWindow):
             visible=False,
         )
         # One height for the toolbar buttons, whatever the fonts.
-        for button in (self.chk_lock_aspect, self.chk_tight_area, self.btn_copy_display):
+        for button in (
+            self.chk_lock_aspect,
+            self.chk_tight_area,
+            self.btn_copy_display,
+            self.btn_save_graph,
+        ):
             button.setFixedHeight(self.btn_hist.sizeHint().height())
         self.viewer.hist.sigLevelsChanged.connect(
             self._update_histogram_level_fields
@@ -603,6 +627,9 @@ class StackDisplayWindow(QMainWindow):
         self.btn_copy_display.clicked.connect(
             self.copy_displayed_image_to_clipboard
         )
+        self.btn_save_graph.clicked.connect(
+            lambda: self.save_graph_requested.emit(self.item_id)
+        )
         # A window shortcut: Qt runs it before the app's key handling, so
         # the Data Browser's ⌘⌫ and Delete keep their meaning there, and
         # Delete still removes a selected measurement mark here.
@@ -706,6 +733,9 @@ class StackDisplayWindow(QMainWindow):
         levels = getattr(self, "_pending_restored_levels", None)
         if levels is not None:
             self.viewer.hist.setLevels(*levels)
+            # The levels of the pixels in view: a view change that shows
+            # the same pixels keeps them, as levels typed in the window.
+            self._contrast_region = self.viewer.contrast_region_key()
         self._pending_restored_levels = None
         self._suspend_contrast_updates = False
 
@@ -900,11 +930,10 @@ class StackDisplayWindow(QMainWindow):
         window width changes by ``width_change``, with the "Active" badge
         shown."""
         available = self.toolbar.width() + width_change
-        if self.lbl_active.isHidden():
-            self.lbl_active.ensurePolished()
-            spacing = max(0, self.centralWidget().layout().spacing())
-            available -= self.lbl_active.sizeHint().width() + spacing
-        growth = self.toolbar.layout().heightForWidth(available) - self.toolbar.height()
+        self.lbl_active.ensurePolished()  # its size, also while hidden
+        growth = self.toolbar.layout().height_for_width(
+            available, shown=(self.lbl_active,)
+        ) - self.toolbar.height()
         row = self.histogram_row
         if not row.isHidden():
             growth += (

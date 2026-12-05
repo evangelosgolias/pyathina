@@ -284,6 +284,7 @@ from pyathina.app_alignment import (  # noqa: F401 (the two keys: re-exported)
     ALIGNMENT_EXPERIMENT_METADATA_KEY,
 )
 from pyathina.app_profiles import LiveProfilesMixin
+from pyathina.app_saved_graphs import SavedGraphsMixin
 from pyathina.app_saved_profiles import SavedProfilesMixin
 from pyathina.app_commands import (  # noqa: F401 (the key: re-exported)
     CommandsMixin,
@@ -330,6 +331,10 @@ PLOT_MENU = (
     ("Images", (
         ("rgb_composite", "RGB composite…"),
         ("linked_view", "Linked view"),
+    )),
+    # Followed by the Saved graphs submenu (app_saved_graphs).
+    ("Graphs", (
+        ("save_graph", "Save graph…"),
     )),
 )
 # Plot menu entries that are on or off rather than run once.
@@ -418,6 +423,7 @@ class MainWindow(
     AlignmentMixin,
     LiveProfilesMixin,
     SavedProfilesMixin,
+    SavedGraphsMixin,
     CommandsMixin,
     QMainWindow,
 ):
@@ -2226,6 +2232,7 @@ class MainWindow(
                 )
                 self.plot_actions[command_id] = action
                 self._plot_menu_texts[command_id] = text
+        self._create_saved_graphs_menu()
         self.plot_menu.aboutToShow.connect(self._refresh_plot_menu)
 
     def _refresh_plot_menu(self) -> None:
@@ -2242,6 +2249,7 @@ class MainWindow(
             action.setText(f"{text}\t{shortcut}" if shortcut else text)
             action.setEnabled(command is not None and command.is_enabled())
         actions["linked_view"].setChecked(self._active_view_is_linked())
+        self._refresh_saved_graphs_menu()
 
     def _active_view_is_linked(self) -> bool:
         if self._active_stack_display_window is None:
@@ -2260,18 +2268,7 @@ class MainWindow(
         for item_id, window in self.stack_display_windows.items():
             if not window.isVisible():
                 continue
-            windows[str(item_id)] = {
-                "geometry": self._geometry_text(window),
-                "layer": int(window.current_index),
-                "view_range": self._view_range_state(
-                    window.viewer.plot.vb.viewRange()
-                ),
-                "hist_visible": bool(window.viewer.hist.isVisible()),
-                "lock_contrast": bool(window.chk_lock_levels.isChecked()),
-                "aspect_locked": bool(window.chk_lock_aspect.isChecked()),
-                "tight_display": bool(window.chk_tight_area.isChecked()),
-                "display_state": window.display_state(),
-            }
+            windows[str(item_id)] = self._image_window_state(window)
         profile_windows = {
             profile_id: {
                 "item_id": str(window.item_id),
@@ -2341,20 +2338,7 @@ class MainWindow(
             window = self.stack_display_windows.get(item_id)
             if window is None or not isinstance(state, dict):
                 continue
-            self._restore_geometry_text(window, state.get("geometry"))
-            window.set_frame(int(state.get("layer", 0)))
-            window.btn_hist.setChecked(bool(state.get("hist_visible", False)))
-            window.chk_lock_levels.setChecked(
-                bool(state.get("lock_contrast", False))
-            )
-            window.chk_lock_aspect.setChecked(
-                bool(state.get("aspect_locked", False))
-            )
-            window.chk_tight_area.setChecked(
-                bool(state.get("tight_display", False))
-            )
-            self._restore_plot_range(window.viewer.plot, state)
-            window.restore_display_state(state.get("display_state", {}))
+            self._restore_image_window_state(window, state)
 
     def _restore_current_workspace_layout(self) -> None:
         layout = self.experiment.metadata.get(
@@ -8924,14 +8908,15 @@ class MainWindow(
         self._refresh_browser(select_id=item.item_id)
         return item
 
-    def display_experiment_item(self, item_id: str) -> None:
-        """Open a new independent graph window for an experiment dataset."""
+    def display_experiment_item(self, item_id: str) -> StackDisplayWindow | None:
+        """Open a new independent graph window for an experiment dataset;
+        the image window it opened (None for a saved profile)."""
         item = self.experiment.get(item_id)
         if item is None:
-            return
+            return None
         if item.profile is not None:
             self.display_saved_profile(item)
-            return
+            return None
         assert item.stack is not None
         window = StackDisplayWindow(
             item.item_id,
@@ -9003,6 +8988,9 @@ class MainWindow(
         )
         window.measurement_saved.connect(self._save_image_measurement)
         window.close_and_remove_requested.connect(self.close_and_remove_dataset)
+        window.save_graph_requested.connect(
+            lambda _item_id, target=window: self.save_graph(target)
+        )
         self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
         window.viewer.marquee.menu_blocked = lambda item_id=item.item_id: bool(
@@ -9067,6 +9055,7 @@ class MainWindow(
         window.raise_()
         window.activateWindow()
         self._set_active_window(item_id, window)
+        return window
 
     def set_analysis_geometry_visible(
         self,

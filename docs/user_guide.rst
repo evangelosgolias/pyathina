@@ -29,8 +29,10 @@ Tools act on the front image window or the Data Browser selection: check the
 The **Plot** menu lists every plot in one place, in sections: **Profiles**
 (Z-profile, Line profile, Plane profile, XPS profile, Saved profiles of this
 image), **Time series** (t profile (4D), t–z map (4D)), **Spectra** (OD spectrum
-(STXM), XMCD sum rules…), **Angles** (Angle histogram, Domain polar plot…) and **Images** (RGB
-composite…, Linked view, checked while the front image is linked). Entries
+(STXM), XMCD sum rules…), **Angles** (Angle histogram, Domain polar plot…), **Images** (RGB
+composite…, Linked view, checked while the front image is linked) and
+**Graphs** (Save graph…, and Saved graphs, which opens a saved graph again
+as it was: :ref:`saved-graphs`). Entries
 show their key and act on the front image window; an entry that does not
 apply is greyed out (the 4D entries need a 4D stack, Domain polar plot two
 images, Saved profiles a saved profile of the front image, XMCD sum rules two

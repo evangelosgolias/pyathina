@@ -43,6 +43,11 @@ appear under the toolbar while ``Hist`` is on):
    the area shown). Toggle it when you want the window to behave more like a
    compact figure view.
 
+Save graph (the disk icon before the ``Active`` badge)
+   Keep the window as it is under a name: colour table, zoom and pan,
+   display range, layer, drawing, size and place. **Plot > Saved graphs**
+   opens it again as it was (:ref:`saved-graphs`).
+
 A new image window opens with square pixels and fitted to its image (when X
 and Y have the same units and the image is at most 5 times longer than it is
 wide), with ``1:1`` and ``Tight`` off so that resizing and zooming are not

@@ -1,0 +1,565 @@
+"""Saved graphs: an image window saved under a name, with its colours, zoom
+and pan, display range, layer, drawing and size and place, and recreated
+from Plot > Saved graphs, as Igor's window recreation macros. They are kept
+with the experiment."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from pyathina.drawing import saved_records
+from pyathina.models import ImageStack
+from pyathina.saved_graphs import (
+    SAVED_GRAPHS_METADATA_KEY,
+    SaveGraphDialog,
+    add_graph,
+    find_graph,
+    graph_records,
+    name_problem,
+    next_graph_name,
+    remove_graph,
+)
+from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
+
+TEXT = {"id": "t1", "kind": "text", "points": [[5.0, 6.0]], "text": "domain A"}
+ARROW = {
+    "id": "a1",
+    "kind": "line",
+    "points": [[2.0, 3.0], [9.0, 8.0]],
+    "style": {"arrow_end": True, "line_color": "#ffd60a"},
+}
+NOTE = {"id": "n1", "kind": "text", "points": [[12.0, 4.0]], "text": "added later"}
+
+
+def ids(records) -> list[str]:
+    return [record["id"] for record in records]
+
+
+class GraphNameTests(unittest.TestCase):
+    """Names: Graph, then Graph0, Graph1, …, or any name typed, unique
+    ignoring case (as Igor's names)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_default_names_are_graph_then_graph0_graph1(self) -> None:
+        self.assertEqual(next_graph_name([]), "Graph")
+        self.assertEqual(next_graph_name(["Graph"]), "Graph0")
+        self.assertEqual(next_graph_name(["Graph", "Graph0"]), "Graph1")
+        self.assertEqual(next_graph_name(["graph", "GRAPH0"]), "Graph1")
+        # The first name not taken.
+        self.assertEqual(next_graph_name(["Graph", "Graph1"]), "Graph0")
+        self.assertEqual(next_graph_name(["Graph0", "Overview"]), "Graph")
+
+    def test_a_name_must_be_given_and_free(self) -> None:
+        taken = ["Graph", "Overview"]
+        self.assertEqual(name_problem("", taken), "Type a name.")
+        self.assertEqual(name_problem("   ", taken), "Type a name.")
+        self.assertEqual(
+            name_problem("graph", taken), "“graph” is taken: type another name."
+        )
+        self.assertEqual(
+            name_problem(" Overview ", taken),
+            "“Overview” is taken: type another name.",
+        )
+        self.assertIsNone(name_problem("Graph0", taken))
+        self.assertIsNone(name_problem("Fe & Co", taken))
+
+    def test_the_dialog_offers_the_next_free_name_and_refuses_a_taken_one(self) -> None:
+        dialog = SaveGraphDialog(["Graph", "Graph0"], "Fe_L3")
+        self.addCleanup(dispose, dialog)
+        self.assertEqual(dialog.edit_name.text(), "Graph1")
+        self.assertEqual(dialog.edit_name.selectedText(), "Graph1")
+        self.assertIn("Fe_L3", dialog.lbl_what.text())
+        self.assertTrue(dialog.btn_save.isEnabled())
+        self.assertEqual(dialog.lbl_problem.text().strip(), "")
+        dialog.edit_name.setText("GRAPH0")
+        self.assertFalse(dialog.btn_save.isEnabled())
+        self.assertEqual(
+            dialog.lbl_problem.text(), "“GRAPH0” is taken: type another name."
+        )
+        dialog.accept()  # Return with a taken name does nothing
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        dialog.edit_name.setText("  ")
+        self.assertFalse(dialog.btn_save.isEnabled())
+        dialog.edit_name.setText("  Overview\t")
+        self.assertTrue(dialog.btn_save.isEnabled())
+        self.assertEqual(dialog.name(), "Overview")
+        dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_the_list_of_saved_graphs_in_the_experiment_metadata(self) -> None:
+        metadata: dict = {}
+        self.assertEqual(graph_records(metadata), [])
+        add_graph(metadata, {"name": "Graph", "item_id": "a"})
+        add_graph(metadata, {"name": "Graph0", "item_id": "b"})
+        self.assertEqual(
+            [record["name"] for record in metadata[SAVED_GRAPHS_METADATA_KEY]],
+            ["Graph", "Graph0"],
+        )
+        with self.assertRaises(ValueError):
+            add_graph(metadata, {"name": "graph", "item_id": "c"})
+        with self.assertRaises(ValueError):
+            add_graph(metadata, {"name": "  ", "item_id": "c"})
+        self.assertEqual(find_graph(metadata, "Graph0")["item_id"], "b")
+        self.assertEqual(find_graph(metadata, "GRAPH0")["item_id"], "b")
+        self.assertIsNone(find_graph(metadata, "Graph1"))
+        # Entries a file could hold that are not saved graphs are left out.
+        metadata[SAVED_GRAPHS_METADATA_KEY] += [
+            "junk",
+            {"name": "", "item_id": "d"},
+            {"name": "No dataset"},
+            {"name": "graph0", "item_id": "e"},  # the same name again
+        ]
+        self.assertEqual(
+            [record["name"] for record in graph_records(metadata)],
+            ["Graph", "Graph0"],
+        )
+        self.assertTrue(remove_graph(metadata, "graph"))
+        self.assertFalse(remove_graph(metadata, "Graph"))
+        self.assertEqual(
+            [record["name"] for record in graph_records(metadata)], ["Graph0"]
+        )
+
+
+class SavedGraphWindowTests(MainWindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.window._suppress_close_save_prompt = True
+
+    # ------------------------------------------------------------ helpers
+    def show_image(self, name: str = "Fe_L3", shape=(6, 40, 50)):
+        """Display a stack and make its window the active one."""
+        rng = np.random.default_rng(len(name))
+        data = (rng.random(shape) * 1000.0).astype(np.float32)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
+        self.window.display_experiment_item(item_id)
+        self.app.processEvents()
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        return item_id, display
+
+    def style(self, display, *, layer, view, preset, levels, mode="auto",
+              lock=True, hist=True, size=(560, 470)):
+        """Change everything a saved graph keeps."""
+        display.resize(*size)
+        self.app.processEvents()
+        display.set_frame(layer)
+        display.viewer.hist.gradient.loadPreset(preset)
+        display.btn_hist.setChecked(hist)
+        if mode == "auto":
+            display.auto_contrast()
+        else:
+            display.histogram_mean_3sigma()
+        display.chk_lock_levels.setChecked(lock)
+        display.viewer.plot.setXRange(*view[0], padding=0)
+        display.viewer.plot.setYRange(*view[1], padding=0)
+        self.assertTrue(self._wait_until(
+            lambda: not display._contrast_update_timer.isActive()
+        ))
+        display.viewer.hist.setLevels(*levels)  # as typed in the fields
+        self.app.processEvents()
+
+    def save_graph(self, display=None, name="Graph"):
+        with patch(
+            "pyathina.saved_graphs.ask_graph_name", return_value=name
+        ) as ask:
+            record = self.window.save_graph(display)
+        return record, ask
+
+    def saved_entries(self) -> list[str]:
+        """Plot > Saved graphs as the user sees it: '--' for a line, then
+        the entries, '(off)' after greyed-out ones."""
+        self.window.plot_menu.aboutToShow.emit()
+        menu = self.window.saved_graphs_menu
+        menu.aboutToShow.emit()
+        return [
+            "--"
+            if action.isSeparator()
+            else action.text() + ("" if action.isEnabled() else " (off)")
+            for action in menu.actions()
+        ]
+
+    def menu_action(self, menu, text: str):
+        self.window.plot_menu.aboutToShow.emit()
+        menu.aboutToShow.emit()
+        matches = [action for action in menu.actions() if action.text() == text]
+        self.assertEqual(len(matches), 1, [a.text() for a in menu.actions()])
+        return matches[0]
+
+    def recreate(self, name: str, choice: str | None = "not asked"):
+        """Choose Plot > Saved graphs > name; ``choice`` answers the
+        question about the drawing: "put_back", "keep" or None (Cancel); by
+        default it must not be asked. Returns the window it opened, or
+        None."""
+        before = {id(w) for _key, w in self.window._all_stack_display_entries()}
+        record = find_graph(self.window.experiment.metadata, name)
+        dataset_name = self.window.experiment.get(record["item_id"]).name
+        action = self.menu_action(
+            self.window.saved_graphs_menu, f"{name}  ({dataset_name})"
+        )
+        with patch(
+            "pyathina.saved_graphs.ask_drawing_choice",
+            return_value=None if choice == "not asked" else choice,
+        ) as asked:
+            action.trigger()
+        self.app.processEvents()
+        if choice == "not asked":
+            asked.assert_not_called()
+        else:
+            asked.assert_called_once()
+            self.assertEqual(asked.call_args.args[1:], (name, dataset_name))
+        new = [
+            w for _key, w in self.window._all_stack_display_entries()
+            if id(w) not in before
+        ]
+        self.assertLessEqual(len(new), 1)
+        return new[0] if new else None
+
+    def settle(self, display) -> None:
+        """Wait for the restore's deferred steps (the levels are applied
+        again after the queued geometry changes)."""
+        self.assertTrue(
+            self._wait_until(lambda: not display._suspend_contrast_updates)
+        )
+        self.app.processEvents()
+
+    def assert_view(self, display, view) -> None:
+        (x0, x1), (y0, y1) = display.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose([x0, x1, y0, y1], [*view[0], *view[1]], atol=1e-6)
+
+    # -------------------------------------------------------------- tests
+    def test_the_save_button_sits_before_the_active_badge(self) -> None:
+        _first_id, first = self.show_image("first")
+        _second_id, second = self.show_image("second")  # now the active one
+        self.app.processEvents()
+        flow = second.toolbar.layout()
+        widgets = [flow.itemAt(index).widget() for index in range(flow.count())]
+        self.assertEqual(widgets[-2:], [second.btn_save_graph, second.lbl_active])
+        button = second.btn_save_graph
+        self.assertEqual(button.text(), "")  # an icon, as Copy
+        self.assertEqual(button.accessibleName(), "Save graph")
+        self.assertIn("Saved graphs", button.toolTip())
+        self.assertEqual(button.width(), second.btn_copy_display.width())
+        # On the toolbar's line, at its right end: the button, then the badge.
+        self.assertFalse(second.lbl_active.isHidden())
+        self.assertEqual(button.y(), second.btn_hist.y())
+        self.assertLess(button.geometry().right(), second.lbl_active.geometry().left())
+        self.assertEqual(
+            second.lbl_active.geometry().right(), second.toolbar.width() - 1
+        )
+        # A window that is not the active one: the button at the end.
+        self.assertTrue(first.lbl_active.isHidden())
+        self.assertFalse(first.btn_save_graph.isHidden())
+        self.assertEqual(
+            first.btn_save_graph.geometry().right(), first.toolbar.width() - 1
+        )
+
+    def test_the_button_and_the_badge_never_widen_the_window(self) -> None:
+        first_id, first = self.show_image("first")
+        _second_id, second = self.show_image("second")  # now the active one
+        self.app.processEvents()
+        narrowest = first.minimumSizeHint().width()
+        self.assertEqual(second.minimumSizeHint().width(), narrowest)
+        # The narrowest window, made the active one: the badge comes on a
+        # line of its own with the button, at the right; nothing overlaps
+        # and the window keeps its width.
+        first.resize(narrowest, first.height())
+        self.app.processEvents()
+        self.window._set_active_window(first_id, first)
+        self.app.processEvents()
+        self.assertFalse(first.lbl_active.isHidden())
+        self.assertEqual(first.width(), narrowest)
+        shown = [
+            widget.geometry()
+            for widget in (
+                first.btn_hist, first.chk_lock_aspect, first.chk_tight_area,
+                first.btn_copy_display, first.btn_save_graph, first.lbl_active,
+            )
+        ]
+        for index, box in enumerate(shown):
+            for other in shown[index + 1:]:
+                self.assertFalse(box.intersects(other), (box, other))
+        self.assertGreater(first.btn_save_graph.y(), first.btn_hist.y())
+        self.assertEqual(
+            first.lbl_active.geometry().right(), first.toolbar.width() - 1
+        )
+        self.assertLess(
+            first.btn_save_graph.geometry().right(),
+            first.lbl_active.geometry().left(),
+        )
+
+    def test_the_button_saves_its_own_window_not_the_active_one(self) -> None:
+        first_id, first = self.show_image("first")
+        _second_id, _second = self.show_image("second")  # the active one
+        first.set_frame(4)
+        with patch(
+            "pyathina.saved_graphs.ask_graph_name", return_value="Graph"
+        ) as ask:
+            first.btn_save_graph.click()
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.args[1:], ([], "first"))
+        (record,) = graph_records(self.window.experiment.metadata)
+        self.assertEqual(record["name"], "Graph")
+        self.assertEqual(record["item_id"], first_id)
+        self.assertEqual(record["layer"], 4)
+
+    def test_a_cancelled_name_saves_nothing(self) -> None:
+        _item_id, display = self.show_image()
+        record, ask = self.save_graph(display, name=None)
+        ask.assert_called_once()
+        self.assertIsNone(record)
+        self.assertEqual(graph_records(self.window.experiment.metadata), [])
+
+    def test_saving_keeps_what_the_window_shows(self) -> None:
+        item_id, display = self.show_image()
+        self.window._save_drawing_state(item_id, [TEXT, ARROW])
+        view = ((8.0, 30.0), (5.0, 22.0))
+        self.style(display, layer=3, view=view, preset="viridis",
+                   levels=(120.5, 870.25), mode="mean_sigma")
+        record, ask = self.save_graph(display)
+        self.assertEqual(ask.call_args.args[1:], ([], "Fe_L3"))
+        self.assertEqual(record["name"], "Graph")
+        self.assertEqual(record["item_id"], item_id)
+        self.assertEqual(record["dataset_name"], "Fe_L3")
+        self.assertEqual(record["layer"], 3)
+        np.testing.assert_allclose(
+            np.ravel(record["view_range"]), [8.0, 30.0, 5.0, 22.0], atol=1e-6
+        )
+        state = record["display_state"]
+        self.assertEqual(state["levels"], [120.5, 870.25])
+        self.assertEqual(state["contrast_mode"], "mean_sigma")
+        self.assertTrue(state["lock_contrast"])
+        self.assertTrue(state["hist_visible"])
+        self.assertEqual(state["gradient"], display.viewer.hist.gradient.saveState())
+        self.assertEqual(ids(record["drawing"]), ["t1", "a1"])
+        self.assertTrue(record["geometry"])
+        self.assertEqual(
+            graph_records(self.window.experiment.metadata), [record]
+        )
+        # The next one is offered Graph0.
+        _record, ask = self.save_graph(display, name="Graph0")
+        self.assertEqual(ask.call_args.args[1], ["Graph"])
+
+    def test_plot_saved_graphs_lists_them(self) -> None:
+        self.assertEqual(self.saved_entries(), ["None (off)"])
+        first_id, first = self.show_image("Fe_L3")
+        _second_id, second = self.show_image("Co & Ni")
+        self.save_graph(first, "Graph")
+        self.save_graph(second, "Graph0")
+        self.assertEqual(
+            self.saved_entries(),
+            ["Graph  (Fe_L3)", "Graph0  (Co && Ni)", "--", "Delete"],
+        )
+        self.window.rename_experiment_item(first_id, "Fe_L3_XMCD")
+        self.assertEqual(self.saved_entries()[0], "Graph  (Fe_L3_XMCD)")
+        # The dataset removed: still listed, greyed out, until deleted.
+        self.window._remove_items_now([self.window.experiment.get(first_id)])
+        self.assertEqual(
+            self.saved_entries(),
+            ["Graph  (dataset removed) (off)", "Graph0  (Co && Ni)", "--", "Delete"],
+        )
+        delete_menu = self.window.saved_graphs_delete_menu
+        delete_menu.aboutToShow.emit()
+        self.assertEqual(
+            [action.text() for action in delete_menu.actions()],
+            ["Graph…", "Graph0…"],
+        )
+
+    def test_choosing_one_recreates_the_window_as_it_was_saved(self) -> None:
+        item_id, display = self.show_image()
+        self.window._save_drawing_state(item_id, [TEXT, ARROW])
+        view = ((8.0, 30.0), (5.0, 22.0))
+        self.style(display, layer=3, view=view, preset="viridis",
+                   levels=(120.5, 870.25), mode="mean_sigma", size=(560, 470))
+        record, _ask = self.save_graph(display)
+        # The window changes after it was saved.
+        self.style(display, layer=1, view=((0.0, 49.0), (0.0, 39.0)),
+                   preset="grey", levels=(10.0, 20.0), mode="auto",
+                   lock=False, hist=False, size=(600, 520))
+        recreated = self.recreate("Graph")
+        self.assertIsNotNone(recreated)
+        self.assertIsNot(recreated, display)  # a new window, as Igor's macros
+        self.assertEqual(recreated.item_id, item_id)
+        self.settle(recreated)
+        self.assertEqual(recreated.current_index, 3)
+        self.assertEqual(recreated.viewer.hist.gradient.saveState(),
+                         record["display_state"]["gradient"])
+        self.assertEqual(tuple(recreated.viewer.hist.getLevels()), (120.5, 870.25))
+        self.assertEqual(recreated._contrast_mode, "mean_sigma")
+        self.assertTrue(recreated.chk_lock_levels.isChecked())
+        self.assertTrue(recreated.btn_hist.isChecked())
+        self.assertFalse(recreated.chk_lock_aspect.isChecked())
+        self.assertFalse(recreated.chk_tight_area.isChecked())
+        self.assertEqual((recreated.width(), recreated.height()), (560, 470))
+        self.assert_view(recreated, view)
+        self.assertEqual(
+            [item.object_id for item in recreated.viewer.drawing_layer.items()],
+            ["t1", "a1"],
+        )
+        # The window it was saved from is as it was changed to.
+        self.assertEqual(display.current_index, 1)
+        self.assertIs(self.window._active_stack_display_window, recreated)
+
+    def test_levels_without_lock_come_back_too(self) -> None:
+        _item_id, display = self.show_image()
+        view = ((10.0, 40.0), (4.0, 30.0))
+        self.style(display, layer=2, view=view, preset="inferno",
+                   levels=(300.0, 650.0), lock=False)
+        self.save_graph(display)
+        recreated = self.recreate("Graph")
+        self.settle(recreated)
+        self.assertFalse(recreated.chk_lock_levels.isChecked())
+        self.assertEqual(tuple(recreated.viewer.hist.getLevels()), (300.0, 650.0))
+        self.assert_view(recreated, view)
+        # A view change that shows the same pixels keeps them, as in any
+        # window (other pixels take new levels while Lock is off).
+        recreated._update_contrast_after_view_change()
+        self.assertEqual(tuple(recreated.viewer.hist.getLevels()), (300.0, 650.0))
+
+    def test_the_drawing_is_put_back_only_when_asked(self) -> None:
+        item_id, display = self.show_image()
+        self.window._save_drawing_state(item_id, [TEXT, ARROW])
+        self.save_graph(display)
+        item = self.window.experiment.get(item_id)
+        self.assertIsNotNone(self.recreate("Graph"))  # unchanged: not asked
+        # Changed since it was saved: athina asks. Cancel opens nothing.
+        self.window._save_drawing_state(item_id, [TEXT, NOTE])
+        self.assertIsNone(self.recreate("Graph", choice=None))
+        kept = self.recreate("Graph", choice="keep")
+        self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "n1"])
+        self.assertEqual(
+            [i.object_id for i in kept.viewer.drawing_layer.items()], ["t1", "n1"]
+        )
+        put_back = self.recreate("Graph", choice="put_back")
+        self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "a1"])
+        windows = self.window._stack_displays_for_item(item_id)
+        self.assertEqual(len(windows), 4)
+        for window in windows:  # a drawing is its dataset's
+            self.assertEqual(
+                [i.object_id for i in window.viewer.drawing_layer.items()],
+                ["t1", "a1"],
+            )
+        # One step that ⌘Z (drawing tools open) undoes in the new window.
+        self.assertTrue(put_back.viewer.drawing_layer.can_undo())
+        put_back.viewer.drawing_layer.undo()
+        self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "n1"])
+
+    def test_the_chunk_of_4d_data_comes_back(self) -> None:
+        item_id, display = self.show_image("hs", shape=(3, 4, 20, 24))
+        self.window.set_item_chunk(item_id, 2)
+        self.save_graph(display)
+        self.window.set_item_chunk(item_id, 0)
+        recreated = self.recreate("Graph")
+        self.assertEqual(self.window.experiment.get(item_id).current_chunk, 2)
+        self.assertIs(recreated.stack, self.window.experiment.get(item_id).stack)
+
+    def test_a_graph_of_a_removed_dataset_says_so(self) -> None:
+        item_id, display = self.show_image()
+        self.save_graph(display)
+        self.window._remove_items_now([self.window.experiment.get(item_id)])
+        with patch("pyathina.app_saved_graphs.QMessageBox.information") as told:
+            self.assertIsNone(self.window.recreate_saved_graph("Graph"))
+        told.assert_called_once()
+        self.assertIn("Fe_L3", told.call_args.args[2])
+
+    def test_delete_asks_first(self) -> None:
+        _item_id, display = self.show_image()
+        self.save_graph(display, "Graph")
+        self.save_graph(display, "Graph0")
+        action = self.menu_action(self.window.saved_graphs_delete_menu, "Graph…")
+        with patch(
+            "pyathina.app_saved_graphs.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as asked:
+            action.trigger()
+        asked.assert_called_once()
+        self.assertIn("Graph", asked.call_args.args[2])
+        self.assertEqual(
+            [r["name"] for r in graph_records(self.window.experiment.metadata)],
+            ["Graph", "Graph0"],
+        )
+        action = self.menu_action(self.window.saved_graphs_delete_menu, "Graph…")
+        with patch(
+            "pyathina.app_saved_graphs.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            action.trigger()
+        self.assertEqual(
+            [r["name"] for r in graph_records(self.window.experiment.metadata)],
+            ["Graph0"],
+        )
+        self.assertEqual(self.saved_entries(), ["Graph0  (Fe_L3)", "--", "Delete"])
+        # Its name is free again.
+        _record, ask = self.save_graph(display, "Graph")
+        self.assertEqual(ask.call_args.args[1], ["Graph0"])
+
+    def test_plot_save_graph_saves_the_active_window(self) -> None:
+        self.window.plot_menu.aboutToShow.emit()
+        self.assertFalse(self.window.plot_actions["save_graph"].isEnabled())
+        _first_id, _first = self.show_image("first")
+        second_id, _second = self.show_image("second")  # active
+        self.window.plot_menu.aboutToShow.emit()
+        action = self.window.plot_actions["save_graph"]
+        self.assertTrue(action.isEnabled())
+        self.assertEqual(self.window._commands["save_graph"].category, "Plot")
+        with patch("pyathina.saved_graphs.ask_graph_name", return_value="Graph"):
+            action.trigger()
+        (record,) = graph_records(self.window.experiment.metadata)
+        self.assertEqual(record["item_id"], second_id)
+
+    def test_saved_graphs_are_kept_with_the_experiment(self) -> None:
+        item_id, display = self.show_image()
+        self.window._save_drawing_state(item_id, [TEXT, ARROW])
+        view = ((8.0, 30.0), (5.0, 22.0))
+        self.style(display, layer=3, view=view, preset="viridis",
+                   levels=(120.5, 870.25), mode="mean_sigma")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "graphs.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertFalse(self.window._experiment_has_unsaved_changes())
+            record, _ask = self.save_graph(display)
+            self.assertTrue(self.window._experiment_has_unsaved_changes())
+            self.assertTrue(self.window.save_experiment_file(path))
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ):
+                self.window.create_new_experiment()
+                self.assertEqual(self.saved_entries(), ["None (off)"])
+                self.assertTrue(self.window.open_experiment_file(path))
+        self.assertEqual(
+            self.saved_entries(), ["Graph  (Fe_L3)", "--", "Delete"]
+        )
+        self.assertEqual(graph_records(self.window.experiment.metadata), [record])
+        recreated = self.recreate("Graph")
+        self.settle(recreated)
+        self.assertEqual(recreated.current_index, 3)
+        self.assertEqual(tuple(recreated.viewer.hist.getLevels()), (120.5, 870.25))
+        self.assertEqual(recreated.viewer.hist.gradient.saveState(),
+                         record["display_state"]["gradient"])
+        self.assert_view(recreated, view)
+        self.assertEqual(
+            [item.object_id for item in recreated.viewer.drawing_layer.items()],
+            ["t1", "a1"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2057,6 +2057,16 @@ class DrawingLayer(QObject):
         self.place_profile_labels()
         self.selection_changed.emit()
 
+    def replace_records(self, records) -> None:
+        """Show these records in place of the drawing as one change: one
+        undo step and the change signal (a saved graph's drawing put
+        back)."""
+        before = self._snapshot()
+        undo, redo = list(self._undo), list(self._redo)  # set_records clears them
+        self.set_records(records)
+        self._undo, self._redo = undo, redo
+        self._commit(before)
+
     def _make_item(self, record: dict) -> DrawingItem:
         item = DrawingItem(self, record)
         item.setVisible(self.shown(record))

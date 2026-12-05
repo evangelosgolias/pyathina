@@ -393,6 +393,13 @@ class CommandsMixin:
                 self._active_has_saved_profiles,
             ),
             UserCommand(
+                "save_graph",
+                "Save graph of the active image (Plot > Saved graphs recreates it)",
+                self.save_graph,
+                "Plot",
+                lambda: self._graph_target() is not None,
+            ),
+            UserCommand(
                 "stxm_spectrum",
                 "OD spectrum of the ROI (STXM)",
                 self.stxm_spectrum,
