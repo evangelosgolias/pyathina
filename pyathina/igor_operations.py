@@ -958,12 +958,17 @@ def op_wavestats(runtime, cursor, name) -> None:
         for key in ("V_sdev", "V_sem", "V_rms", "V_adev", "V_skew", "V_kurt"):
             stats.pop(key, None)
     point_scale = "P" in flags
+    # The places of V_min and V_max, which leave out NaN and INF as the
+    # other statistics do (not of an INF in the wave).
+    finite = np.isfinite(segment)
+    labels = ("Row", "Col", "Layer", "Chunk")[: max(loc_dims.ndims, 1)]
     for prefix, chooser in (("min", np.argmin), ("max", np.argmax)):
         fill = np.inf if prefix == "min" else -np.inf
-        clean = np.where(np.isnan(segment), fill, segment)
-        if segment.size == 0 or np.all(np.isnan(segment)):
+        clean = np.where(finite, segment, fill)
+        if not finite.any():
             stats[f"V_{prefix}loc"] = math.nan
-            stats[f"V_{prefix}RowLoc"] = math.nan
+            for label in labels:
+                stats[f"V_{prefix}{label}Loc"] = math.nan
             continue
         index = int(chooser(clean)) + (flat_offset if not rmd else 0)
         numpy_index = np.unravel_index(index, values.shape)
@@ -1093,8 +1098,10 @@ def op_imagestats(runtime, cursor, name) -> None:
         image = values[plane]
         selected = image[mask] if mask is not None else image.ravel()
         stats = _stats(selected)
-        masked = np.where(mask, image, np.nan) if mask is not None else image
-        if np.any(~np.isnan(masked)):
+        # Where V_min and V_max are: NaN and INF left out, as from them.
+        usable = np.isfinite(image) if mask is None else (mask & np.isfinite(image))
+        masked = np.where(usable, image, np.nan)
+        if usable.any():
             min_q, min_p = np.unravel_index(int(np.nanargmin(masked)), masked.shape)
             max_q, max_p = np.unravel_index(int(np.nanargmax(masked)), masked.shape)
         else:

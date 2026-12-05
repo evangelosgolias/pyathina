@@ -86,6 +86,9 @@ Fixed
   ``[[:alpha:]]``, which matched the wrong characters, ``\Q…\E`` and named
   groups; ``SplitString/E=(expr)`` takes a string expression; ``date()``
   writes the day without a leading zero, as Igor (Sat, Dec 5, 2026).
+  ``WaveStats`` and ``ImageStats`` give where ``V_min`` and ``V_max`` are
+  (``V_minloc``, ``V_minRowLoc``, …), which pointed at an ``-Inf`` or
+  ``Inf`` in the wave.
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

@@ -685,6 +685,29 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_stats_place_min_and_max_where_their_values_are(self) -> None:
+        # V_min and V_max leave out NaN and INF; their places pointed at
+        # the -INF and +INF of the wave.
+        self.assertEqual(
+            self.printed(
+                "Make/O ws = {1, 4, NaN, 2, 8, Inf, 3, -Inf, 5}; SetScale/P x 10, 2, ws",
+                "WaveStats/Q ws; Print V_npnts, V_numINFs, V_min, V_minloc, V_minRowLoc, V_max, V_maxloc, V_maxRowLoc",
+                "WaveStats/Q/R=[5, 7] ws; Print V_npnts, V_min, V_minRowLoc, V_max, V_maxRowLoc",
+                "Make/O/N=(2,2) m2 = {{Inf, 3}, {-1, NaN}}; WaveStats/Q m2",
+                "Print V_min, V_minRowLoc, V_minColLoc, V_max, V_maxRowLoc, V_maxColLoc",
+                "m2 = Inf; WaveStats/Q m2; Print V_min, V_minloc, V_minRowLoc, V_minColLoc",
+                "Make/O/N=(3,2) im = p + 10*q; im[0][0] = -Inf; im[2][1] = Inf; im[1][0] = NaN; ImageStats im",
+                "Print V_min, V_minRowLoc, V_minColLoc, V_max, V_maxRowLoc, V_maxColLoc",
+            ),
+            [
+                "6  2  1  10  0  8  18  4",
+                "1  3  6  3  6",
+                "-1  0  1  3  1  0",
+                "NaN  NaN  NaN  NaN",
+                "2  2  0  11  1  1",
+            ],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])
