@@ -29,6 +29,7 @@ from pyathina.igor_runtime import (
     format_number,
     round_away,
 )
+from pyathina.igor_syntax import Dollar, Group, Ref
 
 FUNCTIONS: dict[str, Function] = {}
 _RNG = np.random.default_rng()
@@ -539,11 +540,18 @@ def _nameofwave(call, wave):
 @igor("WaveExists", "r")
 def _waveexists(call, node):
     """WaveExists(wave): 1 if the wave exists"""
+    from pyathina.wave_console import Wave
+
+    while isinstance(node, Group):
+        node = node.expr
     try:
-        kind = call.runtime.resolve(node, call.ctx)
+        if isinstance(node, (Ref, Dollar)):
+            # A name, or $"name": 0 when no wave has it, as for a null
+            # wave reference in Igor.
+            return 1.0 if call.runtime.resolve(node, call.ctx)[0] == "wave" else 0.0
+        return 1.0 if isinstance(call.runtime.eval(node, call.ctx), Wave) else 0.0
     except IgorError:
         return 0.0
-    return 1.0 if kind[0] == "wave" else 0.0
 
 
 @igor("WaveType", "w,n?")
@@ -917,39 +925,100 @@ def _time_fn(call):
 
 
 @igor("Secs2Date", "n,n,s?", returns="s")
-def _secs2date(call, seconds, fmt, sep="/"):
-    """Secs2Date(seconds, format): date of an Igor time (seconds since 1904)"""
-    moment = datetime(1904, 1, 1) + _timedelta(seconds)
+def _secs2date(call, seconds, fmt, sep="-"):
+    """Secs2Date(seconds, format [, sep]): date of an Igor time (seconds since 1904; -2: YYYY-MM-DD with sep)"""
+    moment = _igor_moment(seconds)
+    if moment is None:
+        return ""
     fmt = int(fmt)
     if fmt == -2:
-        return moment.strftime("%Y-%m-%d")
+        return sep.join((f"{moment.year:04d}", f"{moment.month:02d}", f"{moment.day:02d}"))
     if fmt == -1:
-        return moment.strftime(f"%d{sep}%m{sep}%Y")
+        # Fixed length, with the day of the week: 1 Sunday … 7 Saturday.
+        weekday = moment.isoweekday() % 7 + 1
+        return f"{moment.day:02d}/{moment.month:02d}/{moment.year:04d} ({weekday})"
     if fmt == 0:
-        return moment.strftime("%m/%d/%y")
+        return f"{moment.month}/{moment.day}/{moment.year % 100:02d}"
     if fmt == 1:
-        return moment.strftime("%A, %B %d, %Y")
-    return moment.strftime("%a, %b %d, %Y")
+        return f"{moment:%A, %B} {moment.day}, {moment.year}"
+    return f"{moment:%a, %b} {moment.day}, {moment.year}"
 
 
 @igor("Secs2Time", "n,n,n?", returns="s")
 def _secs2time(call, seconds, fmt, digits=0):
-    """Secs2Time(seconds, format): time of an Igor time"""
-    moment = datetime(1904, 1, 1) + _timedelta(seconds)
+    """Secs2Time(seconds, format [, fracDigits]): time of an Igor time (4, 5: elapsed time)"""
+    seconds = float(seconds)
+    if not math.isfinite(seconds):
+        return ""
     fmt = int(fmt)
-    if fmt == 0:
-        return moment.strftime("%I:%M %p").lstrip("0")
-    if fmt == 1:
-        return moment.strftime("%I:%M:%S %p").lstrip("0")
-    if fmt == 2:
-        return moment.strftime("%H:%M")
-    return moment.strftime("%H:%M:%S")
+    elapsed = fmt in (4, 5)
+    with_seconds = fmt not in (0, 2, 4)
+    # Fractional seconds only with formats 3 and 5, as in Igor.
+    digits = max(0, min(int(digits), 9)) if fmt in (3, 5) else 0
+    span = abs(seconds) if elapsed else seconds % 86400.0
+    span = round(span, digits) if digits else float(math.floor(span))
+    if not elapsed:
+        span %= 86400.0
+    hours, rest = divmod(span, 3600.0)
+    minutes, secs = divmod(rest, 60.0)
+    if fmt in (0, 1):
+        text = f"{int(hours) % 12 or 12}:{int(minutes):02d}"
+    else:
+        sign = "-" if elapsed and seconds < 0 and span > 0 else ""
+        text = f"{sign}{int(hours):02d}:{int(minutes):02d}"
+    if with_seconds:
+        text += ":" + (f"{secs:0{3 + digits}.{digits}f}" if digits else f"{int(secs):02d}")
+    if fmt in (0, 1):
+        text += " AM" if hours < 12 else " PM"
+    return text
 
 
-def _timedelta(seconds):
+@igor("date2secs", "n,n,n")
+def _date2secs(call, year, month, day):
+    """date2secs(year, month, day): seconds from 1904-01-01 to the date (-1, -1, -1: local time minus UTC)"""
+
+    def one(year, month, day):
+        if year == -1 and month == -1 and day == -1:
+            return float(_time.localtime().tm_gmtoff)
+        if not all(math.isfinite(v) for v in (year, month, day)):
+            return math.nan
+        year, month, day = int(year), int(month), int(day)
+        # No year 0 in Igor's (Gregorian) calendar: -1 is 1 BC.
+        if year == 0 or not -32768 <= year <= 32767 or not 1 <= month <= 12:
+            return math.nan
+        return 86400.0 * (_days_from_civil(year + 1 if year < 0 else year, month, day) - _DAYS_TO_1904)
+
+    if np.ndim(year) == np.ndim(month) == np.ndim(day) == 0:
+        return one(float(year), float(month), float(day))
+    return np.vectorize(one, otypes=[np.float64])(year, month, day)
+
+
+def _days_from_civil(year: int, month: int, day: int) -> int:
+    """Days from 1970-01-01 to a date of the proleptic Gregorian calendar
+    (astronomical years: 0 is 1 BC), for any year."""
+    year -= month <= 2
+    era = year // 400
+    year_of_era = year - era * 400
+    day_of_year = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
+    day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+
+
+_DAYS_TO_1904 = _days_from_civil(1904, 1, 1)
+
+
+def _igor_moment(seconds):
+    """The date and time of an Igor time (seconds since 1904-01-01), or
+    None outside the dates Python knows (years 1 to 9999)."""
     from datetime import timedelta
 
-    return timedelta(seconds=float(seconds))
+    seconds = float(seconds)
+    if not math.isfinite(seconds):
+        return None
+    try:
+        return datetime(1904, 1, 1) + timedelta(seconds=seconds)
+    except OverflowError:
+        return None
 
 
 # -------------------------------------------------------- objects and folders

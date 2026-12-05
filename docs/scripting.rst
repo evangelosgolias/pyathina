@@ -327,7 +327,7 @@ Functions
        ``ReplaceString``, ``UpperStr``, ``LowerStr``, ``TrimString``,
        ``RemoveEnding``, ``char2num``, ``num2char``, ``CmpStr``,
        ``StringMatch``, ``GrepString``, ``SelectString``, ``SelectNumber``,
-       ``date``, ``time``, ``Secs2Date``, ``Secs2Time``
+       ``date``, ``time``, ``Secs2Date``, ``Secs2Time``, ``date2secs``
    * - Lists
      - ``ItemsInList``, ``StringFromList``, ``AddListItem``,
        ``RemoveFromList``, ``WhichListItem``, ``ListMatch``, ``SortList``,

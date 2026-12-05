@@ -70,6 +70,14 @@ Fixed
   **Spectral PCA**, an angle histogram and other tools reading the image's
   selection with "Line ROI is not visible": the hidden line is no selection
   until it is shown.
+* **Console**, Igor Pro emulation: ``WaveExists`` gives 1 for a wave that
+  exists (it gave 0 for every wave) and 0 for a name no wave has, as in
+  ``WaveExists($name)`` (which stopped with an error). ``Secs2Time`` gives
+  elapsed times with formats 4 and 5 (``Secs2Time(30*60*60+45*60+55, 4)``
+  is 30:45) and fractional seconds with 3 and 5; ``Secs2Date`` takes its
+  separator for format -2 (it went to -1), adds the day of the week to
+  format -1, and gives an empty text for a time it cannot show. New
+  ``date2secs(year, month, day)``.
 
 1.12.0 — 5 December 2026
 -------------------------

@@ -1081,6 +1081,9 @@ class IgorRuntime:
     def argument(self, kind: str, node: Node, ctx: Ctx, where: str):
         if kind == "w":
             return self.wave_argument(node, ctx, where)
+        if kind == "r":
+            # An unevaluated name: the function resolves it (WaveExists).
+            return node
         value = self.eval(node, ctx)
         if kind == "n":
             return self.numeric(value, ctx)

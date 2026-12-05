@@ -601,6 +601,47 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_wave_exists_takes_a_name_and_gives_0_for_none(self) -> None:
+        # Igor: 1 for a wave that exists, 0 for a null wave reference, the
+        # way $"name" gives one for a name no wave has.
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=5 wv = p",
+                'String nm = "wv"; Print WaveExists(wv), WaveExists($nm), WaveExists(root:w1), WaveExists((wv))',
+                'Print WaveExists($"nothing"), WaveExists($""), WaveExists(nothing), WaveExists(nm)',
+                'Rename wv, wv2; Print WaveExists(wv2), WaveExists($"wv")',
+                'KillWaves wv2; Print WaveExists($"wv2")',
+                "Make/O/N=2 flags = WaveExists(w1); Print flags",
+            ),
+            ["1  1  1  1", "0  0  0  0", "1  0", "0", "flags[0]= {1,1}"],
+        )
+
+    def test_dates_and_times_as_in_igor(self) -> None:
+        # The examples of Igor's Secs2Date, Secs2Time and date2secs pages.
+        self.assertEqual(
+            self.printed(
+                "Variable ides = date2secs(1993,3,15), tm = ides + 13*3600 + 7*60 + 29.25",
+                'Print Secs2Date(ides,-2), Secs2Date(ides,-2,"/"), Secs2Date(ides,-2,"---"), Secs2Date(ides,-2,"")',
+                "Print Secs2Date(ides,-1), Secs2Date(ides,0), Secs2Date(ides,1), Secs2Date(ides,2)",
+                "Print Secs2Time(tm,0), Secs2Time(tm,1), Secs2Time(tm,2), Secs2Time(tm,3), Secs2Time(tm,3,2)",
+                "Print Secs2Time(30*60*60+45*60+55,4), Secs2Time(30*60*60+45*60+55,5), Secs2Time(-61,5), Secs2Time(1.5,4,2)",
+                "Print Secs2Time(0,0), Secs2Time(12*3600,1), Secs2Time(-1,3), Secs2Time(59.996,5,2)",
+                "Print date2secs(1904,1,1), date2secs(0,1,1), date2secs(1993,13,1), Secs2Date(date2secs(2023,2,29),-2)",
+                "Print strlen(Secs2Date(NaN,-2)), strlen(Secs2Time(Inf,3)), strlen(Secs2Date(-1e14,-1))",
+                "Make/O/N=3 days = date2secs(1993, 1, p+1); Print Secs2Date(days[2], -2)",
+            ),
+            [
+                "1993-03-15  1993/03/15  1993---03---15  19930315",
+                "15/03/1993 (2)  3/15/93  Monday, March 15, 1993  Mon, Mar 15, 1993",
+                "1:07 PM  1:07:29 PM  13:07  13:07:29  13:07:29.25",
+                "30:45  30:45:55  -00:01:01  00:00",
+                "12:00 AM  12:00:00 PM  23:59:59  00:01:00.00",
+                "0  NaN  NaN  2023-03-01",
+                "0  0  0",
+                "1993-01-03",
+            ],
+        )
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])

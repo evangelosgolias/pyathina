@@ -555,10 +555,12 @@ Functions: constants and time
      - today's date as text
    * - ``time()``
      - the time as text
-   * - ``Secs2Date(seconds, format)``
-     - date of an Igor time (seconds since 1904)
-   * - ``Secs2Time(seconds, format)``
-     - time of an Igor time
+   * - ``Secs2Date(seconds, format [, sep])``
+     - date of an Igor time (seconds since 1904; -2: YYYY-MM-DD with sep)
+   * - ``Secs2Time(seconds, format [, fracDigits])``
+     - time of an Igor time (4, 5: elapsed time)
+   * - ``date2secs(year, month, day)``
+     - seconds from 1904-01-01 to the date (-1, -1, -1: local time minus UTC)
    * - ``IgorVersion()``
      - the Igor Pro version emulated (10)
 

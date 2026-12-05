@@ -283,7 +283,7 @@ _IGOR_FUNCTION_GROUPS = (
     ("Functions: math", "abs sign sqrt exp ln log alog sin cos tan asin acos atan atan2 sinh cosh tanh "
      "asinh acosh atanh floor ceil round trunc mod min max limit numtype sinc sawtooth erf erfc gamma "
      "gammln factorial binomial"),
-    ("Functions: constants and time", "Pi e NaN Inf DateTime ticks date time Secs2Date Secs2Time IgorVersion"),
+    ("Functions: constants and time", "Pi e NaN Inf DateTime ticks date time Secs2Date Secs2Time date2secs IgorVersion"),
     ("Functions: complex numbers", "cmplx real imag conj cabs magsqr"),
     ("Functions: noise", "gnoise enoise poissonNoise expNoise"),
     ("Functions: wave properties", "numpnts WaveDims DimSize DimOffset DimDelta leftx rightx deltax pnt2x "
