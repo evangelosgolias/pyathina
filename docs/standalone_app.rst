@@ -15,9 +15,9 @@ The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
 that athina's tests ran with. It shares its preferences, recent files and
 autosave copies with athina installed with pip.
 
-Download it from `athina's releases on GitHub
-<https://github.com/evangelosgolias/pyathina/releases>`_: open the newest
-release and pick the file for your computer under **Assets**.
+Download it from `athina's newest release on GitHub
+<https://github.com/evangelosgolias/pyathina/releases/latest>`_: pick the
+file for your computer under **Assets**, as below.
 
 macOS
 ~~~~~

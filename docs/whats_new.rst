@@ -13,11 +13,15 @@ Next release
 Changed
 ~~~~~~~
 
-* The manual and the README say where to download the standalone app:
-  under **Assets** on the newest of `athina's releases on GitHub
-  <https://github.com/evangelosgolias/pyathina/releases>`_. The app for
-  macOS is made for Macs with Apple silicon only; on a Mac with an Intel
-  processor, install athina with pip (:doc:`standalone_app`).
+* athina's page on GitHub, GitLab and PyPI (the README) is short: what
+  athina does, how to download the app or install it with pip, and links to
+  the manual. The app is under **Assets** on `athina's newest release on
+  GitHub <https://github.com/evangelosgolias/pyathina/releases/latest>`_,
+  also linked from :doc:`getting_started` and :doc:`standalone_app`. The app
+  for macOS is made for Macs with Apple silicon only; on a Mac with an Intel
+  processor, install athina with pip.
+* The examples of the command line and of headless alignment are in
+  :doc:`scripting`.
 
 Fixed
 ~~~~~

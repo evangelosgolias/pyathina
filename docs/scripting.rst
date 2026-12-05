@@ -410,8 +410,41 @@ Embedded console
 
 Jupyter kernel
    Exposes the same live session when the optional Jupyter dependencies are
-   installed.
+   installed (``pip install "pyathina[jupyter]"``): **Utilities > Scripting >
+   Start Jupyter kernel** copies the command that connects to it.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments
-   without launching Qt.
+   without launching Qt:
+
+   .. code-block:: console
+
+      python -m pyathina cli new experiment.h5
+      python -m pyathina cli import experiment.h5 image.npy --name image
+      python -m pyathina cli list experiment.h5
+      python -m pyathina cli apply experiment.h5 bin image \
+          --name image_binned --param z=1 --param y=2 --param x=2
+      python -m pyathina cli info experiment.h5 image_binned
+
+   ``python -m pyathina cli operations`` lists the operations, and
+   ``--help`` after a command its options. A dataset is given by its name,
+   its path in the Data Browser or its identifier; an imported file is named
+   after the file (``image.npy``) unless ``--name`` gives another name.
+
+Headless alignment
+   ``python -m pyathina.batch_align`` aligns a stack without the GUI, on a
+   computing cluster for instance, using every CPU it may unless
+   ``--workers`` says how many:
+
+   .. code-block:: console
+
+      python -m pyathina.batch_align input.h5 aligned_stack.tif \
+          --dataset-path /root/entry/instrument/tvips/data \
+          --method image_registration --auto-roi --auto-roi-count 5 \
+          --reference-mode frame_to_frame_cumulative
+
+   ``--method`` is ``correlation``, ``phase_correlation``,
+   ``image_registration`` or ``feature_registration``. ``--auto-roi`` lets
+   athina choose several regions rich in features and combine them;
+   ``--roi X Y W H`` gives one region, in pixels. ``--help`` lists every
+   option.

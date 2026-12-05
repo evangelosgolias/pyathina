@@ -13,8 +13,9 @@ Install and launch
 
 athina installs as the Python package ``pyathina``, which also names the
 command (or ``python -m pyathina``). Building from source: :doc:`program_reference`.
-The standalone app needs no Python and keeps itself up to date:
-:doc:`standalone_app`.
+The standalone app needs no Python and keeps itself up to date: `download
+it <https://github.com/evangelosgolias/pyathina/releases/latest>`_ for a Mac
+with Apple silicon, Windows, Debian or Ubuntu (:doc:`standalone_app`).
 
 Your first session
 ------------------
