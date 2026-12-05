@@ -984,9 +984,10 @@ class IgorEmulationTests(_ConsoleCase):
 
     def test_matrixop_products_and_igors_precedence(self) -> None:
         # Igor's reference: x is the matrix product (a 1D wave is a column),
-        # . the dot product and ^t the transpose; operators of the same
-        # precedence group from right to left ("a * b / c is equivalent to
-        # a * (b / c)"); an (M×1) result is a 1D wave unless /KCLS.
+        # . the dot product and ^t the transpose; an (M×1) result is a 1D
+        # wave unless /KCLS. Operators of the same precedence group from left
+        # to right, as in arithmetic and in Igor's other expressions:
+        # a - b - c is (a - b) - c and a / b / c is (a / b) / c.
         self.assertEqual(
             self.printed(
                 # A = [[4, 1], [2, 3]]: a list fills the columns.
@@ -999,6 +1000,12 @@ class IgorEmulationTests(_ConsoleCase):
                 "MatrixOp/O/P=1 r = det(A) + Trace(A) + sum(identity(3)) x 1",
                 "MatrixOp/O/P=1 r = 2 - 1 - 1",
                 "MatrixOp/O/P=1 r = 8 / 4 * 2",
+                "MatrixOp/O/P=1 r = 10 - 4 - 3",
+                "MatrixOp/O/P=1 r = 64 / 8 / 2",
+                "MatrixOp/O/P=1 r = 2 - 3 + 4",
+                "MatrixOp/O/P=1 r = A x A - A x A - A",
+                "MatrixOp/O/P=1 r = A / 2 / A",
+                "MatrixOp/O/P=1 r = 2 * 3 - 4 / 2 - 1",
                 "Print WaveDims(Av), WaveDims(vA), DimSize(vA, 1), WaveDims(vv)",
                 "MatrixOp/O/KCLS k = A x v; Print WaveDims(k), DimSize(k, 0), DimSize(k, 1)",
                 # Igor's Cholesky factor U: A = U^t x U.
@@ -1016,8 +1023,14 @@ class IgorEmulationTests(_ConsoleCase):
                 "vv={5}",
                 "outer={1,2,2,4}",
                 "r={20}",
-                "r={2}",
-                "r={1}",
+                "r={0}",
+                "r={4}",
+                "r={3}",
+                "r={4}",
+                "r={3}",
+                "r={-4,-2,-1,-3}",
+                "r={0.5,0.5,0.5,0.5}",
+                "r={3}",
                 "1  2  2  1",
                 "2  2  1",
                 "U={2,0,1,1.414213562373095}",
@@ -1043,6 +1056,16 @@ class IgorEmulationTests(_ConsoleCase):
                 self.assertIn(message, self.run_lines(line))
         # A singular matrix has no inverse: NaN, as in Igor.
         self.assertEqual(self.printed("Make/O/N=(2,2) sing = 1; MatrixOp/O/P=1 Si = inv(sing)"), ["Si={NaN,NaN,NaN,NaN}"])
+        # "A comparison of a real with a complex parameter returns zero."
+        self.assertEqual(
+            self.printed(
+                "MatrixOp/O/P=1 e = equal(v, 1)",
+                "MatrixOp/O/P=1 e = equal(v, cmplx(1, 0))",
+                "MatrixOp/O/P=1 e = equal(cmplx(1, 0), v)",
+                "MatrixOp/O/P=1 e = equal(cmplx(2, 0), cmplx(2, 0))",
+            ),
+            ["e={1,0}", "e={0,0}", "e={0,0}", "e={1}"],
+        )
 
     def test_matrixop_works_layer_by_layer(self) -> None:
         # 3D waves are layers of matrices: sums, means, maxVal and minVal give
@@ -1155,6 +1178,33 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertNotIn("Traceback", self.run_lines("c5[1e300, 1e301] = 99; c5[0, 4; inf] = 7"))
         self.assertEqual(self.printed("Print c5"), ["c5[0]= {7,1,2,3,4}"])
         self.assertIn("wave 'e0' has no points", self.run_lines("Make/O/N=0 e0; Print e0[0]"))
+
+    def test_box_smoothing_is_not_spoiled_by_inf_or_a_huge_value(self) -> None:
+        # The sliding average subtracted running sums: after an INF every
+        # average was NaN (INF - INF), and after 1e20 the small values were
+        # lost (1e20 + 2 - 1e20 is 0), in Smooth/B and in the /B of
+        # FindLevel, FindLevels and FindPeak.
+        self.assertEqual(
+            self.printed(
+                "Make/O wi = {1, 2, Inf, 4, 5, 6, 7, 8}; Smooth/B 3, wi; Print wi",
+                "Make/O/D wh = {1e20, 1, 2, 3, 4, 5, 6}; Smooth/B 3, wh; Print wh",
+                "Make/O wn = {1, -Inf, 2, Inf, 3, 4, 5}; Smooth/B 3, wn; Print wn",
+                "Make/O wf = {Inf, 0, 0, 0, 0, 10, 10, 10, 10, 10}",
+                "FindLevel/Q/B=3 wf, 5; Print V_flag, V_LevelX",
+                "FindLevels/Q/B=3/D=lv wf, 5; Print V_LevelsFound, lv[0]",
+                "Make/O/N=200 gp = exp(-((x-60)/5)^2/2) + 3*exp(-((x-140)/8)^2/2); gp[0] = Inf",
+                "FindPeak/Q/B=5 gp; Print V_flag, V_PeakLoc",
+            ),
+            [
+                "wi[0]= {1.66667,inf,inf,inf,5,6,7,7.33333}",
+                "wh[0]= {3.33333e+19,3.33333e+19,2,3,4,5,5.33333}",
+                # INF and -INF in one window average to NaN; the ends reflect.
+                "wn[0]= {-inf,-inf,NaN,inf,inf,4,4.33333}",
+                "0  4.5",
+                "1  4.5",
+                "0  60",
+            ],
+        )
 
     def test_rotate_keeps_the_x_of_values_that_do_not_wrap(self) -> None:
         # Rotating by more than the wave's length moved the X scaling by

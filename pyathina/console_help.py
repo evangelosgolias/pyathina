@@ -324,8 +324,8 @@ _MATRIXOP_GROUPS = (
 
 _MATRIXOP_NOTE = (
     "Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the "
-    "same precedence group from right to left, as in Igor: a - b - c is a - (b - c). The console's other "
-    "functions (abs, sqrt, exp, sin, …) work point by point."
+    "same precedence group from left to right, as in arithmetic: a - b - c is (a - b) - c and a / b / c "
+    "is (a / b) / c. The console's other functions (abs, sqrt, exp, sin, …) work point by point."
 )
 
 

@@ -112,7 +112,11 @@ Fixed
   takes ``/I``; ``FindLevel`` and ``FindLevels`` find a crossing across
   NaNs, search backwards with ``/R=(x2,x1)`` and take ``/B``, ``/T`` and
   (``FindLevels``) ``/M``, which they ignored; without ``/Q`` a search that
-  finds nothing stops with an error. ``Histogram`` without ``/B`` sets its
+  finds nothing stops with an error. The sliding average of ``Smooth/B``,
+  and of ``/B`` in ``FindLevel``, ``FindLevels`` and ``FindPeak``, adds
+  only the values of each window: after an ``Inf`` in the wave every
+  average was NaN, and after a huge value, such as 1e20, the averages of
+  the small values were wrong (0). ``Histogram`` without ``/B`` sets its
   bins from the data as ``/B=1`` (it used the destination's scaling), and
   bins set from the data count the maximum value (it was left out).
   ``Rotate`` by more points than the wave has keeps the X values of the
@@ -139,15 +143,13 @@ Fixed
   bytes, as ``strlen`` does (stepping through a list with ``µ`` or accents
   skipped letters), and a NaN index, offset or start is out of range in
   ``StringFromList``, ``WhichListItem``, ``AddListItem`` and ``strsearch``
-  (they stopped with a ValueError). ``MatrixOp`` follows Igor's rules:
-  operators of the same precedence group from right to left (``a - b - c``
-  was ``(a - b) - c``); 3D waves go layer by layer, so ``sum``, ``mean``,
-  ``maxVal`` and ``minVal`` give one value per layer (they gave one for the
-  whole wave); ``beam`` of a 4D wave gives every chunk (it gave chunk 0); an
-  M×1 result, such as ``col(w, 1)``, is a 1D wave; ``normalize`` leaves an
-  all-zero layer as it is (it gave NaN); and ``row``, ``col`` and ``layer``
-  refuse a number outside the wave (``row(w, -1)`` made a wave of no
-  points).
+  (they stopped with a ValueError). ``MatrixOp`` follows Igor's rules: 3D
+  waves go layer by layer, so ``sum``, ``mean``, ``maxVal`` and ``minVal``
+  give one value per layer (they gave one for the whole wave); ``beam`` of a
+  4D wave gives every chunk (it gave chunk 0); an M×1 result, such as
+  ``col(w, 1)``, is a 1D wave; ``normalize`` leaves an all-zero layer as it
+  is (it gave NaN); and ``row``, ``col`` and ``layer`` refuse a number
+  outside the wave (``row(w, -1)`` made a wave of no points).
 * Metadata keyed by numbers, such as the pixels per label that **Domain
   segmentation** counts, keeps its number keys when the experiment is saved
   and opened again (they came back as text).

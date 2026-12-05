@@ -35,8 +35,8 @@ class MatrixOpParser(Parser):
     """MatrixOp's expressions, with Igor's precedence: ^t and ^h, then x
     (matrix product) and . (dot product), then * and /, then + and -, then
     && and || (comparisons and ? : as elsewhere). Operators of the same
-    precedence group from right to left, as Igor's reference says: "a * b / c
-    is equivalent to a * (b / c)", so a - b - c is a - (b - c)."""
+    precedence group from left to right, as in arithmetic: a - b - c is
+    (a - b) - c and a / b / c is (a / b) / c."""
 
     def expression(self) -> Node:
         node = self.logical()
@@ -52,34 +52,30 @@ class MatrixOpParser(Parser):
 
     def logical(self) -> Node:
         left = self.comparison()
-        token = self.tok
-        if token.is_op("&&", "||"):
-            self.advance()
-            return Binary(token.text, left, self.logical(), pos=token.start)
+        while self.tok.is_op("&&", "||"):
+            token = self.advance()
+            left = Binary(token.text, left, self.comparison(), pos=token.start)
         return left
 
     def additive(self) -> Node:
         left = self.multiplicative()
-        token = self.tok
-        if token.is_op("+", "-"):
-            self.advance()
-            return Binary(token.text, left, self.additive(), pos=token.start)
+        while self.tok.is_op("+", "-"):
+            token = self.advance()
+            left = Binary(token.text, left, self.multiplicative(), pos=token.start)
         return left
 
     def multiplicative(self) -> Node:
         left = self.product()
-        token = self.tok
-        if token.is_op("*", "/"):
-            self.advance()
-            return Binary(token.text, left, self.multiplicative(), pos=token.start)
+        while self.tok.is_op("*", "/"):
+            token = self.advance()
+            left = Binary(token.text, left, self.product(), pos=token.start)
         return left
 
     def product(self) -> Node:
         left = self.unary()
-        token = self.tok
-        if token.is_op(".") or self._times_follows():
-            self.advance()
-            return _call(_DOT if token.text == "." else _TIMES, [left, self.product()], token.start)
+        while self.tok.is_op(".") or self._times_follows():
+            token = self.advance()
+            left = _call(_DOT if token.text == "." else _TIMES, [left, self.unary()], token.start)
         return left
 
     def _times_follows(self) -> bool:
@@ -910,7 +906,19 @@ _pointwise("log2", "a", "log2(w): logarithm base 2", np.log2)
 _pointwise("hypot", "a,a", "hypot(w1, w2): sqrt(w1^2 + w2^2)", lambda a, b: np.hypot(_real(a, "hypot"), _real(b, "hypot")))
 _pointwise("maxAB", "a,a", "maxAB(a, b): the larger of a and b", lambda a, b: np.maximum(_real(a, "maxAB"), _real(b, "maxAB")))
 _pointwise("minAB", "a,a", "minAB(a, b): the smaller of a and b", lambda a, b: np.minimum(_real(a, "minAB"), _real(b, "minAB")))
-_pointwise("equal", "a,a", "equal(w1, w2): 1 where w1 == w2, else 0", lambda a, b: (a == b).astype(np.float64))
+
+
+def _equal(a, b):
+    """equal(w1, w2): 1 where w1 == w2, else 0; a real and a complex wave
+    are never equal (Igor: "A comparison of a real with a complex parameter
+    returns zero")"""
+    same = a == b
+    if np.iscomplexobj(a) != np.iscomplexobj(b):
+        same = np.zeros_like(same)
+    return same.astype(np.float64)
+
+
+_pointwise("equal", "a,a", "equal(w1, w2): 1 where w1 == w2, else 0 (always 0 for a real and a complex one)", _equal)
 _pointwise("greater", "a,a", "greater(a, b): 1 where a > b, else 0", lambda a, b: (_real(a, "greater") > _real(b, "greater")).astype(np.float64))
 _pointwise(
     "greaterOrEqual", "a,a", "greaterOrEqual(a, b): 1 where a >= b, else 0",

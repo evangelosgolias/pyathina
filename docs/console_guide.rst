@@ -789,7 +789,7 @@ Functions: objects and folders
 MatrixOp: matrices
 ~~~~~~~~~~~~~~~~~~
 
-Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the same precedence group from right to left, as in Igor: a - b - c is a - (b - c). The console's other functions (abs, sqrt, exp, sin, …) work point by point.
+Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the same precedence group from left to right, as in arithmetic: a - b - c is (a - b) - c and a / b / c is (a / b) / c. The console's other functions (abs, sqrt, exp, sin, …) work point by point.
 
 .. list-table::
    :widths: 45 55
@@ -979,7 +979,7 @@ MatrixOp: point by point
    * - ``minAB(a, b)``
      - the smaller of a and b
    * - ``equal(w1, w2)``
-     - 1 where w1 == w2, else 0
+     - 1 where w1 == w2, else 0 (always 0 for a real and a complex one)
    * - ``greater(a, b)``
      - 1 where a > b, else 0
    * - ``greaterOrEqual(a, b)``

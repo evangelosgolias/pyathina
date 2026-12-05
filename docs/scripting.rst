@@ -381,10 +381,10 @@ Differences from Igor Pro
   ``Convolve``…) are not available; they report so.
 * ``MatrixOp`` has Igor's operators and the functions listed in
   :doc:`console_guide`; others (FFT, convolution, quaternions, bitwise and
-  number types, …) are missing. As in Igor, operators of the same precedence
-  group from right to left (``a - b - c`` is ``a - (b - c)``). Its result is
-  real, as athina waves are, and takes the scaling of a wave of the same size
-  in the expression (Igor's has none).
+  number types, …) are missing. Operators of the same precedence group from
+  left to right, as in arithmetic (``a - b - c`` is ``(a - b) - c``). Its
+  result is real, as athina waves are, and takes the scaling of a wave of the
+  same size in the expression (Igor's has none).
 * ``Differentiate`` and ``Integrate`` work along rows by default (Igor's
   default for 1D waves); ``Smooth`` treats a multidimensional wave as 1D
   unless ``/DIM`` is given, as in Igor.

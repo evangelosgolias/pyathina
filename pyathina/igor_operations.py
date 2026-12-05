@@ -818,8 +818,31 @@ def _binomial(y: np.ndarray, passes: int, mode: str) -> np.ndarray:
     return y
 
 
+def _window_sums(values: np.ndarray, width: int) -> np.ndarray:
+    """The sum of every run of ``width`` neighbours along the last axis
+    (``n - width + 1`` sums). Each adds only the values inside its run, in
+    blocks of 1, 2, 4, … neighbours, so an INF or a huge value elsewhere in
+    the wave cannot spoil it, as subtracting running sums did (INF - INF is
+    NaN, and 1e20 + 1 - 1e20 is 0)."""
+    count = values.shape[-1] - width + 1
+    total = None
+    taken = 0  # neighbours of each run already added
+    block, size = values, 1  # block[..., i]: the sum of `size` values from i
+    remaining = width
+    while True:
+        if remaining & 1:
+            part = block[..., taken : taken + count]
+            total = part.copy() if total is None else total + part
+            taken += size
+        remaining >>= 1
+        if not remaining:
+            return total
+        block = block[..., :-size] + block[..., size:]
+        size *= 2
+
+
 def _boxcar(y: np.ndarray, width: int, passes: int, mode: str) -> np.ndarray:
-    """Sliding average along the last axis; NaNs are skipped."""
+    """Sliding average along the last axis; NaNs are skipped, as in Igor."""
     y = y.astype(np.float64)
     before = width // 2
     after = width - 1 - before
@@ -828,12 +851,9 @@ def _boxcar(y: np.ndarray, width: int, passes: int, mode: str) -> np.ndarray:
     for _ in range(max(passes, 1)):
         padded = _pad_last(y, before, after, mode)
         finite = ~np.isnan(padded)
-        zeros = np.zeros(padded.shape[:-1] + (1,))
-        sums = np.concatenate([zeros, np.cumsum(np.where(finite, padded, 0.0), axis=-1)], axis=-1)
-        counts = np.concatenate([zeros, np.cumsum(finite, axis=-1)], axis=-1)
-        total = sums[..., width:] - sums[..., :-width]
-        number = counts[..., width:] - counts[..., :-width]
-        with np.errstate(all="ignore"):
+        with np.errstate(all="ignore"):  # INF and -INF in one run average to NaN
+            total = _window_sums(np.where(finite, padded, 0.0), width)
+            number = _window_sums(finite.astype(np.float64), width)
             y = np.where(number > 0, total / np.maximum(number, 1), np.nan)
     return y
 
