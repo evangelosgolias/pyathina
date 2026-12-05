@@ -199,6 +199,8 @@ rest.
 
 ``Expression``, ``Mean = 1``, ``Mean = 0``, ``Region mean``, ``Region max``
    Arithmetic and normalisation of the curve; **Apply** saves the result.
+   In an expression a power is written ``^`` or ``**``, and a power of a
+   power needs brackets, as in the image formulas.
 
 ``Smooth``
    The chosen smoothing algorithm with its parameters.
@@ -376,7 +378,11 @@ Processing operations
 
 ``Calculate``
    Calculates a new dataset from two selected datasets using an expression such
-   as ``w1 + 2*log(w2)``.
+   as ``w1 + 2*log(w2)``. ``ln`` and ``log`` are the natural logarithm and
+   ``log10`` the one of base 10 (in Igor, and in athina's console, ``log``
+   is base 10). A power is written ``^`` or ``**``. A power of a
+   power needs brackets, ``(w1^2)^3`` or ``w1^(2^3)``: Igor reads ``w1^2^3``
+   as the first and Python as the second, so athina takes neither.
 
 ``Interactive``
    Opens the interactive two-image calculation window.

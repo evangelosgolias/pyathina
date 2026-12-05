@@ -24,6 +24,7 @@ from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
+from pyathina.formulas import refuse_power_chains
 from pyathina.models import ImageStack
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
@@ -91,6 +92,8 @@ def _warp_image_with_affine(
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
     "sqrt": np.sqrt,
+    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    "ln": np.log,
     "log": np.log,
     "log10": np.log10,
     "exp": np.exp,
@@ -448,6 +451,8 @@ def evaluate_image_expression(
     except SyntaxError as exc:
         raise ValueError(f"Invalid formula: {exc.msg}") from exc
     _validate_image_expression_node(tree)
+    # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
+    refuse_power_chains(tree, formula)
     namespace = {
         "w1": np.asarray(w1, dtype=np.float64),
         "w2": np.asarray(w2, dtype=np.float64),
@@ -1686,8 +1691,9 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.edit_expression = QLineEdit(self._expression_text)
         self.edit_expression.setPlaceholderText("Example: w1-2*log(w2)")
         self.edit_expression.setToolTip(
-            "Use w1 and w2 with arithmetic and functions such as log, "
-            "sqrt, exp, abs, minimum, maximum, and where."
+            "Use w1 and w2 with arithmetic and functions such as ln, log "
+            "(natural, as ln), log10, sqrt, exp, abs, minimum, maximum, and "
+            "where. A power is ^ or **."
         )
         expression_row.addWidget(self.edit_expression, stretch=1)
         second_expression_row = QHBoxLayout()

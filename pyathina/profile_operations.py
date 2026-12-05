@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.formulas import refuse_power_chains
 from pyathina.plot_marquee import install_marquee
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
 
@@ -36,6 +37,8 @@ _FUNCTIONS = {
     "abs": np.abs,
     "cos": np.cos,
     "exp": np.exp,
+    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    "ln": np.log,
     "log": np.log,
     "log10": np.log10,
     "maximum": np.maximum,
@@ -178,11 +181,15 @@ def evaluate_profile_expression(
     w2=None,
     **additional_profiles,
 ) -> np.ndarray:
-    """Evaluate a restricted numeric expression over loaded profiles."""
-    text = str(expression).strip()
+    """Evaluate a restricted numeric expression over loaded profiles.
+    A power is written ``**`` or, as in Igor and in the image formulas,
+    ``^``."""
+    text = str(expression).strip().replace("^", "**")
     if not text:
         raise ValueError("Enter an expression.")
     tree = ast.parse(text, mode="eval")
+    # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
+    refuse_power_chains(tree, text)
     profile_values = {"w1": np.asarray(w1, dtype=float)}
     if w2 is not None:
         profile_values["w2"] = np.asarray(w2, dtype=float)
@@ -740,7 +747,8 @@ class FormulaDialog(QDialog):
         layout = QFormLayout(self)
         hint = QLabel(
             "Available functions: "
-            "log, log10, exp, sqrt, abs, sin, cos, tan, minimum, maximum."
+            "ln, log (natural, as ln), log10, exp, sqrt, abs, sin, cos, tan, "
+            "minimum, maximum."
         )
         hint.setWordWrap(True)
         layout.addRow(hint)

@@ -53,6 +53,17 @@ Fixed
   larger the depth.
 * **Particle analysis**: a particle around a pixel without a value has a
   mean intensity (it was NaN).
+* A power of a power typed without brackets, such as ``w1^w2^2``, is no
+  longer taken one way without a word: Igor reads it as ``(w1^w2)^2`` and
+  athina read it as ``w1^(w2^2)`` (512 against 64 for 2, 3 and 2). The
+  image formulas (**Calculate**, **Interactive**), the **Fit XMLD map**
+  function and its constraints, and the **Expression** of a curve now ask
+  for the brackets. The **Expression** of a curve takes ``^`` for a power,
+  as the image formulas do (only ``**`` worked).
+* Formulas know ``ln``, the natural logarithm, and their hints say which
+  logarithm ``log`` is: in the formulas it is the natural one too, as in
+  Python (``log10`` is base 10), while in Igor, and in athina's console,
+  ``log`` is base 10. No value changes.
 
 1.13.1 — 5 December 2026
 ------------------------

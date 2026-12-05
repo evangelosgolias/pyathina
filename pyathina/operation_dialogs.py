@@ -997,7 +997,8 @@ class XMLDFitDialog(QDialog):
         layout.addWidget(self.edit_constraints)
         help_text = QLabel(
             "Parameters must be K0, K1, ... without gaps. Supported functions: "
-            "sin, cos, tan, exp, log, sqrt, abs. Constraints accept Igor-style "
+            "sin, cos, tan, exp, ln, log (natural, as ln), sqrt, abs. "
+            "Constraints accept Igor-style "
             "entries such as K1>1e-3 and K2<=pi/2."
         )
         help_text.setWordWrap(True)

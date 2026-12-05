@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.colormaps import twilight_shifted
+from pyathina.formulas import refuse_power_chains
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
 from pyathina.signals import PEEMSignals
@@ -53,6 +54,8 @@ _FUNCTIONS = {
     "cos": np.cos,
     "tan": np.tan,
     "exp": np.exp,
+    # log is the natural logarithm, as in Python (Igor: base 10, and ln).
+    "ln": np.log,
     "log": np.log,
     "sqrt": np.sqrt,
     "abs": np.abs,
@@ -276,6 +279,8 @@ def compile_fit_function(
     if not normalized:
         raise ValueError("Fit function cannot be empty.")
     tree = ast.parse(normalized, mode="eval")
+    # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
+    refuse_power_chains(tree, normalized)
     parameter_indices: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_AST):
@@ -365,7 +370,9 @@ def parse_constraints(
 
 
 def _safe_numeric_value(text: str) -> float:
-    tree = ast.parse(str(text).strip().replace("^", "**"), mode="eval")
+    source = str(text).strip().replace("^", "**")
+    tree = ast.parse(source, mode="eval")
+    refuse_power_chains(tree, source)
     for node in ast.walk(tree):
         if not isinstance(
             node,
