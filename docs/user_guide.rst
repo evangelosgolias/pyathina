@@ -184,8 +184,10 @@ STXM stacks
 
 For transmission stacks the **STXM** tab calculates the optical density
 OD = −ln(I/I₀), with I₀ from an empty area, a value or a dataset, and element
-maps, OD(on-edge) − OD(pre-edge). Up to three maps then go into an **RGB
-composite** with their overlap classes. More: :doc:`how_to_stxm`.
+maps, OD(on-edge) − OD(pre-edge). **Reference fit…** fits every pixel with
+the known spectra of the materials, for a map of each in nm. Up to three
+maps then go into an **RGB composite** with their overlap classes. More:
+:doc:`how_to_stxm`.
 
 Experimental analysis
 ----------------------

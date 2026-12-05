@@ -136,6 +136,7 @@ from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sets import SetsMixin
+from pyathina.app_stxm_fit import STXMFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_window_menus import WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
@@ -402,6 +403,7 @@ IMPORT_SHORTCUT = "Ctrl+Shift+I"
 
 class MainWindow(
     PeakFitMixin,
+    STXMFitMixin,
     SetsMixin,
     SumRulesMixin,
     DrawingMixin,
@@ -535,6 +537,7 @@ class MainWindow(
         # drawing tools do.
         self.angle_histogram_window: AngleHistogramWindow | None = None
         self.rgb_composite_window: RGBCompositeWindow | None = None
+        self._init_reference_fit()
         self.saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.additional_saved_profile_windows: dict[str, SavedProfileWindow] = {}
         self.saved_profile_registry = SavedProfileWindowRegistry(
@@ -1415,6 +1418,7 @@ class MainWindow(
         self.processing.stxm_od_requested.connect(self.stxm_optical_density)
         self.processing.stxm_map_requested.connect(self.stxm_element_map)
         self.processing.stxm_spectrum_requested.connect(self.stxm_spectrum)
+        self.processing.stxm_fit_requested.connect(self.open_reference_fit)
         self.processing.sum_rules_requested.connect(self.open_sum_rules)
         self.processing.stxm_dataset_provider = self._stxm_dataset_choices
         self.processing.combination_metadata_toggled.connect(
@@ -9630,6 +9634,7 @@ class MainWindow(
         self._refresh_sum_rule_sources()
         self._refresh_spectrum_sets()
         self._refresh_quantify()
+        self._reference_fit_experiment_changed()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
@@ -11355,6 +11360,7 @@ class MainWindow(
     def _on_display_roi_changed(self, item_id: str) -> None:
         item_key = str(item_id)
         self._schedule_sum_rules_update(item_key)
+        self._reference_fit_roi_changed(item_key)
         if item_id == self.active_window_id:
             _, display = self._target_for_id(item_id)
             if display is not None:
@@ -11379,11 +11385,14 @@ class MainWindow(
                         self.processing.chk_alignment_roi.setChecked(True)
                 pending = self._pending_profile_after_draw.get(item_key)
                 if (
-                    pending in {"z", "stxm_od"}
+                    pending in {"z", "stxm_od", "stxm_fit"}
                     and not bool(getattr(display.viewer, "_draw_drag_active", False))
                     and display.viewer.drawing_mode() is None
                 ):
                     self._pending_profile_after_draw.pop(item_key, None)
+                    if pending == "stxm_fit":
+                        # The Reference fit window follows the ROI itself.
+                        return
                     if pending == "stxm_od":
                         # The I₀ area is drawn: calculate the OD now.
                         self.stxm_optical_density(show_errors=False)

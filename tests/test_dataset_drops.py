@@ -16,12 +16,13 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
-from PyQt6.QtWidgets import QApplication, QComboBox
+from PyQt6.QtWidgets import QApplication, QComboBox, QTableWidget
 
 from pyathina.app import MainWindow
 from pyathina.dataset_drops import (
     DATASET_MIME_TYPE,
     accept_dataset_drops,
+    accept_dataset_drops_on,
     dataset_mime,
     decode_dataset_ids,
     is_lit,
@@ -125,6 +126,29 @@ class DropTests(unittest.TestCase):
         entries.append("new")  # made after the list was filled
         self.assertTrue(drop(combo, dataset_mime(["new"])))
         self.assertEqual(combo.currentData(), "new")
+
+    def test_a_widget_takes_the_datasets_it_says_it_uses(self) -> None:
+        table = QTableWidget(0, 1)
+        table.resize(200, 120)
+        got = []
+        accept_dataset_drops_on(
+            table, lambda ids: [i for i in ids if i.startswith("spectrum")], got.append
+        )
+        viewport = table.viewport()  # a table's drags go to its viewport
+        self.assertFalse(enter(viewport, dataset_mime(["image"])))  # none it uses
+        self.assertFalse(is_lit(table))
+        self.assertTrue(enter(viewport, dataset_mime(["image", "spectrum 1"])))
+        self.assertTrue(is_lit(table))
+        QApplication.sendEvent(viewport, QDragLeaveEvent())
+        self.assertFalse(is_lit(table))
+        self.assertTrue(drop(viewport, dataset_mime(["spectrum 2", "image", "spectrum 1"])))
+        self.assertEqual(got, [["spectrum 2", "spectrum 1"]])
+        self.assertFalse(is_lit(table))
+        text = QMimeData()
+        text.setText("spectrum 1")
+        self.assertFalse(enter(viewport, text))  # not datasets: the table's own
+        table.setEnabled(False)
+        self.assertFalse(enter(viewport, dataset_mime(["spectrum 1"])))
 
     def test_other_drags_are_not_taken(self) -> None:
         combo = dataset_list("a")

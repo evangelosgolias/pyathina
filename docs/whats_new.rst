@@ -42,6 +42,12 @@ New
 * **XMCD sum rules** (**Plot > XMCD sum rules…**): orbital and spin moments
   from two spectra, each with its uncertainty (:doc:`how_to_sum_rules`).
 * **STXM** tab: optical density and element maps (:doc:`how_to_stxm`).
+* **Reference fit** (STXM tab): every pixel of an OD stack as a sum of known
+  spectra, as aXis2000's stack fit; references from text files (the OD of
+  1 nm, or μ/ρ with the density), ROIs or saved spectra, each with an
+  energy shift; amounts kept positive, an offset if asked, a live try on an
+  ROI, and maps in nm with the residual, saved in a new folder
+  (:ref:`stxm-reference-fit`).
 * **RGB composite**: up to three maps of one area in one image, with their
   overlap classes (:doc:`how_to_rgb_composite`).
 * **Angle histogram** (Magnetism > Domains): the pixels of each angle as a
@@ -54,7 +60,8 @@ New
   layers.
 * Drag datasets from the Data Browser onto a tool's list of datasets (w1
   and w2 of the sum rules, the maps of the RGB composite, **Only where**,
-  the profile overview, STXM's I₀) to use them there; the lists they would
+  the profile overview, STXM's I₀, the references of the reference fit) to
+  use them there; the lists they would
   fill light up while you drag.
 * **Folder sizes** in the Data Browser: a folder's **Size** is the memory of
   all it holds, original copies included, so the top folder shows the whole

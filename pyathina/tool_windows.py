@@ -46,6 +46,7 @@ TOOL_WINDOWS: dict[str, str] = {
     "drawing_palette": STAYS,
     "angle_histogram_window": STAYS,
     "rgb_composite_window": STAYS,
+    "reference_fit_window": STAYS,
     "sum_rules_window": STAYS,
     "quantify_window": STAYS,
     "xps_reference_window": STAYS,

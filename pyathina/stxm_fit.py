@@ -106,6 +106,8 @@ class Reference:
         return values
 
     def record(self) -> dict:
+        """What a map remembers of it, its spectrum too (as given, before
+        the shift), so that the fit can be made again."""
         record = {
             "name": self.name,
             "kind": self.kind,
@@ -116,7 +118,25 @@ class Reference:
         }
         if self.kind == "mass":
             record["density_g_cm3"] = float(self.density)
+        record["spectrum"] = {
+            "energies": [float(value) for value in self.energies],
+            "values": [float(value) for value in self.values],
+        }
         return record
+
+    @classmethod
+    def from_record(cls, record: dict) -> Reference:
+        """The reference a map's record describes (``record()``)."""
+        spectrum = record.get("spectrum") or {}
+        return cls(
+            name=str(record.get("name") or "reference"),
+            energies=np.asarray(spectrum.get("energies", []), dtype=np.float64),
+            values=np.asarray(spectrum.get("values", []), dtype=np.float64),
+            kind=str(record.get("kind") or "od"),
+            density=record.get("density_g_cm3"),
+            source=str(record.get("source") or ""),
+            shift=float(record.get("shift_eV") or 0.0),
+        )
 
 
 def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray]:
@@ -207,6 +227,40 @@ def design_matrix(energies, references: list[Reference]) -> tuple[np.ndarray, np
     return columns, used
 
 
+def fit_design(
+    energies,
+    references: list[Reference],
+    *,
+    offset: bool = False,
+    energy_range: tuple[float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The matrix of the fit (the references at the energies fitted, and a
+    column of ones with ``offset``) and which of ``energies`` are fitted;
+    ValueError, saying why, when the references cannot be fitted there."""
+    energies = np.asarray(energies, dtype=np.float64).reshape(-1)
+    columns, used = design_matrix(energies, references)
+    if energy_range is not None:
+        low, high = sorted(float(value) for value in energy_range)
+        used &= (energies >= low) & (energies <= high)
+    count = len(references) + (1 if offset else 0)
+    if np.count_nonzero(used) <= count:
+        raise ValueError(
+            f"The fit needs more energies than unknowns ({count}): "
+            f"{np.count_nonzero(used)} of the stack's energies lie in the range of every reference"
+            + (" and in the energies chosen." if energy_range is not None else ".")
+        )
+    design = columns[used]
+    if offset:
+        design = np.column_stack([design, np.ones(design.shape[0])])
+    if np.linalg.matrix_rank(design) < design.shape[1]:
+        raise ValueError(
+            "The references are too much alike at these energies to tell them apart "
+            "(one is a multiple or a sum of others"
+            + (", or of the offset)." if offset else ").")
+        )
+    return design, used
+
+
 def fit_references(
     od,
     energies,
@@ -228,24 +282,7 @@ def fit_references(
     energies = np.asarray(energies, dtype=np.float64).reshape(-1)
     if energies.size != stack.shape[0]:
         raise ValueError("The stack needs one energy per layer.")
-    columns, used = design_matrix(energies, references)
-    if energy_range is not None:
-        low, high = sorted(float(value) for value in energy_range)
-        used &= (energies >= low) & (energies <= high)
-    count = len(references) + (1 if offset else 0)
-    if np.count_nonzero(used) <= count:
-        raise ValueError(
-            f"The fit needs more energies than unknowns ({count}): "
-            f"{np.count_nonzero(used)} of the stack's energies lie in the range of every reference."
-        )
-    design = columns[used]
-    if offset:
-        design = np.column_stack([design, np.ones(design.shape[0])])
-    if np.linalg.matrix_rank(design) < design.shape[1]:
-        raise ValueError(
-            "The references are too much alike at these energies to tell them apart "
-            "(one is a multiple or a sum of others)."
-        )
+    design, used = fit_design(energies, references, offset=offset, energy_range=energy_range)
     _layers, rows, cols = stack.shape
     pixels = rows * cols
     flat = stack.reshape(stack.shape[0], pixels)
@@ -356,17 +393,19 @@ def _map_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name)).strip("_") or "reference"
 
 
-def reference_fit_stacks(stack: ImageStack, fit: ReferenceFit) -> list[ImageStack]:
+def reference_fit_stacks(
+    stack: ImageStack, fit: ReferenceFit, *, source: dict | None = None
+) -> list[ImageStack]:
     """The maps as one-layer stacks: one per reference (``<name>``, in nm
     or as a share of the reference), the offset, and ``residual``; each
-    remembers the fit under ``STXM_METADATA_KEY``."""
-    source = stack.data_array
+    remembers the fit under ``STXM_METADATA_KEY`` (``source``: what the
+    OD stack was, by default its name)."""
     energies = np.asarray(stack.z_coords, dtype=np.float64)
     fitted = energies[fit.used]
     record = {
         "kind": REFERENCE_FIT_KIND,
         "created_utc": datetime.now(timezone.utc).isoformat(),
-        "source": {"name": stack.name},
+        "source": dict(source) if source else {"name": stack.name},
         "references": [reference.record() for reference in fit.references],
         "nonnegative": fit.nonnegative,
         "offset": fit.offset is not None,
@@ -375,11 +414,12 @@ def reference_fit_stacks(stack: ImageStack, fit: ReferenceFit) -> list[ImageStac
         "z_units": str(stack.axis_units("z") or ""),
         "pixels_without_value": int(fit.pixels_without_value),
     }
-    z = source.coords["z"]
+    data = stack.data_array
+    z = data.coords["z"]
     z_value = float(fitted.max())
 
     def one(values, name: str, long_name: str, units: str, what: str) -> ImageStack:
-        attrs = dict(source.attrs)
+        attrs = dict(data.attrs)
         attrs.update(long_name=long_name, units=units)
         attrs[STXM_METADATA_KEY] = dict(record, map=what)
         data_array = xr.DataArray(
@@ -387,11 +427,11 @@ def reference_fit_stacks(stack: ImageStack, fit: ReferenceFit) -> list[ImageStac
             dims=("z", "y", "x"),
             coords={
                 "z": xr.DataArray(np.array([z_value]), dims=("z",), attrs=dict(z.attrs)),
-                "y": source.coords["y"].copy(deep=True),
-                "x": source.coords["x"].copy(deep=True),
+                "y": data.coords["y"].copy(deep=True),
+                "x": data.coords["x"].copy(deep=True),
             },
             attrs=attrs,
-            name=source.name,
+            name=data.name,
         )
         return ImageStack.from_xarray(data_array, name=name)
 

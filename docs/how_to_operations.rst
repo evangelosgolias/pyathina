@@ -590,6 +590,12 @@ STXM
    intensities, each side averaged over ± layers; **Shown** takes the layer
    the window shows. Saved as ``<name>_map``.
 
+``Reference fit…``
+   Every pixel of an OD stack as a sum of known spectra (files, ROIs or
+   saved spectra), by least squares: a map per reference, in nm or as an
+   amount, and the residual, saved in a new folder
+   (:ref:`stxm-reference-fit`).
+
 ``OD spectrum``
    The Z-profile of the ROI on the target.
 

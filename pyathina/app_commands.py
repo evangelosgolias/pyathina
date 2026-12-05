@@ -421,6 +421,12 @@ class CommandsMixin:
                 has_active,
             ),
             UserCommand(
+                "stxm_reference_fit",
+                "Reference fit: maps of known spectra (STXM)",
+                self.open_reference_fit,
+                "STXM",
+            ),
+            UserCommand(
                 "peak_fit",
                 "Peak fitting (XPS/XAS) of the active 1D profile",
                 self.open_peak_fit,

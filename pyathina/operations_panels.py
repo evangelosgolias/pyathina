@@ -50,7 +50,9 @@ from pyathina.stxm import (
     layer_text,
     MAP_SOURCE_LABELS,
     MAP_SOURCES,
+    stxm_record,
 )
+from pyathina.stxm_fit import REFERENCE_FIT_KIND
 from pyathina.theme import (
     set_button_role,
     set_button_state,
@@ -102,6 +104,7 @@ class ProcessingPanel(QWidget):
     stxm_od_requested = pyqtSignal()
     stxm_map_requested = pyqtSignal()
     stxm_spectrum_requested = pyqtSignal()
+    stxm_fit_requested = pyqtSignal()
     combination_metadata_toggled = pyqtSignal(bool)
     average_stack_requested = pyqtSignal()
     average_delete_stack_requested = pyqtSignal()
@@ -1818,6 +1821,23 @@ class ProcessingPanel(QWidget):
         )
         map_layout.setColumnStretch(2, 1)
 
+        # Reference fit
+        self.btn_stxm_fit = QPushButton("Reference fit…")
+        self.btn_stxm_fit.setToolTip(
+            "Fit known spectra in every pixel of the OD stack: a map of each "
+            "(the thickness in nm, or how much), and the residual"
+        )
+        self.lbl_stxm_fit_hint = QLabel(
+            "The thickness of each material in every pixel, from its known "
+            "spectrum (as aXis2000's stack fit)."
+        )
+        self.lbl_stxm_fit_hint.setWordWrap(True)
+        set_label_role(self.lbl_stxm_fit_hint, "hint")
+        fit_group = self._compact_group("Reference fit", [(self.btn_stxm_fit,)])
+        fit_group.layout().addWidget(
+            self.lbl_stxm_fit_hint, fit_group.layout().rowCount(), 0, 1, 2
+        )
+
         # Spectra and composites
         self.btn_stxm_spectrum = QPushButton("OD spectrum")
         self.btn_stxm_spectrum.setToolTip(
@@ -1838,6 +1858,7 @@ class ProcessingPanel(QWidget):
         layout.addWidget(self.lbl_stxm_target)
         layout.addWidget(od_group)
         layout.addWidget(map_group)
+        layout.addWidget(fit_group)
         layout.addWidget(tools_group)
         layout.addStretch()
 
@@ -1860,6 +1881,9 @@ class ProcessingPanel(QWidget):
         )
         self.btn_stxm_spectrum.clicked.connect(
             lambda _checked=False: self.stxm_spectrum_requested.emit()
+        )
+        self.btn_stxm_fit.clicked.connect(
+            lambda _checked=False: self.stxm_fit_requested.emit()
         )
         self.btn_stxm_composite.clicked.connect(
             lambda _checked=False: self.rgb_composite_requested.emit()
@@ -1985,6 +2009,11 @@ class ProcessingPanel(QWidget):
                 )
         layered = enabled and count > 1
         self.btn_stxm_od.setEnabled(enabled)
+        # A stack to fit, or a map of a fit (its references come back).
+        record = stxm_record(stack) if enabled else None
+        self.btn_stxm_fit.setEnabled(
+            layered or (record is not None and record.get("kind") == REFERENCE_FIT_KIND)
+        )
         for widget in (
             self.cmb_stxm_map_from,
             self.spin_stxm_pre,

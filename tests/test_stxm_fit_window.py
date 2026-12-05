@@ -1,0 +1,395 @@
+"""The STXM Reference fit window: references from files, the ROI and saved
+spectra, the try on the ROI, Fit all in the background and the maps it
+saves, and a map bringing its fit back."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtWidgets import QMessageBox
+
+from pyathina.dataset_drops import dataset_mime
+from pyathina.models import ImageStack
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.stxm import OD_KIND, STXM_METADATA_KEY
+from pyathina.stxm_fit import REFERENCE_FIT_KIND
+from pyathina.stxm_fit_window import guess_kind, in_stack_units
+from tests.main_window_case import MainWindowTestCase
+from tests.test_dataset_drops import drop
+
+E = np.linspace(700.0, 720.0, 41)
+FINE = np.linspace(690.0, 730.0, 401)  # the files' energies: E on the grid
+DENSITY = 5.24
+YY, XX = np.mgrid[0:12, 0:16].astype(float)
+T1 = np.where(XX < 10, 20.0, 0.0)  # FeO on the left (nm)
+T2 = np.where(XX >= 6, 12.0, 0.0)  # Fe2O3 on the right, over it from 6 to 9
+
+
+def spectrum(center: float, energies=E) -> np.ndarray:
+    """The OD of 1 nm: an edge with a white line."""
+    edge = 0.002 * (0.5 + np.arctan((energies - center) / 0.6) / np.pi)
+    return 0.001 + edge + 0.006 * np.exp(-0.5 * ((energies - center - 0.8) / 1.2) ** 2)
+
+
+FEO, FE2O3 = spectrum(707.0), spectrum(709.0)
+OD = FEO[:, None, None] * T1 + FE2O3[:, None, None] * T2
+
+
+def od_stack(name: str = "Fe_od", energies=E) -> ImageStack:
+    array = xr.DataArray(
+        OD.astype(np.float32),
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray(
+                np.asarray(energies, dtype=float), dims=("z",),
+                attrs={"long_name": "Photon energy", "units": "eV"},
+            ),
+            "y": np.arange(12.0),
+            "x": np.arange(16.0),
+        },
+    )
+    array.attrs[STXM_METADATA_KEY] = {"kind": OD_KIND}
+    return ImageStack.from_xarray(array, name=name)
+
+
+class HelperTests(MainWindowTestCase):
+    def test_kind_and_units(self) -> None:
+        self.assertEqual(guess_kind(FEO), "od1")
+        self.assertEqual(guess_kind(FE2O3 * 1e7 / DENSITY), "mass")
+        self.assertEqual(guess_kind(OD[:, 0, 8]), "od")
+        self.assertEqual(guess_kind([np.nan]), "od")
+        np.testing.assert_allclose(in_stack_units([0.7, 0.71], "keV", "eV", "x"), [700.0, 710.0])
+        np.testing.assert_allclose(in_stack_units([700.0], "", "eV", "x"), [700.0])
+        with self.assertRaisesRegex(ValueError, "x: its energies are in nm, the stack's in eV"):
+            in_stack_units([1.0], "nm", "eV", "x")
+
+
+class ReferenceFitWindowTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("stxm_fit",)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.window._suppress_close_save_prompt = True
+        self.item_id = self.window.add_stack_to_experiment(od_stack())
+        self.window.display_experiment_item(self.item_id)
+        self.display = self.window.stack_display_windows[self.item_id]
+        self.activate(self.item_id)
+        self.panel = self.window.processing
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.feo_file = self.folder / "FeO_od1.txt"
+        self.feo_file.write_text(
+            "# FeO, the OD of 1 nm\nenergy od\n"
+            + "".join(f"{e:.4f} {v:.9e}\n" for e, v in zip(FINE, spectrum(707.0, FINE))),
+            encoding="utf-8",
+        )
+        self.fe2o3_file = self.folder / "Fe2O3_mu.csv"
+        self.fe2o3_file.write_text(
+            "Energy (eV),mu/rho (cm2/g)\n"
+            + "".join(f"{e:.4f},{v:.9e}\n" for e, v in zip(FINE, spectrum(709.0, FINE) * 1e7 / DENSITY)),
+            encoding="utf-8",
+        )
+
+    def activate(self, item_id: str) -> None:
+        self.app.processEvents()
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+
+    def open(self):
+        self.panel.btn_stxm_fit.click()
+        self.app.processEvents()
+        return self.window.reference_fit_window
+
+    def open_with_references(self):
+        window = self.open()
+        window.add_files([self.feo_file, self.fe2o3_file])
+        window.table.cellWidget(1, 2).setValue(DENSITY)
+        return window
+
+    def draw_roi(self, rect: QRectF) -> np.ndarray:
+        viewer = self.display.viewer
+        viewer.start_drawing("select")  # a drawing asked for ends with this rectangle
+        viewer.set_rectangle_roi(rect)
+        self.app.processEvents()
+        return np.asarray(viewer.selection_mask(), dtype=bool)
+
+    def fit_all(self, window) -> list:
+        before = {folder.folder_id for folder in self.window.experiment.folders("root")}
+        window.btn_fit.click()
+        end = time.monotonic() + 30.0
+        while time.monotonic() < end:
+            self.app.processEvents()
+            new = [f for f in self.window.experiment.folders("root") if f.folder_id not in before]
+            if new:
+                return new
+            time.sleep(0.01)
+        self.fail("the maps were not saved")
+
+    def test_the_tab_opens_the_window_on_the_od_stack(self) -> None:
+        self.assertTrue(self.panel.btn_stxm_fit.isEnabled())
+        window = self.open()
+        self.assertTrue(window.isVisible())
+        self.assertEqual(window.target_id, self.item_id)
+        self.assertEqual(
+            window.lbl_target.text(),
+            "Target: Fe_od — optical density, 41 energies (700–720 eV), 16 × 12 pixels",
+        )
+        self.assertEqual(window.folder_name(), "Fe_od reference fit")
+        self.assertIsNone(window.energy_range())
+        self.assertFalse(window.btn_fit.isEnabled())  # no reference yet
+        self.assertIn("Add the spectra", window.lbl_maps.text())
+        self.assertIn("stxm_reference_fit", self.window._commands)
+        # Opened again on another stack: the references stay.
+        window.add_files([self.feo_file])
+        other = self.window.add_stack_to_experiment(od_stack("Other_od"))
+        self.window.display_experiment_item(other)
+        self.activate(other)
+        self.open()
+        self.assertEqual(window.target_id, other)
+        self.assertEqual(window.folder_name(), "Other_od reference fit")
+        self.assertEqual([row.name for row in window.rows()], ["FeO_od1"])
+        # A folder name typed stays.
+        window.edit_folder.setText("mine")
+        window.edit_folder.textEdited.emit("mine")
+        self.activate(self.item_id)
+        self.open()
+        self.assertEqual(window.folder_name(), "mine")
+
+    def test_references_from_files(self) -> None:
+        window = self.open()
+        bad = self.folder / "notes.txt"
+        bad.write_text("nothing here\n", encoding="utf-8")
+        rows = window.add_files([self.feo_file, self.fe2o3_file, bad])
+        self.assertEqual([row.name for row in rows], ["FeO_od1", "Fe2O3_mu"])
+        self.assertEqual([row.kind for row in window.rows()], ["od1", "mass"])
+        self.assertIn("notes.txt holds no spectrum", window.lbl_status.text())
+        self.assertFalse(window.lbl_status.isHidden())
+        density = window.table.cellWidget(1, 2)
+        self.assertTrue(density.isEnabled())
+        self.assertEqual(density.text(), "—")
+        self.assertFalse(window.table.cellWidget(0, 2).isEnabled())
+        with self.assertRaisesRegex(ValueError, "Fe2O3_mu: give the density"):
+            window.references()
+        density.setValue(DENSITY)
+        references = window.references()
+        np.testing.assert_allclose(references[0].at(E), FEO, rtol=1e-6)
+        np.testing.assert_allclose(references[1].at(E), FE2O3, rtol=1e-6)  # μ/ρ × ρ: per nm
+        self.assertTrue(window.btn_fit.isEnabled())
+        self.assertIn("Maps of FeO_od1 and Fe2O3_mu (thickness, nm)", window.lbl_maps.text())
+        # Another kind: no density.
+        kind = window.table.cellWidget(1, 1)
+        kind.setCurrentIndex(kind.findData("od"))
+        self.assertEqual(window.rows()[1].kind, "od")
+        self.assertFalse(density.isEnabled())
+        self.assertIn("Fe2O3_mu (amount)", window.lbl_maps.text())
+        kind.setCurrentIndex(kind.findData("mass"))
+        # Unticked: left out. Two of one name: explained.
+        name = window.table.item(0, 0)
+        name.setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual([r.name for r in window.references()], ["Fe2O3_mu"])
+        name.setCheckState(Qt.CheckState.Checked)
+        name.setText("Fe2O3_mu")
+        with self.assertRaisesRegex(ValueError, "Two references are named Fe2O3_mu"):
+            window.references()
+        name.setText("")  # an empty name: the last one stays
+        self.assertEqual(window.rows()[0].name, "Fe2O3_mu")
+        name.setText("FeO")
+        self.assertEqual([r.name for r in window.references()], ["FeO", "Fe2O3_mu"])
+        # The shift: shown and typed with its sign; the energies follow.
+        shift = window.table.cellWidget(0, 3)
+        self.assertEqual(shift.text(), "+0.00 eV")
+        shift.lineEdit().setText("+0.40 eV")
+        shift.interpretText()
+        self.assertAlmostEqual(window.rows()[0].shift, 0.4)
+        self.assertEqual(window.table.item(0, 4).text(), "690.4–730.4 eV")
+        shift.setValue(-0.25)
+        self.assertEqual(shift.text(), "-0.25 eV")
+        # Remove.
+        window.table.selectRow(1)
+        self.assertTrue(window.btn_remove.isEnabled())
+        window.btn_remove.click()
+        self.assertEqual([row.name for row in window.rows()], ["FeO"])
+        self.assertEqual(window.table.rowCount(), 1)
+
+    def test_references_from_the_roi_and_saved_spectra(self) -> None:
+        window = self.open()
+        # No ROI: drawing one starts, and the window says why.
+        self.assertIsNone(window.add_from_roi())
+        self.assertEqual(self.window._pending_profile_after_draw.get(self.item_id), "stxm_fit")
+        self.assertIn("Draw an ROI on Fe_od first", window.lbl_status.text())
+        mask = self.draw_roi(QRectF(1.2, 2.2, 2.6, 2.6))
+        self.assertNotIn(self.item_id, self.window._pending_profile_after_draw)
+        row = window.add_from_roi()
+        self.assertEqual((row.name, row.kind), ("Area 1", "od"))
+        self.assertEqual(row.source, f"ROI on Fe_od ({int(mask.sum())} pixels)")
+        np.testing.assert_allclose(row.values, OD[:, mask].mean(axis=1), rtol=1e-5)
+        self.assertEqual(window.add_from_roi().name, "Area 2")
+        # Saved spectra: keV is turned into eV, other units are refused.
+        in_kev = xr.DataArray(
+            FEO, dims=("energy",),
+            coords={"energy": xr.DataArray(E / 1000.0, dims=("energy",), attrs={"units": "keV"})},
+        )
+        saved = self.window.experiment.add_profile(in_kev, name="FeO saved", kind="z profile")
+        in_nm = xr.DataArray(
+            FEO, dims=("x",), coords={"x": xr.DataArray(E, dims=("x",), attrs={"units": "nm"})}
+        )
+        wrong = self.window.experiment.add_profile(in_nm, name="profile", kind="line profile")
+        self.window._refresh_browser()
+        self.assertEqual(
+            window._droppable([saved.item_id, self.item_id, wrong.item_id]),
+            [saved.item_id, wrong.item_id],  # spectra, not the stack
+        )
+        menu = window.dataset_menu()
+        self.assertEqual(
+            [action.text() for action in menu.actions()],
+            [self.window.experiment.item_path(saved.item_id), self.window.experiment.item_path(wrong.item_id)],
+        )
+        rows = window.add_datasets([saved.item_id, wrong.item_id])
+        self.assertEqual([r.name for r in rows], ["FeO saved"])
+        self.assertEqual(rows[0].kind, "od1")
+        np.testing.assert_allclose(rows[0].energies, E)
+        self.assertIn("profile: its energies are in nm, the stack's in eV", window.lbl_status.text())
+        # Dragged from the Data Browser onto the list.
+        self.assertTrue(drop(window.table.viewport(), dataset_mime([self.item_id, saved.item_id])))
+        self.assertEqual(window.rows()[-1].name, "FeO saved 2")
+
+    def test_the_try_follows_the_roi(self) -> None:
+        window = self.open_with_references()
+        window.refresh_try()
+        plot = window.plot_widget.getPlotItem()
+        self.assertIn("Draw an ROI on Fe_od (Try ROI)", window.lbl_try.text())
+        self.assertEqual(len(plot.listDataItems()), 2)  # the references, scaled
+        # Try ROI with no ROI: draw one.
+        window.btn_try.click()
+        self.assertEqual(self.window._pending_profile_after_draw.get(self.item_id), "stxm_fit")
+        mask = self.draw_roi(QRectF(6.6, 3.2, 2.6, 2.6))  # FeO and Fe2O3 both
+        self.assertTrue(np.all((XX[mask] >= 6) & (XX[mask] < 10)))
+        self.assertTrue(window._timer.isActive())  # the ROI moved: drawn again soon
+        window.refresh_try()
+        text = window.lbl_try.text()
+        self.assertTrue(text.startswith(f"ROI, {int(mask.sum())} pixels: FeO_od1 20 nm, Fe2O3_mu 12 nm;"), text)
+        self.assertEqual(len(plot.listDataItems()), 4)  # the ROI, two parts, the fit
+        # With the offset: its line too.
+        window.chk_offset.setChecked(True)
+        window.refresh_try()
+        self.assertIn("offset", window.lbl_try.text())
+        self.assertEqual(len(plot.listDataItems()), 5)
+        window.chk_offset.setChecked(False)
+        # Elsewhere, only FeO.
+        mask = self.draw_roi(QRectF(1.2, 3.2, 2.6, 2.6))
+        window.refresh_try()
+        self.assertIn("FeO_od1 20 nm, Fe2O3_mu 0 nm", window.lbl_try.text())
+        # A reference that cannot be fitted says why.
+        window.spin_low.setValue(705.0)
+        window.spin_high.setValue(705.4)
+        window.refresh_try()
+        self.assertIn("more energies than unknowns", window.lbl_try.text())
+
+    def test_fit_all_saves_the_maps_in_a_new_folder(self) -> None:
+        window = self.open_with_references()
+        (folder,) = self.fit_all(window)
+        self.assertEqual(folder.name, "Fe_od reference fit")
+        saved = {item.name: item for item in self.window.experiment.items(folder.folder_id)}
+        self.assertEqual(sorted(saved), ["Fe2O3_mu", "FeO_od1", "residual"])
+        np.testing.assert_allclose(saved["FeO_od1"].stack.data[0], T1, atol=2e-3)
+        np.testing.assert_allclose(saved["Fe2O3_mu"].stack.data[0], T2, atol=2e-3)
+        self.assertLess(float(np.nanmax(saved["residual"].stack.data[0])), 1e-4)
+        feo = saved["FeO_od1"]
+        self.assertEqual(feo.kind, "reference fit map")
+        attrs = feo.stack.data_array.attrs
+        self.assertEqual((attrs["units"], attrs["long_name"]), ("nm", "thickness"))
+        record = attrs[STXM_METADATA_KEY]
+        self.assertEqual(record["kind"], REFERENCE_FIT_KIND)
+        self.assertEqual(record["map"], "FeO_od1")
+        self.assertEqual(record["source"]["item_id"], self.item_id)
+        self.assertEqual(record["references"][1]["density_g_cm3"], DENSITY)
+        self.assertEqual(len(record["references"][0]["spectrum"]["values"]), FINE.size)
+        self.assertTrue(record["nonnegative"])
+        self.assertFalse(record["offset"])
+        history = attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual((history["operation"], history["map"]), ("reference_fit", "FeO_od1"))
+        self.assertEqual(history["source"]["name"], "Fe_od")
+        self.assertEqual(window.btn_fit.text(), "Fit all")
+        self.assertTrue(window.btn_fit.isEnabled())
+        self.assertTrue(window.lbl_maps.text().startswith("Saved 3 maps of Fe_od in"))
+        rows = self.window.task_center._rows
+        self.assertTrue(any(bar.format() == "Finished" for _title, bar in rows.values()))
+        # Again, with the offset: a second folder, an offset map.
+        window.chk_offset.setChecked(True)
+        (second,) = self.fit_all(window)
+        self.assertEqual(second.name, "Fe_od reference fit 2")
+        names = sorted(item.name for item in self.window.experiment.items(second.folder_id))
+        self.assertEqual(names, ["Fe2O3_mu", "FeO_od1", "offset", "residual"])
+
+    def test_a_map_brings_its_fit_back(self) -> None:
+        window = self.open_with_references()
+        window.table.cellWidget(1, 3).setValue(0.3)
+        window.spin_low.setValue(702.0)
+        (folder,) = self.fit_all(window)
+        maps = {item.name: item for item in self.window.experiment.items(folder.folder_id)}
+        window.clear_references()
+        window.chk_nonnegative.setChecked(False)
+        window.use_all_energies()
+        window.set_target(None)  # as a new window, or one on another stack
+        self.window.display_experiment_item(maps["Fe2O3_mu"].item_id)
+        self.activate(maps["Fe2O3_mu"].item_id)
+        self.assertTrue(self.panel.btn_stxm_fit.isEnabled())  # one layer, but a map of a fit
+        self.open()
+        rows = window.rows()
+        self.assertEqual([row.name for row in rows], ["FeO_od1", "Fe2O3_mu"])
+        self.assertEqual([row.kind for row in rows], ["od1", "mass"])
+        self.assertEqual(rows[1].density, DENSITY)
+        self.assertAlmostEqual(rows[1].shift, 0.3)
+        self.assertEqual(window.table.cellWidget(1, 2).value(), DENSITY)
+        self.assertTrue(window.chk_nonnegative.isChecked())
+        self.assertAlmostEqual(window.spin_low.value(), 702.0)
+        self.assertEqual(window.target_id, self.item_id)
+        # Its OD stack gone: the references still come back, and it says so.
+        self.window.experiment.remove(self.item_id)
+        window.clear_references()
+        self.window.display_experiment_item(maps["FeO_od1"].item_id)
+        self.activate(maps["FeO_od1"].item_id)
+        self.open()
+        self.assertEqual(len(window.rows()), 2)
+        self.assertIn("Fe_od it was fitted on is no longer in the experiment", window.lbl_status.text())
+        self.assertFalse(window.btn_fit.isEnabled())
+
+    def test_what_stops_a_fit_is_said_before_it_runs(self) -> None:
+        window = self.open_with_references()
+        window.spin_low.setValue(705.0)
+        window.spin_high.setValue(705.4)
+        with patch.object(QMessageBox, "warning") as warning:
+            window.btn_fit.click()
+        self.assertIn("more energies than unknowns", warning.call_args.args[2])
+        self.assertEqual(self.window._reference_fit_runs, 0)
+        window.use_all_energies()
+        window.table.cellWidget(1, 2).setValue(0.0)  # no density
+        with patch.object(QMessageBox, "warning") as warning:
+            window.btn_fit.click()
+        self.assertIn("give the density", warning.call_args.args[2])
+        self.assertEqual(self.window._reference_fit_runs, 0)
+
+    def test_energies_shown_rounded_count_as_all(self) -> None:
+        energies = 700.1264 + 0.5 * np.arange(41)
+        item_id = self.window.add_stack_to_experiment(od_stack("odd", energies))
+        self.window.display_experiment_item(item_id)
+        self.activate(item_id)
+        window = self.open()
+        self.assertIsNone(window.energy_range())
+        window.spin_low.setValue(window.spin_low.minimum() + 0.5)
+        low, high = window.energy_range()
+        self.assertLess(low, energies[1])
+        self.assertGreater(high, energies[-1])

@@ -9,17 +9,20 @@ together fill that list and the ones after it in its group (w1 then w2;
 red, green, blue). While datasets a list takes are over it, the lists they
 would fill light up (a frame drawn on top: the list keeps its look and
 size). A dataset the list does not offer (another kind or shape) is
-refused, and the cursor says so.
+refused, and the cursor says so. Another widget (a table of references…)
+takes them with :func:`accept_dataset_drops_on`, which asks the tool which
+datasets it uses and hands it those dropped.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QMimeData, QObject, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import QComboBox, QWidget
+from PyQt6.QtWidgets import QAbstractScrollArea, QComboBox, QWidget
 
 from pyathina.theme import tokens
 
@@ -54,7 +57,7 @@ def dataset_mime(item_ids) -> QMimeData:
 class _DropLight(QWidget):
     """The light over a list that datasets being dragged would fill."""
 
-    def __init__(self, combo: QComboBox) -> None:
+    def __init__(self, combo: QWidget) -> None:
         super().__init__(combo)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -72,7 +75,7 @@ class _DropLight(QWidget):
         painter.end()
 
 
-def _set_light(combo: QComboBox, on: bool) -> None:
+def _set_light(combo: QWidget, on: bool) -> None:
     light = combo.findChild(_DropLight, options=Qt.FindChildOption.FindDirectChildrenOnly)
     if not on:
         if light is not None:
@@ -85,7 +88,7 @@ def _set_light(combo: QComboBox, on: bool) -> None:
     light.show()
 
 
-def is_lit(combo: QComboBox) -> bool:
+def is_lit(combo: QWidget) -> bool:
     """Whether the list is lit as a drop target now."""
     light = combo.findChild(_DropLight, options=Qt.FindChildOption.FindDirectChildrenOnly)
     return light is not None and not light.isHidden()
@@ -173,3 +176,59 @@ def accept_dataset_drops(*combos: QComboBox) -> None:
         line_edit = combo.lineEdit()
         if line_edit is not None:  # an editable list: its field gets the drag
             line_edit.installEventFilter(drop_filter)
+
+
+class _WidgetDropFilter(QObject):
+    """Datasets dropped on a widget that is not a list to pick from (a
+    table of reference spectra, say): see ``accept_dataset_drops_on``."""
+
+    def __init__(
+        self,
+        widget: QWidget,
+        usable: Callable[[list[str]], list[str]],
+        dropped: Callable[[list[str]], None],
+    ) -> None:
+        super().__init__(widget)
+        self._widget = widget
+        self._usable = usable
+        self._dropped = dropped
+
+    def eventFilter(self, _watched, event) -> bool:  # noqa: N802 (Qt API)
+        kind = event.type()
+        if kind == QEvent.Type.DragLeave:
+            _set_light(self._widget, False)
+            return False
+        if kind not in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            return False
+        ids = dropped_dataset_ids(event.mimeData())
+        if not ids:
+            return False  # not datasets: the widget's own handling
+        ids = self._usable(ids) if self._widget.isEnabled() else []
+        if not ids:
+            _set_light(self._widget, False)
+            event.ignore()
+            return True
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        _set_light(self._widget, kind != QEvent.Type.Drop)
+        if kind == QEvent.Type.Drop:
+            self._dropped(ids)
+        return True
+
+
+def accept_dataset_drops_on(
+    widget: QWidget,
+    usable: Callable[[list[str]], list[str]],
+    dropped: Callable[[list[str]], None],
+) -> None:
+    """Let ``widget`` take datasets dragged from the Data Browser:
+    ``usable(ids)`` gives the ones it takes (none: the drop is refused,
+    and the cursor says so), ``dropped(ids)`` gets them. It lights up while
+    datasets it takes are over it, as the lists of ``accept_dataset_drops``
+    do."""
+    drop_filter = _WidgetDropFilter(widget, usable, dropped)
+    widget.setAcceptDrops(True)
+    widget.installEventFilter(drop_filter)
+    if isinstance(widget, QAbstractScrollArea):  # the drag goes to its viewport
+        widget.viewport().setAcceptDrops(True)
+        widget.viewport().installEventFilter(drop_filter)

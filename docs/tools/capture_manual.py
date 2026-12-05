@@ -816,7 +816,7 @@ window.display_experiment_item(stxm_id)
 stxm_display = window.stack_display_windows[stxm_id]
 stxm_display.set_frame(9)
 window._set_active_window(stxm_id, stxm_display)
-panel.resize(560, 600)
+panel.resize(560, 610)
 panel.show()
 window.processing.select_tab("stxm")
 p.spin_stxm_pre.setValue(5)
@@ -837,10 +837,82 @@ capture(
             "Each side averages ± this many layers.",
         ),
         (p.btn_stxm_map, "Make element map", "OD(on) − OD(pre), saved as <name>_map."),
+        (p.btn_stxm_fit, "Reference fit", "Maps of known spectra in every pixel."),
         (p.btn_stxm_spectrum, "Spectra", "The OD spectrum of the ROI, and the RGB composite."),
     ],
 )
 panel.hide()
+
+# The reference fit: an OD stack of two iron oxides that overlap (made for
+# it), their spectra from files: the OD of 1 nm of FeO, μ/ρ of Fe2O3 with
+# its density; tried where they overlap.
+from pyathina.stxm import OD_KIND, STXM_METADATA_KEY  # noqa: E402
+
+fit_energy = np.linspace(700.0, 720.0, 41)
+
+
+def oxide(center, e):
+    jump = 0.002 * (0.5 + np.arctan((e - center) / 0.6) / np.pi)
+    return 0.001 + jump + 0.006 * np.exp(-0.5 * ((e - center - 0.8) / 1.2) ** 2)
+
+
+feo_map = 40.0 * np.clip(1 - ((xx + 0.25) ** 2 + yy ** 2) / 0.35 ** 2, 0, None) ** 0.5
+fe2o3_map = 30.0 * np.clip(1 - ((xx - 0.2) ** 2 + (yy - 0.05) ** 2) / 0.35 ** 2, 0, None) ** 0.5
+fit_od = (
+    oxide(707.0, fit_energy)[:, None, None] * feo_map
+    + oxide(709.0, fit_energy)[:, None, None] * fe2o3_map
+    + np.random.default_rng(23).normal(0.0, 0.003, (fit_energy.size,) + xx.shape)
+).astype(np.float32)
+oxides = calibrated(fit_od, "Fe_oxides_od", z=fit_energy)
+oxides.data_array.attrs[STXM_METADATA_KEY] = {"kind": OD_KIND}
+oxides_id = window.add_stack_to_experiment(oxides)
+window.display_experiment_item(oxides_id)
+oxides_display = window.stack_display_windows[oxides_id]
+window._set_active_window(oxides_id, oxides_display)
+settle()
+fit_window = window.open_reference_fit()
+reference_folder = Path(tempfile.mkdtemp())
+fine = np.linspace(695.0, 725.0, 301)
+feo_file = reference_folder / "FeO_OD1.txt"
+feo_file.write_text(
+    "# FeO: the OD of 1 nm (synthetic)\n"
+    + "".join(f"{e:.3f} {v:.6e}\n" for e, v in zip(fine, oxide(707.0, fine))),
+    encoding="utf-8",
+)
+fe2o3_file = reference_folder / "Fe2O3_mu.csv"
+fe2o3_file.write_text(
+    "Energy (eV),mu/rho (cm2/g)\n"
+    + "".join(f"{e:.3f},{v:.6e}\n" for e, v in zip(fine, oxide(709.0, fine) * 1e7 / 5.24)),
+    encoding="utf-8",
+)
+fit_window.add_files([feo_file, fe2o3_file])
+fit_window.table.cellWidget(1, 2).setValue(5.24)
+oxides_display.viewer.start_drawing("select")
+oxides_display.viewer.set_rectangle_roi(QRectF(9.0, 7.0, 1.4, 1.2))  # where both are
+settle()
+fit_window.resize(1080, 600)
+fit_window.refresh_try()
+capture(
+    "stxm-reference-fit",
+    fit_window,
+    "Reference fit",
+    [
+        (
+            (fit_window.table, QPoint(fit_window.table.width() - 24, fit_window.table.height() // 2)),
+            "References", "Each with its kind, density and energy shift.",
+        ),
+        (fit_window.btn_from_dataset, "Add", "A text file, the ROI on the stack, or a saved spectrum."),
+        (
+            (fit_window.chk_offset, QPoint(fit_window.chk_offset.width() + 12, fit_window.chk_offset.height() // 2)),
+            "Amounts", "Not negative; an offset in each pixel if asked.",
+        ),
+        (fit_window.btn_all_energies, "Energies", "The energies fitted."),
+        (fit_window.edit_folder, "Save in", "The new folder for the maps."),
+        (fit_window.plot_box, "Try ROI", "The ROI's OD, each reference's part and the fit."),
+        (fit_window.btn_fit, "Fit all", "Every pixel, in the background."),
+    ],
+)
+fit_window.close()
 
 # --------------------------------------------------------- 18 peak fitting
 # A synthetic Au 4f doublet with a second, smaller state 1.1 eV higher.

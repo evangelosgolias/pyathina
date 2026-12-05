@@ -1,13 +1,13 @@
 .. _stxm:
 
-STXM: optical density and element maps
-======================================
+STXM: optical density, element maps and reference fits
+=======================================================
 
 A scanning transmission X-ray microscope (STXM) records the intensity *I*
 that passes the sample, pixel by pixel and energy by energy. The **STXM**
 tab of the Operations panel (or **Operations > STXM**) turns such a stack into
-optical density and element maps. It works on the image window in front, the
-*target*, like the other tabs.
+optical density, element maps and maps of materials with known spectra. It
+works on the image window in front, the *target*, like the other tabs.
 
 .. figure:: _static/manual/stxm-tab.png
    :alt: The STXM tab.
@@ -15,7 +15,8 @@ optical density and element maps. It works on the image window in front, the
 
    (1) where I₀ comes from, (2) Calculate OD, (3) whether the target holds
    OD or intensities, (4) the pre-edge and on-edge layers, (5) averaging,
-   (6) Make element map, (7) the OD spectrum and the RGB composite.
+   (6) Make element map, (7) Reference fit, (8) the OD spectrum and the RGB
+   composite.
 
 Load the stack first: an energy stack opens like any other (Import; NeXus
 and other HDF5 files with an HDF5 profile). Align it if the sample drifted
@@ -75,6 +76,77 @@ about alike and cancels.
 
 **Make element map** saves ``<name>_map``, one image at the on-edge energy,
 and opens it. Each target keeps its own layers in the tab.
+
+.. _stxm-reference-fit:
+
+Reference fit
+-------------
+
+Where a pixel holds several materials, each with a known spectrum, its OD is
+the sum of their spectra, each times how much of it the beam passes:
+
+.. math::
+
+   \mathrm{OD}(E) = \sum_k c_k\,R_k(E)\quad(+\ \text{a constant})
+
+**Reference fit…** finds the amounts *c*\ :sub:`k` of every pixel by least
+squares, as the stack fit of aXis2000. Calculate the OD first, bring the OD
+stack's window to the front and press it: the **Reference fit** window opens
+beside it.
+
+.. figure:: _static/manual/stxm-reference-fit.png
+   :alt: The Reference fit window.
+   :width: 680px
+
+   (1) the references, (2) where they come from, (3) the amounts, (4) the
+   energies fitted, (5) the folder for the maps, (6) the ROI's OD, each
+   reference's part and the fit, (7) Fit all.
+
+References
+   ``Add file…`` reads text files with an energy and a value on each line
+   (spaces, tabs, commas or semicolons between them, decimal commas as
+   spreadsheets save them in many countries); titles and comments are left
+   out. ``From ROI`` takes the OD spectrum of the ROI on the stack: draw it
+   on an area of only one material. ``From Data Browser`` takes a saved
+   spectrum (a 1D dataset, such as an OD spectrum); spectra dragged from the
+   Data Browser onto the list come in too. Tick the references to fit and
+   double-click a name to change it: the maps take the names.
+``Kind``
+   ``OD of 1 nm``: the OD of 1 nm of the material; its map is the thickness
+   in nm. ``μ/ρ (cm²/g)``: the mass absorption coefficient, as in CXRO's
+   tables, with the ``Density`` in g/cm³; its map is the thickness in nm
+   too. ``OD spectrum``: any OD spectrum, such as that of an area of only
+   this material; its map is how much of it there is, 1 = as much as there.
+   A file gets the kind its values suggest: check it.
+``Shift``
+   Added to the reference's energies, for a spectrum measured on another
+   beamline or taken from a table, often a few tenths of an eV off. Energies
+   outside a reference's range, shift included, are left out of the fit.
+``Amounts``
+   ``Not negative`` keeps every amount at zero or above (non-negative least
+   squares, as aXis2000). ``Constant offset in each pixel`` adds a constant
+   OD to each pixel, for what the references leave out at every energy
+   (other elements, an I₀ a little off); it gets a map of its own.
+``Energies``
+   The energies fitted; **All** takes every energy of the stack.
+``Save in``
+   The new folder for the maps.
+
+**Try ROI** fits the ROI on the stack at once and draws its OD, each
+reference's part and the fit, with the amounts and the residual below. It
+follows the ROI as you move it, and the references and options as you
+change them; with no ROI, press Try ROI and draw one.
+
+**Fit all** fits every pixel in the background (**Window > Background
+Tasks**) and saves in a new folder a map per reference, named after it, the
+offset if asked, and ``residual``: the RMS OD the fit leaves in each pixel.
+Where the residual is high, a material is missing from the references, or
+one is off. Pixels with no value at an energy fitted (the borders drift
+correction leaves) stay empty, and the status bar says how many.
+
+Each map remembers its fit: bring a map's window to the front and press
+**Reference fit…** to have its references and options back, on the OD stack
+it was fitted on.
 
 Spectra and composites
 ----------------------
