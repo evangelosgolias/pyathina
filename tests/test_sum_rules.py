@@ -383,6 +383,69 @@ class EditorTests(unittest.TestCase):
         dispose(editor)
 
 
+class _Wheel:
+    """What pyqtgraph's ViewBox.wheelEvent reads of a turn of the wheel."""
+
+    def __init__(self, position) -> None:
+        self._position = position
+
+    def delta(self) -> int:
+        return 120  # one notch, zooming in
+
+    def pos(self):
+        return self._position
+
+    def accept(self) -> None:
+        pass
+
+    def ignore(self) -> None:
+        pass
+
+
+def graph_views(window: SumRulesWindow) -> tuple:
+    """The four views of the window's graphs: XAS, XMCD and their right axes."""
+    return (
+        window.plot_xas.getPlotItem().vb,
+        window.plot_xmcd.getPlotItem().vb,
+        window.box_r,
+        window.box_xmcd,
+    )
+
+
+def assert_graphs_keep_their_range(case: unittest.TestCase, window: SumRulesWindow) -> None:
+    """The graphs' y ranges after many updates, and a turn of the wheel."""
+    views = graph_views(window)
+    for _ in range(30):
+        case.app.processEvents()
+        for view in views:
+            view.updateAutoRange()
+    for name, view in zip(("XAS", "XMCD", "XAS right", "XMCD right"), views):
+        low, high = view.viewRange()[1]
+        case.assertGreater(high - low, 0.1, name)
+    for view in views[:2]:
+        view.wheelEvent(_Wheel(view.boundingRect().center()))
+        case.assertTrue(np.all(np.isfinite(view.viewRange())))
+
+
+class EmptyGraphTests(unittest.TestCase):
+    """The graphs of the window without spectra keep their range. They held
+    only the empty labels L3, L2, p and q, and the graphs fitted their range
+    to those labels, which keep their size on the screen: every update
+    shrank the range, the XMCD graph's down to about 1e-305, where a turn of
+    the scroll wheel raised "Cannot set range [nan, nan]"."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_a_window_without_spectra(self) -> None:
+        window = SumRulesWindow()
+        self.addCleanup(dispose, window)
+        window.resize(1200, 800)
+        window.show()
+        assert_graphs_keep_their_range(self, window)
+
+
 class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -599,6 +662,13 @@ class WindowTests(unittest.TestCase):
         table = list(csv.reader(line for line in lines if not line.startswith("#")))
         self.assertEqual(table[0][:3], ["energy", "mu_plus", "mu_minus"])
         self.assertEqual(len(table) - 1, X.size)
+
+    def test_the_graphs_keep_their_range_when_the_spectra_go(self) -> None:
+        window = self.window
+        window.resize(1200, 800)
+        window.show()
+        window.clear_spectra("Choose w1 and w2.")
+        assert_graphs_keep_their_range(self, window)
 
     def test_no_spectra(self) -> None:
         window = self.window

@@ -7,6 +7,19 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **XMCD sum rules** without spectra: the XMCD graph no longer shrinks its
+  scale by itself, down to about 1e-305, where turning the scroll wheel
+  over it gave the error "Cannot set range [nan, nan]". The graph fitted its
+  range to its empty labels (L₃, L₂, p and q), which keep their size on the
+  screen, so every update made the range smaller. The graphs with spectra
+  are as before.
+
 1.13.2 — 5 December 2026
 ------------------------
 

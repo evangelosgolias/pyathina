@@ -545,7 +545,11 @@ class SumRulesWindow(QMainWindow):
         self.mark_r = pg.ScatterPlotItem([], [], symbol="o", size=8, brush=pg.mkBrush(INTEGRAL_COLOR), pen=None)
         self.box_r.addItem(self.mark_r)
         self.label_r = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.05, 1.1))
-        self.box_r.addItem(self.label_r)
+        # The labels take no part in a graph's auto range: they keep their
+        # size on the screen, so a graph fitted to them alone (no spectra)
+        # shrank at every update, to about 1e-305, where zooming raised
+        # "Cannot set range [nan, nan]".
+        self.box_r.addItem(self.label_r, ignoreBounds=True)
 
         self.plot_xmcd = self._plot("XMCD w1 − w2 (edge step = 1)")
         self.plot_xmcd.setXLink(self.plot_xas)
@@ -580,8 +584,8 @@ class SumRulesWindow(QMainWindow):
         self.box_xmcd.addItem(self.mark_pq)
         self.label_p = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.08, -0.15))
         self.label_q = pg.TextItem("", color=INTEGRAL_COLOR, anchor=(1.0, -0.25))
-        self.box_xmcd.addItem(self.label_p)
-        self.box_xmcd.addItem(self.label_q)
+        self.box_xmcd.addItem(self.label_p, ignoreBounds=True)
+        self.box_xmcd.addItem(self.label_q, ignoreBounds=True)
         self.edge_labels = []
         for color in ("#b85c00", "#00795a"):
             label = pg.TextItem("", color=color, anchor=(0.5, 0.5))
@@ -589,7 +593,7 @@ class SumRulesWindow(QMainWindow):
             font.setBold(True)
             font.setPixelSize(15)
             label.setFont(font)
-            self.plot_xmcd.addItem(label)
+            self.plot_xmcd.addItem(label, ignoreBounds=True)
             self.edge_labels.append(label)
         splitter.addWidget(self.plot_xas)
         splitter.addWidget(self.plot_xmcd)
