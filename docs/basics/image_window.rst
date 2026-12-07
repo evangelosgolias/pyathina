@@ -327,8 +327,12 @@ Good to know
   where it is), **Tight** to keep the window fitted to the image (zoomed
   in, to the area shown).
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
-* The disk icon and the **Active** badge never make the window wider: in a
-  very narrow window they move to a line of their own under the toolbar.
+* The badge at the right end of the toolbar says **Active** on the window
+  operations act on. When the window's view is linked to another's
+  (**Plot > Linked view**) it says **Active/L**, and the linked window shows
+  **L**; their tooltips name the other window's image.
+* The disk icon and the badge never make the window wider: in a very narrow
+  window they move to a line of their own under the toolbar.
 * **Processing > Stack/image operations > Partition wave / Partition layer**
   cut the marquee (or the ROI) from all layers or the shown layer.
 

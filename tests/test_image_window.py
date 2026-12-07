@@ -1931,6 +1931,82 @@ class ImageWindowTests(MainWindowTestCase):
         self.app.processEvents()
         self.assertEqual(first.current_index, 1)
 
+    def test_linked_windows_say_so_in_their_badge(self) -> None:
+        # The user: "When two windows are linked add when active "Active/L"
+        # and to the linked inactive "L" on the right side".
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 10, 12)), name="badge-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 10, 12)), name="badge-second")
+        )
+        self.window.display_experiment_item(first_id)
+        first = self.window.stack_display_windows[first_id]
+        self.window.display_experiment_item(second_id)
+        second = self.window.stack_display_windows[second_id]
+        self.window.display_experiment_item(first_id)  # a third, unlinked
+        third = next(iter(self.window.additional_stack_display_windows.values()))
+        self.app.processEvents()
+
+        def badges() -> list[str]:
+            return [
+                window.lbl_active.text() if not window.lbl_active.isHidden() else ""
+                for window in (first, second, third)
+            ]
+
+        self.window._set_active_window(first_id, first)
+        self.assertEqual(badges(), ["Active", "", ""])
+        self.window._link_views(first.display_id, second.display_id)
+        self.assertEqual(badges(), ["Active/L", "L", ""])
+        self.assertIn("Linked view with badge-first", second.lbl_active.toolTip())
+        self.assertIn("act on this window", first.lbl_active.toolTip())
+        self.assertIn("Linked view with badge-second", first.lbl_active.toolTip())
+        # Clicking the other window of the pair swaps the badges; an unlinked
+        # window active leaves both with "L".
+        self.window._set_active_window(second_id, second)
+        self.assertEqual(badges(), ["L", "Active/L", ""])
+        self.window._set_active_window(first_id, third)
+        self.assertEqual(badges(), ["L", "L", "Active"])
+        # A rename reaches the partner's tooltip.
+        self.window.rename_experiment_item(second_id, "badge-renamed")
+        self.assertIn("badge-renamed", first.lbl_active.toolTip())
+        # Unlinked, the badges are as before; closing a linked window too.
+        self.window._unlink_view(first.display_id)
+        self.assertEqual(badges(), ["", "", "Active"])
+        self.window._link_views(first.display_id, second.display_id)
+        self.assertEqual(badges(), ["L", "L", "Active"])
+        second.close()
+        self.app.processEvents()
+        self.assertTrue(first.lbl_active.isHidden())
+
+    def test_the_linked_badge_never_widens_the_window(self) -> None:
+        first_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((3, 10, 12)), name="narrow-first")
+        )
+        second_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 10, 12)), name="narrow-second")
+        )
+        self.window.display_experiment_item(first_id)
+        first = self.window.stack_display_windows[first_id]
+        self.window.display_experiment_item(second_id)
+        second = self.window.stack_display_windows[second_id]
+        self.app.processEvents()
+        narrowest = first.minimumSizeHint().width()
+        first.resize(narrowest, first.height())
+        self.app.processEvents()
+        self.window._set_active_window(first_id, first)
+        self.window._link_views(first.display_id, second.display_id)
+        self.app.processEvents()
+        self.assertEqual(first.lbl_active.text(), "Active/L")
+        self.assertEqual(first.minimumSizeHint().width(), narrowest)
+        self.assertEqual(first.width(), narrowest)
+        self.assertEqual(
+            first.lbl_active.geometry().right(), first.toolbar.width() - 1
+        )
+        self.assertFalse(
+            first.lbl_active.geometry().intersects(first.btn_save_graph.geometry())
+        )
+
     def test_linked_view_uses_the_active_display_instance(self) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((3, 10, 12)), name="linked-duplicate")

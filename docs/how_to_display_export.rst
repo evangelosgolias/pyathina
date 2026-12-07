@@ -187,4 +187,5 @@ The Explore Images panel can link two display windows with matching X/Y units.
 After ``Linked view`` is enabled, panning or zooming either image applies the
 same calibrated view range to the other. Holding Shift while moving over an
 image shows a hollow marker at the corresponding physical position in the
-linked window.
+linked window. The badge at the right end of the toolbar shows the link:
+**Active/L** on the active window of the pair, **L** on the other.

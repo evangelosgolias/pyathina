@@ -93,6 +93,9 @@ LAUNCH_MAX_ELONGATION = 5.0
 # Data Browser's Remove.
 CLOSE_AND_REMOVE_SHORTCUT = "Ctrl+Backspace"
 
+# What the Active badge tells.
+ACTIVE_BADGE_TIP = "Operations and shortcuts act on this window."
+
 
 class RegionStatisticsDialog(QDialog):
     """Region statistics (Igor WaveStats) shown beside the image window."""
@@ -426,12 +429,15 @@ class StackDisplayWindow(QMainWindow):
             QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred,
         )
+        # The badge: "Active" on the window operations act on, "Active/L"
+        # when its view is also linked to another window's (Plot > Linked
+        # view), "L" on a linked window that is not the active one.
         self.lbl_active = QLabel("Active")
-        self.lbl_active.setToolTip(
-            "Operations and shortcuts act on this window."
-        )
+        self.lbl_active.setToolTip(ACTIVE_BADGE_TIP)
         set_label_role(self.lbl_active, "badge")
         self.lbl_active.hide()
+        self._badge_active = False
+        self._badge_partner: str | None = None
         # One toolbar row: contrast, histogram and copy, then the view
         # options; at its right end Save graph and the Active badge (on a
         # line of their own when the window is too narrow, so they never
@@ -1421,7 +1427,33 @@ class StackDisplayWindow(QMainWindow):
         )
 
     def set_active_indicator(self, active: bool) -> None:
-        self.lbl_active.setVisible(bool(active))
+        self._badge_active = bool(active)
+        self._update_badge()
+
+    def set_linked_indicator(self, partner: str | None) -> None:
+        """Show that the window's view is linked (Plot > Linked view) to
+        that of the window showing ``partner``, or not (None)."""
+        self._badge_partner = None if partner is None else str(partner)
+        self._update_badge()
+
+    def _update_badge(self) -> None:
+        """The badge at the right end of the toolbar: "Active", "Active/L",
+        "L", or none."""
+        active, partner = self._badge_active, self._badge_partner
+        if active:
+            text = "Active/L" if partner is not None else "Active"
+        else:
+            text = "L" if partner is not None else ""
+        tips = [ACTIVE_BADGE_TIP] if active else []
+        if partner is not None:
+            tips.append(
+                f"Linked view with {partner}: zoom and pan follow each other "
+                "(Plot > Linked view)."
+            )
+        if text:
+            self.lbl_active.setText(text)
+            self.lbl_active.setToolTip(" ".join(tips))
+        self.lbl_active.setVisible(bool(text))
 
     def set_analysis_annotation(
         self,

@@ -4390,6 +4390,8 @@ class MainWindow(
         displays = self._stack_displays_for_item(item.item_id)
         for display in displays:
             display.setWindowTitle(item.name)
+        if self._linked_views:
+            self._refresh_linked_badges()  # their tooltips name the partner
         display = (
             self._active_stack_display_window
             if self._active_stack_display_window in displays
@@ -10407,6 +10409,7 @@ class MainWindow(
             )
             in self._linked_views
         )
+        self._refresh_linked_badges()
         self._on_linked_view_range_changed(first_id)
         first_window = self._stack_display_for_key(first_id)
         second_window = self._stack_display_for_key(second_id)
@@ -10459,6 +10462,7 @@ class MainWindow(
             )
             in self._linked_views
         )
+        self._refresh_linked_badges()
 
     def _remap_linked_view_key(self, old_key: str, new_key: str) -> None:
         old_id = str(old_key)
@@ -10475,12 +10479,25 @@ class MainWindow(
             )
             in self._linked_views
         )
+        self._refresh_linked_badges()
 
     def _clear_all_linked_views(self) -> None:
         for item_id in list(self._linked_views):
             self._unlink_view(item_id)
         self._linked_views.clear()
         self.processing.set_linked_view_active(False)
+
+    def _refresh_linked_badges(self) -> None:
+        """Each image window's badge says whether its view is linked:
+        "Active/L" on the active window, "L" on the others."""
+        for key, window in self._all_stack_display_entries():
+            partner = self._stack_display_for_key(self._linked_views.get(str(key), ""))
+            item = (
+                self.experiment.get(str(partner.item_id))
+                if partner is not None
+                else None
+            )
+            window.set_linked_indicator(item.name if item is not None else None)
 
     def _on_linked_view_range_changed(self, source_id: str) -> None:
         if self._syncing_linked_view:

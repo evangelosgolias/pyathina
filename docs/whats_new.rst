@@ -12,6 +12,13 @@ Next release
 
 In the development version now, and in the next release on PyPI.
 
+New
+~~~
+
+* Linked image windows (**Plot > Linked view**) say so at the right end of
+  their toolbar: **Active/L** on the active window of the pair, **L** on
+  the other.
+
 Fixed
 ~~~~~
 
