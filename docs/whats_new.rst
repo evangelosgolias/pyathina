@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+New
+~~~
+
+* Right-click an image > **Show source data**: the Data Browser comes to
+  the front (also when it was minimized) with the image's dataset
+  selected, the folders on the way to it opened and its row scrolled into
+  view. It works from every window of an image, 4D data included, and
+  clears a name filter that hides the dataset.
+
 1.15.0 — 7 December 2026
 ------------------------
 

@@ -1565,6 +1565,30 @@ class WorkspaceDock(QWidget):
         self.reveal_item(tree_item)
         return True
 
+    def show_dataset(self, item_id: str) -> bool:
+        """Select this dataset alone, with the folders on the way to it
+        expanded and its row scrolled into view and focused (an image's
+        Show source data). A name filter that hides the row is cleared.
+        False when the dataset has no row."""
+        tree_item = self._browser_items.get(str(item_id))
+        if tree_item is None:
+            return False
+        hidden = tree_item
+        while hidden is not None and not hidden.isHidden():
+            hidden = hidden.parent()
+        if hidden is not None:  # left out by the name filter
+            self.hide_tree_filter()
+        self.reveal_item(tree_item)
+        # Only this row, even with ⇧ or ⌘ held when the command was chosen.
+        self.data_tree.setCurrentItem(
+            tree_item,
+            0,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        self.data_tree.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
+
     def _handle_data_double_click(
         self,
         tree_item: QTreeWidgetItem,

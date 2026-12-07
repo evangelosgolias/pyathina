@@ -684,10 +684,15 @@ class ImageWindowTests(MainWindowTestCase):
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
         start = entries.index("Drawing tools")
         self.assertEqual(
-            entries[start + 1 : start + 4],
-            ["----", "Remove backup", "Close and remove dataset…"],
+            entries[start + 1 : start + 5],
+            [
+                "Show source data",
+                "----",
+                "Remove backup",
+                "Close and remove dataset…",
+            ],
         )
-        remove_backup, close_remove = actions[start + 2], actions[start + 3]
+        remove_backup, close_remove = actions[start + 3], actions[start + 4]
         self.assertFalse(remove_backup.isEnabled())  # no backup yet
         self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
 
@@ -707,6 +712,102 @@ class ImageWindowTests(MainWindowTestCase):
         )
         menu.aboutToShow.emit()
         self.assertFalse(remove_backup.isEnabled())
+
+    def _show_source_data(self, display) -> None:
+        """Right-click the image > Show source data, with the Data Browser's
+        raise_ and activateWindow checked."""
+        menu = display.viewer.marquee.view_box.menu
+        menu.aboutToShow.emit()
+        with patch.object(
+            self.window, "raise_", wraps=self.window.raise_
+        ) as raised, patch.object(
+            self.window, "activateWindow", wraps=self.window.activateWindow
+        ) as activated:
+            self._trigger(menu, "Show source data")
+        self.app.processEvents()
+        raised.assert_called()
+        activated.assert_called()
+
+    def test_show_source_data_opens_the_folders_and_selects_the_dataset(self) -> None:
+        experiment = self.window.experiment
+        workspace = self.window.workspace
+        tree = workspace.data_tree
+        outer = experiment.create_folder("outer")
+        inner = experiment.create_folder("inner", parent_id=outer.folder_id)
+        other_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="other")
+        )
+        # Rows before it, so the tree has to scroll to show it.
+        for index in range(60):
+            experiment.add_stack(
+                ImageStack(np.zeros((1, 2, 2)), name=f"a{index:02d}"),
+                parent_id=inner.folder_id,
+            )
+        item = experiment.add_stack(
+            ImageStack(np.zeros((1, 3, 4)), name="deep"),
+            parent_id=inner.folder_id,
+        )
+        self.window._refresh_browser(select_id=other_id)
+        first = self.window.display_experiment_item(item.item_id)
+        second = self.window.display_experiment_item(item.item_id)
+        self.assertIsNot(first, second)
+        outer_row = workspace._browser_nodes[("folder", outer.folder_id)]
+        inner_row = workspace._browser_nodes[("folder", inner.folder_id)]
+        inner_row.setExpanded(False)
+        outer_row.setExpanded(False)
+        tree.setCurrentItem(workspace._browser_items[other_id])
+        # The Data Browser minimized, behind the image windows.
+        self.window.showMinimized()
+        self.app.processEvents()
+        self.assertTrue(self.window.isMinimized())
+
+        self._show_source_data(second)  # from the second window
+
+        row = workspace._browser_items[item.item_id]
+        self.assertTrue(outer_row.isExpanded())
+        self.assertTrue(inner_row.isExpanded())
+        self.assertIs(tree.currentItem(), row)
+        self.assertEqual(tree.selectedItems(), [row])
+        self.assertEqual(workspace.selected_item_ids(), [item.item_id])
+        self.assertTrue(tree.viewport().rect().contains(tree.visualItemRect(row)))
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(self.window.isMinimized())
+        self.assertEqual(
+            self.window.statusBar().currentMessage(),
+            f"Selected {experiment.item_path(item.item_id)} in the Data Browser.",
+        )
+
+    def test_show_source_data_of_a_4d_dataset_hidden_by_the_name_filter(self) -> None:
+        from tests.test_4d import hyper_stack
+
+        experiment = self.window.experiment
+        workspace = self.window.workspace
+        tree = workspace.data_tree
+        folder = experiment.create_folder("maps")
+        self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 4)), name="other")
+        )
+        item = experiment.add_stack(hyper_stack(name="hs"), parent_id=folder.folder_id)
+        self.assertTrue(item.is_4d)
+        self.window._refresh_browser()
+        display = self.window.display_experiment_item(item.item_id)
+        self.window.set_item_chunk(item.item_id, 2)
+        folder_row = workspace._browser_nodes[("folder", folder.folder_id)]
+        folder_row.setExpanded(False)
+        workspace.show_tree_filter()
+        workspace.edit_tree_filter.setText("other")
+        row = workspace._browser_items[item.item_id]
+        self.assertTrue(row.isHidden())
+
+        self._show_source_data(display)
+
+        self.assertEqual(workspace.edit_tree_filter.text(), "")
+        self.assertTrue(workspace.edit_tree_filter.isHidden())
+        self.assertFalse(row.isHidden())
+        self.assertTrue(folder_row.isExpanded())
+        self.assertIs(tree.currentItem(), row)
+        self.assertEqual(tree.selectedItems(), [row])
+        self.assertTrue(self.window.isVisible())
 
     def test_cmd_backspace_in_an_image_window_asks_to_remove_it(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -1527,16 +1628,16 @@ class ImageWindowTests(MainWindowTestCase):
             texts[:4],
             ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
         )
-        # The drawing tools, then the remove items, between lines of
-        # their own.
+        # The drawing tools and Show source data, then the remove items,
+        # between lines of their own.
         self.assertTrue(actions[4].isSeparator())
-        self.assertEqual(texts[5], "Drawing tools")
-        self.assertTrue(actions[6].isSeparator())
+        self.assertEqual(texts[5:7], ["Drawing tools", "Show source data"])
+        self.assertTrue(actions[7].isSeparator())
         self.assertEqual(
-            texts[7:9], ["Remove backup", "Close and remove dataset…"]
+            texts[8:10], ["Remove backup", "Close and remove dataset…"]
         )
-        self.assertTrue(actions[9].isSeparator())
-        self.assertEqual(texts[10], "View All")
+        self.assertTrue(actions[10].isSeparator())
+        self.assertEqual(texts[11], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

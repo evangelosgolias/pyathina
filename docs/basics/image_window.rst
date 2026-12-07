@@ -63,7 +63,9 @@ The mouse
    * - Right-click
      - Autoscale, Previous view, **Save current view** (the visible part as a
        new image ``<name>_view``, all layers), Apply saved ROI,
-       **Drawing tools** (:ref:`below <drawing>`), the two remove items
+       **Drawing tools** (:ref:`below <drawing>`), **Show source data** (the
+       Data Browser comes to the front with the image's dataset selected,
+       the folders on the way to it opened), the two remove items
        (:ref:`below <remove-from-window>`), then pyqtgraph's view and export
        options.
    * - ⌘T

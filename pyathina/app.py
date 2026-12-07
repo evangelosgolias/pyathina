@@ -10787,6 +10787,11 @@ class MainWindow(
                 self._update_drawing_tools_action(action, target)
             ),
         )
+        # Igor's Show source data: the dataset, selected in the Data Browser.
+        viewer.add_context_action(
+            "Show source data",
+            lambda i=item_id: self.show_source_data(i),
+        )
         # Igor athina's "Delete backup wave" and "Close and delete".
         viewer.add_context_separator()
         viewer.add_context_action(
@@ -10803,6 +10808,28 @@ class MainWindow(
             update=lambda action: show_shortcut_hint(
                 action, CLOSE_AND_REMOVE_SHORTCUT
             ),
+        )
+
+    def show_source_data(self, item_id: str) -> None:
+        """Igor's Show source data: the Data Browser comes to the front
+        (shown again if minimized) with the image's dataset selected, the
+        folders on the way to it expanded and its row scrolled into view."""
+        item = self.experiment.get(str(item_id))
+        if item is None:
+            self.statusBar().showMessage(
+                "This image's dataset is no longer in the experiment."
+            )
+            return
+        if not self.isVisible():
+            self.show()
+        self._bring_window_to_front(self)
+        if not self.workspace.show_dataset(item.item_id):
+            self._refresh_browser()  # no row yet: build the tree again
+            if not self.workspace.show_dataset(item.item_id):
+                return
+        self.statusBar().showMessage(
+            f"Selected {self.experiment.item_path(item.item_id)} in the "
+            "Data Browser."
         )
 
     @staticmethod

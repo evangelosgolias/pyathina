@@ -95,6 +95,11 @@ Everyday actions
    * - Find by name
      - Filter
      - ⇧⌘F
+   * - Find the dataset of an image
+     - Right-click the image > **Show source data**: the Data Browser comes
+       to the front with the dataset selected, its folders opened (a
+       filter that hides it is cleared)
+     -
 
 .. _edit-data:
 
