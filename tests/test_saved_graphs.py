@@ -486,28 +486,58 @@ class SavedGraphWindowTests(MainWindowTestCase):
         self.window._save_drawing_state(item_id, [TEXT, ARROW])
         self.save_graph(display)
         item = self.window.experiment.get(item_id)
-        self.assertIsNotNone(self.recreate("Graph"))  # unchanged: not asked
-        # Changed since it was saved: athina asks. Cancel opens nothing.
+
+        def shown(window) -> list[str]:
+            return [i.object_id for i in window.viewer.drawing_layer.items()]
+
+        def close(window) -> None:
+            window.close()
+            self.app.processEvents()
+
+        close(display)
+        first = self.recreate("Graph")  # unchanged: not asked
+        self.assertTrue(first.shows_image_drawing)
+        # Changed since it was saved. Beside the image's first window the
+        # recreated one draws apart, with the saved drawing as its own: no
+        # question, and the image's drawing stays.
         self.window._save_drawing_state(item_id, [TEXT, NOTE])
+        beside = self.recreate("Graph")
+        self.assertFalse(beside.shows_image_drawing)
+        self.assertEqual(shown(beside), ["t1", "a1"])
+        self.assertEqual(shown(first), ["t1", "n1"])
+        self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "n1"])
+        # With no window showing the image's drawing the new window is its
+        # first, so athina asks. Cancel opens nothing.
+        close(first)
         self.assertIsNone(self.recreate("Graph", choice=None))
         kept = self.recreate("Graph", choice="keep")
+        self.assertTrue(kept.shows_image_drawing)
         self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "n1"])
-        self.assertEqual(
-            [i.object_id for i in kept.viewer.drawing_layer.items()], ["t1", "n1"]
-        )
+        self.assertEqual(shown(kept), ["t1", "n1"])
+        close(kept)
         put_back = self.recreate("Graph", choice="put_back")
         self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "a1"])
-        windows = self.window._stack_displays_for_item(item_id)
-        self.assertEqual(len(windows), 4)
-        for window in windows:  # a drawing is its dataset's
-            self.assertEqual(
-                [i.object_id for i in window.viewer.drawing_layer.items()],
-                ["t1", "a1"],
-            )
+        self.assertEqual(shown(put_back), ["t1", "a1"])
+        self.assertEqual(shown(beside), ["t1", "a1"])  # its own, as it was
         # One step that ⌘Z (drawing tools open) undoes in the new window.
         self.assertTrue(put_back.viewer.drawing_layer.can_undo())
         put_back.viewer.drawing_layer.undo()
         self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1", "n1"])
+        self.assertEqual(shown(beside), ["t1", "a1"])
+
+    def test_a_graph_of_a_second_window_keeps_its_own_drawing(self) -> None:
+        item_id, display = self.show_image()
+        self.window._save_drawing_state(item_id, [TEXT])
+        second = self.window.display_experiment_item(item_id)
+        second.viewer.drawing_layer.add_record(dict(ARROW))
+        record, _ask = self.save_graph(second)
+        self.assertEqual(ids(record["drawing"]), ["a1"])
+        recreated = self.recreate("Graph")  # beside the first: its own again
+        self.assertEqual(
+            [i.object_id for i in recreated.viewer.drawing_layer.items()], ["a1"]
+        )
+        item = self.window.experiment.get(item_id)
+        self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1"])
 
     def test_the_chunk_of_4d_data_comes_back(self) -> None:
         item_id, display = self.show_image("hs", shape=(3, 4, 20, 24))

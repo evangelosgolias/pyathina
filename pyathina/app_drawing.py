@@ -165,15 +165,24 @@ class DrawingMixin:
             target.clear()
             target.update(attrs)
 
-    def _save_drawing_state(self, item_id: str, records) -> None:
+    def _save_drawing_state(self, item_id: str, records, window=None) -> None:
         """Keep the drawing in the dataset's metadata: the objects under the
         drawing key, the measurement marks under theirs; the saved profiles'
         marks with the saved profiles. The dataset's other windows show the
-        change."""
+        change. A ``window`` that draws apart (a second window of the image)
+        keeps its own drawing; only its saved profiles' marks are the
+        image's."""
         item = self.experiment.get(str(item_id))
         if item is None or item.stack is None or not isinstance(records, list):
             return
         self._store_profile_marks(item.item_id, records)
+        if window is not None and not window.shows_image_drawing:
+            for other in self._stack_displays_for_item(item.item_id):
+                if other is not window:
+                    other.load_drawing()  # the saved profiles' marks
+            # Kept with the experiment's layout of its windows.
+            self._mark_experiment_layout_dirty("layout:window drawing")
+            return
         records = [
             record for record in records
             if not (isinstance(record, dict) and record.get("kind") == PROFILE_KIND)

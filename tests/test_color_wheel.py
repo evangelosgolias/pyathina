@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -138,6 +140,95 @@ class ColorWheelWindowTests(MainWindowTestCase):
             DRAWING_METADATA_KEY,
             self.window.experiment.get(self.item_id).stack.data_array.attrs,
         )
+
+    def second_window(self):
+        """Open the image in a second window."""
+        second = self.window.display_experiment_item(self.item_id)
+        self.app.processEvents()
+        return second
+
+    @staticmethod
+    def ids(layer) -> list[str]:
+        return [record["id"] for record in layer.records()]
+
+    def test_a_second_window_of_the_image_has_its_own_drawing(self) -> None:
+        # The bug: a wheel added in one window showed in every window of the
+        # image, and deleting it in one deleted it in all.
+        self._add("-90", "90")
+        [wheel] = self.wheels()
+        second = self.second_window()
+        other = second.viewer.drawing_layer
+        self.assertTrue(self.display.shows_image_drawing)
+        self.assertFalse(second.shows_image_drawing)
+        self.assertEqual(other.records(), [])  # it starts empty
+        other.add_record({
+            "id": "w2", "kind": "colorwheel", "pin": "window",
+            "points": [[0.97, 0.035]], "anchor": [1.0, 0.0],
+            "first": 0.0, "last": 180.0,
+        })
+        attrs = self.window.experiment.get(self.item_id).stack.data_array.attrs
+        # The image keeps only the first window's wheel.
+        self.assertEqual([r["id"] for r in attrs[DRAWING_METADATA_KEY]], [wheel["id"]])
+        self.assertEqual(self.ids(self.layer), [wheel["id"]])
+        self.assertTrue(self.window._experiment_layout_dirty)  # to be saved
+        # Deleting either wheel leaves the other window's alone.
+        self.layer.select([wheel["id"]])
+        self.layer.delete_selected()
+        self.assertEqual(self.wheels(), [])
+        self.assertNotIn(DRAWING_METADATA_KEY, attrs)
+        self.assertEqual(self.ids(other), ["w2"])
+        self.layer.undo()
+        other.select(["w2"])
+        other.delete_selected()
+        self.assertEqual(other.records(), [])
+        self.assertEqual(self.ids(self.layer), [wheel["id"]])
+        self.assertEqual([r["id"] for r in attrs[DRAWING_METADATA_KEY]], [wheel["id"]])
+
+    def test_the_image_drawing_goes_to_the_next_window_opened(self) -> None:
+        self._add("-90", "90")
+        second = self.second_window()
+        second.viewer.drawing_layer.add_record(
+            {"id": "t2", "kind": "text", "points": [[5.0, 5.0]], "text": "second"}
+        )
+        self.display.close()
+        self.app.processEvents()
+        # The second window keeps its own drawing.
+        self.assertEqual(self.ids(second.viewer.drawing_layer), ["t2"])
+        self.assertFalse(second.shows_image_drawing)
+        # The next window opened is the one that shows the image's drawing.
+        third = self.window.display_experiment_item(self.item_id)
+        self.assertTrue(third.shows_image_drawing)
+        self.assertEqual(
+            [r["kind"] for r in third.viewer.drawing_layer.records()], ["colorwheel"]
+        )
+
+    def test_the_experiment_keeps_each_window_with_its_drawing(self) -> None:
+        self._add("-90", "90")
+        [wheel] = self.wheels()
+        second = self.second_window()
+        second.viewer.drawing_layer.add_record(
+            {"id": "t2", "kind": "text", "points": [[5.0, 5.0]], "text": "second"}
+        )
+        display_id = second.display_id
+        self.window._suppress_close_save_prompt = True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "windows.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            with patch.object(
+                self.window,
+                "_confirm_replace_experiment_with_unsaved_changes",
+                return_value=True,
+            ):
+                self.window.create_new_experiment()
+                self.assertEqual(self.window._stack_displays_for_item(self.item_id), [])
+                self.assertTrue(self.window.open_experiment_file(path))
+        self.app.processEvents()
+        first = self.window.stack_display_windows[self.item_id]
+        restored = self.window.additional_stack_display_windows[display_id]
+        self.assertTrue(first.shows_image_drawing)
+        self.assertEqual(self.ids(first.viewer.drawing_layer), [wheel["id"]])
+        self.assertFalse(restored.shows_image_drawing)
+        self.assertEqual(self.ids(restored.viewer.drawing_layer), ["t2"])
 
     def test_wheel_uses_the_image_colors(self) -> None:
         self._add("-90", "90")

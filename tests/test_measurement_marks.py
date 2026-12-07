@@ -386,6 +386,14 @@ class MarkWindowTests(MainWindowTestCase):
             for window in self.window.additional_stack_display_windows.values()
             if window.item_id == self.item_id
         )
+        # It draws apart from the first: a text and a calibrated mark of its own.
+        other_layer = other.viewer.drawing_layer
+        other_layer.add_record({
+            "id": "t2", "kind": "text", "points": [[5, 5]], "text": "y"
+        })
+        other_layer.add_record(
+            mark_to_drawing({**calibrated, "id": "m2"}), select=False
+        )
         dialog = MagicMock()
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.scaling.return_value = (
@@ -409,16 +417,24 @@ class MarkWindowTests(MainWindowTestCase):
         self.assertEqual(values["points"][:2], [(2.0, 4.0), (8.0, 12.0)])
         self.assertAlmostEqual(values["raw_distance"], 10.0)
         self.assertAlmostEqual(values["scaled_distance"], 2.5)
-        # The other window shows the new scale too, and keeps it on an edit.
+        # The other window shows the new scale too, and its own drawing
+        # stays on its pixels as well: the text moves, the mark keeps its
+        # calibrated value.
         self.assertEqual(float(other.stack.x_coords[-1]), 20.0)
-        self.assertEqual(
-            other.viewer.drawing_layer.item("t").record["points"], [[10.0, 10.0]]
-        )
-        other.viewer.drawing_layer.select(["t"])
-        self.assertTrue(other.viewer.drawing_layer.nudge(1.0, 0.0))
-        (x, y), = self.attrs()[DRAWING_METADATA_KEY][0]["points"]
+        self.assertIsNone(other_layer.item("t"))  # the first window's
+        self.assertEqual(other_layer.item("t2").record["points"], [[10.0, 10.0]])
+        self.assertEqual(other_layer.item("m2").label_text(), "D = 2.5 nm")
+        # An edit there changes its own drawing, not the image's.
+        other_layer.select(["t2"])
+        self.assertTrue(other_layer.nudge(1.0, 0.0))
+        (x, y), = next(r for r in other.own_drawing if r["id"] == "t2")["points"]
         self.assertLess(abs(x - 10.0), 1.0)
+        self.assertNotEqual(x, 10.0)
         self.assertEqual(y, 10.0)
+        self.assertEqual(
+            [r["id"] for r in self.attrs()[DRAWING_METADATA_KEY]], ["t"]
+        )
+        self.assertEqual(self.attrs()[DRAWING_METADATA_KEY][0]["points"], [[10.0, 10.0]])
 
     def test_the_drawing_tools_call_off_a_pending_profile(self) -> None:
         # Z-profile without an area arms a rectangle; the drawing tools stop
@@ -437,7 +453,7 @@ class MarkWindowTests(MainWindowTestCase):
         self.display.viewer.drawing_layer.set_active(True)
         self.assertIsNone(self.window._pending_background_removal)
 
-    def test_stacking_order_reaches_other_windows_and_stays(self) -> None:
+    def test_stacking_order_stays_and_a_second_window_draws_apart(self) -> None:
         self.window.start_active_measurement("distance")
         first, second, _corner = self.display.viewer.measurement_targets
         first.setPos(1.0, 2.0)
@@ -454,12 +470,13 @@ class MarkWindowTests(MainWindowTestCase):
             for window in self.window.additional_stack_display_windows.values()
             if window.item_id == self.item_id
         )
+        # The second window starts with a drawing of its own: empty.
         other_layer = other.viewer.drawing_layer
-        self.assertEqual([i.object_id for i in other_layer.items()], [mark, "r"])
+        self.assertEqual([i.object_id for i in other_layer.items()], [])
         layer.select([mark])
         layer.bring_to_front()
         self.assertEqual([i.object_id for i in layer.items()], ["r", mark])
-        self.assertEqual([i.object_id for i in other_layer.items()], ["r", mark])
+        self.assertEqual([i.object_id for i in other_layer.items()], [])
         self.assertTrue(layer.can_undo())
         # Opened again, the image shows the same order.
         other.close()

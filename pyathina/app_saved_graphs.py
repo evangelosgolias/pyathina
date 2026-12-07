@@ -154,8 +154,9 @@ class SavedGraphsMixin:
             "dataset_name": item.name,
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             **self._image_window_state(window),
-            # The dataset's own drawing (its saved profiles keep their marks).
-            "drawing": saved_records(item.stack.data_array.attrs),
+            # The window's drawing: the image's, or the window's own when it
+            # draws apart (the saved profiles keep their marks).
+            "drawing": window.drawing_records(),
         }
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
@@ -173,9 +174,11 @@ class SavedGraphsMixin:
     # ------------------------------------------------------------ recreate
     def recreate_saved_graph(self, name: str) -> StackDisplayWindow | None:
         """Open a new window of the saved graph's dataset as it was saved.
-        A drawing belongs to its dataset, so when the dataset's drawing
-        changed since, the user chooses: the saved drawing back (one undo
-        step in the new window), the drawing as it is, or nothing."""
+        Beside a window that shows the image's drawing, the new window draws
+        apart, with the saved drawing as its own. Otherwise it shows the
+        image's drawing, so when that changed since, the user chooses: the
+        saved drawing back (one undo step in the new window), the drawing as
+        it is, or nothing."""
         record = graphs.find_graph(self.experiment.metadata, name)
         if record is None:
             return None
@@ -189,9 +192,16 @@ class SavedGraphsMixin:
                 "is no longer in this experiment.",
             )
             return None
-        drawing = normalize_records(record.get("drawing"))
+        drawing = [
+            existing for existing in normalize_records(record.get("drawing"))
+            if existing.get("kind") != PROFILE_KIND
+        ]
+        apart = any(
+            other.shows_image_drawing
+            for other in self._stack_displays_for_item(item.item_id)
+        )
         put_back = False
-        if drawing != saved_records(item.stack.data_array.attrs):
+        if not apart and drawing != saved_records(item.stack.data_array.attrs):
             choice = graphs.ask_drawing_choice(self, name, item.name)
             if choice is None:
                 return None
@@ -205,7 +215,9 @@ class SavedGraphsMixin:
         if window is None:
             return None
         self._restore_image_window_state(window, record)
-        if put_back:
+        if apart:
+            window.use_own_drawing(drawing)
+        elif put_back:
             layer = window.viewer.drawing_layer
             marks = [
                 existing for existing in layer.records()

@@ -5,6 +5,7 @@ its toolbar, frame slider and tools, and the windows shown beside it
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -46,7 +47,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.drawing import coordinate_map, saved_records
+from pyathina.drawing import (
+    PROFILE_KIND,
+    coordinate_map,
+    normalize_records,
+    rescaled_drawing,
+    saved_records,
+    with_drawing,
+)
 from pyathina.export_dialogs import DisplayImageExportDialog
 from pyathina.formatting import compact_number, parse_finite_range
 from pyathina.icons import set_icon
@@ -255,6 +263,8 @@ class StackDisplayWindow(QMainWindow):
         stack: ImageStack,
         title: str,
         parent=None,
+        *,
+        own_drawing: list[dict] | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -265,6 +275,13 @@ class StackDisplayWindow(QMainWindow):
         # () -> [{"mark_id", "geometry", "source", "text", "default_text",
         # "style", "hidden"}, …] (see ImageViewer.profile_mark_record).
         self.profile_marks: Callable[[], list[dict]] | None = None
+        # What the window draws on: None for the image's drawing (kept in
+        # its metadata, shown by the first window open on the image), else
+        # the window's own records (a second window of the image draws apart
+        # from the first; the experiment's layout keeps them).
+        self.own_drawing: list[dict] | None = (
+            None if own_drawing is None else self._without_profile_marks(own_drawing)
+        )
         self._contrast_mode = "mean_sigma"
         self._has_contrast_levels = False
         # The pixels the contrast was last taken from (contrast_region_key).
@@ -1067,13 +1084,60 @@ class StackDisplayWindow(QMainWindow):
         if np.isfinite(low) and np.isfinite(high):
             self.viewer.hist.setLevels(float(low), float(high))
 
+    @staticmethod
+    def _without_profile_marks(records) -> list[dict]:
+        """Drawing records without the saved profiles' marks (those are
+        the image's, in every window)."""
+        return [
+            record for record in normalize_records(records)
+            if record.get("kind") != PROFILE_KIND
+        ]
+
+    @property
+    def shows_image_drawing(self) -> bool:
+        """Whether the window shows and edits the image's own drawing (the
+        first window open on the image), not one of its own."""
+        return self.own_drawing is None
+
+    def use_own_drawing(self, records) -> None:
+        """Draw apart from the image: show ``records`` as the window's own
+        drawing (a second window of the image, or one restored as such)."""
+        self.own_drawing = self._without_profile_marks(records)
+        self.load_drawing()
+
+    def use_image_drawing(self) -> None:
+        """Show and edit the image's own drawing (kept in its metadata)."""
+        self.own_drawing = None
+        self.load_drawing()
+
+    def drawing_records(self) -> list[dict]:
+        """What the window shows as its drawing, without the saved
+        profiles' marks: the image's or its own."""
+        if self.own_drawing is None:
+            return saved_records(self.stack.data_array.attrs)
+        return copy.deepcopy(self.own_drawing)
+
+    def rescale_own_drawing(self, old_axes, new_axes) -> None:
+        """Set scaling of the image (``old_axes`` and ``new_axes``: its x
+        and y values before and after): the window's own drawing stays on
+        its pixels, as the image's does."""
+        if not self.own_drawing:
+            return
+        units = self._measurement_units()
+        moved = rescaled_drawing(
+            with_drawing({}, self.own_drawing, units), old_axes, new_axes, units
+        )
+        if moved is not None:
+            self.own_drawing = saved_records(moved)
+            self.load_drawing()
+
     def load_drawing(self) -> None:
-        """Show the dataset's saved drawing: text, shapes, scale bars, color
-        wheels (one saved before they were drawing objects shows as one),
-        measurement marks and the marks of its saved profiles (under the
-        rest). Unchanged records are left alone, so the order, selection and
-        undo steps stay."""
-        saved = saved_records(self.stack.data_array.attrs)
+        """Show the drawing: the image's saved one (text, shapes, scale
+        bars, color wheels (one saved before they were drawing objects shows
+        as one) and measurement marks), or the window's own, and the marks
+        of the image's saved profiles (under the rest). Unchanged records
+        are left alone, so the order, selection and undo steps stay."""
+        saved = self.drawing_records()
         layer = self.viewer.drawing_layer
         layer.x_units = self.stack.axis_units("x").strip()
         layer.mark_units = self._measurement_units()
@@ -1100,8 +1164,12 @@ class StackDisplayWindow(QMainWindow):
             layer.relayout()  # labels follow the units
 
     def _drawing_records_changed(self, records) -> None:
-        """The drawing or a mark changed: keep it with the dataset."""
+        """The drawing or a mark changed: keep it with the dataset, or with
+        the window when it draws apart (the saved profiles' marks go to the
+        dataset either way)."""
         self._update_marking_buttons()
+        if self.own_drawing is not None:
+            self.own_drawing = self._without_profile_marks(records)
         self.drawing_changed.emit(self.item_id, records)
 
     def measurement_marks(self) -> list[dict]:

@@ -2263,12 +2263,38 @@ class MainWindow(
     def _view_range_state(view_range) -> list[list[float]]:
         return WorkspaceLayoutController.view_range_state(view_range)
 
+    def _layout_window_state(self, window: StackDisplayWindow) -> dict:
+        """An image window in an experiment's layout: its state, and its
+        own drawing when it draws apart from the image."""
+        state = self._image_window_state(window)
+        if not window.shows_image_drawing:
+            state["own_drawing"] = window.drawing_records()
+        return state
+
+    @staticmethod
+    def _keep_in_layout(window: StackDisplayWindow) -> bool:
+        """An open image window goes into the layout; one hidden by a
+        space too when it has a drawing of its own (else it would be lost)."""
+        return window.isVisible() or bool(
+            window.own_drawing and getattr(window, "_hidden_by_spaces_view", False)
+        )
+
     def _current_workspace_layout_state(self) -> dict:
         windows = {}
         for item_id, window in self.stack_display_windows.items():
-            if not window.isVisible():
+            if not self._keep_in_layout(window):
                 continue
-            windows[str(item_id)] = self._image_window_state(window)
+            windows[str(item_id)] = self._layout_window_state(window)
+        # The other windows of images (a second window of one image).
+        more_windows = [
+            {
+                "item_id": str(window.item_id),
+                "display_id": str(display_id),
+                **self._layout_window_state(window),
+            }
+            for display_id, window in self.additional_stack_display_windows.items()
+            if self._keep_in_layout(window)
+        ]
         profile_windows = {
             profile_id: {
                 "item_id": str(window.item_id),
@@ -2294,6 +2320,7 @@ class MainWindow(
             "schema_version": 1,
             "active_item_id": self.active_window_id,
             "windows": windows,
+            "more_windows": more_windows,
             "profile_windows": profile_windows,
             "profile_overviews": overview_windows,
             "live_profiles": self._live_profile_layout_state(),
@@ -2339,6 +2366,34 @@ class MainWindow(
             if window is None or not isinstance(state, dict):
                 continue
             self._restore_image_window_state(window, state)
+            self._restore_window_drawing(window, state)
+        more_windows = layout.get("more_windows", [])
+        for state in more_windows if isinstance(more_windows, list) else []:
+            if not isinstance(state, dict):
+                continue
+            item = self.experiment.get(str(state.get("item_id", "")))
+            if item is None or item.stack is None:
+                continue
+            window = self.display_experiment_item(
+                item.item_id, display_id=state.get("display_id")
+            )
+            if window is None:
+                continue
+            self._restore_image_window_state(window, state)
+            self._restore_window_drawing(window, state)
+
+    def _restore_window_drawing(self, window: StackDisplayWindow, state: dict) -> None:
+        """Give a restored window the drawing it had: its own, or the
+        image's (unless another window of the image shows that already)."""
+        own = state.get("own_drawing")
+        if isinstance(own, list):
+            window.use_own_drawing(own)
+        elif not window.shows_image_drawing and not any(
+            other.shows_image_drawing
+            for other in self._stack_displays_for_item(window.item_id)
+            if other is not window
+        ):
+            window.use_image_drawing()
 
     def _restore_current_workspace_layout(self) -> None:
         layout = self.experiment.metadata.get(
@@ -5016,6 +5071,7 @@ class MainWindow(
             self._refresh_views_of_item(item)  # every window of the image
             for window in self._stack_displays_for_item(item.item_id):
                 window.rescale_measurement(old_xy, new_xy)  # Measure too
+                window.rescale_own_drawing(old_xy, new_xy)  # a second window's
         else:
             assert item.profile is not None
             profile = item.profile.copy(deep=True)
@@ -5836,15 +5892,19 @@ class MainWindow(
         if answer == QMessageBox.StandardButton.Yes:
             display.clear_measurement_annotations()
 
-    def _save_image_measurement(self, item_id: str, record) -> None:
-        """A mark was made (the drawing already saved it)."""
+    def _save_image_measurement(self, item_id: str, record, window=None) -> None:
+        """A mark was made (the drawing already saved it: with the image,
+        or with a window that draws apart)."""
         item = self.experiment.get(str(item_id))
         if item is None or not isinstance(record, dict):
             return
-        self.statusBar().showMessage(
-            f"Saved {record.get('type', 'measurement')} marking in "
-            f"{item.name} metadata."
-        )
+        kind = record.get("type", "measurement")
+        if window is not None and not window.shows_image_drawing:
+            self.statusBar().showMessage(
+                f"Saved {kind} marking in this window's own drawing of {item.name}."
+            )
+            return
+        self.statusBar().showMessage(f"Saved {kind} marking in {item.name} metadata.")
 
     def _info_cursor_window(self):
         """The window ⌘I works on: the front window when it has an image or
@@ -8910,9 +8970,14 @@ class MainWindow(
         self._refresh_browser(select_id=item.item_id)
         return item
 
-    def display_experiment_item(self, item_id: str) -> StackDisplayWindow | None:
+    def display_experiment_item(
+        self, item_id: str, *, display_id: str | None = None
+    ) -> StackDisplayWindow | None:
         """Open a new independent graph window for an experiment dataset;
-        the image window it opened (None for a saved profile)."""
+        the image window it opened (None for a saved profile). The first
+        window open on an image shows the image's drawing; another one
+        opened beside it starts with a drawing of its own. ``display_id``:
+        the id a second window had (an experiment's layout restores it)."""
         item = self.experiment.get(item_id)
         if item is None:
             return None
@@ -8920,22 +8985,32 @@ class MainWindow(
             self.display_saved_profile(item)
             return None
         assert item.stack is not None
+        shown_elsewhere = any(
+            other.shows_image_drawing
+            for other in self._stack_displays_for_item(item.item_id)
+        )
         window = StackDisplayWindow(
             item.item_id,
             item.stack,
             item.name,
             self,
+            own_drawing=[] if shown_elsewhere else None,
         )
         window.viewer.set_xps_trace_changed_callback(
             lambda x, y, target=window: (
                 self._on_xps_trace_marker_moved(target, x, y)
             )
         )
-        display_id = (
-            item.item_id
-            if item.item_id not in self.stack_display_windows
-            else f"{item.item_id}:display:{uuid.uuid4().hex}"
-        )
+        wanted_id = str(display_id or "")
+        if item.item_id not in self.stack_display_windows:
+            display_id = item.item_id
+        elif (
+            wanted_id.startswith(f"{item.item_id}:display:")
+            and wanted_id not in self.additional_stack_display_windows
+        ):
+            display_id = wanted_id
+        else:
+            display_id = f"{item.item_id}:display:{uuid.uuid4().hex}"
         window.display_id = display_id
         window.closed.connect(
             lambda _item_id, target=window: (
@@ -8988,7 +9063,11 @@ class MainWindow(
         window.profile_overview_requested.connect(
             self.show_saved_profiles_overview
         )
-        window.measurement_saved.connect(self._save_image_measurement)
+        window.measurement_saved.connect(
+            lambda saved_item_id, record, target=window: (
+                self._save_image_measurement(saved_item_id, record, window=target)
+            )
+        )
         window.close_and_remove_requested.connect(self.close_and_remove_dataset)
         window.save_graph_requested.connect(
             lambda _item_id, target=window: self.save_graph(target)
@@ -9006,7 +9085,11 @@ class MainWindow(
                 item_id
             )
         )
-        window.drawing_changed.connect(self._save_drawing_state)
+        window.drawing_changed.connect(
+            lambda changed_item_id, records, target=window: (
+                self._save_drawing_state(changed_item_id, records, window=target)
+            )
+        )
         window.drawing_stopped.connect(self._on_display_drawing_stopped)
         window.signals.left_clicked.connect(
             lambda x, y, item_id=item.item_id: (

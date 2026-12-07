@@ -42,6 +42,12 @@ Fixed
   curves with T = 1. Both now fit such curves exactly.
 * **All chunks** of a 4D dataset is kept in the experiment file; reopened,
   processing went back to the chunk shown.
+* A second window of an image showed the first window's drawing, and a
+  color wheel or text deleted in one window went from the other too. The
+  image's drawing now shows in the first window open on it; another window
+  starts empty and draws apart. Its drawing is saved with the experiment's
+  windows and in saved graphs (the experiment now restores every image
+  window, not one per image).
 * Console (Igor Pro emulation), checked in Igor Pro 9.05:
 
   - ``WaveStats``: ``V_minloc`` and ``V_maxloc`` of a wave of two or more

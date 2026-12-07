@@ -240,7 +240,13 @@ corner to resize it (it stays round); double-click it to change the values.
 
 Drawings belong to the dataset: they show on every layer (marks on their
 own), are saved with the experiment, and are copied and exported with the
-image (without the selection handles). An FFT leaves them out. A new image made from this one
+image (without the selection handles). The dataset's drawing shows in the
+first window open on it. Another window of the same dataset opened beside
+it starts empty and draws apart: what you draw or delete there leaves the
+first window and the dataset alone. Its drawing is saved with the
+experiment's windows and in a saved graph of it, and goes when you close
+that window; the next window opened when none shows the dataset's drawing
+shows it again. An FFT leaves drawings out. A new image made from this one
 (an average, a saved layer, an operation's result) keeps the scale bar and
 the color wheel, which are still true there, but not the text and shapes;
 **Duplicate** keeps everything. Saved-profile marks belong to their saved
@@ -282,10 +288,12 @@ the dataset is renamed. A graph whose dataset was removed stays in the
 list, greyed out, until you delete it with **Plot > Saved graphs > Delete**,
 which asks first.
 
-A drawing belongs to its dataset, and every window of the dataset shows it.
-So when the dataset's drawing changed after the graph was saved, athina
-asks first: **Put back saved drawing** (⌘Z with the drawing tools open
-undoes it), **Keep current drawing**, or **Cancel**.
+A saved graph keeps the drawing of its window. Opened beside a window that
+shows the dataset's drawing, the new window draws apart with the saved
+drawing. Otherwise it shows the dataset's drawing, so when that changed
+after the graph was saved, athina asks first: **Put back saved drawing**
+(⌘Z with the drawing tools open undoes it), **Keep current drawing**, or
+**Cancel**.
 
 Saved graphs are saved with the experiment and come back when you open it
 again; a new experiment starts with none.
