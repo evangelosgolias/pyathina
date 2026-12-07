@@ -1021,24 +1021,33 @@ def _time_fn(call):
     return datetime.now().strftime("%I:%M:%S %p").lstrip("0")
 
 
+_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December",
+)
+_DAY_NAMES = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+
+
 @igor("Secs2Date", "n,n,s?", returns="s")
 def _secs2date(call, seconds, fmt, sep="-"):
     """Secs2Date(seconds, format [, sep]): date of an Igor time (seconds since 1904; -2: YYYY-MM-DD with sep)"""
-    moment = _igor_moment(seconds)
-    if moment is None:
+    date = _igor_date(seconds)
+    if date is None:
         return ""
+    year, month, day, weekday = date
     fmt = int(fmt)
     if fmt == -2:
-        return sep.join((f"{moment.year:04d}", f"{moment.month:02d}", f"{moment.day:02d}"))
+        # Four characters at least, the sign included: 0005, -005, 12000.
+        return sep.join((f"{year:04d}", f"{month:02d}", f"{day:02d}"))
     if fmt == -1:
-        # Fixed length, with the day of the week: 1 Sunday … 7 Saturday.
-        weekday = moment.isoweekday() % 7 + 1
-        return f"{moment.day:02d}/{moment.month:02d}/{moment.year:04d} ({weekday})"
+        # Fixed length, with the day of the week: 1 Sunday … 7 Saturday;
+        # the year padded with spaces, as Igor's ("04/03/   5 (6)").
+        return f"{day:02d}/{month:02d}/{year:4d} ({weekday})"
     if fmt == 0:
-        return f"{moment.month}/{moment.day}/{moment.year % 100:02d}"
+        return f"{month}/{day}/{year % 100:02d}"
     if fmt == 1:
-        return f"{moment:%A, %B} {moment.day}, {moment.year}"
-    return f"{moment:%a, %b} {moment.day}, {moment.year}"
+        return f"{_DAY_NAMES[weekday - 1]}, {_MONTH_NAMES[month - 1]} {day}, {year}"
+    return f"{_DAY_NAMES[weekday - 1][:3]}, {_MONTH_NAMES[month - 1][:3]} {day}, {year}"
 
 
 @igor("Secs2Time", "n,n,n?", returns="s")
@@ -1053,18 +1062,23 @@ def _secs2time(call, seconds, fmt, digits=0):
     # Fractional seconds only with formats 3 and 5, as in Igor.
     digits = max(0, min(int(digits), 9)) if fmt in (3, 5) else 0
     span = abs(seconds) if elapsed else seconds % 86400.0
-    span = round(span, digits) if digits else float(math.floor(span))
-    if not elapsed:
-        span %= 86400.0
-    hours, rest = divmod(span, 3600.0)
-    minutes, secs = divmod(rest, 60.0)
+    # As Igor: the whole seconds are cut down, never rounded up, and the
+    # fraction is rounded to its digits but stops at .99…9 (59.996 s with 2
+    # digits is 00:00:59.99, not 00:01:00.00).
+    whole = math.floor(span)
+    fraction = f"{span - whole:.{digits}f}" if digits else ""
+    if fraction.startswith("1"):
+        fraction = "0." + "9" * digits
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
     if fmt in (0, 1):
         text = f"{int(hours) % 12 or 12}:{int(minutes):02d}"
     else:
-        sign = "-" if elapsed and seconds < 0 and span > 0 else ""
+        # Every negative elapsed time has its sign, even one under a second.
+        sign = "-" if elapsed and seconds < 0 else ""
         text = f"{sign}{int(hours):02d}:{int(minutes):02d}"
     if with_seconds:
-        text += ":" + (f"{secs:0{3 + digits}.{digits}f}" if digits else f"{int(secs):02d}")
+        text += f":{int(secs):02d}" + fraction[1:]
     if fmt in (0, 1):
         text += " AM" if hours < 12 else " PM"
     return text
@@ -1104,18 +1118,39 @@ def _days_from_civil(year: int, month: int, day: int) -> int:
 _DAYS_TO_1904 = _days_from_civil(1904, 1, 1)
 
 
-def _igor_moment(seconds):
-    """The date and time of an Igor time (seconds since 1904-01-01), or
-    None outside the dates Python knows (years 1 to 9999)."""
-    from datetime import timedelta
+def _civil_from_days(days: int) -> tuple[int, int, int]:
+    """The date of the proleptic Gregorian calendar ``days`` after
+    1970-01-01 (astronomical years: 0 is 1 BC), for any year; the inverse of
+    _days_from_civil."""
+    days += 719468
+    era = days // 146097
+    day_of_era = days - era * 146097
+    year_of_era = (
+        day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096
+    ) // 365
+    day_of_year = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)
+    shifted_month = (5 * day_of_year + 2) // 153
+    day = day_of_year - (153 * shifted_month + 2) // 5 + 1
+    month = shifted_month + 3 if shifted_month < 10 else shifted_month - 9
+    return year_of_era + era * 400 + (month <= 2), month, day
 
+
+def _igor_date(seconds):
+    """(year, month, day, weekday 1 Sunday … 7 Saturday) of an Igor time
+    (seconds since 1904-01-01), with Igor's years (no year 0: -1 is 1 BC),
+    or None outside the years Igor's dates reach (-32768 to 32767).
+    (Python's datetime, used before, stopped at 1 to 9999.)"""
     seconds = float(seconds)
     if not math.isfinite(seconds):
         return None
-    try:
-        return datetime(1904, 1, 1) + timedelta(seconds=seconds)
-    except OverflowError:
+    days = math.floor(seconds / 86400.0) + _DAYS_TO_1904
+    year, month, day = _civil_from_days(days)
+    if year <= 0:
+        year -= 1
+    if not -32768 <= year <= 32767:
         return None
+    # 1970-01-01, day 0, was a Thursday: 5.
+    return year, month, day, (days + 4) % 7 + 1
 
 
 # -------------------------------------------------------- objects and folders

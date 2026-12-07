@@ -99,6 +99,59 @@ class CorrelationAlignmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             estimate_shift_correlation(np.ones((32, 32)), self._window_of_moved_image(0, 0)[:32, :32])
 
+    @staticmethod
+    def _window_of_moved_domains(dx: float, dy: float) -> np.ndarray:
+        """A 64 x 64 window of a larger image of magnetic domains (flat areas
+        with sharp walls) moved by (dx, dy)."""
+        rng = np.random.default_rng(5)
+        big = np.tanh(20.0 * gaussian_filter(rng.normal(size=(128, 128)), sigma=6.0))
+        ky = np.fft.fftfreq(128)[:, None]
+        kx = np.fft.fftfreq(128)[None, :]
+        moved = np.real(
+            np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (ky * dy + kx * dx)))
+        )
+        return moved[32:96, 32:96].copy()
+
+    def test_correlation_leaves_out_pixels_without_a_value(self) -> None:
+        # NaN pixels used to be compared as the median of the region. The
+        # corners a rotation leaves empty, or a dead area, stay in place on
+        # every layer, so they pulled the match towards no shift: 0.26 to
+        # 0.92 px off on these domains.
+        yy, xx = np.mgrid[:64, :64]
+        corners = np.abs(xx - 31.5) + np.abs(yy - 31.5) > 40.0
+        stripe = np.zeros((64, 64), dtype=bool)
+        stripe[:, :12] = True
+        drifts = [(3.3, -2.6), (-4.4, 1.7), (2.2, 4.9), (-5.1, -3.8)]
+        for name, empty in (("rotation's corners", corners), ("dead stripe", stripe)):
+            reference = self._window_of_moved_domains(0.0, 0.0)
+            reference[empty] = np.nan
+            prepared = processing.prepare_correlation_reference(reference)
+            for dx, dy in drifts:
+                with self.subTest(empty=name, dx=dx, dy=dy):
+                    moving = self._window_of_moved_domains(dx, dy)
+                    moving[empty] = np.nan
+                    (shift_y, shift_x), score = estimate_shift_correlation(
+                        reference, moving, prepared=prepared
+                    )
+                    self.assertAlmostEqual(shift_x, -dx, delta=0.15)
+                    self.assertAlmostEqual(shift_y, -dy, delta=0.15)
+                    self.assertGreater(score, 0.9)
+                    # The same without the prepared reference.
+                    self.assertEqual(
+                        estimate_shift_correlation(reference, moving),
+                        ((shift_y, shift_x), score),
+                    )
+        # Pixels without a value in the moving layer only.
+        moving = self._window_of_moved_domains(-3.5, 2.5)
+        moving[20:40, 10:30] = np.nan
+        (shift_y, shift_x), _score = estimate_shift_correlation(
+            self._window_of_moved_domains(0.0, 0.0), moving
+        )
+        self.assertAlmostEqual(shift_x, 3.5, delta=0.1)
+        self.assertAlmostEqual(shift_y, -2.5, delta=0.1)
+        with self.assertRaises(ValueError):
+            estimate_shift_correlation(np.full((16, 16), np.nan), np.ones((16, 16)))
+
     def test_aligns_stack_with_correlation_method(self) -> None:
         reference = self._reference_image()
         moving = nd_shift(reference, (4.0, -6.0), order=1, mode="nearest")

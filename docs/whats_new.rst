@@ -22,6 +22,43 @@ Fixed
   (up to 5 px with a vignette that stays put). At every shift the regions
   are now compared only where they overlap: on the same images the median
   error is 0.02 px, and 0.1 px with the vignette.
+* **Drift correction** with **Correlation**: pixels without a value (NaN),
+  such as the corners a rotation leaves empty or a dead area, were
+  compared as the median of the region. They stay in place on every
+  layer, so they pulled the match towards no shift: on images of domains
+  the median error was 0.17 to 0.47 px, and up to 40 % of the drifts were
+  more than half a pixel off. They are now left out: the median error is
+  0.03 to 0.05 px, and no drift is half a pixel off.
+* **Fit XMLD map** reported every amplitude below 0.001 as 0.001, as on
+  normalized data: the default constraints held ``K1 > 1e-3``, which Igor
+  athina has to keep its iterative fit away from 0. The exact fit needs no
+  such floor, and the default is now ``K1 >= 0``. Type ``K1 > 1e-3`` under
+  **Constraints** to have the floor again.
+* **Baselines**, automatic **Voigt** and **Planck**: both curves were
+  divided by their largest value at the fitted points, so with the peak
+  left out of the fit (masks or a subrange) the baseline came out at
+  another height everywhere else (397 too low under a Voigt 510 high). The
+  Planck fit also could not change its temperature, so it fitted only
+  curves with T = 1. Both now fit such curves exactly.
+* **All chunks** of a 4D dataset is kept in the experiment file; reopened,
+  processing went back to the chunk shown.
+* Console (Igor Pro emulation), checked in Igor Pro 9.05:
+
+  - ``WaveStats``: ``V_minloc`` and ``V_maxloc`` of a wave of two or more
+    dimensions are the X of the point in the wave taken as one dimension,
+    as in Igor (they were the X of its row); with ``/RMD``,
+    ``V_startRow`` to ``V_endChunk`` give the block (they gave the whole
+    wave); places of dimensions a wave lacks are NaN; ``/M=1`` sets the
+    higher moments to NaN (they kept the last wave's); and ``M_WaveStats``
+    has Igor's 33 rows, with the confidence interval of the mean
+    (``/ALPH``).
+  - ``Secs2Date`` gives dates from the year −32768 to 32767, as Igor; it
+    gave an empty text before the year 1 and after 9999. ``Secs2Time``
+    never rounds a fraction up into the next second (59.996 s with 2
+    digits is 00:00:59.99, not 00:01:00.00) and keeps the sign of every
+    negative time.
+  - ``ImageTransform`` on a 1D wave says so (a Python error before), and a
+    range with a NaN point names its wave in the error.
 
 Changed
 ~~~~~~~

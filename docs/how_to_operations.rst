@@ -235,9 +235,10 @@ Drift correction
 ``Correlation``
    Uses normalized cross-correlation in real space: at every shift the two
    regions are compared only where they overlap, each with its own mean
-   and spread there, so nothing pulls the match towards no shift. Shifts at
-   which less than 30 % of the region overlaps are not considered. This is
-   the default for new experiments.
+   and spread there, so nothing pulls the match towards no shift. Pixels
+   without a value (NaN), such as the corners a rotation leaves empty, are
+   left out. Shifts at which less than 30 % of the region overlaps are not
+   considered. This is the default for new experiments.
 
 ``Phase``
    Uses phase correlation for translation-only drift correction. It
@@ -464,7 +465,7 @@ Processing operations
 Opened with **Operations > 4D data processing**. It acts on the 4D dataset in
 the front image window (:doc:`basics/four_d`); the processing operations above
 work on the chunk shown, or on every chunk with **All chunks** in the image
-window.
+window, which the experiment file keeps.
 
 ``Extract chunk`` and ``Split to folder``
    Copy chunks into a new dataset, or every chunk into its own stack in a
@@ -591,8 +592,8 @@ Magnetism and ferroelectric tools
 
 ``Fit XMLD map``
    Fits an angular XMLD model independently at each pixel. The default
-   model is ``K0 + K1*sin(2*(x + K2))`` with ``-pi/2 < K2 <= pi/2`` (the
-   signal has a 180 degree period); it and the
+   model is ``K0 + K1*sin(2*(x + K2))`` with ``K1 >= 0`` and
+   ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period); it and the
    related two-fold sine and cosine forms are solved
    exactly by linear least squares, while other models use iterative
    fitting, from two starts: the usual one and the exact two-fold fit. The

@@ -156,6 +156,7 @@ class ExperimentTests(unittest.TestCase):
     def test_copies_backups_snapshots_and_names_keep_all_chunks(self) -> None:
         item = self.item
         item.chunk_index = 2
+        item.all_chunks = True
         self.experiment.rename_item(item.item_id, "renamed")
         self.assertEqual((item.full_stack.name, item.stack.name), ("renamed", "renamed"))
         self.assertTrue(self.experiment.make_copy(item.item_id).is_4d)
@@ -163,6 +164,7 @@ class ExperimentTests(unittest.TestCase):
         snapshot = self.experiment.snapshot().get(item.item_id)
         self.assertEqual(snapshot.full_stack.data.shape, (3, 4, 5, 6))
         self.assertEqual(snapshot.chunk_index, 2)
+        self.assertTrue(snapshot.all_chunks)
 
 
 class FileTests(unittest.TestCase):
@@ -402,6 +404,9 @@ class FileTests(unittest.TestCase):
             self.assertEqual(int(h5.attrs["format_version"]), PROJECT_VERSION)
         item = experiment.add_stack(hyper_stack())
         item.chunk_index = 2
+        # The "All chunks" switch was not saved: processing went back to the
+        # chunk shown after the experiment was opened again.
+        item.all_chunks = True
         path = self.directory / "four.h5"
         save_experiment_hdf5(experiment, path)
         with h5py.File(path, "r") as h5:
@@ -411,6 +416,8 @@ class FileTests(unittest.TestCase):
         np.testing.assert_array_equal(restored.full_stack.t_coords, [0, 1, 2])
         self.assertEqual(restored.full_stack.axis_units("t"), "s")
         self.assertEqual(restored.chunk_index, 2)
+        self.assertTrue(restored.all_chunks)
+        self.assertFalse(load_experiment_hdf5(path).get(plain.item_id).all_chunks)
         # Unchanged 4D data are held once, read-only.
         self.assertTrue(np.shares_memory(restored.full_stack.data, restored.original_stack.data))
         self.assertFalse(restored.full_stack.data.flags.writeable)

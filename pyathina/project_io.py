@@ -417,6 +417,8 @@ def save_experiment_hdf5(
                     group.attrs["item_type"] = "image"
                     if stack.is_4d:
                         group.attrs["chunk_index"] = int(item.current_chunk)
+                        # Whether processing applies to every chunk.
+                        group.attrs["all_chunks"] = bool(item.all_chunks)
                     current_group = group.create_group("current")
                     _write_stack(
                         current_group, stack,
@@ -533,6 +535,9 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
                         group.attrs.get("modified_utc", "")
                     ),
                     chunk_index=int(group.attrs.get("chunk_index", 0)),
+                    all_chunks=bool(group.attrs.get("all_chunks", False))
+                    and stack is not None
+                    and stack.is_4d,
                 )
             )
         current_folder_id = _attr_text(

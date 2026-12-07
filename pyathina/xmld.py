@@ -38,8 +38,11 @@ LOGGER = logging.getLogger(__name__)
 
 DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*sin(2*(x + K2))"
 # The XMLD signal has a 180 degree period in x. In sin(2*(x + K2)) that is
-# also K2's period, so -pi/2 < K2 <= pi/2 covers every orientation with K1 > 0.
-DEFAULT_XMLD_CONSTRAINTS = "K1 > 1e-3\nK2 > -pi/2\nK2 <= pi/2"
+# also K2's period, so -pi/2 < K2 <= pi/2 covers every orientation with
+# K1 >= 0. (K1 > 1e-3, Igor athina's, kept iterative fits away from K1 = 0;
+# the exact solution needs no floor, which raised every weaker amplitude
+# to 0.001.)
+DEFAULT_XMLD_CONSTRAINTS = "K1 >= 0\nK2 > -pi/2\nK2 <= pi/2"
 DEFAULT_XMLD_INITIAL_GUESSES = (-np.pi / 4.0, 0.0, np.pi / 4.0)
 
 # Inspection window display defaults.

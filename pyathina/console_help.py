@@ -157,8 +157,9 @@ _IGOR_OPERATIONS = (
         "Results go into V_ variables (V_avg, V_LevelX …) and Igor's output "
         "waves (W_Histogram, W_FindLevels …) in the current data folder.",
         entries=(
-            Entry("WaveStats", "WaveStats [/Q /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W] wave",
-                  "V_npnts, V_avg, V_sdev, V_rms, V_min, V_max, their locations …"),
+            Entry("WaveStats", "WaveStats [/Q /M=1 /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W /ALPH=a] wave",
+                  "V_npnts, V_avg, V_sdev, V_rms, V_min, V_max, their locations …; "
+                  "/W also M_WaveStats (Igor's 33 rows, with the confidence interval of the mean)"),
             Entry("Smooth", "Smooth [/B[=passes] /M=threshold /MPCT=n /S=2|4 /E=end /DIM=dim] num, wave, …",
                   "binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; "
                   "the whole wave as 1D unless /DIM"),

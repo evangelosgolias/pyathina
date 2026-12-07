@@ -143,12 +143,15 @@ def _set_coords(data: xr.DataArray, dim_name: str, values, units=None, delta=Non
     return data.assign_coords({dim_name: xr.DataArray(np.asarray(values, dtype=np.float64), dims=(dim_name,), attrs=attrs)})
 
 
-def _select(runtime: IgorRuntime, cursor: OpCursor, data: xr.DataArray, specs) -> xr.DataArray:
-    """Igor /R=[a,b][c,d] or /R=(x1,x2) ranges as an xarray selection."""
+def _select(
+    runtime: IgorRuntime, cursor: OpCursor, data: xr.DataArray, specs, *, name: str = "wave"
+) -> xr.DataArray:
+    """Igor /R=[a,b][c,d] or /R=(x1,x2) ranges as an xarray selection
+    (``name``: the wave's, for errors)."""
     dims = Dims(data)
     selection = {}
     for dim, (kind, span) in enumerate(specs[: dims.ndims]):
-        vector = runtime.span_vector(span, kind, dims, dim, cursor.ctx, name="wave")
+        vector = runtime.span_vector(span, kind, dims, dim, cursor.ctx, name=name)
         selection[dims.name(dim)] = vector
     return data.isel(selection)
 
@@ -208,7 +211,7 @@ def op_duplicate(runtime, cursor, name) -> None:
     data = runtime.read(source).xr
     specs = flags.ranges("R") or flags.ranges("RMD")
     if specs:
-        data = _select(runtime, cursor, data, specs)
+        data = _select(runtime, cursor, data, specs, name=source.name)
     cursor.expect(",", "a destination name")
     targets = [cursor.target()]
     while cursor.accept(","):
@@ -997,62 +1000,100 @@ def _stats(values: np.ndarray) -> dict:
     return result
 
 
-@operation("WaveStats", summary="WaveStats [/Q /M=1|2 /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W] wave")
+_DIM_LABELS = ("Row", "Col", "Layer", "Chunk")
+# The higher moments, which WaveStats/M=1 sets to NaN.
+_HIGHER_MOMENTS = ("V_sdev", "V_sem", "V_rms", "V_adev", "V_skew", "V_kurt")
+# The rows of Igor's M_WaveStats (meanL1 and meanL2 are the confidence
+# interval of the mean, which has no V_ variable).
+_M_WAVESTATS_ROWS = (
+    "V_npnts", "V_numNaNs", "V_numINFs", "V_avg", "V_sdev", "V_rms", "V_adev",
+    "V_skew", "V_kurt", "V_minloc", "V_min", "V_maxloc", "V_max",
+    "V_minRowLoc", "V_minColLoc", "V_minLayerLoc", "V_minChunkLoc",
+    "V_maxRowLoc", "V_maxColLoc", "V_maxLayerLoc", "V_maxChunkLoc",
+    "V_startRow", "V_endRow", "V_Sum", "meanL1", "meanL2", "V_sem",
+    "V_startCol", "V_endCol", "V_startLayer", "V_endLayer", "V_startChunk", "V_endChunk",
+)
+
+
+def _igor_order(values: np.ndarray, dims: Dims) -> np.ndarray:
+    """``values`` with its axes in Igor's order (rows, columns, layers,
+    chunks), without a single layer that makes a stack a 2D wave."""
+    extra = tuple(axis for axis in range(values.ndim) if axis not in dims.axes)
+    if extra:
+        values = values.squeeze(axis=extra)
+        axes = [axis - sum(1 for gone in extra if gone < axis) for axis in dims.axes]
+    else:
+        axes = list(dims.axes)
+    return np.transpose(values, axes)
+
+
+@operation("WaveStats", summary="WaveStats [/Q /M=1|2 /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W /ALPH=a] wave")
 def op_wavestats(runtime, cursor, name) -> None:
+    """Igor's WaveStats, as Igor Pro 9.05 gives it (checked there): the
+    statistics of the finite values; V_minloc and V_maxloc are the X of the
+    point in the wave taken as one dimension (x0 + dx * point); with /RMD
+    the ranges are the block's; locations of dimensions the wave lacks, and
+    the higher moments with /M=1, are NaN."""
     flags = cursor.flags()
     item = cursor.wave()
     cursor.end()
     wave = runtime.read(item)
     data = wave.xr
     dims = Dims(data)
+    # Igor's flat order: rows fastest, then columns, layers and chunks.
+    flat = _igor_order(np.asarray(data.values, dtype=np.float64), dims).ravel(order="F")
     rmd = flags.ranges("RMD")
     specs = flags.ranges("R")
+    ranges = {f"V_{end}{label}": math.nan for label in _DIM_LABELS for end in ("start", "end")}
     if rmd:
-        source = _select(runtime, cursor, data, rmd)
-        values = np.asarray(source.values, dtype=np.float64)
-        loc_dims = Dims(source)
-        start, end = 0, values.size - 1
-        flat_offset = 0
+        vectors = [
+            runtime.span_vector(span, kind, dims, dim, cursor.ctx, name=item.name)
+            for dim, (kind, span) in enumerate(rmd[: dims.ndims])
+        ]
+        vectors += [np.arange(dims.sizes[dim]) for dim in range(len(vectors), dims.ndims)]
+        for label, vector in zip(_DIM_LABELS, vectors):
+            if vector.size:
+                ranges[f"V_start{label}"] = float(vector[0])
+                ranges[f"V_end{label}"] = float(vector[-1])
+        grids = np.meshgrid(*vectors, indexing="ij")
+        points = np.ravel_multi_index(grids, dims.sizes, order="F").ravel(order="F")
     else:
-        source = data
-        loc_dims = dims
-        values = np.asarray(data.values, dtype=np.float64)
-        start, end = 0, values.size - 1
+        start, end = 0, flat.size - 1
         if specs:
-            start, end = _flat_range(runtime, cursor, dims, values.size, specs[0])
-        flat_offset = start
-    flat = values.ravel()
-    segment = flat[start : end + 1] if not rmd else flat
+            start, end = _flat_range(runtime, cursor, dims, flat.size, specs[0])
+        ranges["V_startRow"], ranges["V_endRow"] = float(start), float(end)
+        points = np.arange(start, end + 1)
+    segment = flat[points]
     stats = _stats(segment)
-    if flags.choice("M", (1, 2), 2) == 1:
-        for key in ("V_sdev", "V_sem", "V_rms", "V_adev", "V_skew", "V_kurt"):
-            stats.pop(key, None)
-    point_scale = "P" in flags
+    lower_only = flags.choice("M", (1, 2), 2) == 1
+    if lower_only:
+        stats.update(dict.fromkeys(_HIGHER_MOMENTS, math.nan))
+    unscaled = "P" in flags
     # The places of V_min and V_max, which leave out NaN and INF as the
     # other statistics do (not of an INF in the wave).
     finite = np.isfinite(segment)
-    labels = ("Row", "Col", "Layer", "Chunk")[: max(loc_dims.ndims, 1)]
     for prefix, chooser in (("min", np.argmin), ("max", np.argmax)):
-        fill = np.inf if prefix == "min" else -np.inf
-        clean = np.where(finite, segment, fill)
+        stats[f"V_{prefix}loc"] = math.nan
+        for label in _DIM_LABELS:
+            stats[f"V_{prefix}{label}Loc"] = math.nan
         if not finite.any():
-            stats[f"V_{prefix}loc"] = math.nan
-            for label in labels:
-                stats[f"V_{prefix}{label}Loc"] = math.nan
             continue
-        index = int(chooser(clean)) + (flat_offset if not rmd else 0)
-        numpy_index = np.unravel_index(index, values.shape)
-        igor_index = [numpy_index[loc_dims.axes[d]] for d in range(loc_dims.ndims)]
-        if loc_dims.ndims == 1:
-            stats[f"V_{prefix}loc"] = float(loc_dims.to_scale(0, igor_index[0]))
-            stats[f"V_{prefix}RowLoc"] = float(igor_index[0])
+        fill = np.inf if prefix == "min" else -np.inf
+        point = int(points[int(chooser(np.where(finite, segment, fill)))])
+        where = np.unravel_index(point, dims.sizes, order="F")
+        # /P gives the point itself, except with /RMD on a wave of two or
+        # more dimensions, where Igor keeps the X.
+        if unscaled and not (rmd and dims.ndims > 1):
+            stats[f"V_{prefix}loc"] = float(point)
+        else:
+            stats[f"V_{prefix}loc"] = float(dims.to_scale(0, point))
+        if dims.ndims == 1:  # always a point number for 1D waves
+            stats[f"V_{prefix}RowLoc"] = float(where[0])
             continue
-        for dim, label in enumerate(("Row", "Col", "Layer", "Chunk")[: loc_dims.ndims]):
-            value = igor_index[dim] if point_scale else float(loc_dims.to_scale(dim, igor_index[dim]))
-            stats[f"V_{prefix}{label}Loc"] = float(value)
-        stats[f"V_{prefix}loc"] = float(loc_dims.to_scale(0, igor_index[0]))
-    stats["V_startRow"] = float(start)
-    stats["V_endRow"] = float(end)
+        for dim, label in enumerate(_DIM_LABELS[: dims.ndims]):
+            index = where[dim]
+            stats[f"V_{prefix}{label}Loc"] = float(index if unscaled else dims.to_scale(dim, index))
+    stats.update(ranges)
     for key, value in stats.items():
         dict.__setitem__(runtime.variables, key, float(value))
     if "Q" not in flags:
@@ -1061,21 +1102,27 @@ def op_wavestats(runtime, cursor, name) -> None:
             if parts:
                 runtime.write("  " + " ".join(parts))
 
+        shown_labels = _DIM_LABELS[: dims.ndims]
         show(("V_npnts", "V_numNaNs", "V_numINFs", "V_avg"))
-        show(("V_Sum", "V_sdev", "V_sem"))
-        show(("V_rms", "V_adev", "V_skew", "V_kurt"))
+        show(("V_Sum",) if lower_only else ("V_Sum", "V_sdev", "V_sem"))
+        if not lower_only:
+            show(("V_rms", "V_adev", "V_skew", "V_kurt"))
         show(("V_minloc", "V_min", "V_maxloc", "V_max"))
-        show(("V_minRowLoc", "V_maxRowLoc", "V_minColLoc", "V_maxColLoc", "V_minLayerLoc", "V_maxLayerLoc"))
-        show(("V_startRow", "V_endRow"))
+        show(tuple(f"V_{prefix}{label}Loc" for label in shown_labels for prefix in ("min", "max")))
+        show(tuple(f"V_{end}{label}" for label in shown_labels for end in ("start", "end")
+                   if label == "Row" or rmd))
     if "W" in flags:
-        order = [
-            "V_npnts", "V_numNaNs", "V_numINFs", "V_avg", "V_sdev", "V_rms", "V_adev",
-            "V_skew", "V_kurt", "V_minloc", "V_min", "V_maxloc", "V_max",
-            "V_minRowLoc", "V_minColLoc", "V_minLayerLoc", "V_minChunkLoc",
-            "V_maxRowLoc", "V_maxColLoc", "V_maxLayerLoc", "V_maxChunkLoc",
-            "V_startRow", "V_endRow", "V_Sum",
-        ]
-        column = np.array([stats.get(key, math.nan) for key in order], dtype=np.float64)
+        # The confidence interval of the mean at significance /ALPH (0.05).
+        alpha = flags.number("ALPH", 0.05)
+        count = stats["V_npnts"]
+        stats["meanL1"] = stats["meanL2"] = math.nan
+        if count > 1 and not lower_only and 0.0 < alpha < 1.0:
+            from scipy.stats import t as student_t
+
+            reach = float(student_t.ppf(1.0 - alpha / 2.0, count - 1)) * stats["V_sem"]
+            stats["meanL1"] = stats["V_avg"] - reach
+            stats["meanL2"] = stats["V_avg"] + reach
+        column = np.array([stats[key] for key in _M_WAVESTATS_ROWS], dtype=np.float64)
         runtime.create_wave(runtime.current_folder(), "M_WaveStats", runtime.new_data((column.size,), np.float64, values=column))
 
 
@@ -1335,6 +1382,12 @@ def op_imagetransform(runtime, cursor, name) -> None:
     data = wave.xr
     dims = Dims(data)
     igor = _to_igor_array(np.asarray(data.values), dims)  # (rows, cols[, layers])
+    if igor.ndim < 2:
+        # (A Python IndexError before.)
+        raise IgorError(
+            f"ImageTransform {keyword}: '{item.name}' is 1D; ImageTransform takes images "
+            "(2D, 3D or 4D waves)"
+        )
     key = keyword.casefold()
     plane = int(flags.number("P", 0) or 0)
 

@@ -895,6 +895,24 @@ def _full_correlation(first: np.ndarray, second: np.ndarray, prepared: dict) -> 
 CORRELATION_MIN_OVERLAP = 0.3
 
 
+def _correlation_region(image: np.ndarray, roi: ROI) -> tuple[np.ndarray, np.ndarray]:
+    """The region of ``image`` for :func:`estimate_shift_correlation`: its
+    values (rounded to float32, as alignment always takes them) centred on
+    the mean of the pixels that have a value, 0 at the others (NaN, INF),
+    and the mask of the pixels that have a value."""
+    region = np.asarray(crop_to_roi(image, roi), dtype=np.float32)
+    if region.size == 0:
+        raise ValueError("Empty image provided")
+    valid = np.isfinite(region)
+    values = region.astype(np.float64)
+    if valid.all():
+        # Centred, the sums of the correlation stay small and lose no precision.
+        return values - float(np.mean(values)), valid
+    if not valid.any():
+        raise ValueError("Alignment region contains no finite pixels")
+    return np.where(valid, values - float(np.mean(values[valid])), 0.0), valid
+
+
 def prepare_correlation_reference(
     reference: np.ndarray,
     roi: Optional[ROI] = None,
@@ -906,24 +924,93 @@ def prepare_correlation_reference(
     only once.
     """
     roi = normalize_alignment_roi(roi, reference.shape)
-    ref = np.asarray(_sanitize_alignment_image(crop_to_roi(reference, roi)), dtype=np.float64)
-    # Centred, the sums below stay small and lose no precision.
-    ref = ref - float(np.mean(ref))
+    ref, valid = _correlation_region(reference, roi)
     # Full linear correlation needs at least 2N-1 points per axis.
     fft_shape = tuple(next_fast_len(2 * n - 1, real=True) for n in ref.shape)
-    rows, cols = ref.shape
-    y0, y1 = _overlap_ranges(rows, of_reference=True)
-    x0, x1 = _overlap_ranges(cols, of_reference=True)
-    return {
+    prepared = {
         "roi": roi,
         "shape": ref.shape,
         "fft_shape": fft_shape,
+        "values": ref,
+        "valid": valid,
         "spectrum": rfftn(ref, fft_shape),
         "norm": float(np.linalg.norm(ref)),
-        "count": (y1 - y0)[:, None].astype(np.float64) * (x1 - x0)[None, :],
-        "sum": _overlap_sums(ref, of_reference=True),
-        "square_sum": _overlap_sums(ref * ref, of_reference=True),
     }
+    if valid.all():
+        # Every pixel has a value: the sums over the overlap come from
+        # tables of cumulative sums (see _masked_correlation_terms otherwise).
+        rows, cols = ref.shape
+        y0, y1 = _overlap_ranges(rows, of_reference=True)
+        x0, x1 = _overlap_ranges(cols, of_reference=True)
+        prepared.update(
+            count=(y1 - y0)[:, None].astype(np.float64) * (x1 - x0)[None, :],
+            sum=_overlap_sums(ref, of_reference=True),
+            square_sum=_overlap_sums(ref * ref, of_reference=True),
+        )
+    return prepared
+
+
+def _masked_correlation_terms(
+    prepared: dict,
+    mov: np.ndarray,
+    mov_valid: np.ndarray,
+    mov_spectrum: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The covariance, the product of the variances and the usable lags of
+    the masked normalized cross-correlation when a region has pixels without
+    a value: at every lag the sums run over the pixels that have a value in
+    both regions (Padfield's masked correlation, every sum from one FFT
+    product), so such pixels are left out instead of comparing a stand-in
+    value that stays in place."""
+    fft_shape = prepared["fft_shape"]
+    # The reference's own spectra, made the first time a layer needs them.
+    ref_mask_spectrum = prepared.get("mask_spectrum")
+    if ref_mask_spectrum is None:
+        ref_mask_spectrum = rfftn(prepared["valid"].astype(np.float64), fft_shape)
+        prepared["mask_spectrum"] = ref_mask_spectrum
+    ref_square_spectrum = prepared.get("square_spectrum")
+    if ref_square_spectrum is None:
+        ref = prepared["values"]
+        ref_square_spectrum = rfftn(ref * ref, fft_shape)
+        prepared["square_spectrum"] = ref_square_spectrum
+    mov_mask_spectrum = rfftn(mov_valid.astype(np.float64), fft_shape)
+
+    def correlate(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+        return _full_correlation(first, second, prepared)
+
+    # The number of pixels with a value in both regions is a whole number.
+    count = np.rint(correlate(ref_mask_spectrum, mov_mask_spectrum))
+    ref_sum = correlate(prepared["spectrum"], mov_mask_spectrum)
+    ref_square_sum = correlate(ref_square_spectrum, mov_mask_spectrum)
+    mov_sum = correlate(ref_mask_spectrum, mov_spectrum)
+    mov_square_sum = correlate(ref_mask_spectrum, rfftn(mov * mov, fft_shape))
+    cross = correlate(prepared["spectrum"], mov_spectrum)
+
+    minimum = CORRELATION_MIN_OVERLAP * min(
+        int(np.count_nonzero(prepared["valid"])), int(np.count_nonzero(mov_valid))
+    )
+    enough = count >= max(minimum, 2.0)
+    covariance = np.zeros(count.shape)
+    ref_spread = np.zeros(count.shape)
+    mov_spread = np.zeros(count.shape)
+    if enough.any():
+        pixels = count[enough]
+        covariance[enough] = cross[enough] - ref_sum[enough] * mov_sum[enough] / pixels
+        ref_spread[enough] = ref_square_sum[enough] - ref_sum[enough] ** 2 / pixels
+        mov_spread[enough] = mov_square_sum[enough] - mov_sum[enough] ** 2 / pixels
+    # Each FFT sum carries a rounding error of about 1e-16 of the largest, so
+    # an overlap whose own spread is not well above that is flat: left out.
+    usable = (
+        enough
+        & (ref_spread > _MASKED_SPREAD_TOLERANCE * max(float(np.max(ref_spread)), 0.0))
+        & (mov_spread > _MASKED_SPREAD_TOLERANCE * max(float(np.max(mov_spread)), 0.0))
+    )
+    return covariance, ref_spread * mov_spread, usable
+
+
+# Relative spread below which an overlap counts as flat in the masked
+# correlation (far above the FFT's rounding, far below any real contrast).
+_MASKED_SPREAD_TOLERANCE = 1e-9
 
 
 def estimate_shift_correlation(
@@ -937,45 +1024,51 @@ def estimate_shift_correlation(
     At every shift the two regions are compared only where they overlap,
     each centred and scaled by its own mean and spread there (a masked
     normalized cross-correlation, as Padfield's): no window weighs the
-    middle, so nothing pulls the match towards no shift. The best shift is
-    refined independently in x and y with a three-point parabolic fit.
-    Returns the shift (dy, dx) that registers ``moving`` with ``reference``
-    and the correlation coefficient there (1 for a perfect match). Shifts at
-    which less than :data:`CORRELATION_MIN_OVERLAP` of the region overlaps
-    are not considered. ``prepared`` (from
-    :func:`prepare_correlation_reference`) skips redoing the reference for
-    every layer of a stack.
+    middle, so nothing pulls the match towards no shift. Pixels without a
+    value (NaN, INF) in either region are left out at every shift, as if
+    outside it. The best shift is refined independently in x and y with a
+    three-point parabolic fit. Returns the shift (dy, dx) that registers
+    ``moving`` with ``reference`` and the correlation coefficient there (1
+    for a perfect match). Shifts at which less than
+    :data:`CORRELATION_MIN_OVERLAP` of the region's pixels overlap are not
+    considered. ``prepared`` (from :func:`prepare_correlation_reference`)
+    skips redoing the reference for every layer of a stack.
     """
     from scipy.signal import correlation_lags
     if prepared is None:
         prepared = prepare_correlation_reference(reference, roi)
     roi = prepared["roi"]
-    mov = np.asarray(_sanitize_alignment_image(crop_to_roi(moving, roi)), dtype=np.float64)
+    mov, mov_valid = _correlation_region(moving, roi)
     if prepared["shape"] != mov.shape:
         raise ValueError("Reference and moving correlation regions must match")
-    mov = mov - float(np.mean(mov))
     if (
         not np.isfinite(prepared["norm"] * np.linalg.norm(mov))
         or prepared["norm"] * np.linalg.norm(mov) <= np.finfo(np.float32).eps
     ):
         raise ValueError("Correlation region must contain intensity variation")
 
-    count = prepared["count"]
-    mov_sum = _overlap_sums(mov, of_reference=False)
-    mov_square_sum = _overlap_sums(mov * mov, of_reference=False)
-    cross = _full_correlation(prepared["spectrum"], rfftn(mov, prepared["fft_shape"]), prepared)
-    ref_sum = prepared["sum"]
-    covariance = cross - ref_sum * mov_sum / count
-    variance = (prepared["square_sum"] - ref_sum**2 / count) * (
-        mov_square_sum - mov_sum**2 / count
-    )
     rows, cols = prepared["shape"]
-    usable = (count >= CORRELATION_MIN_OVERLAP * rows * cols) & (
-        variance > np.finfo(np.float64).eps * max(float(np.max(variance)), 0.0)
-    )
+    mov_spectrum = rfftn(mov, prepared["fft_shape"])
+    if "count" in prepared and mov_valid.all():
+        count = prepared["count"]
+        mov_sum = _overlap_sums(mov, of_reference=False)
+        mov_square_sum = _overlap_sums(mov * mov, of_reference=False)
+        cross = _full_correlation(prepared["spectrum"], mov_spectrum, prepared)
+        ref_sum = prepared["sum"]
+        covariance = cross - ref_sum * mov_sum / count
+        variance = (prepared["square_sum"] - ref_sum**2 / count) * (
+            mov_square_sum - mov_sum**2 / count
+        )
+        usable = (count >= CORRELATION_MIN_OVERLAP * rows * cols) & (
+            variance > np.finfo(np.float64).eps * max(float(np.max(variance)), 0.0)
+        )
+    else:
+        covariance, variance, usable = _masked_correlation_terms(
+            prepared, mov, mov_valid, mov_spectrum
+        )
     if not usable.any():
         raise ValueError("Correlation region must contain intensity variation")
-    correlation = np.full(count.shape, -np.inf)
+    correlation = np.full(covariance.shape, -np.inf)
     correlation[usable] = covariance[usable] / np.sqrt(variance[usable])
     peak_y, peak_x = np.unravel_index(int(np.argmax(correlation)), correlation.shape)
     y_lags = correlation_lags(rows, mov.shape[0], mode="full")

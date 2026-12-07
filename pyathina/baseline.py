@@ -33,6 +33,12 @@ from pyathina.toolbar import Toolbar, ToolButton
 
 XAS_L23_BASELINE_TYPE = "XAS L2,3"
 LOGGER = logging.getLogger(__name__)
+# u at the top of u^5 / (e^u - 1), the Planck curve with u = 1/(x T): the
+# root of u = 5 (1 - e^-u) (Wien's displacement law).
+PLANCK_PEAK = 4.965114231744276
+# The Planck baseline's lowest T, which puts its top at t = 201 (far past
+# the fitted range, t from 0 to 1).
+PLANCK_MIN_TEMPERATURE = 1e-3
 
 MANUAL_BASELINE_TYPES = (
     "constant",
@@ -249,12 +255,14 @@ def _model_values(kind: str, t, *coef) -> np.ndarray:
     if kind == "voigt":
         sigma = _safe_width(coef[3])
         gamma = _safe_width(coef[4])
-        z = ((t_values - coef[2]) + 1j * gamma) / (sigma * np.sqrt(2.0))
-        profile = np.real(wofz(z)) / (sigma * np.sqrt(2.0 * np.pi))
-        finite = np.isfinite(profile)
-        if np.any(finite):
-            scale = np.nanmax(np.abs(profile[finite])) or 1.0
-            profile = profile / scale
+        scale = sigma * np.sqrt(2.0)
+        # Divided by its value at the centre, so that coef[1] is the height
+        # of the peak wherever the curve is evaluated. (Divided by the
+        # largest of the points given, a fit with the peak left out came out
+        # higher everywhere else.)
+        profile = np.real(wofz(((t_values - coef[2]) + 1j * gamma) / scale)) / np.real(
+            wofz(1j * gamma / scale)
+        )
         return coef[0] + coef[1] * profile
     if kind == "sin":
         return coef[0] + coef[1] * np.sin(coef[2] * t_values + coef[3])
@@ -305,13 +313,13 @@ def _model_values(kind: str, t, *coef) -> np.ndarray:
         sigma = _safe_width(coef[3])
         return coef[0] + coef[1] * _safe_exp(-(np.log(x_positive / center) / sigma) ** 2)
     if kind == "Planck":
-        temperature = max(float(coef[2]), 1.0)
+        temperature = max(float(coef[2]), PLANCK_MIN_TEMPERATURE)
         x_positive = np.clip(t_values, 1e-4, None)
+        # Divided by the curve's own maximum, at 1/(x T) = PLANCK_PEAK, so
+        # that coef[1] is its height wherever it is evaluated.
+        peak = PLANCK_PEAK**5 * temperature**5 / np.expm1(PLANCK_PEAK)
         profile = 1.0 / (x_positive**5 * (_safe_exp(1.0 / (x_positive * temperature)) - 1.0))
-        finite = np.isfinite(profile)
-        if np.any(finite):
-            profile = profile / (np.nanmax(np.abs(profile[finite])) or 1.0)
-        return coef[0] + coef[1] * profile
+        return coef[0] + coef[1] * profile / peak
     raise ValueError(f"Unsupported baseline model: {kind}")
 
 
@@ -380,7 +388,18 @@ def _initial_fit_guess(kind: str, x, y) -> tuple[np.ndarray, tuple[np.ndarray, n
     if kind == "log":
         return np.array([median, amplitude]), None
     if kind == "Planck":
-        return np.array([low, amplitude, 0.1]), None
+        # Start with the curve's top where the data peak, at
+        # t = 1/(PLANCK_PEAK T). (It started at T = 0.1, below the floor of
+        # 1 the curve had then, so the fit could never change T.)
+        top = float(xs[int(np.nanargmax(ys))])
+        temperature = 1.0 / (PLANCK_PEAK * min(max(top, 0.02), 1.0))
+        return (
+            np.array([low, amplitude, temperature]),
+            (
+                np.array([-np.inf, -np.inf, PLANCK_MIN_TEMPERATURE]),
+                np.array([np.inf, np.inf, np.inf]),
+            ),
+        )
     return np.array([median]), None
 
 

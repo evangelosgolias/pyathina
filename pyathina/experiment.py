@@ -399,6 +399,7 @@ class Experiment:
                 added_utc=item.added_utc,
                 modified_utc=item.modified_utc,
                 chunk_index=item.chunk_index,
+                all_chunks=item.all_chunks,
             )
         return copy
 

@@ -242,6 +242,45 @@ class ProfileOperationTests(unittest.TestCase):
         window.chk_auto_negative.click()
         self.assertEqual(window.spin_auto_depth.value(), 2.0)
 
+    def test_voigt_and_planck_baselines_hold_where_the_fit_left_out(self) -> None:
+        # Both curves were divided by their largest value among the points
+        # given: with the top left out of the fit (masked), the baseline drawn
+        # over every point came out scaled differently from the fitted one,
+        # 397 too low under a Voigt 510 high. The Planck fit also started
+        # below the lowest temperature its curve took, so it never moved:
+        # only T = 1 could be fitted.
+        from scipy.special import wofz
+
+        x = np.linspace(0.0, 100.0, 401)
+        sigma, gamma, centre = 6.0, 4.0, 50.0
+        voigt = np.real(
+            wofz(((x - centre) + 1j * gamma) / (sigma * np.sqrt(2.0)))
+        )
+        y = 10.0 + 500.0 * voigt / np.real(wofz(1j * gamma / (sigma * np.sqrt(2.0))))
+        flanks = (x < 35.0) | (x > 65.0)
+        baseline, details = automatic_fit_baseline(
+            x, y, kind="voigt", iterations=1, mask=flanks
+        )
+        np.testing.assert_allclose(baseline, y, rtol=0, atol=1e-6 * 510.0)
+        # Its amplitude is the height of the peak (500 above the offset 10).
+        self.assertAlmostEqual(details["coefficients"][1], 500.0, places=5)
+
+        t = np.linspace(0.0, 1.0, 801)
+        u_peak = 4.965114231744276  # the top of u^5 / (e^u - 1)
+        for temperature in (0.5, 3.0, 8.0):
+            top = 1.0 / (u_peak * temperature)
+            clipped = np.clip(t, 1e-4, None)
+            planck = 1.0 / (clipped**5 * np.expm1(1.0 / (clipped * temperature)))
+            peak = (u_peak * temperature) ** 5 / np.expm1(u_peak)
+            y = 2.0 + 7.0 * planck / peak
+            for mask in (None, (t < 0.6 * top) | (t > 1.6 * top)):
+                with self.subTest(temperature=temperature, top_left_out=mask is not None):
+                    baseline, details = automatic_fit_baseline(
+                        t, y, kind="Planck", iterations=1, mask=mask
+                    )
+                    np.testing.assert_allclose(baseline, y, rtol=0, atol=1e-6 * 9.0)
+                    self.assertAlmostEqual(details["coefficients"][2], temperature, places=6)
+
     def test_xas_l23_auto_baseline_returns_finite_curve(self) -> None:
         self.assertIn(XAS_L23_BASELINE_TYPE, AUTO_BASELINE_TYPES)
         x = np.linspace(700.0, 730.0, 240)

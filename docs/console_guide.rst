@@ -284,8 +284,8 @@ Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W
 .. list-table::
    :widths: 45 55
 
-   * - ``WaveStats [/Q /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W] wave``
-     - V\_npnts, V\_avg, V\_sdev, V\_rms, V\_min, V\_max, their locations …
+   * - ``WaveStats [/Q /M=1 /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W /ALPH=a] wave``
+     - V\_npnts, V\_avg, V\_sdev, V\_rms, V\_min, V\_max, their locations …; /W also M\_WaveStats (Igor's 33 rows, with the confidence interval of the mean)
    * - ``Smooth [/B[=passes] /M=threshold /MPCT=n /S=2|4 /E=end /DIM=dim] num, wave, …``
      - binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; the whole wave as 1D unless /DIM
    * - ``Differentiate [/DIM=d /METH=0|1|2 /EP=1 /P] wave [/X=xw] [/D=dest], …``

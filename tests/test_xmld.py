@@ -27,6 +27,9 @@ from pyathina.xmld import (
 )
 
 
+# Igor athina's default constraints, with a floor on the amplitude.
+_FLOORED_CONSTRAINTS = "K1 > 1e-3\nK2 > -pi/2\nK2 <= pi/2"
+
 class XMLDFitTests(unittest.TestCase):
     def test_amplitude_bound_competing_minima_choose_global_solution(self):
         angles = np.deg2rad([0., 2., 4., 6., 8., 10.])
@@ -35,8 +38,12 @@ class XMLDFitTests(unittest.TestCase):
             6.776897328701455e-05, 9.335033004654709e-05,
             3.0336167192550148e-05, 0.00010403936648158355,
         ])
-        exact = fit_xmld_map(signal[:, None, None], angles)
-        iterative = fit_xmld_map(signal[:, None, None], angles, closed_form=False, multiple_initial_values=True)
+        # An amplitude floor (Igor athina's K1 > 1e-3) above the data's own.
+        exact = fit_xmld_map(signal[:, None, None], angles, constraints=_FLOORED_CONSTRAINTS)
+        iterative = fit_xmld_map(
+            signal[:, None, None], angles, constraints=_FLOORED_CONSTRAINTS,
+            closed_form=False, multiple_initial_values=True,
+        )
         self.assertAlmostEqual(np.rad2deg(exact.coefficients[2, 0, 0]), -49.996133, places=4)
         self.assertLessEqual(exact.chi_square[0, 0], iterative.chi_square[0, 0] + 1e-18)
 
@@ -295,6 +302,8 @@ class XMLDClosedFormTests(unittest.TestCase):
         # 180 degree periodicity: K2 lies in (-90, 90] degrees.
         self.assertAlmostEqual(lower[2], -np.pi / 2)
         self.assertAlmostEqual(upper[2], np.pi / 2)
+        # Any amplitude from 0 up.
+        self.assertEqual((lower[1], upper[1]), (0.0, np.inf))
 
     def test_related_two_fold_forms_are_solved_exactly(self) -> None:
         angles = np.deg2rad(-90.0 + 10.0 * np.arange(19))
@@ -371,11 +380,16 @@ class XMLDClosedFormTests(unittest.TestCase):
     def test_incomplete_and_flat_pixels_are_solved_exactly(self) -> None:
         data, angles = self._noisy_map(3, 3)
         data[4, 1, 1] = np.nan
-        data[:, 2, 2] = 5.0  # no angular dependence: K1 sits on its bound
+        data[:, 2, 2] = 5.0  # no angular dependence: K1 is 0
         # A flat pixel's phase is not identifiable (every K2 has the same
         # chi-square), so only its chi-square is compared.
         exact = self._assert_matches_iterative(
             data, angles, skip_curves={(2, 2)}
+        )
+        self.assertAlmostEqual(exact.coefficients[1, 2, 2], 0.0, places=12)
+        # With a floor on K1 it sits on the floor.
+        exact = self._assert_matches_iterative(
+            data, angles, skip_curves={(2, 2)}, constraints=_FLOORED_CONSTRAINTS
         )
         self.assertAlmostEqual(exact.coefficients[1, 2, 2], 1e-3, places=12)
 
@@ -392,7 +406,29 @@ class XMLDClosedFormTests(unittest.TestCase):
         data += rng.normal(0.0, 1e-3, data.shape)
         data[rng.random(data.shape) < 0.1] = np.nan
         exact = self._assert_matches_iterative(data, angles)
+        # The default has no floor (it was K1 > 1e-3, which raised every
+        # weaker amplitude to 0.001).
+        self.assertTrue(np.all(exact.coefficients[1] >= 0.0))
+        self.assertTrue(np.any(exact.coefficients[1] < 1e-3))
+        exact = self._assert_matches_iterative(
+            data, angles, constraints=_FLOORED_CONSTRAINTS
+        )
         self.assertTrue(np.all(exact.coefficients[1] >= 1e-3))
+
+    def test_default_constraints_keep_weak_amplitudes(self) -> None:
+        # Normalized XMLD data: an offset near 1 and amplitudes of 1e-4 to
+        # 2e-3, which the old default floor K1 > 1e-3 reported as 0.001.
+        angles = np.deg2rad(-90.0 + 15.0 * np.arange(12))
+        amplitude = np.array([[1e-4, 4e-4], [8e-4, 2e-3]])
+        phase = np.array([[-1.1, -0.2], [0.5, 1.3]])
+        data = np.stack(
+            [1.0 + amplitude * np.sin(2.0 * (angle + phase)) for angle in angles]
+        )
+        result = fit_xmld_map(data, angles)
+        self.assertEqual(result.closed_form_pixels, 4)
+        np.testing.assert_allclose(result.coefficients[0], 1.0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(result.coefficients[1], amplitude, rtol=1e-9)
+        np.testing.assert_allclose(result.coefficients[2], phase, rtol=0, atol=1e-8)
 
     def test_upper_amplitude_bound_is_exact(self) -> None:
         data, angles = self._noisy_map(3, 3)

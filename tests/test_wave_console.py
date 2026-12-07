@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -637,7 +638,9 @@ class IgorEmulationTests(_ConsoleCase):
                 "15/03/1993 (2)  3/15/93  Monday, March 15, 1993  Mon, Mar 15, 1993",
                 "1:07 PM  1:07:29 PM  13:07  13:07:29  13:07:29.25",
                 "30:45  30:45:55  -00:01:01  00:00",
-                "12:00 AM  12:00:00 PM  23:59:59  00:01:00.00",
+                # Igor 9.05 gives 00:00:59.99: its fraction never rounds up
+                # into the next second (athina gave 00:01:00.00).
+                "12:00 AM  12:00:00 PM  23:59:59  00:00:59.99",
                 "0  NaN  NaN  2023-03-01",
                 "0  0  0",
                 "1993-01-03",
@@ -685,6 +688,194 @@ class IgorEmulationTests(_ConsoleCase):
                 "1  0  1  1  1",
                 "4  1",
             ],
+        )
+
+    def test_dates_and_times_beyond_python_years_as_igor(self) -> None:
+        # Measured in Igor Pro 9.05. Secs2Date gave "" outside the years 1
+        # to 9999 (Python's datetime); Igor's dates run from -32768 to 32767
+        # (no year 0: -1 is 1 BC), and its fractions of a second never round
+        # up into the next second.
+        cases = {
+            "Secs2Date(date2secs(12000,3,4),-2)": "12000-03-04",
+            "Secs2Date(date2secs(12000,3,4),-1)": "04/03/12000 (7)",
+            'Secs2Date(date2secs(12000,3,4),-2,"/")': "12000/03/04",
+            "Secs2Date(date2secs(32767,12,31)+86399,-2)": "32767-12-31",
+            "Secs2Date(date2secs(32767,12,31)+86400,-2)": "",
+            "Secs2Date(date2secs(-500,3,4),-2)": "-500-03-04",
+            "Secs2Date(date2secs(-500,3,4),-1)": "04/03/-500 (2)",
+            "Secs2Date(date2secs(-5,3,4),-2)": "-005-03-04",
+            "Secs2Date(date2secs(1,1,1)-86400,-2)": "-001-12-31",
+            "Secs2Date(date2secs(-32768,1,1),-2)": "-32768-01-01",
+            "Secs2Date(date2secs(-32768,1,1)-86400,-2)": "",
+            "Secs2Date(date2secs(5,3,4),-2)": "0005-03-04",
+            "Secs2Date(date2secs(5,3,4),-1)": "04/03/   5 (6)",
+            "Secs2Date(date2secs(2026,12,7),-1)": "07/12/2026 (2)",
+            "Secs2Date(1e14,-2)": "",
+            "Secs2Time(58.996, 5, 2)": "00:00:58.99",
+            "Secs2Time(0.96, 5, 1)": "00:00:00.9",
+            "Secs2Time(2.25, 5, 1)": "00:00:02.2",
+            "Secs2Time(2.35, 5, 1)": "00:00:02.4",
+            "Secs2Time(3725.678, 5, 2)": "01:02:05.68",
+            "Secs2Time(119.9996, 5, 3)": "00:01:59.999",
+            "Secs2Time(3599.6, 4)": "00:59",
+            "Secs2Time(86399.996, 3, 2)": "23:59:59.99",
+            "Secs2Time(1.123456789, 5, 9)": "00:00:01.123456789",
+            "Secs2Time(-0.4, 4)": "-00:00",
+            "Secs2Time(-0.6, 5)": "-00:00:00",
+            "Secs2Time(-1.996, 5, 2)": "-00:00:01.99",
+            "Secs2Time(0, 5)": "00:00:00",
+        }
+        for expression, expected in cases.items():
+            with self.subTest(expression=expression):
+                self.assertEqual(self.printed(f'Print "[" + {expression} + "]"'), [f"[{expected}]"])
+        self.assertEqual(
+            self.printed(
+                "Print date2secs(12000,3,4) - 318604492800, date2secs(-32768,1,1) + 1094110934400, "
+                "date2secs(-32769,1,1)"
+            ),
+            ["0  0  NaN"],
+        )
+
+    def test_wavestats_places_and_ranges_as_igor(self) -> None:
+        # Measured in Igor Pro 9.05: V_minloc and V_maxloc of a wave of two
+        # or more dimensions are the X of the point in the wave taken as one
+        # dimension (athina gave the X of its row); /RMD gives the block's
+        # ranges (athina gave 0 to the end); the places of dimensions a wave
+        # lacks are NaN (athina kept the last wave's or had none).
+        places = "V_minloc, V_maxloc, V_minRowLoc, V_minColLoc, V_minLayerLoc, V_maxRowLoc, V_maxColLoc, V_maxLayerLoc, V_startRow, V_endRow"
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=(4,5) m2 = (p-1.3)^2+(q-2.2)^2; SetScale/P x 10, 2, m2; SetScale/P y 100, 5, m2",
+                "Make/O/N=(4,5,3) w3s = p + 10*q + 100*r + (p*q*r)^1.5",
+                "SetScale/P x 10, 2, w3s; SetScale/P y 100, 5, w3s; SetScale/P z 7, 3, w3s",
+                f"WaveStats/Q w3s; Print {places}",
+                f"WaveStats/Q m2; Print {places}",
+                f"WaveStats/Q/P m2; Print {places}",
+                f"WaveStats/Q/RMD=[1,2][1,3] m2; Print {places}",
+                f"WaveStats/Q/P/RMD=[1,2][1,3] m2; Print {places}",
+                f"WaveStats/Q/RMD=[1,2][1,3][0,1] w3s; Print {places}",
+                f"WaveStats/Q/R=[3,9] m2; Print {places}",
+                f"WaveStats/Q/P/R=[3,9] m2; Print {places}",
+                "WaveStats/Q/RMD=[1,2][1,3][0,1] w3s; Print V_startCol, V_endCol, V_startLayer, V_endLayer, V_startChunk",
+                "WaveStats/Q m2; Print V_startCol, V_endCol, V_startLayer, V_minChunkLoc",
+                "WaveStats/Q/RMD=[][1,2] m2; Print V_startRow, V_endRow, V_startCol, V_endCol",
+                "WaveStats/Q/RMD=[3,1] m2; Print V_startRow, V_endRow, V_npnts",
+                "Make/O/N=7 v1s = (p-4.2)^2; SetScale/P x 50, 0.5, v1s",
+                "WaveStats/Q v1s; Print V_minloc, V_maxloc, V_minRowLoc, V_minColLoc",
+                "WaveStats/Q/P v1s; Print V_minloc, V_maxloc, V_minRowLoc",
+                "WaveStats/Q/P/RMD=[1,5] v1s; Print V_minloc, V_maxloc, V_startRow, V_endRow",
+                "WaveStats/Q/R=(12,16) m2; Print V_startRow, V_endRow, V_npnts, V_minloc",
+            ),
+            [
+                "10  128  10  100  7  16  120  13  0  59",
+                "28  16  12  110  NaN  16  100  NaN  0  19",
+                "9  3  1  2  NaN  3  0  NaN  0  19",
+                "28  22  12  110  NaN  14  105  NaN  1  2",
+                "28  22  1  2  NaN  2  1  NaN  1  2",
+                "20  78  12  105  7  14  115  10  1  2",
+                "28  16  12  110  NaN  16  100  NaN  3  9",
+                "9  3  1  2  NaN  3  0  NaN  3  9",
+                "1  3  0  1  NaN",
+                "NaN  NaN  NaN  NaN",
+                "0  3  1  2",
+                "1  3  15",
+                "52  50  4  NaN",
+                "4  0  4",
+                "4  1  1  5",
+                "1  3  3  12",
+            ],
+        )
+
+    def test_wavestats_lower_moments_and_m_wavestats_as_igor(self) -> None:
+        # /M=1 sets the higher moments to NaN (they kept the last wave's),
+        # and M_WaveStats has Igor's 33 rows (24 before), measured in Igor
+        # Pro 9.05.
+        self.assertEqual(
+            self.printed(
+                "Make/O/N=10 ws = p^2; WaveStats/Q ws",
+                "Make/O/N=5 wt = 3 + p*0.5; WaveStats/Q/M=1 wt",
+                "Print V_npnts, V_avg, V_Sum, V_sdev, V_sem, V_rms, V_adev, V_skew, V_kurt, V_min, V_max, V_maxloc",
+            ),
+            ["5  4  20  NaN  NaN  NaN  NaN  NaN  NaN  3  5  4"],
+        )
+        nan = math.nan
+        igor = {
+            "WaveStats/Q/W ws": [
+                10, 0, 0, 28.5, 28.304887681576599, 39.157374784323835, 23.199999999999999,
+                0.57510423827474133, -1.2666161666410396, 0, 0, 9, 81, 0, nan, nan, nan, 9, nan,
+                nan, nan, 0, 9, 285, 8.2520245614869658, 48.747975438513038, 8.9507913989024832,
+                nan, nan, nan, nan, nan, nan,
+            ],
+            "WaveStats/Q/W/M=1 wt": [
+                5, 0, 0, 4, nan, nan, nan, nan, nan, 0, 3, 4, 5, 0, nan, nan, nan, 4, nan, nan,
+                nan, 0, 4, 20, nan, nan, nan, nan, nan, nan, nan, nan, nan,
+            ],
+            "Make/O/N=(4,5,3) w3 = p + 10*q + 100*r + (p*q*r)^1.5; WaveStats/Q/W/RMD=[1,2][1,3][0,1] w3": [
+                12, 0, 0, 74.379163106282547, 56.262626961688767, 91.836554982036532,
+                52.879163106282554, 0.035556640398110927, -2.0363424716329721, 5, 11, 34,
+                146.69694519042969, 1, 1, 0, nan, 2, 3, 1, nan, 1, 2, 892.54995727539062,
+                38.631674760400898, 110.1266514521642, 16.241621410823253, 1, 3, 0, 1, nan, nan,
+            ],
+            "WaveStats/Q/W/R=[2,7] ws": [
+                6, 0, 0, 23.166666666666668, 17.057745063948712, 27.913557040740375,
+                13.499999999999998, 0.30583396877199598, -1.7196540680607557, 2, 4, 7, 49, 2,
+                nan, nan, nan, 7, nan, nan, nan, 2, 7, 139, 5.2656610602990881,
+                41.067672273034248, 6.9637952615254601, nan, nan, nan, nan, nan, nan,
+            ],
+            "WaveStats/Q/W/ALPH=0.1 ws": [
+                10, 0, 0, 28.5, 28.304887681576599, 39.157374784323835, 23.199999999999999,
+                0.57510423827474133, -1.2666161666410396, 0, 0, 9, 81, 0, nan, nan, nan, 9, nan,
+                nan, nan, 0, 9, 285, 12.092221489006601, 44.907778510993396, 8.9507913989024832,
+                nan, nan, nan, nan, nan, nan,
+            ],
+            "Make/O wn = {1, NaN, 3, Inf, 5, -2}; WaveStats/Q/W wn": [
+                4, 1, 1, 1.75, 2.9860788111948193, 3.1224989991991992, 2.25,
+                -0.15844553042194542, -2.0187079657612017, 5, -2, 4, 5, 5, nan, nan, nan, 4,
+                nan, nan, nan, 0, 5, 7, -3.0015177399864585, 6.5015177399864585,
+                1.4930394055974097, nan, nan, nan, nan, nan, nan,
+            ],
+            "Make/O/N=1 w1p = 4; WaveStats/Q/W w1p": [
+                1, 0, 0, 4, nan, 4, 0, nan, nan, 0, 4, 0, 4, 0, nan, nan, nan, 0, nan, nan, nan,
+                0, 0, 4, nan, nan, nan, nan, nan, nan, nan, nan, nan,
+            ],
+        }
+        for line, expected in igor.items():
+            with self.subTest(line=line):
+                self.run_lines(line)
+                found = self.wave("M_WaveStats")
+                self.assertEqual(found.shape, (33,))
+                np.testing.assert_allclose(found[:24], expected[:24], rtol=1e-12, atol=1e-12)
+                np.testing.assert_allclose(found[26:], expected[26:], rtol=1e-12, atol=1e-12)
+                # meanL1 and meanL2 (rows 24 and 25) lie around the mean;
+                # Igor takes their t quantile from a series for ten or more
+                # points (up to 6e-6 short of the exact one, which athina
+                # takes).
+                np.testing.assert_allclose(
+                    (found[24] + found[25]) / 2, (expected[24] + expected[25]) / 2, rtol=1e-12
+                )
+                np.testing.assert_allclose(
+                    found[25] - found[24], expected[25] - expected[24], rtol=1e-5
+                )
+        # The exact interval, from the definition.
+        from scipy.stats import t as student_t
+
+        self.run_lines("WaveStats/Q/W ws")
+        values = np.arange(10.0) ** 2
+        reach = student_t.ppf(0.975, 9) * np.std(values, ddof=1) / np.sqrt(10)
+        np.testing.assert_allclose(
+            self.wave("M_WaveStats")[24:26], [28.5 - reach, 28.5 + reach], rtol=1e-14
+        )
+
+    def test_imagetransform_and_ranges_name_their_wave(self) -> None:
+        self.assertEqual(
+            self.printed("Make/O/N=5 v1 = p", "ImageTransform getPlane v1"),
+            ["error: ImageTransform getPlane: 'v1' is 1D; ImageTransform takes images (2D, 3D or 4D waves)"],
+        )
+        # athina refuses a NaN point, where Igor quietly takes the last point
+        # (or the first, in WaveStats/R); the error named 'wave'.
+        self.assertEqual(
+            self.printed("Make/O/N=5 v2 = p", "Duplicate/R=[NaN,2] v2, v3"),
+            ["error: index out of range for wave 'v2' (point NaN, 5 points)"],
         )
 
     def test_stats_place_min_and_max_where_their_values_are(self) -> None:

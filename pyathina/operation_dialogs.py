@@ -1001,7 +1001,7 @@ class XMLDFitDialog(QDialog):
             "Parameters must be K0, K1, ... without gaps. Supported functions: "
             "sin, cos, tan, exp, ln, log (natural, as ln), sqrt, abs. "
             "Constraints accept Igor-style "
-            "entries such as K1>1e-3 and K2<=pi/2."
+            "entries such as K1>=0 and K2<=pi/2."
         )
         help_text.setWordWrap(True)
         set_label_role(help_text, "hint")
