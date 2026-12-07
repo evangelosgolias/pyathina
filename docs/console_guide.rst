@@ -42,7 +42,7 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
    :widths: 45 55
 
    * - ``Smooth(w, size=3, method="gaussian", passes=1, sigma=1.0)``
-     - image smoothing: "gaussian", "average", "median", "bilateral" or "unsharp"
+     - image smoothing: "gaussian" (Igor's MatrixFilter gauss), "average", "median", "bilateral" or "unsharp"; sigma is the width of the last two
    * - ``Bin(w, x=2, y=x, z=1)``
      - bin by integer factors
    * - ``Crop(w, x, y, width, height)``
@@ -326,7 +326,7 @@ Operations: images and stacks
    * - ``ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image``
      - getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; 4D waves: getChunk (→ M\_Chunk), setChunk and insertChunk (/D=3D wave)
    * - ``MatrixFilter [/N=n /P=passes] filter image``
-     - n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian on every layer
+     - n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian on every layer, n from 3 to 333 (odd for gauss)
    * - ``ImageFilter [/N=n /P=passes] filter image``
      - the same as MatrixFilter
    * - ``MatrixTranspose [/DEST=d] matrix``

@@ -12,6 +12,7 @@ from pyathina.image_operations import (
     bin_stack,
     centre_stack_histograms,
     gaussian_histogram_centre,
+    igor_gauss_weights,
     crop_stack_to_roi,
     detect_image_edges,
     fft_magnitude_stack,
@@ -920,6 +921,96 @@ class ImageOperationTests(unittest.TestCase):
                 along_y = 3 / 64 / (y[1] - y[0])
                 self.assertAlmostEqual(abs(kx), 5 / 16)
                 self.assertAlmostEqual(ky / kx, along_y / (5 / 16))
+
+
+class IgorGaussianTests(unittest.TestCase):
+    """The Gaussian of Filter and Flatten is Igor's MatrixFilter gauss. The
+    numbers are Igor Pro 9.05's (MatrixFilter on double-precision waves)."""
+
+    # Igor's 1D weights, from the centre out: the sums of the rows of its
+    # kernel (MatrixFilter/N=n gauss of a single bright pixel).
+    IGOR_WEIGHTS = {
+        3: (0.6627901124621005, 0.16860494376894974),
+        5: (0.34139596220636736, 0.2424554502343386, 0.0868465686624776),
+        9: (
+            0.1757106888797033,
+            0.1613026766634701,
+            0.1247876920042837,
+            0.08135583671770255,
+            0.044698450174692136,
+        ),
+    }
+
+    @staticmethod
+    def _probe() -> np.ndarray:
+        # Igor: Make/D/N=(12,9) img = sin(1.3*p + 0.7*q*q) + 0.1*p, with p
+        # along x and q along y: 9 rows of 12 here.
+        y, x = np.mgrid[0:9, 0:12].astype(np.float64)
+        return np.sin(1.3 * x + 0.7 * y * y) + 0.1 * x
+
+    def test_the_kernel_is_igors(self):
+        # The previous Gaussian (sigma 1 whatever the size) gave 0.452 for
+        # the centre weight of a 3 x 3 matrix; Igor gives 0.663.
+        for size, half_weights in self.IGOR_WEIGHTS.items():
+            with self.subTest(size=size):
+                weights = np.r_[half_weights[:0:-1], half_weights]
+                bright = np.zeros((1, 21, 23))
+                bright[0, 10, 11] = 1.0
+                result = apply_image_filter(
+                    ImageStack(bright, name="b"), method="gaussian", size=size, passes=1
+                ).data[0]
+                half = (size - 1) // 2
+                expected = np.zeros((21, 23))
+                expected[10 - half:11 + half, 11 - half:12 + half] = np.outer(weights, weights)
+                np.testing.assert_allclose(result, expected, rtol=0, atol=1e-16)
+        # The outermost weight is exp(-1.17^2) of the centre whatever the size.
+        for size in (3, 7, 31, 333):
+            weights = igor_gauss_weights(size)
+            self.assertAlmostEqual(weights[0] / weights[(size - 1) // 2], np.exp(-1.17**2), places=14)
+            self.assertAlmostEqual(float(weights.sum()), 1.0, places=14)
+        np.testing.assert_array_equal(igor_gauss_weights(1), [1.0])
+        with self.assertRaisesRegex(ValueError, "odd"):
+            igor_gauss_weights(4)
+
+    def test_filter_and_flatten_give_igors_results_at_the_edges(self):
+        # Igor: MatrixFilter/N=5/P=2 gauss img (edges repeat the edge pixel).
+        image = self._probe()
+        igor = {  # (row, column): Igor's value
+            (0, 0): 0.36102663467742935,
+            (0, 11): 1.3970614269942705,
+            (8, 0): 0.3427798749241883,
+            (8, 11): 1.2534283277439497,
+            (4, 6): 0.6306455070212156,
+        }
+        stack = ImageStack(image[np.newaxis], name="img")
+        filtered = apply_image_filter(stack, method="gaussian", size=5, passes=2).data[0]
+        flattened = remove_background_by_flattening(stack, size=5, passes=2, method="gaussian").data[0]
+        for (row, column), value in igor.items():
+            with self.subTest("Filter", row=row, column=column):
+                self.assertAlmostEqual(filtered[row, column], value, places=13)
+            with self.subTest("Flatten", row=row, column=column):
+                # Igor athina's Flatten: the image minus the filtered image.
+                self.assertAlmostEqual(flattened[row, column], image[row, column] - value, places=13)
+        # One pass.
+        once = apply_image_filter(stack, method="gaussian", size=5, passes=1).data[0]
+        self.assertAlmostEqual(once[0, 0], 0.37967423091592645, places=13)
+        self.assertAlmostEqual(once[8, 11], 1.3685281970773837, places=13)
+        self.assertAlmostEqual(once[7, 3], 0.20487742006142656, places=13)
+
+    def test_sigma_does_not_change_the_gaussian(self):
+        stack = ImageStack(self._probe()[np.newaxis], name="img")
+        results = [
+            apply_image_filter(stack, method="gaussian", size=7, passes=1, sigma=sigma).data
+            for sigma in (0.5, 1.0, 7.0)
+        ]
+        np.testing.assert_array_equal(results[0], results[1])
+        np.testing.assert_array_equal(results[0], results[2])
+        # Unsharp still takes its width from sigma.
+        narrow, wide = (
+            apply_image_filter(stack, method="unsharp", size=7, passes=1, sigma=sigma).data
+            for sigma in (0.5, 3.0)
+        )
+        self.assertFalse(np.allclose(narrow, wide))
 
 
 if __name__ == "__main__":

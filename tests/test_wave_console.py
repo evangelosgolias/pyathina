@@ -1291,6 +1291,31 @@ class IgorEmulationTests(_ConsoleCase):
         self.run_lines("Make/O/N=(5,5) img = (p==2 && q==2) ? 9 : 0; MatrixFilter/N=3 avg img")
         self.assertEqual(self.igor("img")[1, 1], 1)
 
+    def test_matrixfilter_gauss_is_igors(self) -> None:
+        # Igor Pro 9.05's MatrixFilter/N=3 gauss of a single bright pixel:
+        # weights 0.6627901124621005 and 0.16860494376894974 along each
+        # axis. athina used a binomial kernel (0.5 and 0.25).
+        centre, side = 0.6627901124621005, 0.16860494376894974
+        self.run_lines("Make/O/D/N=(7,6) gk = (p==3 && q==2); MatrixFilter/N=3 gauss gk")
+        result = self.igor("gk")
+        self.assertAlmostEqual(result[3, 2], centre * centre, places=15)
+        self.assertAlmostEqual(result[2, 2], side * centre, places=15)
+        self.assertAlmostEqual(result[4, 3], side * side, places=15)
+        self.assertAlmostEqual(float(result.sum()), 1.0, places=14)
+        self.assertEqual(result[1, 2], 0.0)
+        # Two passes of 5 x 5, here with ImageFilter (the same in Igor).
+        self.run_lines("Make/O/D/N=(21,21) g2 = (p==10 && q==10); ImageFilter/N=5/P=2 gauss g2")
+        result = self.igor("g2")
+        self.assertAlmostEqual(result[10, 10], 0.062103205133981376, places=15)
+        self.assertAlmostEqual(result[14, 10], 0.0018795865788947493, places=15)
+        self.assertAlmostEqual(result[11, 13], 0.008745131710155141, places=15)
+        self.assertEqual(result[15, 10], 0.0)
+        # Igor takes /N from 3 to 333; an even /N moves Igor's gauss by a
+        # pixel, so athina refuses it.
+        self.assertIn("error: MatrixFilter: gauss needs an odd /N in athina", self.run_lines("MatrixFilter/N=4 gauss gk"))
+        self.assertIn("error: MatrixFilter: expected /N between 3 and 333", self.run_lines("MatrixFilter/N=1 avg gk"))
+        self.assertIn("error: ImageFilter: expected /N between 3 and 333", self.run_lines("ImageFilter/N=335 gauss gk"))
+
     def test_more_analysis_operations(self) -> None:
         self.run_lines("Make/O/N=1000 gd = gnoise(1); Histogram/B={-4, 0.5, 16} gd, hh")
         self.assertEqual(self.printed("Print numpnts(hh), leftx(hh), deltax(hh)"), ["16  -4  0.5"])

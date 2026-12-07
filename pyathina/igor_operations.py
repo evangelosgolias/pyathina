@@ -1477,16 +1477,11 @@ def op_imagetransform(runtime, cursor, name) -> None:
         )
 
 
-def _binomial_kernel(size: int) -> np.ndarray:
-    from scipy.special import comb
-
-    row = np.array([comb(size - 1, k) for k in range(size)], dtype=np.float64)
-    return row / row.sum()
-
-
 @operation("MatrixFilter", "ImageFilter", summary="MatrixFilter [/N=n /P=passes] avg|gauss|median|min|max|sharpen|point|FindEdges image")
 def op_matrixfilter(runtime, cursor, name) -> None:
     from scipy import ndimage
+
+    from pyathina.image_operations import igor_gauss_weights
 
     flags = cursor.flags()
     method = cursor.word("a filter (avg, gauss, median, min, max, …)").casefold()
@@ -1494,6 +1489,12 @@ def op_matrixfilter(runtime, cursor, name) -> None:
     cursor.end()
     size = int(flags.number("N", 3))
     passes = int(flags.number("P", 1))
+    if not 3 <= size <= 333:
+        raise IgorError(f"{name}: expected /N between 3 and 333")
+    if method == "gauss" and size % 2 == 0:
+        # Igor takes it but moves the image by a pixel along y, and no result
+        # depends on the pixels at q = 1 (Igor Pro 9.05).
+        raise IgorError(f"{name}: gauss needs an odd /N in athina")
     wave = runtime.read(item)
     data = wave.xr
     values = np.asarray(data.values)
@@ -1507,9 +1508,10 @@ def op_matrixfilter(runtime, cursor, name) -> None:
         if method == "avg":
             return ndimage.uniform_filter(image, size, mode="nearest")
         if method == "gauss":
-            kernel = _binomial_kernel(size)
-            out = ndimage.convolve1d(image, kernel, axis=0, mode="nearest")
-            return ndimage.convolve1d(out, kernel, axis=1, mode="nearest")
+            # Igor's kernel, measured in Igor (image_operations.igor_gauss_filter).
+            kernel = igor_gauss_weights(size)
+            out = ndimage.correlate1d(image, kernel, axis=0, mode="nearest")
+            return ndimage.correlate1d(out, kernel, axis=1, mode="nearest")
         if method == "median":
             return ndimage.median_filter(image, size, mode="nearest")
         if method == "min":

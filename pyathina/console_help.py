@@ -198,7 +198,7 @@ _IGOR_OPERATIONS = (
                   "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave)"),
             Entry("MatrixFilter", "MatrixFilter [/N=n /P=passes] filter image",
                   "n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian "
-                  "on every layer", "MatrixFilter/N=3 gauss "),
+                  "on every layer, n from 3 to 333 (odd for gauss)", "MatrixFilter/N=3 gauss "),
             Entry("ImageFilter", "ImageFilter [/N=n /P=passes] filter image", "the same as MatrixFilter",
                   "ImageFilter/N=3 gauss "),
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
@@ -402,7 +402,8 @@ _PYTHON_SECTIONS = (
         "On 4D waves they work on every chunk.",
         entries=(
             Entry("Smooth", 'Smooth(w, size=3, method="gaussian", passes=1, sigma=1.0)',
-                  'image smoothing: "gaussian", "average", "median", "bilateral" or "unsharp"'),
+                  'image smoothing: "gaussian" (Igor\'s MatrixFilter gauss), "average", "median", '
+                  '"bilateral" or "unsharp"; sigma is the width of the last two'),
             Entry("Bin", "Bin(w, x=2, y=x, z=1)", "bin by integer factors"),
             Entry("Crop", "Crop(w, x, y, width, height)", "keep a rectangle (pixels)"),
             Entry("Resample", 'Resample(w, z, y, x, method="linear")', "resample to a new shape"),

@@ -6725,7 +6725,9 @@ class MainWindow(
             method=method,
             matrix_size=size,
             passes=passes,
-            sigma=sigma,
+            # Only the filters that sigma sets: the Gaussian's width
+            # follows from the matrix size.
+            **({"sigma": sigma} if method in {"bilateral", "unsharp"} else {}),
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),

@@ -394,10 +394,20 @@ Processing operations
    Removes a fitted or drawn background from the active image or stack.
 
 ``Flatten``
-   Corrects smooth background variation to flatten the image.
+   Corrects smooth background variation to flatten the image, as Igor
+   athina's Flatten: subtracts from each layer a background smoothed by an
+   n×n filter (**Array size**, odd) applied **Number of passes** times.
+   **Gaussian** is Igor's ``MatrixFilter gauss``, whose weights fall to
+   0.254 of the centre at the edges of the matrix: a Gaussian whose sigma
+   is 0.302 (n − 1) pixels. Beyond the edges of the image the edge pixels
+   repeat.
 
 ``Filter``
-   Applies spatial filters such as smoothing or denoising.
+   Applies spatial filters such as smoothing or denoising, with an n×n
+   matrix (odd) applied a number of passes. **Gaussian smoothing** is
+   Igor's ``MatrixFilter gauss``, as in Flatten, so its width follows from
+   the matrix size; **Sigma / strength** sets the width of **Bilateral**
+   and **Unsharp** only.
 
 ``Threshold``
    Creates thresholded data or masks from intensity criteria.

@@ -1090,6 +1090,49 @@ def remove_background(
     return _stack_with_replaced_data(stack, data)
 
 
+# Igor's ``MatrixFilter gauss`` (also ``ImageFilter gauss``), which Igor
+# athina's Flatten and Filter use: an n x n kernel, the product of two 1D
+# kernels whose weights are exp(-(1.17 i/h)^2) for i = -h ... h, h = (n - 1)/2,
+# divided by their sum. The outermost weight is exp(-1.17^2) = 0.254 of the
+# centre whatever n is: a Gaussian of sigma h/(1.17 sqrt 2) = 0.302 (n - 1)
+# pixels. Pixels beyond the edges repeat the edge pixel. Measured in Igor Pro
+# 9.05 with single bright pixels for n = 3 to 31, and on a 12 x 9 image with
+# one and two passes, edges included: these weights give Igor's results to
+# 5e-17 and 2e-15. (When h is more than the image's height in pixels, Igor's
+# own edges stop repeating the edge pixel; an even n, which Igor also
+# accepts, moves its result by a pixel.)
+IGOR_GAUSS_EDGE = 1.17
+
+
+def igor_gauss_weights(size: int) -> np.ndarray:
+    """The 1D weights of Igor's ``MatrixFilter/N=size gauss``, for an odd
+    ``size`` (1 gives the single weight 1)."""
+    size = _validated_odd_size(size, "The Gaussian's matrix size")
+    half = (size - 1) // 2
+    if half == 0:
+        return np.ones(1)
+    offsets = np.arange(-half, half + 1, dtype=np.float64)
+    weights = np.exp(-((IGOR_GAUSS_EDGE * offsets / half) ** 2))
+    return weights / weights.sum()
+
+
+def igor_gauss_filter(
+    image: np.ndarray,
+    size: int,
+    passes: int = 1,
+) -> np.ndarray:
+    """A 2D ``image`` smoothed as Igor's ``MatrixFilter/N=size/P=passes
+    gauss`` smooths it: the kernel of :func:`igor_gauss_weights` along both
+    axes, pixels beyond the edges equal to the edge pixel. As in Igor, a
+    value that is not finite spreads to the size x size pixels around it."""
+    weights = igor_gauss_weights(size)
+    result = np.asarray(image, dtype=np.float64)
+    for _ in range(_validated_passes(passes)):
+        result = ndimage.correlate1d(result, weights, axis=0, mode="nearest")
+        result = ndimage.correlate1d(result, weights, axis=1, mode="nearest")
+    return result
+
+
 def remove_background_by_flattening(
     stack: ImageStack,
     *,
@@ -1099,8 +1142,11 @@ def remove_background_by_flattening(
     apply_all_layers: bool = True,
     current_index: int = 0,
 ) -> ImageStack:
-    """Flatten slowly varying image background using a local filter."""
-    """Subtract a repeatedly smoothed background from selected stack layers."""
+    """Flatten slowly varying image background using a local filter.
+
+    Subtracts from each selected layer a background smoothed ``passes``
+    times by a size x size filter, as Igor athina's Flatten: ``gaussian`` is
+    Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`)."""
     kernel_size = int(size)
     pass_count = int(passes)
     method_key = str(method).strip().casefold()
@@ -1127,13 +1173,7 @@ def remove_background_by_flattening(
         background = _fill_nonfinite(image)
         for _ in range(pass_count):
             if method_key == "gaussian":
-                sigma = max((kernel_size - 1) / 6.0, 0.0)
-                background = ndimage.gaussian_filter(
-                    background,
-                    sigma=sigma,
-                    mode="nearest",
-                    truncate=3.0,
-                )
+                background = igor_gauss_filter(background, kernel_size)
             elif method_key == "average":
                 background = ndimage.uniform_filter(
                     background,
@@ -1163,7 +1203,12 @@ def apply_image_filter(
     apply_all_layers: bool = True,
     current_index: int = 0,
 ) -> ImageStack:
-    """Apply a configured spatial filter to one or all stack layers."""
+    """Apply a configured spatial filter to one or all stack layers.
+
+    ``gaussian`` is Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`),
+    as Igor athina's Filter: its width follows from ``size``. ``sigma`` is
+    the width of ``bilateral`` and ``unsharp``; the other filters do not use
+    it."""
     method_key = str(method).strip().casefold()
     kernel_size = _validated_odd_size(size, "Filter matrix size")
     pass_count = _validated_passes(passes)
@@ -1194,13 +1239,7 @@ def apply_image_filter(
                     borderType=cv2.BORDER_REPLICATE,
                 )
             elif method_key == "gaussian":
-                filtered = cv2.GaussianBlur(
-                    filtered,
-                    (kernel_size, kernel_size),
-                    sigmaX=sigma_value,
-                    sigmaY=sigma_value,
-                    borderType=cv2.BORDER_REPLICATE,
-                )
+                filtered = igor_gauss_filter(filtered, kernel_size)
             elif method_key == "median":
                 filtered = ndimage.median_filter(
                     filtered,

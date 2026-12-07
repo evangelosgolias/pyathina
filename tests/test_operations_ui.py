@@ -54,11 +54,13 @@ from pyathina.workspace import (
     BackgroundRemovalDialog,
     DatasetScalingDialog,
     FlattenBackgroundDialog,
+    ImageFilterDialog,
     XMLDFitDialog,
 )
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 from pyathina.xmld import fit_xmld_map
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 class OperationsUITests(MainWindowTestCase):
@@ -86,6 +88,23 @@ class OperationsUITests(MainWindowTestCase):
             background.close()
             background_with_roi.close()
             flatten.close()
+
+    def test_filter_dialog_takes_sigma_only_where_a_filter_uses_it(self) -> None:
+        # The Gaussian is Igor's MatrixFilter gauss, whose width follows from
+        # the matrix size; sigma is the width of the bilateral and unsharp
+        # filters.
+        dialog = ImageFilterDialog(ImageStack(np.zeros((1, 8, 9)), name="filter"))
+        try:
+            enabled = {}
+            for index in range(dialog.cmb_method.count()):
+                dialog.cmb_method.setCurrentIndex(index)
+                enabled[dialog.filter_method()] = dialog.spin_sigma.isEnabled()
+            self.assertEqual(
+                enabled,
+                {"average": False, "gaussian": False, "median": False, "bilateral": True, "unsharp": True},
+            )
+        finally:
+            dispose(dialog)
 
     def test_rotate_image_window_previews_saves_a_copy_and_overwrites(self) -> None:
         values = np.random.default_rng(1).random((2, 8, 10))
@@ -2053,6 +2072,12 @@ class OperationsUITests(MainWindowTestCase):
         np.testing.assert_array_equal(backup.stack.data, original)
         filtered = self.window.experiment.get(item_id)
         self.assertLess(filtered.stack.data[0, 4, 5], 100.0)
+        # Igor's MatrixFilter/N=3 gauss keeps 0.4392907331775238 of a bright
+        # pixel, and the record names no sigma, which the Gaussian does not use.
+        self.assertAlmostEqual(filtered.stack.data[0, 4, 5], 43.92907331775238, places=12)
+        record = filtered.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual((record["operation"], record["method"], record["matrix_size"]), ("apply_image_filter", "gaussian", 3))
+        self.assertNotIn("sigma", record)
 
         with patch("pyathina.app.ThresholdDialog") as dialog_type:
             dialog = dialog_type.return_value

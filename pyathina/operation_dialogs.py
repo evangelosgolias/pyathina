@@ -566,8 +566,10 @@ class ImageFilterDialog(QDialog):
         return bool(self.cmb_scope.currentData())
 
     def _update_method_controls(self) -> None:
+        # The Gaussian is Igor's MatrixFilter gauss: its width follows from
+        # the matrix size.
         self.spin_sigma.setEnabled(
-            self.filter_method() in {"gaussian", "bilateral", "unsharp"}
+            self.filter_method() in {"bilateral", "unsharp"}
         )
 
     def accept(self) -> None:

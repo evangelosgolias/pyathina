@@ -23,6 +23,22 @@ Fixed
   are now compared only where they overlap: on the same images the median
   error is 0.02 px, and 0.1 px with the vignette.
 
+Changed
+~~~~~~~
+
+* The **Gaussian** of **Filter** and **Flatten** is Igor's
+  ``MatrixFilter gauss``, as in Igor athina, and gives Igor's results,
+  edges included. Its width follows from the matrix size: the weights fall
+  to 0.254 of the centre at the edges of the matrix, a sigma of
+  0.302 (n − 1) pixels. Filter used a sigma of 1 pixel whatever the size
+  (wider than Igor's at 3×3, narrower above), and Flatten one about half
+  as wide as Igor's, so the results of both change. **Sigma / strength**
+  now sets only **Bilateral** and **Unsharp**.
+* In the console, ``MatrixFilter`` and ``ImageFilter`` ``gauss`` use the
+  same kernel instead of a binomial one. ``/N`` must be from 3 to 333, as
+  in Igor, and odd for ``gauss``: with an even ``/N`` Igor moves the image
+  by a pixel.
+
 1.14.1 — 5 December 2026
 ------------------------
 
