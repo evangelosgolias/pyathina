@@ -7,6 +7,22 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+Fixed
+~~~~~
+
+* **Drift correction** with **Correlation** (the default) measured drifts
+  too short: both regions were weighed by the same window, which pulls the
+  match towards no shift. A drift of 4 px came out as 3.87 px, and on
+  images with large domains most drifts were more than half a pixel off
+  (up to 5 px with a vignette that stays put). At every shift the regions
+  are now compared only where they overlap: on the same images the median
+  error is 0.02 px, and 0.1 px with the vignette.
+
 1.14.1 — 5 December 2026
 ------------------------
 

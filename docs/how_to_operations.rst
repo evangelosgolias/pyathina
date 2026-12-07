@@ -233,8 +233,11 @@ Drift correction
    Uses feature-based registration where suitable image features can be found.
 
 ``Correlation``
-   Uses normalized spatial cross-correlation. This is the default for new
-   experiments.
+   Uses normalized cross-correlation in real space: at every shift the two
+   regions are compared only where they overlap, each with its own mean
+   and spread there, so nothing pulls the match towards no shift. Shifts at
+   which less than 30 % of the region overlaps are not considered. This is
+   the default for new experiments.
 
 ``Phase``
    Uses phase correlation for translation-only drift correction. It

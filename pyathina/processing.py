@@ -851,34 +851,78 @@ def _parabolic_peak_offset(
     return float(np.clip(offset, -1.0, 1.0))
 
 
+def _overlap_ranges(size: int, *, of_reference: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Along an axis of ``size`` pixels, for every lag ``k`` of
+    ``correlate(reference, moving, "full")`` (``-(size - 1)`` to ``size - 1``,
+    the sum of ``reference[n + k] * moving[n]``): the first and the last plus
+    one of the pixels that overlap, in the reference's or the moving region's
+    own indices."""
+    lags = np.arange(-(size - 1), size)
+    if of_reference:
+        return np.maximum(0, lags), np.minimum(size, size + lags)
+    return np.maximum(0, -lags), np.minimum(size, size - lags)
+
+
+def _overlap_sums(image: np.ndarray, *, of_reference: bool) -> np.ndarray:
+    """The sum of ``image`` over the overlap at every lag of the full
+    correlation, from a table of cumulative sums."""
+    rows, cols = image.shape
+    table = np.zeros((rows + 1, cols + 1), dtype=np.float64)
+    table[1:, 1:] = np.cumsum(np.cumsum(image, axis=0), axis=1)
+    y0, y1 = _overlap_ranges(rows, of_reference=of_reference)
+    x0, x1 = _overlap_ranges(cols, of_reference=of_reference)
+    return (
+        table[y1[:, None], x1[None, :]]
+        - table[y0[:, None], x1[None, :]]
+        - table[y1[:, None], x0[None, :]]
+        + table[y0[:, None], x0[None, :]]
+    )
+
+
+def _full_correlation(first: np.ndarray, second: np.ndarray, prepared: dict) -> np.ndarray:
+    """``scipy.signal.correlate(a, b, "full")`` from the spectra of ``a`` and
+    ``b``: the circular correlation of the zero-padded regions, with the
+    negative lags moved to the front."""
+    rows, cols = prepared["shape"]
+    circular = irfftn(first * np.conj(second), prepared["fft_shape"])
+    return np.roll(circular, (rows - 1, cols - 1), axis=(0, 1))[
+        : 2 * rows - 1, : 2 * cols - 1
+    ]
+
+
+# A lag at which less than this share of the region overlaps is left out of
+# the correlation: a few pixels can match by chance.
+CORRELATION_MIN_OVERLAP = 0.3
+
+
 def prepare_correlation_reference(
     reference: np.ndarray,
     roi: Optional[ROI] = None,
 ) -> dict:
     """Prepare the reference once for :func:`estimate_shift_correlation`.
 
-    Centring, windowing and the Fourier transform of the reference are the
-    same for every moving layer, so alignment runs compute them only once.
+    The reference's Fourier transform and its sums over the overlap at every
+    lag are the same for every moving layer, so alignment runs compute them
+    only once.
     """
     roi = normalize_alignment_roi(roi, reference.shape)
-    ref = _sanitize_alignment_image(crop_to_roi(reference, roi))
-    window = (
-        np.outer(np.hanning(ref.shape[0]), np.hanning(ref.shape[1])).astype(np.float32)
-        if min(ref.shape) >= 4
-        else None
-    )
-    ref_centered = ref - float(np.mean(ref))
-    if window is not None:
-        ref_centered = ref_centered * window
+    ref = np.asarray(_sanitize_alignment_image(crop_to_roi(reference, roi)), dtype=np.float64)
+    # Centred, the sums below stay small and lose no precision.
+    ref = ref - float(np.mean(ref))
     # Full linear correlation needs at least 2N-1 points per axis.
     fft_shape = tuple(next_fast_len(2 * n - 1, real=True) for n in ref.shape)
+    rows, cols = ref.shape
+    y0, y1 = _overlap_ranges(rows, of_reference=True)
+    x0, x1 = _overlap_ranges(cols, of_reference=True)
     return {
         "roi": roi,
         "shape": ref.shape,
-        "window": window,
-        "norm": float(np.linalg.norm(ref_centered)),
-        "spectrum": rfftn(ref_centered, fft_shape),
         "fft_shape": fft_shape,
+        "spectrum": rfftn(ref, fft_shape),
+        "norm": float(np.linalg.norm(ref)),
+        "count": (y1 - y0)[:, None].astype(np.float64) * (x1 - x0)[None, :],
+        "sum": _overlap_sums(ref, of_reference=True),
+        "square_sum": _overlap_sums(ref * ref, of_reference=True),
     }
 
 
@@ -888,62 +932,76 @@ def estimate_shift_correlation(
     roi: Optional[ROI] = None,
     prepared: Optional[dict] = None,
 ) -> tuple[tuple[float, float], float]:
-    """Estimate translation using normalized spatial cross-correlation.
+    """Estimate translation by normalized cross-correlation in real space.
 
-    The integer correlation peak is refined independently in x and y with a
-    three-point parabolic fit, providing a lightweight subpixel estimate.
-    ``prepared`` (from :func:`prepare_correlation_reference`) skips redoing
-    the reference for every layer of a stack.
+    At every shift the two regions are compared only where they overlap,
+    each centred and scaled by its own mean and spread there (a masked
+    normalized cross-correlation, as Padfield's): no window weighs the
+    middle, so nothing pulls the match towards no shift. The best shift is
+    refined independently in x and y with a three-point parabolic fit.
+    Returns the shift (dy, dx) that registers ``moving`` with ``reference``
+    and the correlation coefficient there (1 for a perfect match). Shifts at
+    which less than :data:`CORRELATION_MIN_OVERLAP` of the region overlaps
+    are not considered. ``prepared`` (from
+    :func:`prepare_correlation_reference`) skips redoing the reference for
+    every layer of a stack.
     """
     from scipy.signal import correlation_lags
     if prepared is None:
         prepared = prepare_correlation_reference(reference, roi)
     roi = prepared["roi"]
-    mov = _sanitize_alignment_image(crop_to_roi(moving, roi))
+    mov = np.asarray(_sanitize_alignment_image(crop_to_roi(moving, roi)), dtype=np.float64)
     if prepared["shape"] != mov.shape:
         raise ValueError("Reference and moving correlation regions must match")
-
-    mov_centered = mov - float(np.mean(mov))
-    if prepared["window"] is not None:
-        mov_centered = mov_centered * prepared["window"]
-    normalization = float(prepared["norm"] * np.linalg.norm(mov_centered))
-    if not np.isfinite(normalization) or normalization <= np.finfo(np.float32).eps:
+    mov = mov - float(np.mean(mov))
+    if (
+        not np.isfinite(prepared["norm"] * np.linalg.norm(mov))
+        or prepared["norm"] * np.linalg.norm(mov) <= np.finfo(np.float32).eps
+    ):
         raise ValueError("Correlation region must contain intensity variation")
 
-    # Same values and layout as scipy.signal.correlate(ref, mov, "full"):
-    # the circular correlation, with negative lags moved to the front.
-    fft_shape = prepared["fft_shape"]
-    circular = irfftn(
-        prepared["spectrum"] * np.conj(rfftn(mov_centered, fft_shape)),
-        fft_shape,
+    count = prepared["count"]
+    mov_sum = _overlap_sums(mov, of_reference=False)
+    mov_square_sum = _overlap_sums(mov * mov, of_reference=False)
+    cross = _full_correlation(prepared["spectrum"], rfftn(mov, prepared["fft_shape"]), prepared)
+    ref_sum = prepared["sum"]
+    covariance = cross - ref_sum * mov_sum / count
+    variance = (prepared["square_sum"] - ref_sum**2 / count) * (
+        mov_square_sum - mov_sum**2 / count
     )
     rows, cols = prepared["shape"]
-    correlation = np.roll(circular, (rows - 1, cols - 1), axis=(0, 1))[
-        : 2 * rows - 1, : 2 * cols - 1
-    ]
-    peak_y, peak_x = np.unravel_index(
-        int(np.nanargmax(correlation)),
-        correlation.shape,
+    usable = (count >= CORRELATION_MIN_OVERLAP * rows * cols) & (
+        variance > np.finfo(np.float64).eps * max(float(np.max(variance)), 0.0)
     )
+    if not usable.any():
+        raise ValueError("Correlation region must contain intensity variation")
+    correlation = np.full(count.shape, -np.inf)
+    correlation[usable] = covariance[usable] / np.sqrt(variance[usable])
+    peak_y, peak_x = np.unravel_index(int(np.argmax(correlation)), correlation.shape)
     y_lags = correlation_lags(rows, mov.shape[0], mode="full")
     x_lags = correlation_lags(cols, mov.shape[1], mode="full")
     shift_y = float(y_lags[peak_y])
     shift_x = float(x_lags[peak_x])
 
+    def refined(before: float, peak: float, after: float) -> float:
+        if not (np.isfinite(before) and np.isfinite(after)):
+            return 0.0  # at the edge of the shifts considered
+        return _parabolic_peak_offset(before, peak, after)
+
     if 0 < peak_y < correlation.shape[0] - 1:
-        shift_y += _parabolic_peak_offset(
+        shift_y += refined(
             correlation[peak_y - 1, peak_x],
             correlation[peak_y, peak_x],
             correlation[peak_y + 1, peak_x],
         )
     if 0 < peak_x < correlation.shape[1] - 1:
-        shift_x += _parabolic_peak_offset(
+        shift_x += refined(
             correlation[peak_y, peak_x - 1],
             correlation[peak_y, peak_x],
             correlation[peak_y, peak_x + 1],
         )
 
-    score = float(correlation[peak_y, peak_x] / normalization)
+    score = float(correlation[peak_y, peak_x])
     return (shift_y, shift_x), score
 
 

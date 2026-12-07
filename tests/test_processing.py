@@ -59,6 +59,46 @@ class CorrelationAlignmentTests(unittest.TestCase):
         )
         self.assertGreater(score, 0.8)
 
+    @staticmethod
+    def _window_of_moved_image(dx: float, dy: float) -> np.ndarray:
+        """A 64 x 64 window of a larger image moved by (dx, dy), as drift
+        looks in a measurement: content leaves at one edge and new content
+        comes in at the other."""
+        rng = np.random.default_rng(7)
+        big = gaussian_filter(rng.normal(size=(128, 128)), sigma=2.0)
+        ky = np.fft.fftfreq(128)[:, None]
+        kx = np.fft.fftfreq(128)[None, :]
+        moved = np.real(
+            np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (ky * dy + kx * dx)))
+        )
+        return moved[32:96, 32:96]
+
+    def test_correlation_does_not_shrink_a_drift(self) -> None:
+        # Both regions used to be weighted by the same window, which pulled
+        # the match towards no shift: 3.87 px for a drift of 4 px, 0.6 px
+        # short for 12.4 px.
+        reference = self._window_of_moved_image(0.0, 0.0)
+        for dx, dy in [(4.0, 3.0), (-3.0, 2.0), (1.5, -0.7), (3.6, 2.4), (10.0, -7.0), (-12.4, 0.6)]:
+            with self.subTest(dx=dx, dy=dy):
+                (shift_y, shift_x), score = estimate_shift_correlation(
+                    reference, self._window_of_moved_image(dx, dy)
+                )
+                # The shift that registers the moved layer is the drift back.
+                self.assertAlmostEqual(shift_x, -dx, delta=0.05)
+                self.assertAlmostEqual(shift_y, -dy, delta=0.05)
+                self.assertGreater(score, 0.9)
+
+    def test_correlation_ignores_shifts_with_little_overlap(self) -> None:
+        reference = self._window_of_moved_image(0.0, 0.0)
+        (shift_y, shift_x), _score = estimate_shift_correlation(
+            reference, self._window_of_moved_image(5.0, -2.0)
+        )
+        # Not some lag where a corner of a few pixels happens to match.
+        self.assertAlmostEqual(shift_x, -5.0, delta=0.05)
+        self.assertAlmostEqual(shift_y, 2.0, delta=0.05)
+        with self.assertRaises(ValueError):
+            estimate_shift_correlation(np.ones((32, 32)), self._window_of_moved_image(0, 0)[:32, :32])
+
     def test_aligns_stack_with_correlation_method(self) -> None:
         reference = self._reference_image()
         moving = nd_shift(reference, (4.0, -6.0), order=1, mode="nearest")
