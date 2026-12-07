@@ -11,15 +11,15 @@ use_isolated_settings()
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSizePolicy
 
-from pyathina.colormaps import twilight_shifted
 from pyathina.models import ImageStack
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
     XMLDFitCancelled,
-    XMLDFitInspectionWindow,
+    XMLDFitResult,
+    XMLDInteractiveFitWindow,
     compile_fit_function,
     fit_xmld_map,
     parse_constraints,
@@ -153,7 +153,15 @@ class XMLDFitTests(unittest.TestCase):
 
         self.assertAlmostEqual(result.coefficients[2, 0, 0], phase, places=6)
 
-    def test_inspection_window_reconstructs_selected_pixel_fit(self) -> None:
+    @staticmethod
+    def _fit_window(data, angles, result=None, name="xmld-source"):
+        source = ImageStack(data, name=name)
+        result = result if result is not None else fit_xmld_map(data, angles)
+        return XMLDInteractiveFitWindow(
+            source, result, angles, DEFAULT_XMLD_FIT_FUNCTION, source_name=name
+        )
+
+    def test_interactive_fit_window_shows_a_pixels_points_and_fit(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
         data = np.stack(
             [
@@ -161,49 +169,49 @@ class XMLDFitTests(unittest.TestCase):
                 for angle in angles
             ]
         )
-        source = ImageStack(data, name="xmld-source")
-        result = fit_xmld_map(data, angles, num_workers=2)
-        window = XMLDFitInspectionWindow(
-            source,
-            result,
-            angles,
-            DEFAULT_XMLD_FIT_FUNCTION,
-            source_name=source.name,
-        )
+        data[:, 1, 2] += np.linspace(0.0, 0.3, 7)  # one pixel of its own
+        window = self._fit_window(data, angles)
         try:
-            self.assertEqual(window.lbl_map.text(), "xmld-source_xmld_phase (deg)")
-            np.testing.assert_allclose(window.phase_map, np.rad2deg(0.2), atol=1e-8)
-            window.inspect_physical_point(2.0, 1.0)
-            self.assertIn("row=1, column=2", window.lbl_pixel.text())
-            self.assertIn("K2=", window.lbl_pixel.text())
-            self.assertEqual(window.data_curve.xData.size, angles.size)
+            self.assertEqual(window.windowTitle(), "Interactive fit of xmld-source")
+            window.show_pixel(1, 2)
+            fit = window.pixel_fit()
+            self.assertEqual((fit["row"], fit["column"]), (1, 2))
+            np.testing.assert_array_equal(fit["signal"], data[:, 1, 2])
+            np.testing.assert_allclose(fit["angles_degrees"], np.rad2deg(angles))
+            # The curve: the fit function with the pixel's coefficients, at
+            # 256 angles from the first measured angle to the last.
+            k0, k1, k2 = (fit["coefficients"][name] for name in ("K0", "K1", "K2"))
+            fit_angles = np.deg2rad(fit["fit_angles_degrees"])
+            self.assertEqual(fit_angles.size, 256)
+            self.assertAlmostEqual(fit_angles[0], angles[0])
+            self.assertAlmostEqual(fit_angles[-1], angles[-1])
+            np.testing.assert_allclose(
+                fit["fit_values"], k0 + k1 * np.sin(2.0 * (fit_angles + k2))
+            )
+            self.assertTrue(fit["success"])
+            self.assertEqual(window.data_curve.xData.size, 7)
             self.assertEqual(window.fit_curve.xData.size, 256)
+            line = window.line.text()
+            self.assertTrue(line.startswith("p 2, q 1   ·   K0 = "), line)
+            self.assertIn(f"K2 = {np.rad2deg(k2):.6g}°", line)
+            self.assertIn("χ² = ", line)
+            self.assertNotIn("fit failed", line)
+            # Another pixel: the pure sine, phase 0.2 rad.
+            window.show_pixel(0, 0)
+            self.assertAlmostEqual(
+                window.pixel_fit()["coefficients"]["K2"], 0.2, places=6
+            )
+            self.assertIn(f"K2 = {np.rad2deg(0.2):.6g}°", window.line.text())
         finally:
             window.close()
 
-    def test_inspection_window_display_defaults(self) -> None:
+    def test_interactive_fit_window_looks_and_never_widens(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
         data = np.stack(
             [np.full((2, 3), 4.0 + np.sin(2.0 * (angle + 0.3))) for angle in angles]
         )
-        result = fit_xmld_map(data, angles)
-        window = XMLDFitInspectionWindow(
-            ImageStack(data, name="sample"),
-            result,
-            angles,
-            DEFAULT_XMLD_FIT_FUNCTION,
-            source_name="sample",
-        )
+        window = self._fit_window(data, angles, name="sample")
         try:
-            # The display range is fixed, independent of the fitted values.
-            np.testing.assert_allclose(
-                window.viewer.hist.getLevels(), (-90.0, 90.0)
-            )
-            colormap = window.viewer.hist.gradient.colorMap()
-            np.testing.assert_array_equal(
-                colormap.map(np.array([0.0, 0.5, 1.0]), mode="byte")[:, :3],
-                twilight_shifted().map(np.array([0.0, 0.5, 1.0]), mode="byte")[:, :3],
-            )
             self.assertEqual(window.data_curve.opts["symbolSize"], 9)
             self.assertEqual(
                 pg.mkBrush(window.data_curve.opts["symbolBrush"]).color().name(),
@@ -211,31 +219,57 @@ class XMLDFitTests(unittest.TestCase):
             )
             pen = window.fit_curve.opts["pen"]
             self.assertEqual(pen.color().name(), "#1565c0")
-            self.assertEqual(pen.width(), 4)
+            self.assertEqual(pen.width(), 3)
+            self.assertEqual(window.btn_save.text(), "Save")
+            window.resize(300, 300)
+            window.show()
+            window.show_pixel(1, 1)
+            self.app.processEvents()
+            # The line shortens itself (…), and keeps the whole text.
+            self.assertEqual(
+                window.line.sizePolicy().horizontalPolicy(),
+                QSizePolicy.Policy.Ignored,
+            )
+            self.assertLessEqual(window.width(), 300)
+            self.assertIn("χ² = ", window.line.text())
+            self.assertEqual(window.line.toolTip(), window.line.text())
         finally:
             window.close()
 
-    def test_inspection_window_shows_saved_phase_dataset(self) -> None:
-        angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
+    def test_interactive_fit_window_without_a_fit_at_the_pixel(self) -> None:
+        # Angles listed one by one need not be in order: the curve still
+        # runs from the smallest to the largest.
+        angles = np.deg2rad([60.0, -30.0, 0.0, 30.0, -60.0])
         data = np.stack(
-            [np.full((2, 3), 4.0 + np.sin(2.0 * angle - 0.3)) for angle in angles]
+            [np.full((1, 2), 1.0 + 0.5 * np.sin(2.0 * angle)) for angle in angles]
         )
-        source = ImageStack(data, name="sample")
-        result = fit_xmld_map(data, angles)
-        saved = np.full((1, 2, 3), 12.5)
-        phase_stack = ImageStack(saved, name="sample_xmld_phase_0")
-        phase_stack.data_array.attrs["units"] = "deg"
-        window = XMLDFitInspectionWindow(
-            source,
-            result,
-            angles,
-            DEFAULT_XMLD_FIT_FUNCTION,
-            source_name=source.name,
-            phase_stack=phase_stack,
+        fitted = fit_xmld_map(data, angles)
+        coefficients = np.array(fitted.coefficients, dtype=np.float64)
+        coefficients[:, 0, 1] = np.nan
+        success = np.array(fitted.success, dtype=bool)
+        success[0, 1] = False
+        result = XMLDFitResult(
+            coefficients=coefficients,
+            chi_square=np.array(fitted.chi_square, dtype=np.float64),
+            success=success,
+            parameter_names=fitted.parameter_names,
+            error_count=1,
         )
+        window = self._fit_window(data, angles, result=result)
         try:
-            self.assertEqual(window.lbl_map.text(), "sample_xmld_phase_0 (deg)")
-            np.testing.assert_allclose(window.phase_map, 12.5)
+            window.show_pixel(0, 0)
+            fit_angles = window.pixel_fit()["fit_angles_degrees"]
+            self.assertAlmostEqual(fit_angles[0], -60.0)
+            self.assertAlmostEqual(fit_angles[-1], 60.0)
+            window.show_pixel(0, 1)
+            fit = window.pixel_fit()
+            self.assertEqual(fit["fit_values"].size, 0)
+            self.assertIsNone(window.fit_curve.xData)
+            self.assertEqual(window.data_curve.xData.size, 5)
+            self.assertTrue(window.line.text().endswith("fit failed"))
+            # Out of the map: the nearest pixel.
+            window.show_pixel(5, -3)
+            self.assertEqual((window.row, window.column), (0, 0))
         finally:
             window.close()
 

@@ -605,7 +605,20 @@ Magnetism and ferroelectric tools
    in the progress dialog to stop a running fit.
 
 ``Inspect XMLD fit``
-   Opens the XMLD fit inspection window for a saved fit result.
+   Shows how the fit describes the data, one pixel at a time. Cursor A
+   appears on the image of the fit in front (the fitted stack or one of its
+   maps), else on the phase map, and the ``Interactive fit of <dataset>``
+   window shows the pixel's measured points (red) and fitted curve (blue).
+   The line above the graph reads the pixel (p, q), the fitted parameters
+   (K2 in degrees) and χ². Drag the cursor, or move it with ⌥ and the arrow
+   keys, to see another pixel. ``Save`` adds the points and the curve to
+   the current data folder as ``<dataset>_p<p>_q<q>_data`` and ``_fit``.
+   Each records where the fit comes from (the fitted stack and the fit's
+   maps), the fit function, constraints and angles, the pixel, and the
+   coefficients, χ² and whether the fit succeeded (the Data Browser's
+   History). Closing the window removes the cursor; removing the cursor
+   (⌘I, or the × of its bar) closes the window. The fit is the one of the
+   selected dataset, else of the image in front; otherwise athina asks.
 
 STXM
 ----

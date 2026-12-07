@@ -941,16 +941,16 @@ class OperationsUITests(MainWindowTestCase):
                 for item in self.window.experiment.items()
             )
         )
-        for window in list(self.window.xmld_inspection_windows):
+        for window in list(self.window.xmld_fit_windows):
             window.close()
 
-    def test_xmld_fit_saves_linked_maps_and_provenance(self) -> None:
+    def _saved_xmld_fit(self):
+        """An XMLD fit of a 2 x 3 stack saved as maps (fit id fit-123):
+        phase 0.25 rad everywhere, an offset of its own at each pixel."""
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
+        offsets = 5.0 + 0.1 * np.arange(6.0).reshape(2, 3)
         data = np.stack(
-            [
-                np.full((2, 3), 5.0 + 1.5 * np.sin(2.0 * (angle + 0.25)))
-                for angle in angles
-            ]
+            [offsets + 1.5 * np.sin(2.0 * (angle + 0.25)) for angle in angles]
         )
         source_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="angular-series", source_path="/data/xmld.h5")
@@ -970,6 +970,13 @@ class OperationsUITests(MainWindowTestCase):
         }
 
         self.window._on_xmld_fit_finished(result)
+        return source_id, data, angles
+
+    def _xmld_output(self, name: str):
+        return next(i for i in self.window.experiment.items() if i.name == name)
+
+    def test_xmld_fit_saves_linked_maps_and_provenance(self) -> None:
+        source_id, _data, _angles = self._saved_xmld_fit()
 
         outputs = [
             item
@@ -1008,38 +1015,7 @@ class OperationsUITests(MainWindowTestCase):
         np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-5)
         self.assertEqual(phase.stack.data_array.attrs["units"], "deg")
         # Inspection opens only on request, via "Inspect XMLD fit".
-        self.assertEqual(len(self.window.xmld_inspection_windows), 0)
-        self.window.workspace.data_tree.setCurrentItem(
-            self.window.workspace._browser_items[phase.item_id]
-        )
-        self.window.processing.btn_inspect_xmld.click()
-        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
-        reopened = self.window.xmld_inspection_windows[0]
-        self.assertEqual(reopened.lbl_map.text(), f"{phase.name} (deg)")
-        np.testing.assert_allclose(reopened.phase_map, phase.stack.data[0])
-        self.assertIn("Inspect XMLD fit", reopened.windowTitle())
-        self.assertIn("K2=", reopened.lbl_pixel.text())
-        reopened.close()
-        self.app.processEvents()
-
-        self.window.workspace.data_tree.clearSelection()
-        with patch(
-            "pyathina.app.QInputDialog.getItem",
-            return_value=(
-                "angular-series | fit fit-123 | "
-                "K0 + K1*sin(2*(x + K2))",
-                True,
-            ),
-        ) as chooser:
-            self.window.processing.btn_inspect_xmld.click()
-        chooser.assert_called_once()
-        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
-        reopened_from_browser = self.window.xmld_inspection_windows[0]
-        self.assertEqual(
-            reopened_from_browser.lbl_map.text(), f"{phase.name} (deg)"
-        )
-        reopened_from_browser.close()
-        self.app.processEvents()
+        self.assertEqual(self.window.xmld_fit_windows, [])
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "xmld-fit.h5"
@@ -1068,10 +1044,202 @@ class OperationsUITests(MainWindowTestCase):
             self.window.workspace._browser_items[restored_phase.item_id]
         )
         self.window.processing.btn_inspect_xmld.click()
-        self.assertEqual(len(self.window.xmld_inspection_windows), 1)
-        self.assertIn(
-            "K2=",
-            self.window.xmld_inspection_windows[0].lbl_pixel.text(),
+        self.assertEqual(len(self.window.xmld_fit_windows), 1)
+        self.assertIn("K2 = ", self.window.xmld_fit_windows[0].line.text())
+
+    def test_inspect_xmld_fit_follows_cursor_a_and_saves_the_pixel(self) -> None:
+        source_id, data, angles = self._saved_xmld_fit()
+        experiment = self.window.experiment
+        phase = self._xmld_output("angular-series_xmld_phase")
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[phase.item_id])
+        self.window.processing.btn_inspect_xmld.click()
+
+        # Cursor A on the phase map (its window opened for it) and the
+        # Interactive fit window.
+        [fit_window] = self.window.xmld_fit_windows
+        display = self.window.stack_display_windows[phase.item_id]
+        self.assertIs(fit_window.display, display)
+        self.assertEqual(fit_window.windowTitle(), "Interactive fit of angular-series")
+        cursor = display._info_cursor
+        self.assertTrue(cursor.is_shown())
+        cursor.column, cursor.row = 2, 1
+        cursor.refresh()
+        self.assertEqual((fit_window.row, fit_window.column), (1, 2))
+        self.assertTrue(fit_window.line.text().startswith("p 2, q 1   ·   K0 = "))
+        np.testing.assert_array_equal(fit_window.data_curve.yData, data[:, 1, 2])
+
+        # Save: the points and the curve, with where the fit comes from.
+        fit_window.btn_save.click()
+        points = self._xmld_output("angular-series_p2_q1_data")
+        curve = self._xmld_output("angular-series_p2_q1_fit")
+        np.testing.assert_array_equal(points.profile.values, data[:, 1, 2])
+        np.testing.assert_allclose(
+            points.profile.coords["angle"].values, np.rad2deg(angles)
+        )
+        self.assertEqual(points.profile.coords["angle"].attrs["units"], "deg")
+        self.assertEqual(curve.profile.size, 256)
+        record = points.profile.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(record["operation"], "xmld_pixel_fit")
+        self.assertEqual(record["saved"], "measured points")
+        self.assertEqual(record["fit_id"], "fit-123")
+        self.assertEqual(record["source"]["item_id"], source_id)
+        self.assertEqual(
+            record["source"]["data_browser_path"], experiment.item_path(source_id)
+        )
+        self.assertEqual(record["source"]["system_path"], "/data/xmld.h5")
+        self.assertEqual(record["fitted_dataset"], experiment.item_path(source_id))
+        self.assertEqual(len(record["fit_maps"]), 5)
+        self.assertIn(experiment.item_path(phase.item_id), record["fit_maps"])
+        self.assertEqual(record["fit_function"], "K0 + K1*sin(2*(x + K2))")
+        self.assertEqual(record["constraints"], "K1>1e-3\nK2>-pi/2\nK2<=pi/2")
+        np.testing.assert_allclose(record["angles_degrees"], np.rad2deg(angles))
+        self.assertEqual((record["pixel"]["p"], record["pixel"]["q"]), (2, 1))
+        self.assertEqual(record["pixel"]["x"], 2.0)
+        coefficients = record["coefficients"]
+        self.assertAlmostEqual(coefficients["K0"], 5.5, places=6)
+        self.assertAlmostEqual(coefficients["K1"], 1.5, places=6)
+        self.assertAlmostEqual(coefficients["K2"], 0.25, places=6)
+        self.assertAlmostEqual(record["K2_degrees"], np.rad2deg(0.25), places=4)
+        self.assertLess(record["chi_square"], 1e-12)
+        self.assertTrue(record["fit_success"])
+        curve_record = curve.profile.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(curve_record["saved"], "fitted curve")
+        x = np.deg2rad(curve.profile.coords["angle"].values)
+        self.assertAlmostEqual(x[0], angles[0])
+        self.assertAlmostEqual(x[-1], angles[-1])
+        np.testing.assert_allclose(
+            curve.profile.values,
+            coefficients["K0"]
+            + coefficients["K1"] * np.sin(2.0 * (x + coefficients["K2"])),
+        )
+
+        # Closing the window removes the cursor.
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual(self.window.xmld_fit_windows, [])
+        self.assertFalse(cursor.is_shown())
+
+        # Removing the cursor (the × of its bar) closes the window.
+        self.window.processing.btn_inspect_xmld.click()
+        self.assertEqual(len(self.window.xmld_fit_windows), 1)
+        self.assertTrue(cursor.is_shown())
+        cursor.bar.close_requested.emit()
+        self.app.processEvents()
+        self.assertEqual(self.window.xmld_fit_windows, [])
+
+        # So does closing the image window.
+        self.window.processing.btn_inspect_xmld.click()
+        self.assertEqual(len(self.window.xmld_fit_windows), 1)
+        display.close()
+        self.app.processEvents()
+        self.assertEqual(self.window.xmld_fit_windows, [])
+
+        # The saved points and curve keep it all in an experiment file.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pixel-fit.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        restored = self._xmld_output("angular-series_p2_q1_fit").profile
+        restored_record = restored.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(restored_record["fit_id"], "fit-123")
+        self.assertEqual(restored_record["pixel"], curve_record["pixel"])
+        self.assertEqual(restored_record["coefficients"], coefficients)
+        np.testing.assert_array_equal(restored.values, curve.profile.values)
+
+    def test_inspect_xmld_fit_reads_only_the_maps_as_the_fit_saved_them(self) -> None:
+        # A saved view of the phase map keeps the fit's record. It was taken
+        # for the K2 map, and the inspection stopped ("all input arrays must
+        # have the same shape"). A map changed in place was read with its
+        # new values. Both still tell which fit the user means.
+        self._saved_xmld_fit()
+        phase = self._xmld_output("angular-series_xmld_phase")
+        display = self.window.display_experiment_item(phase.item_id)
+        display.viewer.plot.vb.setRange(
+            xRange=(0.6, 2.4), yRange=(-0.4, 0.4), padding=0.0
+        )
+        self.app.processEvents()
+        self.window._save_current_view(phase.item_id)
+        view = self._xmld_output("angular-series_xmld_phase_view")
+        self.assertLess(view.stack.data.size, phase.stack.data.size)
+        display.close()
+        self.app.processEvents()
+        [entry] = self.window._available_xmld_fits().values()
+        self.assertEqual(len(entry["maps"]), 5)
+        self.assertNotIn(view, entry["maps"])
+        self.assertIn(view, entry["items"])
+
+        tree = self.window.workspace.data_tree
+        tree.setCurrentItem(self.window.workspace._browser_items[view.item_id])
+        with patch("pyathina.app_xmld.QMessageBox.warning") as warning, patch(
+            "pyathina.app.QInputDialog.getItem"
+        ) as chooser:
+            self.window.processing.btn_inspect_xmld.click()
+        warning.assert_not_called()
+        chooser.assert_not_called()
+        [fit_window] = self.window.xmld_fit_windows
+        self.assertEqual(fit_window.result.coefficients.shape, (3, 2, 3))
+        np.testing.assert_allclose(fit_window.result.coefficients[2], 0.25, atol=1e-6)
+        fit_window.close()
+        fit_window.display.close()
+        self.app.processEvents()
+
+        # The phase map filtered in place: its backup keeps the fit's values.
+        self.window.display_experiment_item(phase.item_id)
+        self.window._set_active_window(phase.item_id)
+        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "median"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.processing.btn_filter_image.click()
+        phase.stack.data_array.values[0, 0, 0] = 77.0  # surely changed
+        self.assertIsNotNone(self.window.experiment.backup_for(phase.item_id))
+        tree.setCurrentItem(self.window.workspace._browser_items[phase.item_id])
+        with patch("pyathina.app_xmld.QMessageBox.warning") as warning, patch(
+            "pyathina.app.QInputDialog.getItem"
+        ) as chooser:
+            self.window.processing.btn_inspect_xmld.click()
+        warning.assert_not_called()
+        chooser.assert_not_called()
+        [fit_window] = self.window.xmld_fit_windows
+        np.testing.assert_allclose(fit_window.result.coefficients[2], 0.25, atol=1e-6)
+
+    def test_inspect_xmld_fit_uses_the_image_in_front_or_asks(self) -> None:
+        source_id, _data, _angles = self._saved_xmld_fit()
+        source_display = self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id, source_display)
+        self.window.workspace.data_tree.clearSelection()
+        with patch("pyathina.app.QInputDialog.getItem") as chooser:
+            self.window.processing.btn_inspect_xmld.click()
+            # Again: the same window, not a second one.
+            self.window.processing.btn_inspect_xmld.click()
+        chooser.assert_not_called()
+        [fit_window] = self.window.xmld_fit_windows
+        self.assertIs(fit_window.display, source_display)
+        self.assertTrue(source_display._info_cursor.is_shown())
+
+        # No image of the fit in front and nothing selected: athina asks.
+        source_display.close()
+        self.app.processEvents()
+        self.assertEqual(self.window.xmld_fit_windows, [])
+        self.window.workspace.data_tree.clearSelection()
+        with patch(
+            "pyathina.app.QInputDialog.getItem",
+            return_value=(
+                "angular-series | fit fit-123 | K0 + K1*sin(2*(x + K2))",
+                True,
+            ),
+        ) as chooser:
+            self.window.processing.btn_inspect_xmld.click()
+        chooser.assert_called_once()
+        [fit_window] = self.window.xmld_fit_windows
+        phase = self._xmld_output("angular-series_xmld_phase")
+        self.assertIs(
+            fit_window.display, self.window.stack_display_windows[phase.item_id]
         )
 
     def test_xmld_dialog_turns_the_angles_by_the_fov_rotation(self) -> None:
@@ -1131,7 +1299,7 @@ class OperationsUITests(MainWindowTestCase):
         operation = phase.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
         self.assertEqual(operation["fov_rotation_degrees"], rotation)
         np.testing.assert_allclose(operation["angles_degrees"], angles + rotation)
-        for window in list(self.window.xmld_inspection_windows):
+        for window in list(self.window.xmld_fit_windows):
             window.close()
 
     @staticmethod
@@ -1200,7 +1368,7 @@ class OperationsUITests(MainWindowTestCase):
             if item.name == "uneven-angles_xmld_phase"
         )
         np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-8)
-        for window in list(self.window.xmld_inspection_windows):
+        for window in list(self.window.xmld_fit_windows):
             window.close()
 
     def test_average_single_image_does_nothing(self) -> None:
@@ -2908,7 +3076,7 @@ class OperationsUITests(MainWindowTestCase):
             self.window._on_xmld_fit_finished(result)
         failed.assert_called_once()
         self.window._cleanup_xmld_fit()
-        for popup in list(self.window.xmld_inspection_windows):
+        for popup in list(self.window.xmld_fit_windows):
             popup.close()
         self.app.processEvents()
 

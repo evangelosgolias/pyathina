@@ -1,8 +1,9 @@
 """The Data Browser's side of XMLD fitting: fitting the selected stack's
 XMLD map in the background (progress, cancel, the result saved as maps with
-how they were made), and opening a saved fit again to inspect it. MainWindow
-takes these methods from :class:`XMLDFitMixin`; the fit itself is
-:mod:`pyathina.xmld`."""
+how they were made), and inspecting a saved fit: cursor A on an image of the
+fit and the Interactive fit window, which shows the fit of the pixel under
+the cursor and saves it. MainWindow takes these methods from
+:class:`XMLDFitMixin`; the fit itself is :mod:`pyathina.xmld`."""
 
 from __future__ import annotations
 
@@ -18,14 +19,18 @@ from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import source_metadata
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    append_operation_name,
+)
+from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
 from pyathina.window_placement import place_beside
 from pyathina.workers import XMLDFitWorker, create_xmld_fit_thread
 from pyathina.workspace import XMLDFitDialog
 from pyathina.xmld import (
-    XMLDFitInspectionWindow,
     XMLDFitResult,
+    XMLDInteractiveFitWindow,
     compile_fit_function,
     parse_constraints,
 )
@@ -170,27 +175,46 @@ class XMLDFitMixin:
             )
 
     @staticmethod
-    def _xmld_fit_operation(item: ExperimentItem) -> dict | None:
+    def _xmld_fit_history(item: ExperimentItem) -> list:
         if item.stack is None:
-            return None
+            return []
         history = item.stack.data_array.attrs.get(
             IMAGE_OPERATIONS_METADATA_KEY,
             [],
         )
         if isinstance(history, dict):
             history = [history]
-        if not isinstance(history, (list, tuple)):
-            return None
-        for operation in reversed(history):
-            if (
-                isinstance(operation, dict)
-                and operation.get("operation") == "xmld_map_fit"
-                and operation.get("fit_id")
-            ):
+        return list(history) if isinstance(history, (list, tuple)) else []
+
+    @staticmethod
+    def _is_xmld_fit_record(operation) -> bool:
+        return (
+            isinstance(operation, dict)
+            and operation.get("operation") == "xmld_map_fit"
+            and bool(operation.get("fit_id"))
+        )
+
+    @classmethod
+    def _xmld_fit_operation(cls, item: ExperimentItem) -> dict | None:
+        """The record of the XMLD fit a dataset comes from, else None."""
+        for operation in reversed(cls._xmld_fit_history(item)):
+            if cls._is_xmld_fit_record(operation):
                 return operation
         return None
 
+    @classmethod
+    def _is_unchanged_xmld_map(cls, item: ExperimentItem) -> bool:
+        """A map as the fit saved it: the fit is its last operation. A
+        dataset made from a map (a saved view, a partition) keeps the fit's
+        record but adds its own operation after it, and so does a map
+        changed since: their values are not the fit's."""
+        history = cls._xmld_fit_history(item)
+        return bool(history) and cls._is_xmld_fit_record(history[-1])
+
     def _available_xmld_fits(self) -> dict[str, dict]:
+        """The saved fits by fit id: the record, the datasets that come
+        from the fit ("items": to tell which fit the user means) and the
+        maps as the fit saved them ("maps": where its values are read)."""
         fits: dict[str, dict] = {}
         for item in self.experiment.items():
             operation = self._xmld_fit_operation(item)
@@ -202,9 +226,14 @@ class XMLDFitMixin:
                 {
                     "operation": operation,
                     "items": [],
+                    "maps": [],
                 },
             )
             entry["items"].append(item)
+            if self._is_unchanged_xmld_map(item):
+                entry["maps"].append(item)
+                # The record as the maps keep it.
+                entry["operation"] = operation
         return fits
 
     def inspect_saved_xmld_fit(self) -> None:
@@ -216,20 +245,16 @@ class XMLDFitMixin:
                 "Fit an XMLD map before launching interactive inspection.",
             )
             return
-        selected_ids = set(self.workspace.selected_item_ids())
-        matching_fit_ids = set()
-        for fit_id, entry in fits.items():
-            operation = entry["operation"]
-            source = operation.get("source", {})
-            source_id = (
-                str(source.get("item_id", ""))
-                if isinstance(source, dict)
-                else ""
-            )
-            if source_id in selected_ids or any(
-                item.item_id in selected_ids for item in entry["items"]
-            ):
-                matching_fit_ids.add(fit_id)
+        matching_fit_ids = self._xmld_fits_of(
+            fits, set(self.workspace.selected_item_ids())
+        )
+        active = self._active_stack_display_window
+        if not matching_fit_ids and active is not None:
+            # Nothing selected of a fit: the image window in front.
+            try:
+                matching_fit_ids = self._xmld_fits_of(fits, {active.item_id})
+            except RuntimeError:  # closed meanwhile
+                pass
         if len(matching_fit_ids) == 1:
             fit_id = next(iter(matching_fit_ids))
         else:
@@ -274,6 +299,23 @@ class XMLDFitMixin:
                 str(exc),
             )
 
+    @staticmethod
+    def _xmld_fits_of(fits: dict[str, dict], item_ids: set[str]) -> set[str]:
+        """The fits whose source or maps are among ``item_ids``."""
+        matching = set()
+        for fit_id, entry in fits.items():
+            source = entry["operation"].get("source", {})
+            source_id = (
+                str(source.get("item_id", ""))
+                if isinstance(source, dict)
+                else ""
+            )
+            if source_id in item_ids or any(
+                item.item_id in item_ids for item in entry["items"]
+            ):
+                matching.add(fit_id)
+        return matching
+
     def _open_saved_xmld_fit(self, fit_entry: dict) -> None:
         operation = fit_entry["operation"]
         source_metadata_value = operation.get("source", {})
@@ -302,8 +344,7 @@ class XMLDFitMixin:
             str(
                 self._xmld_fit_operation(item).get("output_quantity", "")
             ): item
-            for item in fit_entry["items"]
-            if self._xmld_fit_operation(item) is not None
+            for item in fit_entry["maps"]
         }
         parameter_maps = []
         labels = {
@@ -317,7 +358,8 @@ class XMLDFitMixin:
             )
             if item is None or item.stack is None:
                 raise ValueError(
-                    f"The saved {parameter_name} coefficient map is missing."
+                    f"The saved {parameter_name} coefficient map is missing, "
+                    "or it was changed after the fit."
                 )
             values = np.asarray(item.stack.data[0], dtype=np.float64)
             if parameter_name == "K2":
@@ -331,7 +373,10 @@ class XMLDFitMixin:
             or success_item is None
             or success_item.stack is None
         ):
-            raise ValueError("The saved fit quality maps are incomplete.")
+            raise ValueError(
+                "The saved fit quality maps are missing, or they were "
+                "changed after the fit."
+            )
         success = np.asarray(success_item.stack.data[0]) > 0.5
         result = XMLDFitResult(
             coefficients=np.stack(parameter_maps),
@@ -350,26 +395,241 @@ class XMLDFitMixin:
             raise ValueError(
                 "The saved angle axis does not match the source stack."
             )
-        phase_item = output_by_quantity.get("XMLD phase")
-        inspection = XMLDFitInspectionWindow(
+        maps = list(output_by_quantity.values())
+        display = self._xmld_fit_display(
+            source,
+            fit_entry["items"],
+            output_by_quantity.get("XMLD phase", maps[0]),
+        )
+        self._start_interactive_xmld_fit(
+            display, source, result, angles, operation, maps
+        )
+
+    def _xmld_fit_display(
+        self,
+        source: ExperimentItem,
+        fit_items: list[ExperimentItem],
+        phase_item: ExperimentItem,
+    ):
+        """The image window cursor A goes on: the active one when it shows
+        the fitted stack or a dataset that comes from the fit (the cursor
+        finds the pixel by its x and y), else a window of the phase map
+        (opened when none is open)."""
+        fit_ids = {source.item_id, *(item.item_id for item in fit_items)}
+        active = self._active_stack_display_window
+        try:
+            if (
+                active is not None
+                and active.isVisible()
+                and active.item_id in fit_ids
+            ):
+                return active
+        except RuntimeError:  # closed meanwhile
+            pass
+        displays = self._stack_displays_for_item(phase_item.item_id)
+        if displays:
+            return displays[0]
+        return self.display_experiment_item(phase_item.item_id)
+
+    def _start_interactive_xmld_fit(
+        self,
+        display,
+        source: ExperimentItem,
+        result: XMLDFitResult,
+        angles: np.ndarray,
+        operation: dict,
+        map_items: list[ExperimentItem],
+    ) -> None:
+        """Cursor A on ``display`` and the Interactive fit window, which
+        shows the fit of the pixel under the cursor. Closing the window
+        removes the cursor; removing the cursor closes the window, and so
+        does closing the image window."""
+        fit_id = str(operation.get("fit_id", ""))
+        for existing in list(self.xmld_fit_windows):
+            if existing.display is not display:
+                continue
+            if existing.fit_id == fit_id:  # already open: to the front
+                existing.raise_()
+                display.raise_()
+                display.activateWindow()
+                return
+            existing.close()
+        cursor = info_cursor_for(display)
+        window = XMLDInteractiveFitWindow(
             source.stack,
             result,
             angles,
             str(operation.get("fit_function", "")),
             source_name=source.name,
-            phase_stack=(
-                phase_item.stack
-                if phase_item is not None and phase_item.stack is not None
-                else None
-            ),
             parent=self,
         )
-        inspection.closed.connect(self._forget_xmld_inspection_window)
-        self.xmld_inspection_windows.append(inspection)
-        place_beside(inspection, self._placement_anchor())
-        inspection.show()
-        inspection.raise_()
-        inspection.activateWindow()
+        window.display = display
+        window.fit_id = fit_id
+        window.source_item_id = source.item_id
+        window.fit_operation = deepcopy(operation)
+        window.map_item_ids = [item.item_id for item in map_items]
+
+        def follow() -> None:
+            values = cursor.values()
+            if "x" not in values:
+                return
+            window.show_pixel(
+                source.stack.coord_to_nearest_index("y", values["y"]),
+                source.stack.coord_to_nearest_index("x", values["x"]),
+            )
+
+        window.connections = [
+            (cursor.changed, cursor.changed.connect(follow)),
+            (cursor.hidden, cursor.hidden.connect(window.close)),
+            (
+                display.closed,
+                display.closed.connect(lambda *_args: window.close()),
+            ),
+        ]
+        window.closed.connect(self._xmld_fit_window_closed)
+        window.save_requested.connect(self.save_xmld_pixel_fit)
+        self.xmld_fit_windows.append(window)
+        cursor.show()
+        follow()  # a cursor shown before does not refresh on show()
+        place_beside(window, display)
+        window.show()
+        window.raise_()
+        # The image keeps the keys: the arrow keys move the cursor.
+        display.raise_()
+        display.activateWindow()
+        self.statusBar().showMessage(
+            f"Interactive fit of {source.name}: move cursor A on the image."
+        )
+
+    def _xmld_fit_window_closed(self, window) -> None:
+        """The Interactive fit window closed: it stops following the
+        cursor, and the cursor goes."""
+        for signal, connection in getattr(window, "connections", []):
+            try:
+                signal.disconnect(connection)
+            except (TypeError, RuntimeError):  # gone with its window
+                pass
+        window.connections = []
+        if window in self.xmld_fit_windows:
+            self.xmld_fit_windows.remove(window)
+        cursor = getattr(window.display, "_info_cursor", None)
+        try:
+            if cursor is not None and cursor.is_shown():
+                cursor.hide()
+        except RuntimeError:  # the image window is gone
+            pass
+
+    def save_xmld_pixel_fit(self, window) -> None:
+        """Interactive fit > Save: the pixel's measured points and the
+        fitted curve, as two 1D datasets in the current data folder. Both
+        record where the fit comes from (the fitted stack and the fit's
+        maps), the fit's settings, the pixel, and its coefficients,
+        chi-square and success."""
+        if window.row is None:
+            return
+        fit = window.pixel_fit()
+        operation = window.fit_operation
+        source = self.experiment.get(window.source_item_id)
+        source_record = (
+            source_metadata(
+                source,
+                data_browser_path=self.experiment.item_path(source.item_id),
+            )
+            if source is not None and source.stack is not None
+            else deepcopy(operation.get("source", {}))
+        )
+        if isinstance(source_record, dict):
+            # The fitted stack's own attributes are not needed here.
+            source_record.pop("snapshot_attrs", None)
+        source_name = source.name if source is not None else window.source_name
+        coefficients = dict(fit["coefficients"])
+        stack = window.source
+        record = {
+            "operation": "xmld_pixel_fit",
+            "function": "inspect_xmld_fit",
+            "source": source_record,
+            # Where the fit comes from, as History shows it.
+            "fitted_dataset": str(
+                source_record.get("data_browser_path", source_name)
+                if isinstance(source_record, dict)
+                else source_name
+            ),
+            "fit_id": window.fit_id,
+            "fit_maps": [
+                self.experiment.item_path(item_id)
+                for item_id in window.map_item_ids
+                if self.experiment.get(item_id) is not None
+            ],
+            "fit_function": str(operation.get("fit_function", "")),
+            "constraints": str(operation.get("constraints", "")),
+            "angles_degrees": [float(value) for value in fit["angles_degrees"]],
+            "fov_rotation_degrees": float(
+                operation.get("fov_rotation_degrees", 0.0)
+            ),
+            "pixel": {
+                "p": int(fit["column"]),
+                "q": int(fit["row"]),
+                "x": float(fit["x"]),
+                "y": float(fit["y"]),
+                "x_units": str(stack.axis_units("x") or ""),
+                "y_units": str(stack.axis_units("y") or ""),
+            },
+            # As the fit function uses them: x and K2 in radians.
+            "coefficients": coefficients,
+            "chi_square": float(fit["chi_square"]),
+            "fit_success": bool(fit["success"]),
+        }
+        if "K2" in coefficients:
+            record["K2_degrees"] = float(np.rad2deg(coefficients["K2"]))
+        units = str(stack.data_array.attrs.get("units", "") or "")
+        base = f"{source_name}_p{fit['column']}_q{fit['row']}"
+        saved = []
+        with self.one_browser_refresh():
+            for suffix, kind, what, angles_degrees, values in (
+                (
+                    "data",
+                    "xmld pixel data",
+                    "measured points",
+                    fit["angles_degrees"],
+                    fit["signal"],
+                ),
+                (
+                    "fit",
+                    "xmld pixel fit",
+                    "fitted curve",
+                    fit["fit_angles_degrees"],
+                    fit["fit_values"],
+                ),
+            ):
+                attrs = append_operation_name(
+                    {"quantity": f"XMLD {what}", "units": units},
+                    "inspect_xmld_fit",
+                )
+                attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                    {**deepcopy(record), "saved": what}
+                ]
+                profile = xr.DataArray(
+                    np.asarray(values, dtype=np.float64),
+                    dims=("angle",),
+                    coords={
+                        "angle": xr.DataArray(
+                            np.asarray(angles_degrees, dtype=np.float64),
+                            dims=("angle",),
+                            attrs={"long_name": "angle", "units": "deg"},
+                        )
+                    },
+                    attrs=attrs,
+                    name="intensity",
+                )
+                saved.append(
+                    self._save_line_analysis(
+                        profile, name=f"{base}_{suffix}", kind=kind
+                    )
+                )
+        folder = self.experiment.folder_path(saved[0].parent_id)
+        self.statusBar().showMessage(
+            f"Saved {saved[0].name} and {saved[1].name} in {folder}."
+        )
 
     @staticmethod
     def _xmld_source_fingerprint(stack: ImageStack) -> str:
@@ -583,12 +843,8 @@ class XMLDFitMixin:
         self._xmld_fit_source_record = None
         self._xmld_fit_settings = {}
 
-    def _forget_xmld_inspection_window(self, window) -> None:
-        if window in self.xmld_inspection_windows:
-            self.xmld_inspection_windows.remove(window)
-
     def _init_xmld_fit(self) -> None:
-        """No XMLD fit running and no inspection window."""
+        """No XMLD fit running and no Interactive fit window."""
         self._xmld_fit_thread = None
         self._xmld_fit_worker = None
         self._xmld_fit_source_id: str | None = None
@@ -597,6 +853,4 @@ class XMLDFitMixin:
         self._xmld_fit_source_record = None
         self._xmld_fit_settings: dict = {}
         self._xmld_fit_progress: QProgressDialog | None = None
-        self.xmld_inspection_windows: list[
-            XMLDFitInspectionWindow
-        ] = []
+        self.xmld_fit_windows: list[XMLDInteractiveFitWindow] = []

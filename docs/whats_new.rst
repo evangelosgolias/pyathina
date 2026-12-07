@@ -21,6 +21,29 @@ New
   view. It works from every window of an image, 4D data included, and
   clears a name filter that hides the dataset.
 
+Changed
+~~~~~~~
+
+* **Inspect XMLD fit** no longer opens a window with a copy of the phase
+  map. It puts cursor A on the image of the fit in front, else on the
+  phase map, and the **Interactive fit of <dataset>** window shows the
+  measured points and the fitted curve of the pixel under the cursor, with
+  the pixel and the fitted parameters in a line above the graph. **Save**
+  adds the points and the curve to the Data Browser, each with where the
+  fit comes from and its parameters. Closing the window removes the
+  cursor, and removing the cursor closes the window.
+
+Fixed
+~~~~~
+
+* **Inspect XMLD fit** read the fit's values from any dataset that keeps
+  the fit's record. A dataset made from one of the maps, such as a saved
+  view or a partition, could be taken for that map, and the inspection
+  stopped ("all input arrays must have the same shape"). A map changed in
+  place after the fit was read with its new values. The values now come
+  only from maps as the fit saved them; the other datasets still tell
+  which fit to inspect.
+
 1.15.0 — 7 December 2026
 ------------------------
 

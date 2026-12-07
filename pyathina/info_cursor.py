@@ -412,6 +412,8 @@ class InfoCursor(QObject):
     """
 
     changed = pyqtSignal()
+    # The cursor was removed (⌘I, the bar's ×, or hide()).
+    hidden = pyqtSignal()
 
     def __init__(
         self,
@@ -502,6 +504,7 @@ class InfoCursor(QObject):
         for shortcut in self._shortcuts:
             shortcut.setEnabled(False)
         self._watch_trace(None)
+        self.hidden.emit()
 
     def toggle(self) -> None:
         if self._shown:

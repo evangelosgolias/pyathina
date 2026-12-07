@@ -12,26 +12,18 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
     QMainWindow,
     QVBoxLayout,
     QWidget,
 )
 
-from pyathina.figure_clipboard import add_corner_copy_button
-from pyathina.colormaps import twilight_shifted
+from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formulas import refuse_power_chains
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
-from pyathina.signals import PEEMSignals
-from pyathina.viewer import (
-    HistogramLevelControls,
-    PEEMImageView,
-    configure_histogram_toggle,
-)
 from pyathina.theme import apply_plot_theme
-from pyathina.toolbar import ToolButton
+from pyathina.toolbar import Toolbar, ToolButton
+from pyathina.ui_features import ElidedLabel
 
 
 LOGGER = logging.getLogger(__name__)
@@ -45,12 +37,11 @@ DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*sin(2*(x + K2))"
 DEFAULT_XMLD_CONSTRAINTS = "K1 >= 0\nK2 > -pi/2\nK2 <= pi/2"
 DEFAULT_XMLD_INITIAL_GUESSES = (-np.pi / 4.0, 0.0, np.pi / 4.0)
 
-# Inspection window display defaults.
-XMLD_PHASE_DISPLAY_LEVELS = (-90.0, 90.0)  # degrees
+# The interactive fit window's points and curve.
 XMLD_DATA_SYMBOL_SIZE = 9
 XMLD_DATA_SYMBOL_COLOR = "#d62728"
 XMLD_FIT_CURVE_COLOR = "#1565c0"
-XMLD_FIT_CURVE_WIDTH = 4
+XMLD_FIT_CURVE_WIDTH = 3
 
 _FUNCTIONS = {
     "sin": np.sin,
@@ -101,8 +92,15 @@ class XMLDFitResult:
     closed_form_pixels: int = 0
 
 
-class XMLDFitInspectionWindow(QMainWindow):
+class XMLDInteractiveFitWindow(QMainWindow):
+    """Interactive fit of a dataset (Inspect XMLD fit): the measured points
+    of one pixel and the curve fitted to them, for the pixel under cursor A
+    on an image of the fit. One line above the graph reads the pixel and
+    the fit's parameters (K2 in degrees, as the phase map); Save asks to
+    keep the points and the curve (``save_requested``)."""
+
     closed = pyqtSignal(object)
+    save_requested = pyqtSignal(object)
 
     def __init__(
         self,
@@ -112,95 +110,35 @@ class XMLDFitInspectionWindow(QMainWindow):
         fit_function: str,
         *,
         source_name: str,
-        phase_stack: ImageStack | None = None,
         parent=None,
     ) -> None:
-        """Inspect per-pixel fits next to the phase map.
-
-        ``phase_stack`` is the saved ``<source>_xmld_phase`` dataset. When
-        given, it is the image shown and named in the window; otherwise the
-        phase is derived from the fit coefficients.
-        """
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(f"Inspect XMLD fit - {source_name}")
-        self.resize(1350, 720)
+        self.setWindowTitle(f"Interactive fit of {source_name}")
+        self.resize(600, 430)
         self.source = source
+        self.source_name = str(source_name)
         self.result = result
         self.angles = np.asarray(angles_radians, dtype=np.float64)
+        self.fit_function = str(fit_function)
         self.model, _ = compile_fit_function(fit_function)
-        self._updating_crosshair = False
+        self.row: int | None = None
+        self.column: int | None = None
 
-        central = QWidget()
-        outer = QVBoxLayout(central)
-        self.lbl_pixel = QLabel()
-        self.lbl_pixel.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        header = QHBoxLayout()
-        self.lbl_map = QLabel()
-        self.lbl_map.setStyleSheet("font-weight: 600;")
-        header.addWidget(self.lbl_map)
-        header.addWidget(self.lbl_pixel, stretch=1)
-        self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
-        header.addWidget(self.btn_hist)
-        outer.addLayout(header)
-        content = QHBoxLayout()
-        self.signals = PEEMSignals()
-        self.viewer = PEEMImageView(self.signals)
-        configure_histogram_toggle(
-            self.btn_hist,
-            self.viewer.hist,
-            visible=False,
-        )
-        self.hist_levels = HistogramLevelControls(
-            self.viewer.hist,
-            parent=self,
-        )
-        for widget in self.hist_levels.widgets():
-            header.addWidget(widget)
-        self.btn_hist.toggled.connect(self.hist_levels.set_visible)
-        if phase_stack is not None:
-            phase_map = np.asarray(phase_stack.data[0], dtype=np.float64)
-            units = phase_stack.data_array.attrs.get("units", "deg")
-            self.map_name = phase_stack.name
-        else:
-            phase_index = (
-                result.parameter_names.index("K2")
-                if "K2" in result.parameter_names
-                else 0
-            )
-            phase_map = np.asarray(result.coefficients[phase_index])
-            units = ""
-            if result.parameter_names[phase_index] == "K2":
-                phase_map = np.rad2deg(phase_map)
-                units = "deg"
-            self.map_name = f"{source_name}_xmld_phase"
-        self.phase_map = phase_map
-        self.lbl_map.setText(
-            f"{self.map_name} ({units})" if units else self.map_name
-        )
-        self.viewer.set_image(
-            phase_map,
-            x_coords=source.x_coords,
-            y_coords=source.y_coords,
-            axis_labels={
-                "x": source.axis_label("x"),
-                "y": source.axis_label("y"),
-            },
-        )
-        # Cyclic colormap for the phase angle, over a fixed symmetric range.
-        self.viewer.hist.gradient.setColorMap(twilight_shifted())
-        self.viewer.hist.gradient.showTicks(False)
-        self.viewer.hist.setLevels(*XMLD_PHASE_DISPLAY_LEVELS)
-        self.viewer.show_crosshair(True, reset_position=True)
-        content.addWidget(self.viewer, stretch=1)
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
         self.plot = pg.PlotWidget()
-        add_corner_copy_button(self.plot)
         apply_plot_theme(self.plot)
         show_grid(self.plot)
         self.plot.setLabel("bottom", "Angle", units="deg")
         self.plot.setLabel("left", "Intensity")
+        self.fit_curve = self.plot.plot(
+            pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=XMLD_FIT_CURVE_WIDTH),
+            name="fit",
+        )
+        # The points over the curve.
         self.data_curve = self.plot.plot(
             pen=None,
             symbol="o",
@@ -209,66 +147,96 @@ class XMLDFitInspectionWindow(QMainWindow):
             symbolPen=pg.mkPen(XMLD_DATA_SYMBOL_COLOR),
             name="data",
         )
-        self.fit_curve = self.plot.plot(
-            pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=XMLD_FIT_CURVE_WIDTH),
-            name="fit",
+        self.btn_save = ToolButton(
+            "Save",
+            "save",
+            primary=True,
+            tooltip="Save this pixel's measured points and fitted curve to "
+            "the Data Browser",
         )
-        content.addWidget(self.plot, stretch=1)
-        outer.addLayout(content, stretch=1)
+        self.btn_save.clicked.connect(lambda: self.save_requested.emit(self))
+        self.btn_copy_figure = make_copy_figure_button(lambda: self.plot)
+        self.toolbar = Toolbar()
+        self.toolbar.add_end(self.btn_copy_figure, self.btn_save)
+        # One line that shortens itself: it never widens the window.
+        self.line = ElidedLabel()
+        self.line.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.toolbar)
+        layout.addWidget(self.line)
+        layout.addWidget(self.plot, stretch=1)
         self.setCentralWidget(central)
-        self.signals.left_clicked.connect(self.inspect_physical_point)
-        self.signals.crosshair_moved.connect(self.inspect_physical_point)
-        x, y = self.viewer.get_crosshair_position()
-        self.inspect_physical_point(x, y)
 
-    def inspect_physical_point(self, x: float, y: float) -> None:
-        if self._updating_crosshair:
-            return
-        column = self.source.coord_to_nearest_index("x", float(x))
-        row = self.source.coord_to_nearest_index("y", float(y))
-        self._updating_crosshair = True
-        try:
-            self.viewer.set_crosshair_position(
-                float(self.source.x_coords[column]),
-                float(self.source.y_coords[row]),
-            )
-        finally:
-            self._updating_crosshair = False
-        signal = np.asarray(self.source.data[:, row, column], dtype=np.float64)
+    def _fit_angles(self) -> np.ndarray:
+        """The angles the fitted curve is drawn at: 256 from the smallest
+        measured angle to the largest."""
+        finite = self.angles[np.isfinite(self.angles)]
+        if finite.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        return np.linspace(float(finite.min()), float(finite.max()), 256)
+
+    def show_pixel(self, row: int, column: int) -> None:
+        """Show the fit of pixel (row, column) of the source stack."""
+        rows, columns = self.result.chi_square.shape
+        row = min(max(int(row), 0), rows - 1)
+        column = min(max(int(column), 0), columns - 1)
+        self.row, self.column = row, column
+        fit = self.pixel_fit()
+        self.data_curve.setData(fit["angles_degrees"], fit["signal"])
+        self.fit_curve.setData(
+            fit["fit_angles_degrees"], fit["fit_values"]
+        )
+        self.line.setText(self.line_text(fit))
+        self.line.setToolTip(self.line_text(fit))
+
+    def pixel_fit(self) -> dict:
+        """The pixel shown and its fit: the measured points, the fitted
+        curve, the coefficients (as the fit function uses them: K2 in
+        radians), chi-square and whether the fit succeeded."""
+        if self.row is None or self.column is None:
+            raise ValueError("No pixel is shown.")
+        row, column = self.row, self.column
         coefficients = np.asarray(
-            self.result.coefficients[:, row, column],
-            dtype=np.float64,
+            self.result.coefficients[:, row, column], dtype=np.float64
         )
-        angle_degrees = np.rad2deg(self.angles)
-        self.data_curve.setData(angle_degrees, signal)
-        if np.all(np.isfinite(coefficients)):
-            dense_angles = np.linspace(
-                float(self.angles[0]),
-                float(self.angles[-1]),
-                256,
-            )
-            self.fit_curve.setData(
-                np.rad2deg(dense_angles),
-                self.model(dense_angles, coefficients),
-            )
+        fit_angles = self._fit_angles()
+        if np.all(np.isfinite(coefficients)) and fit_angles.size:
+            fit_values = self.model(fit_angles, coefficients)
         else:
-            self.fit_curve.setData([], [])
-        coefficient_text = ", ".join(
-            (
-                f"{name}={np.rad2deg(value):.6g} deg"
-                if name == "K2"
-                else f"{name}={value:.6g}"
-            )
-            for name, value in zip(
-                self.result.parameter_names,
-                coefficients,
-            )
-        )
-        chisq = float(self.result.chi_square[row, column])
-        self.lbl_pixel.setText(
-            f"Pixel (row={row}, column={column}) | {coefficient_text} | "
-            f"chi-square={chisq:.6g}"
-        )
+            fit_angles = np.zeros(0, dtype=np.float64)
+            fit_values = np.zeros(0, dtype=np.float64)
+        return {
+            "row": row,
+            "column": column,
+            "x": float(self.source.x_coords[column]),
+            "y": float(self.source.y_coords[row]),
+            "angles_degrees": np.rad2deg(self.angles),
+            "signal": np.asarray(
+                self.source.data[:, row, column], dtype=np.float64
+            ),
+            "fit_angles_degrees": np.rad2deg(fit_angles),
+            "fit_values": np.asarray(fit_values, dtype=np.float64),
+            "coefficients": {
+                name: float(value)
+                for name, value in zip(self.result.parameter_names, coefficients)
+            },
+            "chi_square": float(self.result.chi_square[row, column]),
+            "success": bool(np.asarray(self.result.success)[row, column]),
+        }
+
+    @staticmethod
+    def line_text(fit: dict) -> str:
+        """p and q of the pixel, the parameters (K2 in degrees) and
+        chi-square."""
+        parts = [f"p {fit['column']}, q {fit['row']}"]
+        for name, value in fit["coefficients"].items():
+            if name == "K2":
+                parts.append(f"K2 = {np.rad2deg(value):.6g}°")
+            else:
+                parts.append(f"{name} = {value:.6g}")
+        parts.append(f"χ² = {fit['chi_square']:.4g}")
+        if not fit["success"]:
+            parts.append("fit failed")
+        return "   ·   ".join(parts)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self.closed.emit(self)

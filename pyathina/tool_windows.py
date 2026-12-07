@@ -36,7 +36,7 @@ TOOL_WINDOWS: dict[str, str] = {
     "metadata_windows": CLOSES,
     "notebook_windows": CLOSES,
     "python_console_window": CLOSES,
-    "xmld_inspection_windows": CLOSES,
+    "xmld_fit_windows": CLOSES,
     "z_profile_window": CLOSES,
     "t_profile_window": CLOSES,
     "line_profile_window": CLOSES,
