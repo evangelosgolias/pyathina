@@ -1503,6 +1503,9 @@ class ImageWindowTests(MainWindowTestCase):
         viewer = display.viewer
         viewport = viewer.viewport()
         shift = Qt.KeyboardModifier.ShiftModifier
+        # QTest leaves the last event's Shift as the keyboard state, so a
+        # later test's Data Browser selection extended instead of replaced.
+        self.addCleanup(QTest.keyRelease, viewport, Qt.Key.Key_Shift)
 
         def point(x: float, y: float):
             return viewer.mapFromScene(viewer.plot.vb.mapViewToScene(QPointF(x, y)))

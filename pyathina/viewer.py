@@ -365,7 +365,45 @@ class LinkedCrosshairLine(pg.InfiniteLine):
             self.sigPositionChangeFinished.emit(self)
 
 
-class _TopAxisItem(pg.AxisItem):
+class ImageAxisItem(pg.AxisItem):
+    """An axis of an image plot, its line on the edge of the plot area, as
+    in Igor's image plots (no axis standoff): the image reaches the axis.
+
+    pyqtgraph draws the line one screen pixel outside the plot area. Copy
+    paints the window 2 to 5 times larger with lines that stay one pixel
+    wide, so that pixel became a white strip between the axes and the image.
+    On the edge, the line covers it at any scale.
+    """
+
+    def generateDrawSpecs(self, p):
+        specs = super().generateDrawSpecs(p)
+        if specs is None:
+            return None
+        (pen, _start, _end), ticks, texts = specs
+        # From corner to corner of the plot area (pyqtgraph adds a pixel at
+        # each end, which would stick out past the other axis).
+        bounds = self.mapRectFromParent(self.geometry())
+        if self.orientation == "left":
+            start, end = bounds.topRight(), bounds.bottomRight()
+        elif self.orientation == "right":
+            start, end = bounds.topLeft(), bounds.bottomLeft()
+        elif self.orientation == "top":
+            start, end = bounds.bottomLeft(), bounds.bottomRight()
+        else:
+            start, end = bounds.topLeft(), bounds.topRight()
+        return (pen, pg.Point(start), pg.Point(end)), ticks, texts
+
+
+def image_axis_items(*sides: str, **axes) -> dict:
+    """Axes for a plot of an image (``axisItems`` of a PlotItem, PlotWidget
+    or addPlot): an ImageAxisItem on each side named, and the axes given.
+    pyqtgraph shows every axis it is given, so name only those shown."""
+    items = {side: ImageAxisItem(side) for side in sides}
+    items.update(axes)
+    return items
+
+
+class _TopAxisItem(ImageAxisItem):
     """The x axis above an image, with less room between label and numbers."""
 
     LABEL_TIGHTENING = 6
@@ -411,7 +449,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.signals = signals
         apply_plot_theme(self)
 
-        self.plot = _ImagePlotItem(axisItems={"top": _TopAxisItem("top")})
+        self.plot = _ImagePlotItem(
+            axisItems=image_axis_items("left", top=_TopAxisItem("top"))
+        )
         self.addItem(self.plot)
         self.plot.setAspectLocked(False)
         self.plot.invertY(True)

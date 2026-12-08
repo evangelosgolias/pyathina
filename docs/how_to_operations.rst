@@ -601,8 +601,9 @@ Magnetism and ferroelectric tools
    angle``, one typed for each layer (ticked with the stack's own angles
    when they are not evenly spaced); ``FoV rotation`` (0 by default) is
    added to every angle, so the phase map is referred to the image's x
-   axis, and ``Fit angles`` shows the angles the fit uses. Press ``Abort``
-   in the progress dialog to stop a running fit.
+   axis, and ``Fit angles`` shows the angles the fit uses, on one line (it
+   wraps only when the dialog is too narrow for it). Press ``Abort`` in
+   the progress dialog to stop a running fit.
 
 ``Inspect XMLD fit``
    Shows how the fit describes the data, one pixel at a time. Cursor A

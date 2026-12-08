@@ -250,6 +250,38 @@ def wrap_without_widening(label: QLabel) -> QLabel:
     return label
 
 
+class FormNoteLabel(QLabel):
+    """Plain text in a form row (QFormLayout) that wraps only where the
+    form is narrower than the text, and never widens its window.
+
+    A word-wrapped QLabel asks for a narrow, two-line width. On the Mac,
+    form fields keep the width they ask for, but the form still gave the
+    row the height of one line, so the text was cut off at the top and
+    bottom. This label asks for its text's width on one line instead; its
+    minimum stays that of wrapped text."""
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        margins = self.contentsMargins()
+        width = (
+            max(
+                (
+                    self.fontMetrics().horizontalAdvance(line)
+                    for line in self.text().splitlines() or [""]
+                ),
+                default=0,
+            )
+            + margins.left()
+            + margins.right()
+            + 2 * self.margin()
+            + 2  # rounding of the text width
+        )
+        return QSize(width, self.heightForWidth(width))
+
+
 class ElidedLabel(QLabel):
     """A one-line label shortened (…) when it is narrower than its text, so
     that a long readout never widens its window; ``text()`` is the whole

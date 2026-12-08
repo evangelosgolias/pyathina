@@ -19,7 +19,17 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFormLayout,
+    QLabel,
+    QMessageBox,
+    QProxyStyle,
+    QPushButton,
+    QStyle,
+    QStyleFactory,
+)
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.drawing import DRAWING_METADATA_KEY
@@ -1263,6 +1273,42 @@ class OperationsUITests(MainWindowTestCase):
             self.assertNotIn("multiple_initial_values", settings)
         finally:
             dialog.close()
+
+    def test_xmld_dialog_fit_angles_line_is_not_cut_off_on_the_mac(self) -> None:
+        # The user's dialog: first angle -90, step 30, FoV rotation 13. On
+        # the Mac, form fields keep the width they ask for; the wrapped
+        # label asked for two short lines but got one line's height, so the
+        # text was cut off at the top and bottom.
+        class MacForms(QProxyStyle):
+            def styleHint(self, hint, option=None, widget=None, returnData=None):
+                if hint == QStyle.StyleHint.SH_FormLayoutFieldGrowthPolicy:
+                    return QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint.value
+                return super().styleHint(hint, option, widget, returnData)
+
+        for style in (None, MacForms(QStyleFactory.create("Fusion"))):
+            dialog = XMLDFitDialog(self._angle_stack(np.arange(-90.0, 91.0, 30.0)))
+            try:
+                if style is not None:
+                    dialog.setStyle(style)
+                dialog.spin_fov_rotation.setValue(13.0)
+                dialog.show()
+                self.app.processEvents()
+                label = dialog.label_fit_angles
+                self.assertEqual(
+                    label.text(), "-77, -47, -17, 13, 43, 73, 103° (7 angles)"
+                )
+                self.assertGreaterEqual(
+                    label.height(), label.heightForWidth(label.width())
+                )
+                # One line: the dialog is wide enough for all of it.
+                self.assertEqual(
+                    label.heightForWidth(label.width()),
+                    label.heightForWidth(10_000),
+                )
+                self.assertEqual(dialog.width(), 620)  # never wider
+            finally:
+                dialog.close()
+                dialog.deleteLater()
 
     def test_xmld_fit_with_a_fov_rotation(self) -> None:
         # The polarization at (angle + rotation) in the image's frame: with

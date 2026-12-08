@@ -30,7 +30,11 @@ from pyathina.image_operations import rotate_stack, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
-from pyathina.viewer import install_layer_wheel_control, put_x_axis_on_top
+from pyathina.viewer import (
+    image_axis_items,
+    install_layer_wheel_control,
+    put_x_axis_on_top,
+)
 
 # The slider moves in tenths of a degree.
 SLIDER_STEPS_PER_DEGREE = 10
@@ -140,7 +144,11 @@ class ImageRotationWindow(QMainWindow):
 
         self.graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.graphics)
-        self.plot = self.graphics.addPlot(row=0, col=0)
+        self.plot = self.graphics.addPlot(
+            row=0,
+            col=0,
+            axisItems=image_axis_items("left", "top"),
+        )
         self.plot.invertY(True)
         put_x_axis_on_top(self.plot)
         self.plot.setAspectLocked(True)

@@ -68,6 +68,7 @@ from pyathina.ui_features import (
     RefreshingComboBox,
     wrap_without_widening,
 )
+from pyathina.viewer import image_axis_items
 from pyathina.qt_signals import signals_blocked
 
 COMPOSITE_METADATA_KEY = "pyathina_rgb_composite"
@@ -640,7 +641,9 @@ class RGBCompositeWindow(QMainWindow):
         layout.addLayout(grid)
 
         body = QHBoxLayout()
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = pg.PlotWidget(
+            axisItems=image_axis_items("left", "bottom")
+        )
         apply_plot_theme(self.plot_widget)
         add_corner_copy_button(self.plot_widget)
         self.plot_widget.setMinimumSize(320, 260)

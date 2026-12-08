@@ -38,6 +38,7 @@ from pyathina.viewer import (
     VisibleHistogramImageItem,
     build_histogram_row,
     configure_histogram_toggle,
+    image_axis_items,
     style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
 )
@@ -194,7 +195,9 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
 
         self.graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.graphics)
-        self.plot = self.graphics.addPlot()
+        self.plot = self.graphics.addPlot(
+            axisItems=image_axis_items("left", "bottom")
+        )
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setMenuEnabled(True)

@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.preferences import Preferences
-from pyathina.viewer import put_x_axis_on_top
+from pyathina.viewer import image_axis_items, put_x_axis_on_top
 from pyathina.icons import set_icon
 from pyathina.toolbar import ToolButton
 
@@ -236,7 +236,9 @@ class SpectralPCAWindow(QMainWindow):
 
     @staticmethod
     def _image_plot(title):
-        plot = pg.PlotWidget(title=title)
+        plot = pg.PlotWidget(
+            title=title, axisItems=image_axis_items("left", "top")
+        )
         plot.setAspectLocked(True)
         plot.invertY(True)  # row 0 at the top, as in image windows
         put_x_axis_on_top(plot)

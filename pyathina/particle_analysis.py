@@ -35,7 +35,11 @@ from pyathina.cursors import wait_cursor
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
-from pyathina.viewer import install_layer_wheel_control, put_x_axis_on_top
+from pyathina.viewer import (
+    image_axis_items,
+    install_layer_wheel_control,
+    put_x_axis_on_top,
+)
 
 
 PARTICLE_ANALYSIS_METADATA_KEY = "pyathina_particle_analysis"
@@ -500,6 +504,7 @@ class ParticleAnalysisWindow(QMainWindow):
             row=0,
             col=0,
             title="Detected particles",
+            axisItems=image_axis_items("left", "top"),
         )
         self.image_plot.invertY(True)
         put_x_axis_on_top(self.image_plot)

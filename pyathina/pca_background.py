@@ -28,7 +28,11 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
-from pyathina.viewer import install_layer_wheel_control, put_x_axis_on_top
+from pyathina.viewer import (
+    image_axis_items,
+    install_layer_wheel_control,
+    put_x_axis_on_top,
+)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -588,16 +592,19 @@ class PCABackgroundWindow(QMainWindow):
             row=0,
             col=0,
             title="Original",
+            axisItems=image_axis_items("left", "top"),
         )
         self.background_plot = self.graphics.addPlot(
             row=0,
             col=1,
             title="Low-rank background",
+            axisItems=image_axis_items("left", "top"),
         )
         self.corrected_plot = self.graphics.addPlot(
             row=0,
             col=2,
             title="Sparse foreground / corrected",
+            axisItems=image_axis_items("left", "top"),
         )
         self.source_item = pg.ImageItem(axisOrder="row-major")
         self.background_item = pg.ImageItem(axisOrder="row-major")

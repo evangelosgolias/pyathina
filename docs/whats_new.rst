@@ -7,6 +7,26 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+Fixed
+~~~~~
+
+* **Copy** (⌘C, or the Copy button of an image window) could leave a
+  white strip between the axes and the image, wider the smaller the window
+  (a copy is painted 2 to 5 times larger than the window). The axis lines
+  now lie on the image's edge, as in Igor, in the image windows and the
+  other windows that show images (plane profile, FFT filtering, particle
+  analysis, image rotation, PCA background, spectral PCA, RGB composite,
+  saved profiles).
+* **Fit XMLD map**: on the Mac the **Fit angles** line was cut off at the
+  top and bottom when it took two lines (for example −77, −47, …, 103° with
+  a FoV rotation of 13°). It is now on one line, and wraps only in a
+  dialog too narrow for it, without widening the dialog.
+
 1.16.0 — 7 December 2026
 ------------------------
 

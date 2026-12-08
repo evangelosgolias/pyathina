@@ -21,7 +21,11 @@ from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.image_operations import frequency_axis, select_stack_layers
 from pyathina.models import ImageStack
-from pyathina.viewer import install_layer_wheel_control, put_x_axis_on_top
+from pyathina.viewer import (
+    image_axis_items,
+    install_layer_wheel_control,
+    put_x_axis_on_top,
+)
 
 
 SHAPE_CHOICES = (
@@ -169,11 +173,17 @@ class FFTFilterWindow(QMainWindow):
 
         self.graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.graphics)
-        self.image_plot = self.graphics.addPlot(row=0, col=0, title="Image")
+        self.image_plot = self.graphics.addPlot(
+            row=0,
+            col=0,
+            title="Image",
+            axisItems=image_axis_items("left", "top"),
+        )
         self.fft_plot = self.graphics.addPlot(
             row=0,
             col=1,
             title="FFT magnitude and mask",
+            axisItems=image_axis_items("left", "top"),
         )
         for plot in (self.image_plot, self.fft_plot):
             plot.invertY(True)

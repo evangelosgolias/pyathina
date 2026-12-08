@@ -28,6 +28,7 @@ from pyathina.viewer import (
     HistogramLevelControls,
     PEEMImageView,
     configure_histogram_toggle,
+    image_axis_items,
     style_histogram_gradient_ticks,
 )
 from pyathina.theme import apply_plot_theme
@@ -327,7 +328,9 @@ class SavedProfilesOverviewWindow(QMainWindow):
         layout.addLayout(selector_row)
         self.plane_graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.plane_graphics)
-        self.plane_plot = self.plane_graphics.addPlot()
+        self.plane_plot = self.plane_graphics.addPlot(
+            axisItems=image_axis_items("left", "bottom")
+        )
         self.plane_image = pg.ImageItem()
         self.plane_plot.addItem(self.plane_image)
         self.plane_graphics.nextColumn()

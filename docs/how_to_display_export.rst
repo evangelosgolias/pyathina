@@ -147,6 +147,10 @@ into PowerPoint or another application. When a window shows several graphs,
 the one under the mouse pointer is copied. Figures are rendered at least
 1600 px wide. In text fields the shortcut copies selected text as usual.
 
+The axis lines of an image lie on the image's edge, as in Igor's image
+plots, so a copy shows no gap between the axes and the image, however
+small the window.
+
 Saving dataset values
 ---------------------
 

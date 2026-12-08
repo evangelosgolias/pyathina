@@ -31,6 +31,7 @@ from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
+from pyathina.ui_features import FormNoteLabel
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
@@ -975,8 +976,9 @@ class XMLDFitDialog(QDialog):
             "added to every angle: the phase map is then referred to the "
             "image's x axis"
         )
-        self.label_fit_angles = QLabel()
-        self.label_fit_angles.setWordWrap(True)
+        # Wraps only in a narrow dialog (a plain wrapped label was cut off
+        # at the top and bottom on the Mac).
+        self.label_fit_angles = FormNoteLabel()
         self.chk_angle_list.setChecked(bool(uneven))
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
