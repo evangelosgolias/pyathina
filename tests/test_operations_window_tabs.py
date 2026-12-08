@@ -26,7 +26,8 @@ from pyathina.preferences import (
 )
 from tests.main_window_case import MainWindowTestCase
 
-FIVE_TABS = ["Profilers", "Drift", "Processing", "Explore", "Magnetism"]
+# The tabs by default (Waves: Igor's Data menu).
+DEFAULT_TABS = ["Profilers", "Drift", "Processing", "Explore", "Magnetism", "Waves"]
 
 
 class _Settings:
@@ -53,7 +54,7 @@ class OperationsWindowPreferenceTests(unittest.TestCase):
     def test_default_and_what_is_read_back(self) -> None:
         self.assertEqual(
             Preferences().operations_window_panels,
-            ("profilers", "drift", "image_processing", "explore_images", "xmcd"),
+            ("profilers", "drift", "image_processing", "explore_images", "xmcd", "waves"),
         )
         self.assertEqual(DEFAULT_OPERATIONS_WINDOW_PANELS, Preferences().operations_window_panels)
 
@@ -86,8 +87,8 @@ class OperationsWindowPreferenceTests(unittest.TestCase):
             [text for _panel_id, text, _shown in OPERATIONS_WINDOW_PANELS],
         )
         self.assertEqual(
-            [check.text() for check in group.checks.values()][-3:],
-            ["STXM", "1D data processing", "4D data processing"],
+            [check.text() for check in group.checks.values()][-4:],
+            ["STXM", "Waves", "1D data processing", "4D data processing"],
         )
         self.assertEqual(group.value(), DEFAULT_OPERATIONS_WINDOW_PANELS)
         for panel_id in ("stxm", "one_d", "four_d"):
@@ -130,7 +131,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
 
     def test_stxm_is_left_out_and_opens_on_its_own(self) -> None:
         self.window._show_processing_window()
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
         page = self.window.processing.panel_page("stxm")
         self.menu_action("STXM").trigger()
         stxm = self.window.individual_processing_windows["stxm"]
@@ -139,11 +140,11 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         # Operations window (all tabs) leaves it open on its own.
         self.window._show_processing_window()
         self.assertTrue(stxm.isVisible())
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
         # Closed, it does not become a tab, and opens again on its own.
         stxm.close()
         self.assertFalse(stxm.isVisible())
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
         self.menu_action("STXM").trigger()
         self.assertTrue(stxm.isVisible())
         self.assertIs(stxm.centralWidget(), page)
@@ -151,10 +152,10 @@ class OperationsWindowTabsTests(MainWindowTestCase):
     def test_tabs_chosen_apply_at_once(self) -> None:
         self.window._show_processing_window()
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "stxm")
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "STXM"])
-        self.assertEqual(
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS[:5], "STXM", "Waves"])
+        self.assertEqual(  # in the Operations window's order
             Preferences.load(self.window.settings).operations_window_panels,
-            (*DEFAULT_OPERATIONS_WINDOW_PANELS, "stxm"),
+            ("profilers", "drift", "image_processing", "explore_images", "xmcd", "stxm", "waves"),
         )
         self.choose("drift", "xmcd", "stxm")
         self.assertEqual(self.tab_texts(), ["Drift", "Magnetism", "STXM"])
@@ -166,9 +167,9 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS)
         # Open on its own when chosen again: it comes back once closed.
         self.assertTrue(profilers.isVisible())
-        self.assertEqual(self.tab_texts(), FIVE_TABS[1:])
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS[1:])
         profilers.close()
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
 
     def test_one_d_and_four_d_data_processing_as_tabs(self) -> None:
         window = self.window
@@ -180,7 +181,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertIs(four_d_window.centralWidget(), four_d_page)
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "one_d", "four_d")
         window._show_processing_window()
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data", "4D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data", "4D data"])
         self.assertIsNone(one_d_window.centralWidget())
         self.assertIsNone(four_d_window.centralWidget())
         self.assertFalse(one_d_window.isVisible())
@@ -188,11 +189,11 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.menu_action("1D data processing").trigger()
         self.assertTrue(one_d_window.isVisible())
         self.assertIs(one_d_window.centralWidget(), one_d_panel)
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "4D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "4D data"])
         # Closed: back among the tabs, in its place.
         one_d_window.close()
         self.assertFalse(one_d_window.isVisible())
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data", "4D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data", "4D data"])
         # A profile window's Process ▾: the tab, in the Operations window.
         window.processing_window.hide()
         window._show_1d_operations_for(None)
@@ -203,12 +204,12 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         window.action_show_4d_processing.trigger()
         self.assertTrue(four_d_window.isVisible())
         self.assertIs(four_d_window.centralWidget(), four_d_page)
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data"])
         four_d_window.close()
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data", "4D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data", "4D data"])
         # Left out again: each back in its own window, which opens as before.
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS)
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
         self.assertIs(one_d_window.centralWidget(), one_d_panel)
         self.assertIs(four_d_window.centralWidget(), four_d_page)
         self.assertFalse(one_d_window.isVisible())
@@ -216,7 +217,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertTrue(one_d_window.isVisible())
         one_d_window.close()
         self.assertIs(one_d_window.centralWidget(), one_d_panel)
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
 
     def test_a_layout_restore_closing_their_windows_puts_tabs_back(self) -> None:
         # Opening an experiment saved with the 1D and 4D windows and the
@@ -241,14 +242,14 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertTrue(window.processing.is_tab("one_d"))
         self.assertTrue(window.processing.is_tab("four_d"))
         self.assertIsNone(window.one_d_operations_window.centralWidget())
-        self.assertEqual(self.tab_texts(), [*FIVE_TABS, "1D data", "4D data"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data", "4D data"])
         # Not tabs: they stay in their own (hidden) windows.
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS)
         self.menu_action("1D data processing").trigger()
         window._restore_current_workspace_layout()
         self.assertFalse(window.one_d_operations_window.isVisible())
         self.assertIs(window.one_d_operations_window.centralWidget(), window.one_d_operations)
-        self.assertEqual(self.tab_texts(), FIVE_TABS)
+        self.assertEqual(self.tab_texts(), DEFAULT_TABS)
 
     def test_the_choice_holds_at_the_next_start(self) -> None:
         self.choose("stxm", "one_d")

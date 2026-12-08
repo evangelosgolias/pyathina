@@ -1,0 +1,414 @@
+"""The Waves tab (Igor's Data menu): the console operations it needs
+(complex Make and Redimension, Unwrap, SplitWave, Test), the commands its
+dialogs build, and how Do It, To Console and Help reach the console.
+Expected values follow Igor's documentation and its examples, worked out
+here by hand or with numpy."""
+
+from __future__ import annotations
+
+import math
+import os
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from pyathina import waves_dialogs as wd
+from pyathina.experiment import Experiment
+from pyathina.igor_runtime import IgorError
+from pyathina.models import ImageStack
+from pyathina.scripting import PyAthinaSession
+from pyathina.wave_console import WaveConsole
+from tests.main_window_case import MainWindowTestCase
+
+
+class _Console(unittest.TestCase):
+    def setUp(self) -> None:
+        self.experiment = Experiment()
+        self.session = PyAthinaSession(self.experiment)
+        self.console = WaveConsole(self.session, mode="igor")
+
+    def run_lines(self, *lines: str) -> str:
+        stream = StringIO()
+        with redirect_stdout(stream):
+            for line in lines:
+                self.console.push(line)
+        return stream.getvalue()
+
+    def item(self, name: str, folder: str | None = None):
+        return next(
+            item for item in self.experiment.items(folder) if item.name == name
+        )
+
+    def igor(self, name: str, folder: str | None = None) -> np.ndarray:
+        """Values in Igor's order: [row][column][layer][chunk]."""
+        item = self.item(name, folder)
+        if item.profile is not None:
+            return np.asarray(item.profile.values)
+        values = np.asarray(item.full_stack.data)
+        if values.ndim == 4:
+            return values.transpose(3, 2, 1, 0)
+        if values.shape[0] == 1:
+            return values[0].T
+        return values.transpose(2, 1, 0)
+
+
+class ComplexMakeRedimensionTests(_Console):
+    def test_make_complex(self) -> None:
+        self.assertEqual(self.run_lines("Make/C/N=(4,3) z = cmplx(p, -q)"), "")
+        values = self.igor("z")
+        self.assertEqual(values.dtype, np.complex64)
+        rows, columns = np.indices((4, 3))
+        np.testing.assert_array_equal(values, rows - 1j * columns)
+        self.run_lines("Make/C/D/N=(2,2) zd")
+        self.assertEqual(self.igor("zd").dtype, np.complex128)
+        self.assertIn("complex integer waves", self.run_lines("Make/C/I/N=(2,2) zi"))
+        # Profiles are real curves in athina.
+        self.assertIn("complex 1D waves", self.run_lines("Make/C/N=5 line"))
+        self.assertEqual([item.name for item in self.experiment.items()], ["z", "zd"])
+
+    def test_redimension_between_real_and_complex(self) -> None:
+        self.run_lines("Make/N=(3,2) a = p + 10*q", "Redimension/C a")
+        values = self.igor("a")
+        self.assertEqual(values.dtype, np.complex64)
+        np.testing.assert_array_equal(values, np.add.outer(np.arange(3), 10 * np.arange(2)))
+        self.run_lines("a = cmplx(p, q)", "Redimension/D a")
+        self.assertEqual(self.igor("a").dtype, np.complex128)  # stays complex
+        self.run_lines("Redimension/R a")  # Igor drops the imaginary part
+        values = self.igor("a")
+        self.assertEqual(values.dtype, np.float64)
+        np.testing.assert_array_equal(values, np.add.outer(np.arange(3), 0 * np.arange(2)))
+        self.assertIn("complex integer", self.run_lines("Redimension/C a", "Redimension/I a"))
+        self.assertIn("not both", self.run_lines("Redimension/C/R a"))
+        self.run_lines("Make/W/N=(2,2) small = 7", "Redimension/C small")
+        self.assertEqual(self.igor("small").dtype, np.complex64)
+
+
+class UnwrapTests(_Console):
+    def test_unwraps_a_wrapped_ramp(self) -> None:
+        # Igor's example: a phase known modulo 2π.
+        self.run_lines("Make/D/N=60 phase = mod(0.37*p, 2*pi)", "Unwrap 2*pi, phase")
+        np.testing.assert_allclose(self.igor("phase"), 0.37 * np.arange(60), atol=1e-12)
+        # A falling ramp and a modulus given negative.
+        self.run_lines("Make/D/N=40 down = mod(-0.9*p, 2*pi)", "Unwrap -2*pi, down")
+        np.testing.assert_allclose(self.igor("down"), -0.9 * np.arange(40), atol=1e-12)
+
+    def test_missing_points_stay_and_do_not_break_the_rest(self) -> None:
+        self.run_lines("Make/D/N=10 w = mod(1.5*p, 2*pi)", "w[4] = NaN", "Unwrap 2*pi, w")
+        expected = 1.5 * np.arange(10)
+        expected[4] = np.nan
+        np.testing.assert_allclose(self.igor("w"), expected, atol=1e-12)
+
+    def test_refusals(self) -> None:
+        self.run_lines("Make/N=(3,3) image", "Make/C/N=(3,1) z", "Make/N=3 ok")
+        self.assertIn("1D waves only", self.run_lines("Unwrap 2*pi, image"))
+        self.assertIn("other than 0", self.run_lines("Unwrap 0, ok"))
+
+
+class SplitWaveTests(_Console):
+    def setUp(self) -> None:
+        super().setUp()
+        # Igor's example wave.
+        self.run_lines("Make/N=(5,4,3,2) wave1 = p + 10*q + 100*r + 1000*s")
+        p, q, r, s = np.indices((5, 4, 3, 2))
+        self.expected = p + 10 * q + 100 * r + 1000 * s
+
+    def folder(self, name: str) -> str:
+        return next(folder.folder_id for folder in self.experiment.folders() if folder.name == name)
+
+    def test_igor_examples(self) -> None:
+        self.assertEqual(
+            self.run_lines(
+                "SplitWave/DDF=Chunks/N=chunk wave1",
+                "SplitWave/DDF=Layers/N=Layers/SDIM=2 wave1",
+                "SplitWave/DDF=Columns/N=Columns/SDIM=1 wave1",
+            ),
+            "",
+        )
+        chunks = self.folder("Chunks")
+        self.assertEqual([item.name for item in self.experiment.items(chunks)], ["chunk0", "chunk1"])
+        for index in range(2):
+            np.testing.assert_array_equal(self.igor(f"chunk{index}", chunks), self.expected[..., index])
+        layers = self.folder("Layers")
+        self.assertEqual(len(self.experiment.items(layers)), 6)
+        # In Igor's memory order: the layers of chunk 0, then of chunk 1.
+        for index in range(6):
+            np.testing.assert_array_equal(
+                self.igor(f"Layers{index}", layers), self.expected[:, :, index % 3, index // 3]
+            )
+        columns = self.folder("Columns")
+        self.assertEqual(len(self.experiment.items(columns)), 24)
+        for index in (0, 7, 13, 23):
+            np.testing.assert_array_equal(
+                self.igor(f"Columns{index}", columns),
+                self.expected[:, index % 4, (index // 4) % 3, index // 12],
+            )
+        self.assertEqual(
+            self.console.locals["S_waveNames"], "".join(f"Columns{i};" for i in range(24))
+        )
+
+    def test_names_overwrite_and_scaling(self) -> None:
+        self.assertIn("/N=baseName", self.run_lines("SplitWave wave1"))
+        self.assertIn("gives 1 name for 2 waves", self.run_lines('SplitWave/NAME="a;" wave1'))
+        self.run_lines('SplitWave/NAME="first;second;" wave1')
+        np.testing.assert_array_equal(self.igor("second"), self.expected[..., 1])
+        self.assertIn("already exists", self.run_lines('SplitWave/NAME="first;second;" wave1'))
+        self.run_lines(
+            'SetScale/P x, 2, 0.5, "µm", wave1',
+            'SplitWave/O/NAME="first;second;"/SCL=1 wave1',
+        )
+        first = self.item("first").full_stack
+        np.testing.assert_allclose(first.x_coords, 2 + 0.5 * np.arange(5))
+        self.assertEqual(first.axis_units("x"), "µm")
+        self.run_lines('SplitWave/O/NAME="first;second;" wave1')
+        np.testing.assert_allclose(self.item("first").full_stack.x_coords, np.arange(5))
+
+    def test_refusals(self) -> None:
+        self.run_lines("Make/N=5 line")
+        self.assertIn("two or more dimensions", self.run_lines("SplitWave/N=a line"))
+        self.assertIn("/SDIM must be", self.run_lines("SplitWave/N=a/SDIM=4 wave1"))
+        self.assertIn("free waves", self.run_lines("SplitWave/FREE/N=a wave1"))
+
+
+class TestPreviewTests(_Console):
+    def test_preview_stores_nothing(self) -> None:
+        self.run_lines("Make/N=(4,3) a = p", "Variable v = 2")
+        name, values = self.console.igor.preview_assignment("a = p + 10*q")
+        self.assertEqual(name, "a")
+        np.testing.assert_array_equal(
+            values[0].T, np.add.outer(np.arange(4), 10 * np.arange(3))
+        )
+        np.testing.assert_array_equal(self.igor("a"), np.add.outer(np.arange(4), 0 * np.arange(3)))
+        self.assertEqual(self.console.igor.preview_assignment("a += 1")[1][0, 0, 3], 4.0)
+        self.assertEqual(self.console.igor.preview_assignment("v *= 3"), ("v", 6.0))
+        self.assertEqual(self.console.locals["v"], 2.0)
+        with self.assertRaises(IgorError):
+            self.console.igor.preview_assignment("a = nosuch")
+        with self.assertRaises(IgorError):
+            self.console.igor.preview_assignment("Make/N=3 b")
+
+
+class WaveDialogTests(MainWindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.ff = self.window.add_stack_to_experiment(
+            ImageStack(np.arange(240, dtype=np.float32).reshape(12, 5, 4), name="ff")
+        )
+        self.spaced = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 3, 2), dtype=np.float32), name="my wave")
+        )
+        self.window.workspace.selected_item_ids = lambda: []
+        # To Console and Help switch the console to Igor mode, which it
+        # remembers: put the setting back for the tests after these.
+        from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY
+        from pyathina.settings import app_settings
+
+        settings = app_settings()
+        for key in (CONSOLE_MODE_KEY, CONSOLE_GUIDE_KEY):
+            saved = settings.value(key, None)
+            self.addCleanup(
+                lambda key=key, saved=saved: settings.remove(key)
+                if saved is None
+                else settings.setValue(key, saved)
+            )
+        self.context = self.window._waves_context()
+        self.messages = []
+        for kind in ("information", "warning", "critical"):
+            patcher = patch.object(
+                QMessageBox, kind,
+                side_effect=lambda *args, kind=kind, **_kw: self.messages.append((kind, *args[1:3])),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def item(self, name):
+        return next(item for item in self.window.experiment.items() if item.name == name)
+
+    def dialog(self, key):
+        dialog = wd.DIALOGS[key](self.context, self.window)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_make_command(self) -> None:
+        dialog = self.dialog("make")
+        self.assertFalse(dialog.btn_do.isEnabled())  # no name yet
+        dialog.names[0].setText("img")
+        dialog.names[1].setText("second one")
+        dialog.cmb_dims.setCurrentIndex(dialog.cmb_dims.findData(3))
+        for spin, value in zip(dialog.sizes, (8, 6, 4)):
+            spin.setValue(value)
+        dialog.cmb_type.setCurrentIndex(1)  # double
+        dialog.chk_complex.setChecked(True)
+        dialog.chk_overwrite.setChecked(True)
+        dialog.edit_values.setText("cmplx(x, y)")
+        self.assertEqual(
+            dialog.command(),
+            "Make/O/N=(8,6,4)/D/C img = cmplx(x, y), 'second one' = cmplx(x, y)",
+        )
+        dialog.cmb_dims.setCurrentIndex(dialog.cmb_dims.findData(1))
+        self.assertFalse(dialog.chk_complex.isEnabled())  # no complex profiles
+        dialog.cmb_type.setCurrentIndex(9)
+        self.assertEqual(dialog.command(), "Make/O/N=8/B/U img = cmplx(x, y), 'second one' = cmplx(x, y)")
+
+    def test_make_runs_in_the_console(self) -> None:
+        dialog = self.dialog("make")
+        dialog.names[0].setText("img")
+        dialog.sizes[0].setValue(4)
+        dialog.sizes[1].setValue(3)
+        dialog.edit_values.setText("p + 10*q")
+        dialog.do_it()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        values = np.asarray(self.item("img").stack.data)
+        np.testing.assert_array_equal(values[0].T, np.add.outer(np.arange(4), 10 * np.arange(3)))
+        history = self.window._console_window().output.toPlainText()
+        self.assertIn("• Make/N=(4,3) img = p + 10*q", history)
+
+    def test_an_error_keeps_the_dialog_open(self) -> None:
+        dialog = self.dialog("make")
+        dialog.names[0].setText("ff")
+        dialog.do_it()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertIn("already exists", dialog.lbl_error.text())
+        self.assertFalse(dialog.lbl_error.isHidden())
+
+    def test_redimension_command_has_only_the_changes(self) -> None:
+        dialog = self.dialog("redimension")
+        dialog.waves.select_ids([self.ff])
+        dialog.add(dialog.waves.items())
+        row = dialog.rows[0]
+        self.assertEqual([spin.value() for spin in row["sizes"]], [4, 5, 12, 0])
+        self.assertFalse(dialog.btn_do.isEnabled())  # nothing changed yet
+        row["sizes"][2].setValue(6)
+        self.assertEqual(dialog.command(), "Redimension/N=(4,5,6) ff")
+        row["type"].setCurrentIndex(1)
+        row["precision"].setCurrentIndex(1)
+        self.assertEqual(dialog.command(), "Redimension/N=(4,5,6)/D/C ff")
+        dialog.do_it()
+        values = np.asarray(self.item("ff").stack.data)
+        self.assertEqual(values.dtype, np.complex128)
+        np.testing.assert_array_equal(values, np.arange(240, dtype=np.float64).reshape(12, 5, 4)[:6])
+        self.assertEqual(dialog.btn_all_rows.text(), "Set all rows to 4")
+
+    def test_points_rotate_unwrap_concatenate_split_rename_kill_duplicate(self) -> None:
+        insert = self.dialog("insert_points")
+        insert.waves.select_ids([self.ff, self.spaced])
+        insert.cmb_dim.setCurrentIndex(2)
+        insert.spin_first.setValue(3)
+        insert.spin_count.setValue(2)
+        insert.edit_value.setText("NaN")
+        self.assertEqual(insert.command(), "InsertPoints/M=2/V=NaN 3, 2, ff, 'my wave'")
+        insert.edit_value.setText("2*pi")
+        self.assertEqual(insert.command(), "InsertPoints/M=2/V=(2*pi) 3, 2, ff, 'my wave'")
+        delete = self.dialog("delete_points")
+        delete.waves.select_ids([self.ff])
+        self.assertEqual(delete.command(), "DeletePoints 0, 1, ff")
+        rotate = self.dialog("rotate")
+        rotate.waves.select_ids([self.ff])
+        rotate.spin_points.setValue(-3)
+        self.assertEqual(rotate.command(), "Rotate -3, ff")
+        concatenate = self.dialog("concatenate")
+        concatenate.waves.select_ids([self.ff, self.spaced])
+        concatenate.chk_promote.setChecked(True)
+        self.assertEqual(concatenate.command(), "Concatenate/O/NP {ff, 'my wave'}, joined")
+        split = self.dialog("split")
+        split.waves.select_ids([self.ff])
+        self.assertEqual(split.command(), "SplitWave/N=ff_/SCL=1 ff")
+        split.cmb_dims.setCurrentIndex(split.cmb_dims.findData(1))
+        split._dims_chosen = True
+        split.edit_folder.setText("parts")
+        self.assertEqual(split.command(), "SplitWave/N=ff_/SDIM=1/SCL=1/DDF=parts ff")
+        rename = self.dialog("rename")
+        rename.waves.select_ids([self.spaced])
+        rename.edit_name.setText("plain")
+        self.assertEqual(rename.command(), "Rename 'my wave', plain")
+        kill = self.dialog("kill")
+        kill.waves.select_ids([self.ff, self.spaced])
+        self.assertEqual(kill.command(), "KillWaves ff, 'my wave'")
+        duplicate = self.dialog("duplicate")
+        duplicate.waves.select_ids([self.ff])
+        self.assertEqual(duplicate.command(), "Duplicate ff, ff_copy")
+        unwrap = self.dialog("unwrap")
+        self.assertEqual(unwrap.waves.list.count(), 0)  # 1D waves only
+
+    def test_waves_in_another_folder_get_their_path(self) -> None:
+        folder = self.window.experiment.create_folder("Sample A")
+        other = self.window.experiment.add_stack(
+            ImageStack(np.zeros((1, 2, 2)), name="far"), parent_id=folder.folder_id
+        )
+        dialog = self.dialog("kill")
+        dialog.waves.select_ids([other.item_id])
+        self.assertEqual(dialog.command(), "KillWaves root:'Sample A':far")
+
+    def test_compose_expression(self) -> None:
+        dialog = self.dialog("compose")
+        dialog.cmb_destination.setCurrentText("ff")
+        dialog.edit_expression.setText("p*q")
+        dialog.op_buttons["+="].setChecked(True)
+        self.assertEqual(dialog.command(), "ff += p*q")
+        dialog.test()
+        self.assertIn("4 × 5 × 12 values", dialog.lbl_test.text())
+        self.assertIn("not stored", dialog.lbl_test.text())
+        np.testing.assert_array_equal(  # Test stored nothing
+            np.asarray(self.item("ff").stack.data), np.arange(240).reshape(12, 5, 4)
+        )
+        dialog.do_it()
+        values = np.asarray(self.item("ff").stack.data)
+        p, q = np.arange(4), np.arange(5)
+        np.testing.assert_array_equal(
+            values, np.arange(240).reshape(12, 5, 4) + np.multiply.outer(q, p)[np.newaxis]
+        )
+        variable = self.dialog("compose")
+        variable.kind_buttons["Variable"].setChecked(True)
+        variable.cmb_destination.setCurrentText("scale")
+        variable.edit_expression.setText("2*pi")
+        self.assertEqual(variable.command(), "Variable scale = 2*pi")
+        variable.do_it()
+        self.assertAlmostEqual(self.window._console_window().console.locals["scale"], 2 * math.pi)
+        menu = variable.insert_buttons["Function"].menu()
+        menu.aboutToShow.emit()
+        groups = [action.text() for action in menu.actions()]
+        self.assertIn("Complex numbers", groups)
+
+    def test_to_console_and_help(self) -> None:
+        dialog = self.dialog("rotate")
+        dialog.waves.select_ids([self.ff])
+        dialog.send_to_console()
+        console = self.window._console_window()
+        self.assertEqual(console.console.mode, "igor")
+        self.assertEqual(console.input.text(), "Rotate 1, ff")
+        dialog = self.dialog("unwrap")
+        dialog.btn_help.click()
+        self.assertEqual(console.guide.search.text(), "Unwrap")
+        self.assertTrue(console.guide.isVisible())
+
+    def test_the_waves_tab(self) -> None:
+        processing = self.window.processing
+        self.assertIn("waves", processing.tab_pages)
+        self.assertEqual(
+            set(processing.waves_buttons),
+            {"make", "duplicate", "concatenate", "split", "redimension", "rotate",
+             "insert_points", "delete_points", "compose", "unwrap", "scaling", "rename", "kill"},
+        )
+        opened = []
+        with patch.object(wd.MakeWavesDialog, "exec", lambda dialog: opened.append(dialog) or QDialog.DialogCode.Rejected):
+            processing.waves_buttons["make"].click()
+        self.assertEqual(len(opened), 1)
+        self.window.workspace.selected_item_ids = lambda: [self.ff]
+        self.window._update_waves_target()
+        self.assertEqual(processing.lbl_waves_target.text(), "Data folder: root:  ·  selected: ff")
+        with patch.object(self.window, "set_item_scaling") as scaling:
+            processing.waves_buttons["scaling"].click()
+        scaling.assert_called_once_with(self.ff)
+
+
+if __name__ == "__main__":
+    unittest.main()

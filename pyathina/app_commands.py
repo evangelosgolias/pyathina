@@ -256,6 +256,13 @@ class CommandsMixin:
                 lambda: self._complex_target() is not None,
             ),
             UserCommand(
+                "complex_phase_ramp",
+                "Remove phase ramp of complex data",
+                self.remove_phase_ramp,
+                "Image processing",
+                lambda: self._complex_target() is not None,
+            ),
+            UserCommand(
                 "complex_combine",
                 "Combine two datasets as complex",
                 self.combine_selected_as_complex,

@@ -415,6 +415,13 @@ class WaveConsole(code.InteractiveConsole):
             return False
         return super().push(line, *args, **kwargs)
 
+    def run_igor_line(self, line: str) -> None:
+        """Run one Igor command line, whatever the console's mode (the
+        Waves dialogs' Do It): one undo step, as typed in Igor mode."""
+        self._command_text = line
+        with self._command():
+            self.igor.execute_line(line)
+
     def runsource(self, source, filename="<console>", symbol="single"):
         # History and provenance keep the line as typed.
         self._command_text = source

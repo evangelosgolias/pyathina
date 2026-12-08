@@ -12,9 +12,11 @@ Panels
 ------
 
 **Operations > Operations window (all tabs)** holds the image tools in tabs
-(Profilers, Drift, Processing, Explore, Magnetism); each tool also opens
-on its own from the **Operations** menu (**Profilers**, **Drift correction**,
-**Image processing**, **Explore datasets**, **Magnetism**, **STXM**).
+(Profilers, Drift, Processing, Explore, Magnetism, Waves); each tool also
+opens on its own from the **Operations** menu (**Profilers**, **Drift
+correction**, **Image processing**, **Explore datasets**, **Magnetism**,
+**STXM**, **Waves**). **Waves** is Igor Pro's Data menu (Make, Redimension,
+Compose expression…; :ref:`waves-tab`).
 **Operations > 1D data processing** holds the curve tools, and **Operations >
 4D data processing** the tools for 4D data.
 **Preferences > Workspace > Tabs in the Operations window** chooses its tabs:

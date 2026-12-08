@@ -335,6 +335,36 @@ class PythonConsoleWindow(QMainWindow):
         self.input.setFocus()
 
 
+    def run_igor_command(self, text: str) -> str:
+        """Run an Igor command line whatever the console's mode (a Waves
+        dialog's Do It), shown in the output as Igor's history shows it;
+        returns what it printed."""
+        self.history.append(text)
+        self.history_index = len(self.history)
+        self.output.appendPlainText(f"• {text}")
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            self.console.run_igor_line(text)
+        captured = stream.getvalue().rstrip()
+        if captured:
+            self.output.appendPlainText(captured)
+        return captured
+
+    def put_igor_command(self, text: str) -> None:
+        """An Igor command on the command line, in Igor mode (To Console)."""
+        if self.console.mode != "igor":
+            self.set_mode("igor")
+        self.input.setText(text)
+        self.input.setFocus()
+
+    def show_guide_for(self, term: str) -> None:
+        """The guide, in Igor mode, searching for ``term`` (Help)."""
+        if self.console.mode != "igor":
+            self.set_mode("igor")
+        self.help_button.setChecked(True)
+        self.show_guide(True)
+        self.guide.search.setText(term)
+
     def _recall_history(self, step: int) -> None:
         """Up/Down arrows walk through earlier commands."""
         if not self.history:

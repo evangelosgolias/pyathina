@@ -333,6 +333,14 @@ The rest of the list:
   squared** (re² + im²), **real** or **imaginary** part, or **phase** (in
   degrees or unwrapped if ticked), with the same axes. It suggests the part
   shown. Right-click the image for the same command.
+* **Remove phase ramp…** — multiplies each layer by e^(−iφ), φ the phase
+  ramp a·x + b·y + c fitted to it (or the offset c only), so that its phase
+  is flat around 0; the magnitudes stay as they are. Fit on the whole image,
+  or on the ROI (an area without sample); with **Weight by magnitude** weak,
+  noisy pixels count less. The slopes are the phase of the summed products
+  of neighbouring pixels, which is exact for a ramp of less than π per
+  pixel and does not see the 2π wraps. It changes the dataset; **Restore
+  from backup** undoes it. Right-click the image for the same command.
 
 Cursor A reads the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
 Colour view it adds the phase. The window's choice is kept with saved graphs
@@ -343,11 +351,35 @@ complex dataset of two real ones with the same pixels: real + i · imaginary,
 or magnitude · e^(i · phase) with the phase in radians or degrees. It takes
 the axes and metadata of the first.
 
-For now, only the window, its views and contrast, drawing, measurements and
-Extract work on complex data. The other tools (profiles, filters, drift
-correction, XMCD and the rest) say that the dataset holds complex values:
-extract the part you need and use that dataset. athina never drops an
-imaginary part without telling you: a tool that would stops with an error.
+How the tools treat complex data:
+
+* **Kept complex:** average, binning, resampling, rotation, flip and
+  rotate axes, normalising (complex division), FFT (of the complex values),
+  Calculate (with ``real``, ``imag``, ``conj`` and ``phase``; ``minimum``
+  and ``maximum`` take real values), crops (Partition region, Save current
+  view), extracting, inserting and removing layers, the 4D chunk tools, and
+  the average, Gaussian and unsharp filters. Interpolation and filtering
+  work on the real and imaginary parts, never on the magnitude and phase,
+  as the phase wraps around.
+* **Drift correction** finds the drift on the magnitude and moves the real
+  and imaginary parts, by the shift or the matrix each method uses.
+* **On the part shown:** Z-, line, plane, XPS and t profiles, ROI stats,
+  the t–z map, domain segmentation, particle analysis and the angle
+  histogram take what the window shows (the magnitude in the Colour view);
+  their results are named after it (``obj_phase_…``). Threshold, Edge
+  detection, Flatten and Remove background, Centre histogram and the median
+  and bilateral filters do too, but make a new dataset
+  ``<name>_<part>_<tool>`` instead of changing the complex one.
+* **Still real values only** (they say so; extract the part you need):
+  optical density and element maps and the XMCD tools, which need
+  intensities (the transmitted intensity of a ptychography object is its
+  magnitude squared, \|z\|², which Extract makes), Spectral PCA, Robust PCA,
+  FFT filtering, RGB composite, the domain polar plot, Fit XMLD map, the
+  sum rules, XPS profiles from saved settings, the STXM reference fit, RGB
+  conversions, Unpack to source and Export image.
+
+athina never drops an imaginary part without telling you: a tool that would
+stops with an error.
 
 .. _remove-from-window:
 

@@ -1,0 +1,439 @@
+"""Stage 2 of complex data: the tools. Copy-like and linear operations keep
+complex values (checked against numpy and against the same operation on
+the real and imaginary parts done here); tools that need real values take
+the part the window shows; Remove phase ramp. Expected values come from
+numpy or from the definitions, not from athina's own code paths."""
+
+from __future__ import annotations
+
+import math
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QDialog, QMessageBox
+
+from pyathina import chunks as chunk_ops
+from pyathina import complex_data, complex_dialogs, image_operations as ops
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.models import ImageStack
+from pyathina.processing import (
+    ALIGNMENT_METHOD_ECC,
+    ALIGNMENT_METHOD_PHASE,
+    ALIGNMENT_REFERENCE_CUMULATIVE,
+    align_stack_multi_roi_translation,
+    align_stack_to_reference,
+    apply_shift,
+    apply_warp,
+)
+from pyathina.xmcd import calculate_image_expression_stack, evaluate_image_expression
+from tests.main_window_case import MainWindowTestCase
+
+
+def _values(shape=(3, 10, 12), seed=0, dtype=np.complex64) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    return (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
+
+
+def _parts(function, values: np.ndarray, **stack_kwargs) -> np.ndarray:
+    """``function`` of the real and of the imaginary part, done here."""
+    real = function(ImageStack(np.ascontiguousarray(values.real), name="re", **stack_kwargs))
+    imag = function(ImageStack(np.ascontiguousarray(values.imag), name="im", **stack_kwargs))
+    return np.asarray(real.data) + 1j * np.asarray(imag.data)
+
+
+class LinearOperationTests(unittest.TestCase):
+    def test_average_and_binning_are_complex_means(self) -> None:
+        values = _values()
+        average = ops.average_stack(ImageStack(values, name="z"))
+        self.assertEqual(average.data.dtype, np.complex128)
+        np.testing.assert_allclose(average.data[0], values.astype(np.complex128).mean(axis=0))
+        binned = ops.bin_stack(ImageStack(values, name="z"), (1, 2, 3), source_name="z")
+        expected = values.astype(np.complex128).reshape(3, 5, 2, 4, 3).mean(axis=(2, 4))
+        np.testing.assert_allclose(binned.data, expected)
+
+    def test_real_data_keep_their_type(self) -> None:
+        real = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        self.assertEqual(ops.average_stack(ImageStack(real, name="r")).data.dtype, np.float64)
+        self.assertEqual(
+            ops.bin_stack(ImageStack(real, name="r"), (1, 1, 2), source_name="r").data.dtype,
+            np.float64,
+        )
+
+    def test_resampling_rotation_and_linear_filters_go_by_parts(self) -> None:
+        values = _values(seed=1)
+        cases = {
+            "resample": lambda stack: ops.resample_stack(
+                stack, (3, 15, 7), method="cubic", source_name="z"
+            ),
+            "rotate": lambda stack: ops.rotate_stack(stack, 23.0),
+            "gaussian": lambda stack: ops.apply_image_filter(
+                stack, method="gaussian", size=5, passes=2
+            ),
+            "unsharp": lambda stack: ops.apply_image_filter(
+                stack, method="unsharp", size=3, passes=1, sigma=1.5
+            ),
+            "average": lambda stack: ops.apply_image_filter(
+                stack, method="average", size=3, passes=1
+            ),
+        }
+        for name, function in cases.items():
+            with self.subTest(name):
+                result = function(ImageStack(values, name="z"))
+                self.assertTrue(np.iscomplexobj(result.data))
+                np.testing.assert_allclose(
+                    result.data, _parts(function, values), rtol=1e-6, atol=1e-6, equal_nan=True
+                )
+
+    def test_median_filter_refuses_complex_values(self) -> None:
+        with self.assertRaisesRegex(ValueError, "real values"):
+            ops.apply_image_filter(
+                ImageStack(_values(), name="z"), method="median", size=3, passes=1
+            )
+
+    def test_fft_of_complex_images(self) -> None:
+        values = _values(seed=2)
+        result = ops.fft_magnitude_stack(ImageStack(values, name="z"), source_name="z")
+        self.assertEqual(result.data.dtype, np.float32)
+        expected = np.abs(np.fft.fftshift(np.fft.fft2(values.astype(np.complex128)), axes=(1, 2)))
+        np.testing.assert_allclose(result.data, expected, rtol=1e-5)
+
+    def test_normalising_divides_complex_values(self) -> None:
+        values = _values(seed=3)
+        reference = _values(shape=(3, 10, 12), seed=4)
+        by_image = ops.normalize_stack_by_image(
+            ImageStack(values, name="z"), ImageStack(reference[:1], name="ref")
+        )
+        np.testing.assert_allclose(
+            by_image.data, values.astype(complex) / reference[:1].astype(complex), rtol=1e-12
+        )
+        by_stack = ops.normalize_stack_by_stack(
+            ImageStack(values, name="z"), ImageStack(reference, name="ref")
+        )
+        np.testing.assert_allclose(by_stack.data, values.astype(complex) / reference.astype(complex))
+        real_reference = np.abs(reference) + 1.0
+        by_real = ops.normalize_stack_by_stack(
+            ImageStack(values, name="z"), ImageStack(real_reference, name="ref"), layers=(0, 1)
+        )
+        np.testing.assert_allclose(
+            by_real.data, values.astype(complex) / real_reference[:2].astype(np.float64).mean(axis=0)
+        )
+
+    def test_chunks_reduce_to_complex_means_and_t_profiles_take_a_part(self) -> None:
+        values = _values(shape=(4, 2, 5, 6), seed=5)
+        values[1, 0, 2, 3] = complex(np.nan, np.nan)
+        stack = ImageStack(values, name="z4")
+        mean = chunk_ops.reduce_chunks(stack, "mean")
+        self.assertEqual(mean.data.dtype, np.complex64)
+        expected = np.nanmean(values.astype(np.complex128), axis=0)
+        np.testing.assert_allclose(mean.data, expected, rtol=1e-6)
+        mask = np.zeros((5, 6), dtype=bool)
+        mask[1:4, 2:5] = True
+        phase = chunk_ops.t_profile(stack, mask, 1, part=complex_data.ShownPart("phase"))
+        np.testing.assert_allclose(
+            phase, np.angle(values[:, 1][:, mask]).astype(np.float64).mean(axis=1), rtol=1e-6
+        )
+        tz = chunk_ops.tz_map(stack, mask, part=complex_data.ShownPart("magnitude"))
+        # The region's mean, a missing value left out (as for real data).
+        np.testing.assert_allclose(
+            tz.data[0], np.nanmean(np.abs(values[:, :, mask]).astype(np.float64), axis=2), rtol=1e-6
+        )
+
+
+class AlignmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        rng = np.random.default_rng(1)
+        y, x = np.mgrid[0:64, 0:64]
+        base = (
+            np.exp(-((x - 30) ** 2 + (y - 28) ** 2) / 60.0)
+            + 0.3 * np.exp(-((x - 45) ** 2 + (y - 40) ** 2) / 20.0)
+            + 0.05 * rng.normal(size=(64, 64))
+        )
+        first = (1 + base) * np.exp(1j * 0.05 * x)
+        second = np.roll(np.roll(first, 3, axis=0), -2, axis=1)
+        self.values = np.stack([first, second]).astype(np.complex64)
+
+    def test_shift_and_warp_move_both_parts(self) -> None:
+        image = self.values[0]
+        moved = apply_shift(image, (1.3, -0.4))
+        np.testing.assert_allclose(
+            moved, apply_shift(image.real, (1.3, -0.4)) + 1j * apply_shift(image.imag, (1.3, -0.4))
+        )
+        matrix = np.array([[1.0, 0.02, 1.5], [-0.02, 1.0, -0.7], [0, 0, 1]], dtype=np.float32)
+        warped = apply_warp(image, matrix)
+        np.testing.assert_allclose(
+            warped, apply_warp(image.real.copy(), matrix) + 1j * apply_warp(image.imag.copy(), matrix)
+        )
+
+    def test_drift_is_estimated_on_the_magnitude_and_moves_both_parts(self) -> None:
+        inner = (slice(6, -6), slice(6, -6))
+        for method, reference_mode in (
+            (ALIGNMENT_METHOD_PHASE, "global_reference"),
+            (ALIGNMENT_METHOD_ECC, "global_reference"),
+            (ALIGNMENT_METHOD_PHASE, ALIGNMENT_REFERENCE_CUMULATIVE),
+        ):
+            with self.subTest(method=method, reference=reference_mode):
+                aligned, shifts, transforms, models = align_stack_to_reference(
+                    self.values, 0, method=method, reference_mode=reference_mode
+                )
+                _magnitude, magnitude_shifts, _t, _m = align_stack_to_reference(
+                    np.abs(self.values), 0, method=method, reference_mode=reference_mode
+                )
+                self.assertEqual(aligned.dtype, np.complex64)
+                np.testing.assert_allclose(shifts, magnitude_shifts)
+                np.testing.assert_allclose(shifts[1], [-3.0, 2.0], atol=0.05)
+                np.testing.assert_array_equal(aligned[0], self.values[0])  # the reference
+                np.testing.assert_allclose(aligned[1][inner], self.values[0][inner], atol=1e-3)
+        aligned, shifts, _transforms, _models = align_stack_multi_roi_translation(
+            self.values, [(10, 10, 40, 40), (5, 5, 30, 30)], 0
+        )
+        self.assertEqual(aligned.dtype, np.complex64)
+        np.testing.assert_allclose(
+            aligned[1], apply_shift(self.values[1], shifts[1]), rtol=1e-6
+        )
+
+
+class PhaseRampTests(unittest.TestCase):
+    def test_known_ramps_are_found_exactly(self) -> None:
+        rows, columns = np.indices((40, 50))
+        envelope = 1 + 0.5 * np.cos(rows / 7.0)
+        for a, b, c in ((0.3, -0.2, 1.0), (2.5, -2.9, -3.0), (0.0, 0.0, 0.7)):
+            values = envelope * np.exp(1j * (a * columns + b * rows + c))
+            fit = complex_data.phase_ramp_fit(values)
+            np.testing.assert_allclose(fit, (a, b, c), atol=1e-12)
+            flat = complex_data.remove_phase_ramp(values, fit)
+            np.testing.assert_allclose(np.angle(flat), 0.0, atol=1e-12)
+            np.testing.assert_allclose(np.abs(flat), envelope)
+
+    def test_offset_only_region_and_missing_pixels(self) -> None:
+        rows, columns = np.indices((20, 30))
+        values = 2.0 * np.exp(1j * (0.4 * columns + 1.1))
+        a, b, c = complex_data.phase_ramp_fit(values, plane=False)
+        self.assertEqual((a, b), (0.0, 0.0))
+        # The offset alone: the direction of the mean of e^(i·phase).
+        expected = np.angle(np.exp(1j * (0.4 * columns + 1.1)).sum())
+        self.assertAlmostEqual(c, float(expected), places=12)
+        values[3, 4] = complex(np.nan, np.nan)
+        outside = values.copy()
+        outside[:, :10] *= np.exp(1j * 0.9 * rows[:, :10])  # another ramp outside the region
+        fit = complex_data.phase_ramp_fit(outside, region=(12, 2, 15, 14), weighted=False)
+        np.testing.assert_allclose(fit, (0.4, 0.0, 1.1), atol=1e-12)
+        with self.assertRaises(ValueError):
+            complex_data.phase_ramp_fit(np.full((4, 4), np.nan, dtype=complex))
+
+    def test_stack_layers_are_fitted_one_by_one(self) -> None:
+        rows, columns = np.indices((8, 9))
+        layers = np.stack([
+            np.exp(1j * (0.2 * columns - 0.1 * rows)),
+            np.exp(1j * (-0.5 * columns + 0.3 * rows + 2.0)),
+        ]).astype(np.complex64)
+        result, fits = complex_data.remove_phase_ramp_stack(ImageStack(layers, name="z"))
+        self.assertEqual(result.data.dtype, np.complex64)
+        np.testing.assert_allclose(np.angle(result.data), 0.0, atol=1e-5)
+        self.assertAlmostEqual(fits[1]["a_rad_per_px"], -0.5, places=5)
+        only, fits = complex_data.remove_phase_ramp_stack(
+            ImageStack(layers, name="z"), apply_all_layers=False, current_index=1
+        )
+        np.testing.assert_array_equal(only.data[0], layers[0])
+        self.assertEqual([fit["layer"] for fit in fits], [1])
+
+
+class PartTests(unittest.TestCase):
+    def test_shown_part_of_each_view(self) -> None:
+        self.assertEqual(complex_data.ShownPart.of_view("colour").part, "magnitude")
+        phase = complex_data.ShownPart.of_view("phase", degrees=True, unwrap=True)
+        self.assertEqual(phase.suffix(), "phase_unwrapped_deg")
+        self.assertEqual(phase.text(), "phase (°, unwrapped)")
+        self.assertEqual(phase.record(), {"part": "phase", "phase_units": "°", "unwrapped": True})
+        # Degrees and unwrapping belong to the phase only.
+        self.assertEqual(complex_data.ShownPart("real", degrees=True).suffix(), "real")
+
+    def test_part_stack_keeps_name_axes_and_chunks(self) -> None:
+        values = _values(shape=(2, 3, 4, 5), seed=6)
+        stack = ImageStack(values, name="z4").with_linear_axis_ranges(
+            x_range=(0.0, 1.0), y_range=(0.0, 2.0)
+        )
+        stack.data_array.attrs["units"] = "a.u."
+        phase = complex_data.ShownPart("phase").stack(stack)
+        self.assertEqual(phase.name, "z4")
+        self.assertTrue(phase.is_4d)
+        np.testing.assert_array_equal(phase.x_coords, stack.x_coords)
+        np.testing.assert_array_equal(phase.data, np.angle(values))
+        self.assertEqual(phase.data_array.attrs["units"], "rad")
+        self.assertEqual(
+            complex_data.ShownPart("real").stack(stack).data_array.attrs["units"], "a.u."
+        )
+
+
+class CalculationTests(unittest.TestCase):
+    def test_complex_formulas(self) -> None:
+        values = _values(shape=(1, 3, 4), seed=7)
+        real = np.full((1, 3, 4), 2.0, dtype=np.float32)
+        result = calculate_image_expression_stack(
+            ImageStack(values, name="a"), ImageStack(real, name="b"), expression="w1/w2 + conj(w1)"
+        )
+        self.assertEqual(result.data.dtype, np.complex128)
+        expected = values.astype(complex) / 2.0 + np.conj(values.astype(complex))
+        np.testing.assert_allclose(result.data, expected)
+        phase = calculate_image_expression_stack(
+            ImageStack(values, name="a"), ImageStack(real, name="b"), expression="phase(w1) + imag(w1)"
+        )
+        self.assertEqual(phase.data.dtype, np.float64)
+        np.testing.assert_allclose(phase.data, np.angle(values) + values.imag, rtol=1e-6)
+        self.assertEqual(
+            calculate_image_expression_stack(
+                ImageStack(real, name="a"), ImageStack(real, name="b"), expression="w1*w2"
+            ).data.dtype,
+            np.float64,
+        )
+        with self.assertRaisesRegex(ValueError, "compares real values"):
+            evaluate_image_expression("maximum(w1, w2)", values, real)
+
+
+class ComplexToolWindowTests(MainWindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        rows, columns = np.indices((12, 16))
+        magnitude = 1.0 + columns / 15.0
+        self.values = np.stack([
+            magnitude * np.exp(1j * (0.3 * columns - 0.2 * rows + 0.5)),
+            2.0 * magnitude * np.exp(1j * (-0.1 * columns + 0.4 * rows - 1.0)),
+        ]).astype(np.complex64)
+        stack = ImageStack(self.values, name="obj")
+        self.item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(self.item_id)
+        self.display = self.window.stack_display_windows[self.item_id]
+        self.window._set_active_window(self.item_id)
+        # Messages are recorded, never shown (a modal box would wait).
+        self.messages = []
+        for kind in ("information", "warning", "critical"):
+            patcher = patch.object(
+                QMessageBox, kind,
+                side_effect=lambda *args, kind=kind, **_kw: self.messages.append((kind, *args[1:3])),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        self.assertEqual(
+            [message for message in self.messages if message[0] != "information"], []
+        )
+        super().tearDown()
+
+    def _item(self, name):
+        return next(item for item in self.window.experiment.items() if item.name == name)
+
+    def test_z_profile_takes_the_part_shown(self) -> None:
+        self.display.set_complex_view("phase")
+        self.display.show_roi(True)
+        self.display.viewer.set_roi(2.3, 3.6, 5.0, 4.0)
+        self.window.plot_z_profile()
+        profile = self.window.z_profile_window
+        # The pixels whose centres lie in the rectangle, their phase here.
+        expected = np.angle(self.values[:, 4:8, 3:8]).astype(np.float64).mean(axis=(1, 2))
+        np.testing.assert_allclose(profile._y, expected, rtol=1e-6)
+        record = profile._analysis_metadata["parameters"]["complex_part"]
+        self.assertEqual(record["part"], "phase")
+
+    def test_average_and_partition_keep_complex_values(self) -> None:
+        self.window.average_active_stack()
+        average = self._item("obj_avg")
+        np.testing.assert_allclose(
+            average.stack.data[0], self.values.astype(complex).mean(axis=0)
+        )
+
+    def test_gaussian_filter_keeps_the_dataset_complex(self) -> None:
+        with patch("pyathina.app.ImageFilterDialog") as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "gaussian"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.filter_active_image()
+        item = self.window.experiment.get(self.item_id)
+        self.assertTrue(np.iscomplexobj(item.stack.data))
+        expected = _parts(
+            lambda stack: ops.apply_image_filter(stack, method="gaussian", size=3, passes=1),
+            self.values,
+        )
+        np.testing.assert_allclose(item.stack.data, expected, rtol=1e-5, atol=1e-6)
+        self.assertIsNotNone(self.window.experiment.backup_for(self.item_id))
+
+    def test_real_only_tools_make_a_new_dataset_of_the_part_shown(self) -> None:
+        self.display.set_complex_view("phase")
+        with patch("pyathina.app.ThresholdDialog") as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.threshold_method.return_value = "manual"
+            dialog.threshold_value.return_value = 0.0
+            dialog.polarity.return_value = "bright"
+            dialog.output_mode.return_value = "binary"
+            dialog.apply_all_layers.return_value = True
+            self.window.threshold_active_image()
+        # The complex dataset stays as it was.
+        item = self.window.experiment.get(self.item_id)
+        np.testing.assert_array_equal(item.stack.data, self.values)
+        made = self._item("obj_phase_threshold")
+        expected = ops.threshold_image_stack(
+            ImageStack(np.angle(self.values), name="p"),
+            method="manual", threshold=0.0, polarity="bright", output="binary",
+        )
+        np.testing.assert_array_equal(made.stack.data, expected.data)
+        history = made.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(history["complex_part"]["part"], "phase")
+        self.assertIn(made.item_id, self.window.stack_display_windows)
+
+    def test_median_filter_works_on_the_part_shown(self) -> None:
+        with patch("pyathina.app.ImageFilterDialog") as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "median"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.filter_active_image()
+        np.testing.assert_array_equal(self.window.experiment.get(self.item_id).stack.data, self.values)
+        made = self._item("obj_magnitude_median")
+        expected = ops.apply_image_filter(
+            ImageStack(np.abs(self.values), name="m"), method="median", size=3, passes=1
+        )
+        np.testing.assert_allclose(made.stack.data, expected.data, rtol=1e-6)
+
+    def test_remove_phase_ramp_in_place(self) -> None:
+        with patch.object(complex_dialogs.PhaseRampDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.assertTrue(self.window.remove_phase_ramp(self.display))
+        item = self.window.experiment.get(self.item_id)
+        self.assertEqual(item.stack.data.dtype, np.complex64)
+        np.testing.assert_allclose(np.angle(item.stack.data), 0.0, atol=2e-5)
+        np.testing.assert_allclose(np.abs(item.stack.data), np.abs(self.values), rtol=1e-6)
+        history = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(history["operation"], "remove_phase_ramp")
+        self.assertAlmostEqual(history["fits"][0]["a_rad_per_px"], 0.3, places=5)
+        self.assertAlmostEqual(history["fits"][1]["b_rad_per_px"], 0.4, places=5)
+        self.assertIsNotNone(self.window.experiment.backup_for(self.item_id))
+
+    def test_remove_phase_ramp_is_offered_for_complex_data_only(self) -> None:
+        menu = self.display.cmb_show_as.build_menu()
+        self.assertIn("Remove phase ramp…", [action.text() for action in menu.actions()])
+        menu.deleteLater()
+        _display, context = self._image_menu(self.item_id)
+        action = next(a for a in context.actions() if a.text() == "Remove phase ramp…")
+        self.assertTrue(action.isVisible())
+        real_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 3, 3)), name="r"))
+        _display, context = self._image_menu(real_id)
+        action = next(a for a in context.actions() if a.text() == "Remove phase ramp…")
+        self.assertFalse(action.isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()

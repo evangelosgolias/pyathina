@@ -430,6 +430,67 @@ class IgorRuntime:
                     self.write(f"  warning: index out of range for wave '{name}'; used the end point")
                 self._reads.clear()
 
+    def preview_assignment(self, text: str):
+        """What the assignment ``text`` (``dest = expr``, or ``+=``, ``-=``,
+        ``*=``, ``/=``) would store, without storing anything: ``(name, value)``, value the
+        destination's new values (numpy order) for a wave, or the new value
+        of a variable. Raises IgorError (or IgorSyntaxError) when it cannot
+        run. Compose expression's Test."""
+        statements = parse_line(text, self.operations.keys())
+        if len(statements) != 1 or not isinstance(statements[0], Assign):
+            raise IgorError("Test takes one assignment: destination = expression")
+        statement = statements[0]
+        if statement.op == ":=":
+            raise IgorError("dependency formulas (:=) are not supported in athina; use =")
+        ctx = self.ctx()
+        self._reads.clear()
+        self._out_of_range = []
+        self._templates = []
+        self._names = {}
+        target = statement.target
+        suffixes: list[Index] = []
+        base = target
+        while isinstance(base, Index):
+            suffixes.append(base)
+            base = base.base
+        suffixes.reverse()
+        captured: dict = {}
+
+        def capture(item, values) -> None:
+            captured["value"] = np.asarray(values)
+
+        try:
+            resolved = self.resolve(base, ctx)
+            if resolved[0] == "wave":
+                item = resolved[1]
+                # The new values go here instead of into the wave.
+                self.write_values = capture
+                try:
+                    self.assign_wave(item, suffixes, statement, ctx)
+                finally:
+                    del self.write_values
+                if "value" not in captured:
+                    raise IgorError("Test works on expressions, not lists of values")
+                return item.name, captured["value"]
+            value = self.eval(statement.value, ctx)
+            if resolved[0] == "var":
+                key = resolved[1]
+                current = dict.__getitem__(self.variables, key)
+                if isinstance(current, str):
+                    if not isinstance(value, str):
+                        raise IgorError(f"'{key}' is a string variable; assign a string")
+                    return key, current + value if statement.op == "+=" else value
+                value = self.numeric(value, ctx)
+                if statement.op != "=":
+                    with np.errstate(all="ignore"):
+                        value = _combine(statement.op, current, value)
+                return key, value
+            if statement.op != "=":
+                raise IgorError(f"no wave or variable named '{resolved[2]}'")
+            return resolved[2], value
+        finally:
+            self._reads.clear()
+
     def _report(self, error: Exception, text: str) -> None:
         message = str(error)
         print(f"error: {message}")
@@ -1643,6 +1704,7 @@ class IgorRuntime:
     def replace_data(self, item: ExperimentItem, data: xr.DataArray) -> ExperimentItem:
         """Replace an item's data (any shape); a profile becomes an image or
         the reverse by removing and adding it under the same name."""
+        _refuse_complex_profile(data)
         is_profile = item.profile is not None
         if (data.ndim == 1) == is_profile:
             self.console._replace(item, data)
@@ -1655,6 +1717,7 @@ class IgorRuntime:
         return self.add_wave(folder_id, name, data)
 
     def add_wave(self, folder_id: str, name: str, data) -> ExperimentItem:
+        _refuse_complex_profile(data)
         new = self.session.add(
             data,
             name=name,
@@ -1898,6 +1961,18 @@ def igor_regex(pattern: str) -> str:
         out.append("".join(body))
         index = position + 1
     return "".join(out)
+
+
+def _refuse_complex_profile(data) -> None:
+    """Complex values are images and stacks in athina; its profile windows
+    show real curves only, so a complex 1D wave is refused."""
+    values = data.data if isinstance(data, xr.DataArray) else np.asarray(data)
+    if np.ndim(values) == 1 and np.iscomplexobj(values):
+        raise IgorError(
+            "complex 1D waves (profiles) are not supported in athina yet: make "
+            "a 2D wave of one column, Make/C/N=(n,1), or keep the real and "
+            "imaginary parts as two waves"
+        )
 
 
 def _is_variable(value) -> bool:

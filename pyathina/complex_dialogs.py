@@ -1,6 +1,6 @@
 """Dialogs of complex data: Extract to dataset… (real datasets from a
-complex one) and Combine as complex… (a complex dataset from two real
-ones). The numbers are in :mod:`pyathina.complex_data`."""
+complex one), Combine as complex… (a complex dataset from two real ones)
+and Remove phase ramp…. The numbers are in :mod:`pyathina.complex_data`."""
 
 from __future__ import annotations
 
@@ -209,3 +209,64 @@ class CombineComplexDialog(QDialog):
 
     def name(self) -> str:
         return self.edit_name.text().strip()
+
+
+class PhaseRampDialog(QDialog):
+    """How to remove the phase ramp of a complex dataset."""
+
+    def __init__(self, name: str, *, roi_available: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Remove phase ramp - {name}")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            f"Multiply {name} by e^(−iφ), φ the phase ramp a·x + b·y + c "
+            "fitted to each layer, so that its phase is flat around 0. The "
+            "magnitudes stay as they are."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.rad_plane = QRadioButton("The phase ramp and offset")
+        self.rad_offset = QRadioButton("The phase offset only")
+        self.rad_plane.setChecked(True)
+        group = QButtonGroup(self)
+        group.addButton(self.rad_plane)
+        group.addButton(self.rad_offset)
+        layout.addWidget(self.rad_plane)
+        layout.addWidget(self.rad_offset)
+        self.chk_roi = QCheckBox("Fit on the ROI only (an empty area)")
+        self.chk_roi.setEnabled(bool(roi_available))
+        self.chk_roi.setToolTip(
+            "Fit the ramp to the pixels inside the rectangular ROI, such as "
+            "an area without sample; it is removed from the whole image."
+            if roi_available
+            else "Draw a rectangular ROI first to fit on it."
+        )
+        self.chk_weighted = QCheckBox("Weight by magnitude")
+        self.chk_weighted.setChecked(True)
+        self.chk_weighted.setToolTip(
+            "Pixels count with their magnitude, so weak, noisy pixels count less."
+        )
+        self.chk_all_layers = QCheckBox("All layers (each fitted on its own)")
+        self.chk_all_layers.setChecked(True)
+        for box in (self.chk_roi, self.chk_weighted, self.chk_all_layers):
+            layout.addWidget(box)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Remove")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def plane(self) -> bool:
+        return self.rad_plane.isChecked()
+
+    def use_roi(self) -> bool:
+        return self.chk_roi.isEnabled() and self.chk_roi.isChecked()
+
+    def weighted(self) -> bool:
+        return self.chk_weighted.isChecked()
+
+    def all_layers(self) -> bool:
+        return self.chk_all_layers.isChecked()

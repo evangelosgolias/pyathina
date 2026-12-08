@@ -24,6 +24,7 @@ from pyathina.experiment import (
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
+from pyathina import complex_data
 from pyathina.models import ImageStack
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
@@ -122,7 +123,10 @@ def average_stack(stack: ImageStack) -> ImageStack:
     """Average all z layers into one image while retaining source metadata."""
     da = stack.data_array
     assert da is not None
-    averaged = np.mean(np.asarray(da.data), axis=0, dtype=np.float64)
+    # float64, or complex128 for complex values (both parts averaged).
+    averaged = np.mean(
+        np.asarray(da.data), axis=0, dtype=complex_data.working_dtype(da.dtype)
+    )
     z_values = np.asarray(da.coords["z"].values, dtype=np.float64)
     z_value = float(np.mean(z_values)) if z_values.size else 0.0
     result = xr.DataArray(
@@ -213,9 +217,11 @@ def normalize_stack_by_image(
             "Image normalization reference must have the same X/Y shape "
             "as the source stack."
         )
-    source = np.asarray(stack.data, dtype=np.float64)
-    denominator = np.asarray(reference.data[0], dtype=np.float64)
-    result = np.full(source.shape, np.nan, dtype=np.float64)
+    # float64, or complex128 when either is complex (complex division).
+    dtype = complex_data.working_dtype(np.result_type(stack.data.dtype, reference.data.dtype))
+    source = np.asarray(stack.data, dtype=dtype)
+    denominator = np.asarray(reference.data[0], dtype=dtype)
+    result = np.full(source.shape, np.nan, dtype=dtype)
     np.divide(
         source,
         denominator[np.newaxis, :, :],
@@ -235,8 +241,9 @@ def normalize_stack_by_line(
         raise ValueError(
             "Line normalization requires exactly one value per stack layer."
         )
-    source = np.asarray(stack.data, dtype=np.float64)
-    result = np.full(source.shape, np.nan, dtype=np.float64)
+    dtype = complex_data.working_dtype(stack.data.dtype)
+    source = np.asarray(stack.data, dtype=dtype)
+    result = np.full(source.shape, np.nan, dtype=dtype)
     denominator = line[:, np.newaxis, np.newaxis]
     np.divide(source, denominator, out=result, where=denominator != 0.0)
     return _stack_with_replaced_data(stack, result)
@@ -294,8 +301,10 @@ def normalize_stack_by_stack(
             "The reference stack must have the same X/Y shape as the "
             f"source: {reference.shape2d} instead of {stack.shape2d}."
         )
-    source = np.asarray(stack.data, dtype=np.float64)
-    divisor_stack = np.asarray(reference.data, dtype=np.float64)
+    # float64, or complex128 when either is complex (complex division).
+    dtype = complex_data.working_dtype(np.result_type(stack.data.dtype, reference.data.dtype))
+    source = np.asarray(stack.data, dtype=dtype)
+    divisor_stack = np.asarray(reference.data, dtype=dtype)
     if layers is None:
         if reference.n_images != stack.n_images:
             raise ValueError(
@@ -326,7 +335,7 @@ def normalize_stack_by_stack(
             )
         denominator = divisor_stack[layer][np.newaxis, :, :]
     denominator = np.broadcast_to(denominator, source.shape)
-    result = np.full(source.shape, np.nan, dtype=np.float64)
+    result = np.full(source.shape, np.nan, dtype=dtype)
     np.divide(source, denominator, out=result, where=denominator != 0.0)
     return _stack_with_replaced_data(stack, result)
 
@@ -554,7 +563,16 @@ def rotate_stack(
     ``flip_y`` the rows are reversed first (Igor athina's "Flip y-axis").
     The result grows to hold the whole rotated image; pixels outside the
     source are NaN. Physical pixel spacing and the image centre are kept.
+    Complex values: their real and imaginary parts are rotated (never the
+    magnitude and phase, as the phase wraps around).
     """
+    if complex_data.is_complex(stack):
+        return complex_data.by_parts(
+            lambda part: rotate_stack(
+                part, angle, flip_y=flip_y, interpolation=interpolation
+            ),
+            stack,
+        )
     method = str(interpolation).strip().casefold()
     if method not in RESAMPLING_ORDERS:
         raise ValueError(
@@ -856,13 +874,16 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     if data.ndim != 3:
         raise ValueError("FFT needs an image or a stack of images.")
     nz, ny, nx = data.shape
-    dtype = np.float64 if data.dtype == np.float64 else np.float32
+    part_dtype = complex_data.real_dtype(data.dtype)
+    dtype = np.float64 if part_dtype == np.float64 else np.float32
     magnitude = np.empty((nz, ny, nx), dtype=dtype)
+    # Complex values are transformed as they are (complex128).
+    working = complex_data.working_dtype(data.dtype)
     for index in range(nz):  # one layer at a time: bounded memory
-        layer = np.asarray(data[index], dtype=np.float64)
+        layer = np.asarray(data[index], dtype=working)
         finite = np.isfinite(layer)
         if not finite.all():
-            fill = float(layer[finite].mean()) if finite.any() else 0.0
+            fill = layer[finite].mean() if finite.any() else 0.0
             layer = np.where(finite, layer, fill)
         magnitude[index] = np.abs(np.fft.fftshift(np.fft.fft2(layer)))
 
@@ -907,7 +928,8 @@ def bin_stack(
         stack.data.shape,
         label="Binning factor",
     )
-    data = np.asarray(stack.data, dtype=np.float64)
+    # float64, or complex128 for complex values (both parts averaged).
+    data = np.asarray(stack.data, dtype=complex_data.working_dtype(stack.data.dtype))
     nz, ny, nx = data.shape
     trimmed = (
         nz - nz % z_factor,
@@ -1000,6 +1022,9 @@ IMAGE_FILTER_METHODS = {
     "bilateral",
     "unsharp",
 }
+# The filters that are linear in the values: complex values go through
+# them as their real and imaginary parts.
+LINEAR_IMAGE_FILTERS = frozenset({"average", "gaussian", "unsharp"})
 EDGE_DETECTION_METHODS = {
     "sobel",
     "scharr",
@@ -1220,6 +1245,24 @@ def apply_image_filter(
         )
     if not np.isfinite(sigma_value) or sigma_value <= 0.0:
         raise ValueError("Filter sigma must be a positive finite number.")
+    if complex_data.is_complex(stack):
+        if method_key not in LINEAR_IMAGE_FILTERS:
+            raise ValueError(
+                f"The {method_key} filter works on real values: use the "
+                "magnitude, phase, real or imaginary part."
+            )
+        return complex_data.by_parts(
+            lambda part: apply_image_filter(
+                part,
+                method=method_key,
+                size=size,
+                passes=passes,
+                sigma=sigma,
+                apply_all_layers=apply_all_layers,
+                current_index=current_index,
+            ),
+            stack,
+        )
 
     data = np.asarray(stack.data, dtype=np.float64).copy()
     indices = _operation_layer_indices(
@@ -1799,7 +1842,8 @@ def _stack_with_replaced_data(
     da = stack.data_array
     assert da is not None
     result = xr.DataArray(
-        np.asarray(data, dtype=np.float64),
+        # float64, or complex128 for complex values.
+        np.asarray(data, dtype=complex_data.working_dtype(np.asarray(data).dtype)),
         dims=da.dims,
         coords={
             axis: da.coords[axis].copy(deep=True)
@@ -1823,6 +1867,15 @@ def resample_stack(
     source_name: str,
 ) -> ImageStack:
     """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints."""
+    if complex_data.is_complex(stack):
+        # Interpolation is linear in the values: the real and imaginary
+        # parts are resampled (never the magnitude and phase).
+        return complex_data.by_parts(
+            lambda part: resample_stack(
+                part, target_shape, method=method, source_name=source_name
+            ),
+            stack,
+        )
     # Imported here: loading scipy.interpolate takes ~0.25 s at startup.
     from scipy.interpolate import interp1d, make_interp_spline
 

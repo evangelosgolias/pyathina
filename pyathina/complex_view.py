@@ -4,7 +4,7 @@ and the key drawn over the image in the Phase and Colour views.
 The Show as box sits in the toolbar of a complex dataset's image window
 only. Its list is a menu: the five views (pyathina.complex_data.VIEWS),
 then Phase in degrees, Unwrap phase and Colour wheel, then Extract to
-dataset….
+dataset… and Remove phase ramp….
 
 The key is a small disk in the image's top-right corner (it can be
 dragged): in the Phase view the colours of the phase on the image's
@@ -34,6 +34,7 @@ class ShowAsBox(QComboBox):
     unwrap_toggled = pyqtSignal(bool)
     wheel_toggled = pyqtSignal(bool)
     extract_requested = pyqtSignal()
+    phase_ramp_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -119,6 +120,13 @@ class ShowAsBox(QComboBox):
         )
         extract.triggered.connect(lambda _checked=False: self.extract_requested.emit())
         menu.addAction(extract)
+        ramp = QAction("Remove phase ramp…", menu)
+        ramp.setToolTip(
+            "Remove the phase ramp and offset (or the offset only) of each "
+            "layer; the values stay complex. Restore from backup undoes it."
+        )
+        ramp.triggered.connect(lambda _checked=False: self.phase_ramp_requested.emit())
+        menu.addAction(ramp)
         menu.setToolTipsVisible(True)
         return menu
 

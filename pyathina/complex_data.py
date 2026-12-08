@@ -125,6 +125,12 @@ def real_dtype(dtype) -> np.dtype:
     return dtype
 
 
+def working_dtype(dtype) -> np.dtype:
+    """The type calculations run in: float64, or complex128 for complex
+    values, so that their imaginary part is kept."""
+    return np.dtype(np.complex128) if np.issubdtype(np.dtype(dtype), np.complexfloating) else np.dtype(np.float64)
+
+
 def phase_range(degrees: bool = False) -> tuple[float, float]:
     """The range of the (wrapped) phase: −π…π, or −180…180 in degrees."""
     return (-180.0, 180.0) if degrees else (-float(np.pi), float(np.pi))
@@ -277,6 +283,115 @@ def wheel_rgba(size: int) -> np.ndarray:
 
 
 # ------------------------------------------------------------ datasets
+class ShownPart:
+    """The real part of complex values a tool works on: the part an image
+    window shows (its Show as choice; the Colour view's brightness is the
+    magnitude), with the phase in degrees or unwrapped as shown."""
+
+    __slots__ = ("part", "degrees", "unwrap")
+
+    def __init__(self, part: str, *, degrees: bool = False, unwrap: bool = False) -> None:
+        if part not in COMPONENTS:
+            raise ValueError(f"Unknown part {part!r}")
+        self.part = part
+        self.degrees = bool(degrees) and part == "phase"
+        self.unwrap = bool(unwrap) and part == "phase"
+
+    @classmethod
+    def of_view(cls, view: str, *, degrees: bool = False, unwrap: bool = False) -> "ShownPart":
+        return cls("magnitude" if view == "colour" else view, degrees=degrees, unwrap=unwrap)
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, ShownPart) and self.key() == other.key()
+
+    def __hash__(self) -> int:
+        return hash(self.key())
+
+    def __repr__(self) -> str:
+        return f"ShownPart({self.text()!r})"
+
+    def key(self) -> tuple:
+        return (self.part, self.degrees, self.unwrap)
+
+    def values(self, values) -> np.ndarray:
+        """This part of complex ``values`` (see :func:`component`)."""
+        return component(values, self.part, degrees=self.degrees, unwrap=self.unwrap)
+
+    def stack(self, stack: ImageStack) -> ImageStack:
+        """This part of a complex stack as a real stack with its name, axes
+        and metadata, the values' units set as Extract sets them."""
+        return part_stack(stack, self.part, degrees=self.degrees, unwrap=self.unwrap)
+
+    def suffix(self) -> str:
+        """The part in dataset names: ``phase``, ``phase_deg``, ``magnitude``…"""
+        return extract_name("", self.part, degrees=self.degrees, unwrap=self.unwrap)[1:]
+
+    def text(self) -> str:
+        """The part in words: ``phase (°, unwrapped)``, ``magnitude``…"""
+        words = {"magnitude": "magnitude", "magnitude_squared": "magnitude squared",
+                 "real": "real part", "imaginary": "imaginary part", "phase": "phase"}
+        text = words[self.part]
+        if self.part == "phase":
+            details = [phase_units(self.degrees)]
+            if self.unwrap:
+                details.append("unwrapped")
+            text += f" ({', '.join(details)})"
+        return text
+
+    def record(self) -> dict:
+        """The part for a result's metadata."""
+        record = {"part": self.part}
+        if self.part == "phase":
+            record["phase_units"] = phase_units(self.degrees)
+            record["unwrapped"] = self.unwrap
+        return record
+
+
+def part_stack(
+    stack: ImageStack,
+    part: str,
+    *,
+    degrees: bool = False,
+    unwrap: bool = False,
+) -> ImageStack:
+    """One part of a complex stack as a real stack that keeps its name,
+    axes (also a 4D stack's chunks) and metadata, for a tool that works on
+    real values. The values' units are set as Extract sets them."""
+    values = component(stack.data, part, degrees=degrees, unwrap=unwrap)
+    attrs = dict(stack.data_array.attrs)
+    units = str(attrs.get("units", "") or "").strip()
+    if part == "phase":
+        attrs["units"] = phase_units(degrees)
+    elif part == "magnitude_squared" and units:
+        attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
+    data_array = stack.data_array.copy(deep=False, data=values)
+    data_array.attrs = attrs
+    result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    result.chunk_info = getattr(stack, "chunk_info", None)
+    return result
+
+
+def by_parts(function, stack: ImageStack) -> ImageStack:
+    """``function`` of a stack (a linear operation written for real values:
+    averaging, binning, interpolation, a linear filter, a crop…) applied to
+    complex values: to the real and the imaginary part, then put together,
+    as f(re + i·im) = f(re) + i·f(im). A real stack goes to ``function`` as
+    it is."""
+    if not is_complex(stack):
+        return function(stack)
+    real = function(part_stack(stack, "real"))
+    imag = function(part_stack(stack, "imaginary"))
+    if real.data.shape != imag.data.shape:
+        raise ValueError("The real and imaginary parts came out in different sizes.")
+    values = combine_values(real.data, imag.data, "real_imaginary")
+    data_array = real.data_array.copy(deep=False, data=values)
+    data_array.attrs = dict(real.data_array.attrs)
+    # The units of the complex values (part_stack keeps them for re and im).
+    result = ImageStack.from_xarray(data_array, name=real.name, source_path=real.source_path)
+    result.chunk_info = getattr(real, "chunk_info", None)
+    return result
+
+
 def _stack_like(source: ImageStack, values: np.ndarray, *, name: str, attrs: dict) -> ImageStack:
     axes = AXES_4D if values.ndim == 4 else AXES_3D
     coords = {
@@ -448,6 +563,102 @@ def combine_stacks(
         name=name or combined_name(first.name, second.name),
         attrs=attrs,
     )
+
+
+def phase_ramp_fit(
+    image: np.ndarray,
+    *,
+    plane: bool = True,
+    weighted: bool = True,
+    region: tuple[int, int, int, int] | None = None,
+) -> tuple[float, float, float]:
+    """The phase ramp of a complex image: (a, b, c) with the phase
+    ≈ a·column + b·row + c (radians, per pixel).
+
+    The slopes are the phase of the sum of the products of neighbouring
+    pixels, z[q, p+1]·conj(z[q, p]) along a row for a and z[q+1, p]·
+    conj(z[q, p]) down a column for b: exact for a linear ramp of less
+    than π per pixel and blind to the 2π wraps. With ``weighted`` each
+    product counts with its size (|z| of both pixels), else each counts the
+    same. The offset c is the phase of the sum of the image without the
+    ramp (a mean of directions, weighted alike). Without ``plane`` only c
+    is fitted. Only pixels with finite values count, and with ``region``
+    (x0, y0, width, height in pixels) only those inside it.
+    """
+    values = np.asarray(image, dtype=np.complex128)
+    if values.ndim != 2:
+        raise ValueError("A phase ramp is fitted to one image.")
+    valid = np.isfinite(values)
+    if region is not None:
+        x0, y0, width, height = (int(v) for v in region)
+        inside = np.zeros(values.shape, dtype=bool)
+        inside[max(0, y0):max(0, y0 + height), max(0, x0):max(0, x0 + width)] = True
+        valid &= inside
+    if not weighted:
+        size = np.abs(values)
+        valid &= size > 0
+        values = np.where(valid, values / np.where(size > 0, size, 1.0), 0.0)
+    values = np.where(valid, values, 0.0)
+    if not np.any(valid & (np.abs(values) > 0)):
+        raise ValueError("No pixels with a value to fit the phase to.")
+    a = b = 0.0
+    if plane:
+        along = values[:, 1:] * np.conj(values[:, :-1])
+        down = values[1:, :] * np.conj(values[:-1, :])
+        if not np.any(along) or not np.any(down):
+            raise ValueError("Too few neighbouring pixels to fit a phase ramp.")
+        a = float(np.angle(along.sum()))
+        b = float(np.angle(down.sum()))
+    rows, columns = np.indices(values.shape)
+    flattened = values * np.exp(-1j * (a * columns + b * rows))
+    total = flattened.sum()
+    if total == 0:
+        raise ValueError("The phase offset is undefined (the values cancel).")
+    c = float(np.angle(total))
+    return a, b, c
+
+
+def remove_phase_ramp(
+    image: np.ndarray,
+    fit: tuple[float, float, float],
+) -> np.ndarray:
+    """``image`` times e^(−i(a·column + b·row + c)): its phase without the
+    ramp (a, b, c) of :func:`phase_ramp_fit`; magnitudes stay as they are."""
+    values = np.asarray(image)
+    a, b, c = (float(v) for v in fit)
+    rows, columns = np.indices(values.shape)
+    factor = np.exp(-1j * (a * columns + b * rows + c))
+    return (values * factor).astype(values.dtype, copy=False)
+
+
+def remove_phase_ramp_stack(
+    stack: ImageStack,
+    *,
+    plane: bool = True,
+    weighted: bool = True,
+    region: tuple[int, int, int, int] | None = None,
+    apply_all_layers: bool = True,
+    current_index: int = 0,
+) -> tuple[ImageStack, list[dict]]:
+    """The stack with the phase ramp (or only the offset) of each layer
+    removed, each fitted on its own (see :func:`phase_ramp_fit`), and the
+    fits: layer, a and b (rad per pixel along x and y) and c (rad)."""
+    if not is_complex(stack):
+        raise ValueError(f"{stack.name} does not hold complex values.")
+    data = np.array(stack.data, copy=True)
+    layers = range(data.shape[0]) if apply_all_layers else [int(current_index)]
+    fits = []
+    for layer in layers:
+        if not 0 <= layer < data.shape[0]:
+            raise ValueError(f"Layer {layer} is outside 0..{data.shape[0] - 1}.")
+        fit = phase_ramp_fit(data[layer], plane=plane, weighted=weighted, region=region)
+        data[layer] = remove_phase_ramp(data[layer], fit)
+        fits.append({"layer": int(layer), "a_rad_per_px": fit[0], "b_rad_per_px": fit[1], "offset_rad": fit[2]})
+    data_array = stack.data_array.copy(deep=False, data=data)
+    data_array.attrs = dict(stack.data_array.attrs)
+    result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
+    result.chunk_info = getattr(stack, "chunk_info", None)
+    return result, fits
 
 
 def negative_count(values: np.ndarray) -> int:

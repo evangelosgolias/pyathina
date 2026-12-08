@@ -128,12 +128,14 @@ _IGOR_OPERATIONS = (
         "Flags follow the name: Make/O/N=(10,20). Expressions in flags need "
         "parentheses: /N=(2*n).",
         entries=(
-            Entry("Make", "Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U] name [= expr or {list}], …",
-                  "new waves (single precision, 128 points by default); /O overwrites", "Make/O/N=100 "),
+            Entry("Make", "Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U /C] name [= expr or {list}], …",
+                  "new waves (single precision, 128 points by default); /O overwrites; /C complex "
+                  "(with /S or /D)", "Make/O/N=100 "),
             Entry("Duplicate", "Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …",
                   "copy a wave or part of it", "Duplicate/O "),
-            Entry("Redimension", "Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /E=1] wave, …",
-                  "new size or number type, keeping the data; /N=-1 keeps a size"),
+            Entry("Redimension", "Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /C /R /E=1] wave, …",
+                  "new size or number type, keeping the data; /N=-1 keeps a size; /C complex, "
+                  "/R real (drops the imaginary part); /E=1 reshapes"),
             Entry("SetScale", 'SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …',
                   "scaling and units of a dimension (/P start and delta, /I start and end; d: data units)",
                   "SetScale/P x "),
@@ -148,6 +150,9 @@ _IGOR_OPERATIONS = (
             Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
                   "join waves; waves of one size become a new dimension unless /NP "
                   "(3D waves become the chunks of a 4D wave)", "Concatenate/O {"),
+            Entry("SplitWave", 'SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave',
+                  "new waves of the columns of a 2D wave, the layers of a 3D one or the chunks "
+                  "of a 4D one (/SDIM: their dimensions); S_waveNames lists them", "SplitWave/N="),
             Entry("Note", 'Note [/K /NOCR] wave [, "text"]', "add to the wave note (the dataset note); /K clears it; "
                   "a data folder path ending in : (root:a:, :) adds to the folder's note"),
         ),
@@ -173,6 +178,8 @@ _IGOR_OPERATIONS = (
             Entry("Reverse", "Reverse [/DIM=d /P] wave [/D=dest], …",
                   "reverse the points (the scaling follows the values unless /P)"),
             Entry("Rotate", "Rotate points, wave, …", "shift the values, wrapping around"),
+            Entry("Unwrap", "Unwrap modulus, wave, …",
+                  "undo wave = mod(wave, modulus) in 1D waves (Unwrap 2*pi, phase)", "Unwrap 2*pi, "),
             Entry("Extract", "Extract [/O /INDX] src, dest, condition",
                   "values (/INDX point numbers) where the condition is true", "Extract/O "),
             Entry("Histogram", "Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]",

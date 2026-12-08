@@ -60,6 +60,7 @@ class WorkspaceTests(MainWindowTestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
+                "Waves",
             ],
         )
         self.assertEqual(

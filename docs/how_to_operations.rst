@@ -660,3 +660,65 @@ STXM
 
 More: :doc:`how_to_stxm`.
 
+.. _waves-tab:
+
+Waves
+-----
+
+Igor Pro's **Data** menu for athina's datasets ("waves"): 1D waves are
+profiles, 2D waves images, 3D waves stacks and 4D waves stacks of chunks,
+with rows, columns, layers and chunks along x, y, z and t, as in the
+console (:doc:`console_guide`). The line at the top names the current data
+folder and the waves selected in the Data Browser, which the dialogs start
+from.
+
+Each button opens a dialog like Igor's. Its command shows at the bottom as
+it would be typed: **Do It** runs it in athina's Igor console, so the result
+is what the command gives there, and the console keeps it in its history;
+**To Console** puts it on the console's command line; **Copy** copies it;
+**Help** opens the console guide at the operation. An error (a name already
+taken, a size that does not fit) shows under the command and the dialog
+stays open.
+
+**Create**
+   **Make…**: up to eight new waves in the current data folder, with their
+   dimensions and sizes, number type, **Complex** (single or double
+   precision, 2D and more) and **Values =**, an optional expression of
+   ``p q r s`` (indices) and ``x y z t`` (scaled) that fills them
+   (``Make/N=(256,256) img = gauss(x, 128, 20, y, 128, 20)``).
+   **Duplicate…**: a copy under a new name. **Concatenate…**: the waves
+   chosen, in the list's order, joined into one (a new dimension when they
+   have one size, unless **/NP**). **Split…**: the columns of a 2D wave, the
+   layers of a 3D one or the chunks of a 4D one as waves of their own,
+   ``<base>0``, ``<base>1``…, optionally with fewer dimensions, in another
+   data folder, with the scaling copied (``SplitWave``).
+
+**Size and type**
+   **Redimension…**: add waves to the table, then change their rows,
+   columns, layers and chunks (0 ends the dimensions), precision, and
+   **Type** (Complex adds a zero imaginary part; Real drops the imaginary
+   part, as Igor does); **Reshape** keeps the values in their order in the
+   new shape (/E=1). Only what changed goes into the command.
+   **Rotate…**: shift the values by a number of points, wrapping around.
+   **Insert points…** and **Delete points…**: rows, columns, layers or
+   chunks, with the value of inserted points.
+
+**Values**
+   **Compose expression…**: set a wave or a variable from an expression,
+   with ``=``, ``+=``, ``−=``, ``*=`` or ``/=``; the **Insert** menus add
+   operators, the console's functions, waves, variables and ``p q r s x y z
+   t``. **Test** calculates the result and gives its size and range
+   without storing it. A new variable is declared (``Variable scale =
+   2*pi``). Igor's Create formula (a dependency) is not offered: athina has
+   no dependent waves. **Unwrap…**: undo ``wave = mod(wave, modulus)`` in
+   1D waves, such as a phase (``Unwrap 2*pi, phase``). **Change scaling…**
+   opens athina's **Set dataset scaling** for the wave selected.
+
+**Names**
+   **Rename…** and **Kill…** (the console's **Undo** brings killed waves
+   back).
+
+Complex 1D waves (profiles) are not supported yet: Make offers Complex for
+2D waves and more, and the console refuses a complex 1D wave.
+
+

@@ -204,7 +204,7 @@ class ComplexWindowTests(MainWindowTestCase):
             [
                 "Magnitude", "Real", "Imaginary", "Phase", "Colour", "----",
                 "Phase in degrees", "Unwrap phase", "Colour wheel", "----",
-                "Extract to dataset…",
+                "Extract to dataset…", "Remove phase ramp…",
             ],
         )
         menu.actions()[3].trigger()  # Phase
@@ -218,28 +218,47 @@ class ComplexWindowTests(MainWindowTestCase):
         self.assertEqual(self.display.figure_metadata()["ShownAs"], "Phase (rad)")
 
     # ------------------------------------------------------------- tools
-    def test_tools_for_real_values_refuse_complex_data(self) -> None:
+    def test_tools_not_made_for_complex_data_still_refuse_it(self) -> None:
         count = len(self.window.experiment.items())
         shown, patcher = self._messages()
         with patcher:
-            self.window.bin_active_image()
-            self.window.plot_z_profile()
-            self.window.filter_active_image()
-        self.assertEqual(len(shown), 3)
-        for title, text in shown:
+            self.window.convert_active_rgb_to_grayscale()
+            self.window.export_image_dialog()
+        self.assertEqual(len(shown), 2)
+        for _title, text in shown:
             self.assertIn("obj holds complex values", text)
             self.assertIn("Extract to dataset", text)
         self.assertEqual(len(self.window.experiment.items()), count)
 
-    def test_marquee_tools_refuse_complex_data(self) -> None:
-        from PyQt6.QtCore import QRectF
-
+    def test_optical_density_asks_for_the_intensity(self) -> None:
         shown, patcher = self._messages()
         with patcher:
-            self.window._show_region_statistics(self.item_id, QRectF(0.0, 0.0, 0.5, 0.5))
-            result = self.window._partition_region(self.item_id, QRectF(0.0, 0.0, 0.5, 0.5))
-        self.assertIsNone(result)
-        self.assertEqual([title for title, _text in shown], ["ROI stats", "Partition region"])
+            self.assertIsNone(self.window.stxm_optical_density())
+        self.assertIn("magnitude squared", shown[0][1])
+
+    def test_roi_stats_and_partition_take_complex_data(self) -> None:
+        from PyQt6.QtCore import QRectF
+
+        from pyathina.region_operations import region_statistics
+
+        self.display.set_complex_view("phase")
+        rect = QRectF(0.0, 0.0, 0.5, 0.5)
+        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
+            self.window._show_region_statistics(self.item_id, rect)
+        text = dialog.call_args[0][0]
+        self.assertIn("obj_phase", text)
+        # The phase of the same pixels, made here with numpy.
+        phase = ImageStack(np.angle(self.values), name="p").with_linear_axis_ranges(
+            x_range=(0.0, 1.5), y_range=(0.0, 1.1)
+        )
+        expected = region_statistics(phase, self.window._rect_tuple(rect), 0)
+        self.assertGreater(expected["npnts"], 0)
+        self.assertIn(f"V_avg     = {expected['avg']:.7g}", text)
+        saved = self.window._partition_region(self.item_id, rect, even=False)
+        self.assertEqual(saved.stack.data.dtype, np.complex64)
+        np.testing.assert_array_equal(
+            saved.stack.data, self.values[:, : saved.stack.data.shape[1], : saved.stack.data.shape[2]]
+        )
 
     def test_window_tools_still_work_on_complex_data(self) -> None:
         self.assertIs(self.window._active_display(), self.display)

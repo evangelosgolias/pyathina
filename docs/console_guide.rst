@@ -251,12 +251,12 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
 .. list-table::
    :widths: 45 55
 
-   * - ``Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U] name [= expr or {list}], …``
-     - new waves (single precision, 128 points by default); /O overwrites
+   * - ``Make [/O /N=n or (rows,cols,layers,chunks) /D /I /W /B /U /C] name [= expr or {list}], …``
+     - new waves (single precision, 128 points by default); /O overwrites; /C complex (with /S or /D)
    * - ``Duplicate [/O /R=[p1,p2][q1,q2]… or (x1,x2)…] src, dest, …``
      - copy a wave or part of it
-   * - ``Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /E=1] wave, …``
-     - new size or number type, keeping the data; /N=-1 keeps a size
+   * - ``Redimension [/N=n or (rows,cols,layers,chunks) /D /S /I /W /B /U /C /R /E=1] wave, …``
+     - new size or number type, keeping the data; /N=-1 keeps a size; /C complex, /R real (drops the imaginary part); /E=1 reshapes
    * - ``SetScale [/P /I] x|y|z|t|d, start, delta or end [, "units"], wave, …``
      - scaling and units of a dimension (/P start and delta, /I start and end; d: data units)
    * - ``CopyScales [/P /I] src, wave, …``
@@ -273,6 +273,8 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
      - delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)
    * - ``Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest``
      - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave)
+   * - ``SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave``
+     - new waves of the columns of a 2D wave, the layers of a 3D one or the chunks of a 4D one (/SDIM: their dimensions); S\_waveNames lists them
    * - ``Note [/K /NOCR] wave [, "text"]``
      - add to the wave note (the dataset note); /K clears it; a data folder path ending in : (root:a:, :) adds to the folder's note
 
@@ -302,6 +304,8 @@ Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W
      - reverse the points (the scaling follows the values unless /P)
    * - ``Rotate points, wave, …``
      - shift the values, wrapping around
+   * - ``Unwrap modulus, wave, …``
+     - undo wave = mod(wave, modulus) in 1D waves (Unwrap 2\*pi, phase)
    * - ``Extract [/O /INDX] src, dest, condition``
      - values (/INDX point numbers) where the condition is true
    * - ``Histogram [/B={start,width,n} or /B=1…5 /C /CUM /P /A /DEST=d] src [, dest]``

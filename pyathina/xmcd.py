@@ -24,6 +24,7 @@ from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
+from pyathina import complex_data
 from pyathina.formulas import refuse_power_chains
 from pyathina.models import ImageStack
 from pyathina.signals import PEEMSignals
@@ -106,7 +107,27 @@ IMAGE_CALCULATION_FUNCTIONS = {
     "minimum": np.minimum,
     "maximum": np.maximum,
     "where": np.where,
+    # Complex values: their parts (of a real value, itself and 0).
+    "real": np.real,
+    "imag": np.imag,
+    "conj": np.conj,
+    "phase": np.angle,
 }
+
+
+def _real_comparison(function):
+    """``minimum`` or ``maximum``, refused for complex values (NumPy would
+    compare them by their real parts first)."""
+
+    def compare(*values):
+        if any(np.iscomplexobj(value) for value in values):
+            raise ValueError(
+                f"{function.__name__} compares real values: use abs(…), "
+                "real(…), imag(…) or phase(…) of complex values."
+            )
+        return function(*values)
+
+    return compare
 IMAGE_CALCULATION_CONSTANTS = {
     "pi": np.pi,
     "e": np.e,
@@ -479,19 +500,28 @@ def evaluate_image_expression(
     _validate_image_expression_node(tree)
     # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
     refuse_power_chains(tree, formula)
+    w1 = np.asarray(w1)
+    w2 = np.asarray(w2)
+    # float64, or complex128 for complex values (complex arithmetic).
     namespace = {
-        "w1": np.asarray(w1, dtype=np.float64),
-        "w2": np.asarray(w2, dtype=np.float64),
+        "w1": np.asarray(w1, dtype=complex_data.working_dtype(w1.dtype)),
+        "w2": np.asarray(w2, dtype=complex_data.working_dtype(w2.dtype)),
         **IMAGE_CALCULATION_FUNCTIONS,
+        "minimum": _real_comparison(np.minimum),
+        "maximum": _real_comparison(np.maximum),
         **IMAGE_CALCULATION_CONSTANTS,
     }
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        result = eval(
-            compile(tree, "<image-calculation>", "eval"),
-            {"__builtins__": {}},
-            namespace,
-        )
-    return np.asarray(result, dtype=np.float64)
+        try:
+            result = eval(
+                compile(tree, "<image-calculation>", "eval"),
+                {"__builtins__": {}},
+                namespace,
+            )
+        except TypeError as exc:  # e.g. % of complex values
+            raise ValueError(f"The formula cannot be calculated: {exc}") from exc
+    result = np.asarray(result)
+    return np.asarray(result, dtype=complex_data.working_dtype(result.dtype))
 
 
 def calculate_image_expression_stack(
@@ -503,17 +533,15 @@ def calculate_image_expression_stack(
 ) -> ImageStack:
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
-    result = evaluate_image_expression(
-        expression,
-        np.asarray(w1.data, dtype=np.float64),
-        np.asarray(w2.data, dtype=np.float64),
-    )
+    result = evaluate_image_expression(expression, w1.data, w2.data)
+    # float64, or complex128 when the result is complex.
+    dtype = complex_data.working_dtype(result.dtype)
     if result.shape == ():
-        result = np.full(w1.data.shape, float(result), dtype=np.float64)
+        result = np.full(w1.data.shape, result[()], dtype=dtype)
     if result.shape != w1.data.shape:
         try:
             result = np.broadcast_to(result, w1.data.shape).astype(
-                np.float64,
+                dtype,
                 copy=False,
             )
         except ValueError as exc:
@@ -523,7 +551,7 @@ def calculate_image_expression_stack(
     source = w1.data_array
     assert source is not None
     data_array = xr.DataArray(
-        np.asarray(result, dtype=np.float64),
+        np.asarray(result, dtype=dtype),
         dims=("z", "y", "x"),
         coords={
             axis: source.coords[axis].copy(deep=True)

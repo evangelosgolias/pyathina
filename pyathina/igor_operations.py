@@ -68,11 +68,33 @@ def operation(*names: str, summary: str = "", flags: str = "", any_flags: bool =
 # --------------------------------------------------------------- helpers
 
 
+def _complex_of(dtype) -> np.dtype:
+    """The complex type of a real number type: /C with /S or /D. NumPy has
+    no complex integers, so Igor's complex integer waves are refused."""
+    dtype = np.dtype(dtype)
+    if np.issubdtype(dtype, np.complexfloating):
+        return dtype
+    if dtype == np.float64:
+        return np.dtype(np.complex128)
+    if dtype == np.float32:
+        return np.dtype(np.complex64)
+    raise IgorError(
+        "complex integer waves are not supported in athina: use /C with "
+        "/S (single) or /D (double precision)"
+    )
+
+
 def _dtype(flags, default=np.float32):
-    """Number type from Igor's type flags."""
+    """Number type from Igor's type flags (/C: its complex type)."""
     code = flags.number("Y")
     if code is not None:
         return _dtype_from_code(int(code))
+    base = _real_dtype(flags, default)
+    return _complex_of(base) if "C" in flags else base
+
+
+def _real_dtype(flags, default=np.float32):
+    """The type the precision flags ask for (``default`` without one)."""
     unsigned = "U" in flags
     if "B" in flags:
         return np.uint8 if unsigned else np.int8
@@ -91,7 +113,7 @@ def _dtype(flags, default=np.float32):
 
 def _dtype_from_code(code: int):
     if code & 1:
-        raise IgorError("complex waves are not supported in athina")
+        return _complex_of(_dtype_from_code(code & ~1))
     unsigned = bool(code & 0x40)
     for bit, signed_type, unsigned_type in (
         (0x08, np.int8, np.uint8), (0x10, np.int16, np.uint16),
@@ -106,11 +128,35 @@ def _dtype_from_code(code: int):
     raise IgorError(f"unsupported wave type code {code}")
 
 
-def _no_text_or_complex(flags, name: str) -> None:
+def _no_text(flags, name: str) -> None:
     if "T" in flags:
         raise IgorError(f"{name}: text waves are not supported in athina")
-    if "C" in flags:
-        raise IgorError(f"{name}: complex waves are not supported in athina")
+
+
+def _redimension_dtype(flags, current) -> np.dtype:
+    """Redimension's new number type. The precision flags keep a wave real
+    or complex, as in Igor; /C makes it complex, /R real (dropping the
+    imaginary part, as asked)."""
+    current = np.dtype(current)
+    if "C" in flags and "R" in flags:
+        raise IgorError("Redimension: use /C or /R, not both")
+    code = flags.number("Y")
+    if code is not None:
+        dtype = np.dtype(_dtype_from_code(int(code)))
+        if "R" in flags and np.issubdtype(dtype, np.complexfloating):
+            raise IgorError("Redimension: /R asks for a real type, /Y for a complex one")
+        return dtype
+    is_complex = np.issubdtype(current, np.complexfloating)
+    part = np.empty(0, dtype=current).real.dtype if is_complex else current
+    base = np.dtype(_real_dtype(flags, part))
+    if "R" in flags:
+        return base
+    if "C" in flags or is_complex:
+        if np.issubdtype(base, np.integer) and "C" in flags and not is_complex:
+            # An integer wave made complex: a float type that holds it.
+            base = np.dtype(np.float64 if base.itemsize >= 4 else np.float32)
+        return _complex_of(base)
+    return base
 
 
 def _igor_numpy_shape(igor_shape) -> tuple:
@@ -169,10 +215,10 @@ def _result_dtype(dtype):
 # ------------------------------------------------------------ waves
 
 
-@operation("Make", summary="Make [/O/N=n or (rows,cols,layers,chunks)/D/I/W/B/U] name [= expr or {list}], …", flags="S L Y C T")
+@operation("Make", summary="Make [/O/N=n or (rows,cols,layers,chunks)/D/I/W/B/U/C] name [= expr or {list}], …", flags="S L Y C T")
 def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
     flags = cursor.flags()
-    _no_text_or_complex(flags, "Make")
+    _no_text(flags, "Make")
     dtype = _dtype(flags)
     sizes = flags.numbers("N")
     if sizes is None:
@@ -300,10 +346,10 @@ def op_movewave(runtime, cursor, name) -> None:
     runtime.session._notify_changed(item)
 
 
-@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /E=1] wave, …", flags="L Y C T")
+@operation("Redimension", summary="Redimension [/N=n or (rows,cols,layers,chunks) /D/S/I/W/B/U /C /R /E=1] wave, …", flags="L Y T")
 def op_redimension(runtime, cursor, name) -> None:
     flags = cursor.flags()
-    _no_text_or_complex(flags, "Redimension")
+    _no_text(flags, "Redimension")
     items = cursor.waves()
     cursor.end()
     sizes = flags.numbers("N")
@@ -312,7 +358,9 @@ def op_redimension(runtime, cursor, name) -> None:
         wave = runtime.read(item)
         values = np.asarray(wave.values)
         dims = dims_of(wave)
-        dtype = _dtype(flags, default=values.dtype)
+        dtype = _redimension_dtype(flags, values.dtype)
+        if np.issubdtype(values.dtype, np.complexfloating) and not np.issubdtype(dtype, np.complexfloating):
+            values = values.real  # /R: Igor drops the imaginary part
         if sizes is not None:
             target = list(dims.sizes)
             wanted = [int(s) for s in sizes]
@@ -691,6 +739,118 @@ def op_rotate(runtime, cursor, name) -> None:
         else:
             new = data.copy(deep=False, data=np.roll(values.ravel(), shift).reshape(values.shape))
         _store(runtime, item, new)
+
+
+@operation("Unwrap", summary="Unwrap modulus, wave, …")
+def op_unwrap(runtime, cursor, name) -> None:
+    """Undo ``wave = mod(wave, modulus)``: wherever a value jumps from the
+    one before by more than half the modulus, it and the rest of the wave
+    move by the multiple of the modulus that removes the jump. 1D waves
+    only, as in Igor; points without a value (NaN) stay as they are and do
+    not count as the value before."""
+    modulus = float(cursor.number())
+    cursor.expect(",")
+    items = cursor.waves()
+    cursor.end()
+    if not math.isfinite(modulus) or modulus == 0:
+        raise IgorError("Unwrap: the modulus must be a number other than 0")
+    period = abs(modulus)
+    for item in items:
+        wave = runtime.read(item)
+        values = np.asarray(wave.values)
+        if dims_of(wave).ndims != 1:
+            raise IgorError(f"Unwrap: '{item.name}' is not 1D (Unwrap works with 1D waves only)")
+        if np.iscomplexobj(values):
+            raise IgorError(f"Unwrap: '{item.name}' is complex; unwrap its phase, a real wave")
+        result = np.asarray(values, dtype=np.float64).copy()
+        finite = np.isfinite(result)
+        if np.count_nonzero(finite) > 1:
+            result[finite] = np.unwrap(result[finite], period=period)
+        runtime.write_values(item, cast_to(result, values.dtype))
+
+
+@operation("SplitWave", summary='SplitWave [/N=baseName or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave', flags="FREE OREF")
+def op_splitwave(runtime, cursor, name) -> None:
+    """New waves of the columns of a 2D wave, the layers of a 3D one or the
+    chunks of a 4D one (/SDIM: the dimensions of the new waves, 1 up to one
+    fewer than the wave's). They are named baseName0, baseName1… (/N) or
+    from a list (/NAME); /SCL=1 copies the scaling and units of the
+    dimensions they keep. S_waveNames lists them."""
+    flags = cursor.flags()
+    item = cursor.wave()
+    cursor.end()
+    for unsupported in ("FREE", "OREF"):
+        if unsupported in flags:
+            raise IgorError(f"SplitWave: /{unsupported} (free waves) is not available in athina")
+    wave = runtime.read(item)
+    dims = dims_of(wave)
+    if dims.ndims < 2:
+        raise IgorError(f"SplitWave: '{item.name}' must have two or more dimensions")
+    keep = flags.number("SDIM")
+    keep = dims.ndims - 1 if keep is None else int(keep)
+    if not 1 <= keep < dims.ndims:
+        raise IgorError(f"SplitWave: /SDIM must be from 1 to {dims.ndims - 1}")
+    igor = _to_igor_array(np.asarray(wave.values), dims)
+    kept_shape = igor.shape[:keep]
+    count = int(np.prod(igor.shape[keep:]))
+    # Igor's memory order: the first remaining dimension varies fastest.
+    pieces = igor.reshape(*kept_shape, count, order="F")
+    names_text = flags.string("NAME")
+    base = flags.string("N")
+    if names_text is not None:
+        names = [part for part in str(names_text).split(";") if part]
+        if len(names) < count:
+            given = len(names)
+            raise IgorError(
+                f"SplitWave: /NAME gives {given} name{'' if given == 1 else 's'} for {count} waves"
+            )
+        names = names[:count]
+    elif base is not None:
+        names = [f"{base}{index}" for index in range(count)]
+    else:
+        raise IgorError("SplitWave: name the new waves with /N=baseName or /NAME=\"a;b;…\"")
+    folder = runtime.current_folder()
+    target = flags.string("DDF")
+    if target is not None:
+        folder = _split_destination_folder(runtime, str(target))
+    for wave_name in names:
+        if folder == item.parent_id and wave_name.casefold() == item.name.casefold():
+            raise IgorError("SplitWave: the source wave cannot be overwritten")
+        if runtime.find_wave(wave_name, folder, alias=False) is not None and "O" not in flags:
+            raise IgorError(f"SplitWave: a wave named '{wave_name}' already exists (use /O to overwrite)")
+    copy_scaling = flags.choice("SCL", (0, 1), 0) == 1
+    note = runtime.wave_note(wave) if "NOTE" in flags else ""
+    for index, wave_name in enumerate(names):
+        values = np.ascontiguousarray(pieces[..., index])
+        data = runtime.new_data(list(kept_shape), values.dtype, values=_from_igor_array(values))
+        if copy_scaling:
+            for dim in range(keep):
+                axis = dims.name(dim)
+                data = _set_coords(data, axis, np.asarray(wave.xr.coords[axis].values), units=dims.units(dim))
+            units = str(wave.xr.attrs.get("units", "") or "")
+            if units:
+                data.attrs["units"] = units
+        created = runtime.create_wave(folder, wave_name, data, overwrite=True)
+        if note:
+            from pyathina.experiment import USER_NOTE_METADATA_KEY
+
+            created.metadata[USER_NOTE_METADATA_KEY] = {
+                "text": note.replace("\r", "\n"),
+            }
+    runtime.set_variable("S_waveNames", "".join(f"{n};" for n in names))
+
+
+def _split_destination_folder(runtime, path: str) -> str:
+    """SplitWave/DDF: the folder ``path`` (made when missing)."""
+    try:
+        return runtime.folder_from_path(path)
+    except IgorError:
+        pass
+    parent_text, leaf = runtime.split_name(path.rstrip(":")) if ":" in path.rstrip(":") else ("", path.rstrip(":"))
+    parent = runtime.folder_from_path(parent_text) if parent_text else runtime.current_folder()
+    folder = runtime.experiment.create_folder(leaf.strip("'"), parent_id=parent)
+    runtime.console._transaction.append(("folder_add", folder.folder_id))
+    return folder.folder_id
 
 
 # -------------------------------------------------------------- analysis

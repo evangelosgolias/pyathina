@@ -62,7 +62,12 @@ from pyathina.analysis import (
     rectangular_roi_metadata,
     source_metadata,
 )
-from pyathina.complex_dialogs import CombineComplexDialog, ExtractComplexDialog
+from pyathina.waves_dialogs import DIALOGS as WAVE_DIALOGS, WavesContext
+from pyathina.complex_dialogs import (
+    CombineComplexDialog,
+    ExtractComplexDialog,
+    PhaseRampDialog,
+)
 from pyathina.experiment import (
     BACKUP_METADATA_KEY,
     COPY_METADATA_KEY,
@@ -99,6 +104,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LAYER_METADATA_KEYS,
     PER_LAYER_METADATA_KEYS,
+    LINEAR_IMAGE_FILTERS,
     apply_image_filter,
     append_operation_name,
     average_stack,
@@ -309,6 +315,7 @@ OPERATIONS_MENU_TITLES = {
     "explore_images": "Explore datasets",
     "xmcd": "Magnetism",
     "stxm": "STXM",
+    "waves": "Waves",
 }
 # The Plot menu: (section title, ((command id, menu text), ...)). Each entry
 # runs that command, shows its current shortcut and greys out when the
@@ -1194,6 +1201,7 @@ class MainWindow(
         self.workspace.selection_changed.connect(
             self._update_saved_drift_selection
         )
+        self.workspace.selection_changed.connect(self._update_waves_target)
         self.workspace.show_analysis_geometry_requested.connect(
             self.show_analysis_geometry
         )
@@ -1303,6 +1311,7 @@ class MainWindow(
         )
         self.processing.flip_stack_requested.connect(self.flip_active_stack)
         self.processing.fft_requested.connect(self.fft_active_stack)
+        self.processing.waves_operation_requested.connect(self.open_waves_dialog)
         self.processing.extract_chunks_requested.connect(self.extract_active_chunks)
         self.processing.split_chunks_requested.connect(self.split_active_chunks_to_folder)
         self.processing.remove_chunks_requested.connect(self.remove_active_chunks)
@@ -5354,7 +5363,7 @@ class MainWindow(
         return stacked
 
     def average_active_stack(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context
@@ -5369,7 +5378,7 @@ class MainWindow(
         athina's FFT), cropped to even sizes as Partition region does; the
         marquee stays.
         """
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -5416,7 +5425,7 @@ class MainWindow(
         self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}.")
 
     def average_and_delete_active_stack(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -5573,8 +5582,6 @@ class MainWindow(
         assert item.stack is not None
         if item.stack.n_images <= 1:
             return
-        if self._refuse_complex([item], "Average stack"):
-            return
         labels = layer_labels(item.stack, source_name=item.name)
         result = self._per_chunk(
             item,
@@ -5597,7 +5604,7 @@ class MainWindow(
         )
 
     def flip_active_stack(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -5636,7 +5643,7 @@ class MainWindow(
         )
 
     def rotate_active_axes(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -5698,7 +5705,7 @@ class MainWindow(
         )
 
     def rotate_active_image_from_metadata(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -5983,7 +5990,7 @@ class MainWindow(
         return np.asarray(coords["x"].values), np.asarray(coords["y"].values)
 
     def bin_active_image(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context
@@ -6033,7 +6040,7 @@ class MainWindow(
         )
 
     def resample_active_image(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context
@@ -6109,12 +6116,10 @@ class MainWindow(
                 "The selected reference must be a line/profile dataset.",
             )
             return None
-        if self._refuse_complex([item], title):
-            return None
         return item
 
     def normalize_active_stack_by_image(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _display = context
@@ -6173,7 +6178,7 @@ class MainWindow(
         raise ValueError("The selected reference has no numeric data.")
 
     def normalize_active_stack_by_line(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _display = context
@@ -6221,7 +6226,7 @@ class MainWindow(
         stack selected in the Data Browser, layer by layer, by one of its
         layers, or by the average of a range of its layers."""
         title = "Normalise by stack"
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _display = context
@@ -6293,12 +6298,22 @@ class MainWindow(
         """Igor athina "Center image histogram": subtract from every layer
         the centre of a Gaussian fitted to its histogram, in place (Restore
         from backup undoes it). Useful to make XMCD/XMLD images symmetric
-        about zero."""
-        context = self._active_context()
+        about zero. Complex data: the part the window shows, into a new
+        dataset."""
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
+        if self._shown_part(item, display) is not None:
+            self._run_on_shown_part(
+                item, display,
+                lambda stack: centre_stack_histograms(stack)[0],
+                title="Centre histogram", suffix="centred", kind="processed",
+                record="centre_histogram",
+                details={"function_name": "centre_stack_histograms"},
+            )
+            return
         # Per chunk index: every chunk of 4D data runs the shown one first.
         by_chunk: dict[int, tuple[list[float], list[int]]] = {}
 
@@ -6351,13 +6366,14 @@ class MainWindow(
         self.statusBar().showMessage(message)
 
     def remove_active_background(self) -> None:
-        context = self._active_context()
+        # Complex data: the part the window shows, into a new dataset.
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
         dialog = BackgroundRemovalDialog(
-            item.stack,
+            self._values_stack(item, display),
             self,
             roi_available=display.viewer.has_roi(),
         )
@@ -6447,29 +6463,17 @@ class MainWindow(
                 1,
             )
 
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: remove_background(
-                    stack,
-                    method=method,
-                    order=order,
-                    line_points=line_points,
-                    apply_all_layers=apply_all,
-                    current_index=display.current_index,
-                    fit_roi=fit_roi_pixel,
-                ),
-                in_place=True,
+        def run(stack: ImageStack) -> ImageStack:
+            return remove_background(
+                stack,
+                method=method,
+                order=order,
+                line_points=line_points,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
+                fit_roi=fit_roi_pixel,
             )
-        except ValueError as exc:
-            QMessageBox.warning(
-                self,
-                "Cannot remove background",
-                str(exc),
-            )
-            return
-        if not self._ensure_processing_backup(item, display):
-            return
+
         details = {
             "method": method,
             "polynomial_order": order,
@@ -6486,6 +6490,24 @@ class MainWindow(
                 fit_roi_physical,
                 fit_roi_pixel,
             )
+        if self._shown_part(item, display) is not None:
+            self._run_on_shown_part(
+                item, display, run, title="Remove background", suffix="bgr",
+                kind="processed", record="remove_background",
+                details={"function_name": "remove_background", **details},
+            )
+            return
+        try:
+            result = self._per_chunk(item, run, in_place=True)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot remove background",
+                str(exc),
+            )
+            return
+        if not self._ensure_processing_backup(item, display):
+            return
         self._record_image_operation(
             result,
             item,
@@ -6504,31 +6526,46 @@ class MainWindow(
         )
 
     def flatten_active_background(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
-        dialog = FlattenBackgroundDialog(item.stack, self)
+        dialog = FlattenBackgroundDialog(self._values_stack(item, display), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         size = dialog.array_size()
         passes = dialog.pass_count()
         method = dialog.flattening_method()
         apply_all = dialog.apply_all_layers()
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: remove_background_by_flattening(
-                    stack,
-                    size=size,
-                    passes=passes,
-                    method=method,
-                    apply_all_layers=apply_all,
-                    current_index=display.current_index,
-                ),
-                in_place=True,
+
+        def run(stack: ImageStack) -> ImageStack:
+            return remove_background_by_flattening(
+                stack,
+                size=size,
+                passes=passes,
+                method=method,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
             )
+
+        if self._shown_part(item, display) is not None:
+            self._run_on_shown_part(
+                item, display, run, title="Flatten background",
+                suffix="flat", kind="processed",
+                record="remove_background_by_flattening",
+                details={
+                    "function_name": "remove_background_by_flattening",
+                    "method": method,
+                    "array_size": size,
+                    "passes": passes,
+                    "apply_to": "all_layers" if apply_all else "current_layer",
+                    "current_layer": int(display.current_index),
+                },
+            )
+            return
+        try:
+            result = self._per_chunk(item, run, in_place=True)
         except ValueError as exc:
             QMessageBox.warning(
                 self,
@@ -6725,8 +6762,6 @@ class MainWindow(
     def open_particle_analysis(self) -> None:
         """Open robust particle analysis for the target image dataset."""
         item = self._analysis_tool_item()
-        if item is not None and self._refuse_complex([item], "Particle analysis"):
-            return
         if item is None:
             QMessageBox.information(
                 self,
@@ -6737,13 +6772,23 @@ class MainWindow(
             return
         display = self.stack_display_windows.get(item.item_id)
         initial_layer = display.current_index if display is not None else 0
+        # Complex data: the part its window shows.
         window = ParticleAnalysisWindow(
             item.item_id,
-            item.stack,
+            self._values_stack(item, display),
             initial_layer=initial_layer,
             parent=self,
         )
-        window.save_requested.connect(self._save_particle_analysis)
+        # The part of complex data analysed, for the result's name.
+        source_name = self._part_name(item, display)
+        part_details = self._part_details(item, display)
+        window.save_requested.connect(
+            lambda source_id, result, metadata, name=source_name, details=part_details: (
+                self._save_particle_analysis(
+                    source_id, result, metadata, source_name=name, details=details
+                )
+            )
+        )
         window.closed.connect(self._remove_particle_analysis_window)
         self.particle_analysis_windows.append(window)
         place_beside(window, self._placement_anchor())
@@ -6760,8 +6805,13 @@ class MainWindow(
         source_id: str,
         result,
         metadata,
+        *,
+        source_name: str | None = None,
+        details: dict | None = None,
     ) -> None:
-        """Save a particle label map and calibrated table with provenance."""
+        """Save a particle label map and calibrated table with provenance
+        (``source_name``: the source's name, with the part of complex data
+        analysed)."""
         source = self.experiment.get(str(source_id))
         if (
             source is None
@@ -6783,10 +6833,11 @@ class MainWindow(
             particle_count=len(metadata.get("measurements", [])),
             parameters=parameters,
             axis_units=metadata.get("axis_units", {}),
+            **(details or {}),
         )
         saved = self.experiment.add_stack(
             result,
-            name=f"{source.name}_particles",
+            name=f"{source_name or source.name}_particles",
             kind="particle label map",
             derived=True,
             parent_id=source.parent_id,
@@ -6799,12 +6850,12 @@ class MainWindow(
         )
 
     def filter_active_image(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
-        dialog = ImageFilterDialog(item.stack, self)
+        dialog = ImageFilterDialog(self._values_stack(item, display), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         method = dialog.filter_method()
@@ -6812,20 +6863,41 @@ class MainWindow(
         passes = dialog.pass_count()
         sigma = dialog.sigma()
         apply_all = dialog.apply_all_layers()
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: apply_image_filter(
-                    stack,
-                    method=method,
-                    size=size,
-                    passes=passes,
-                    sigma=sigma,
-                    apply_all_layers=apply_all,
-                    current_index=display.current_index,
-                ),
-                in_place=True,
+
+        def run(stack: ImageStack) -> ImageStack:
+            return apply_image_filter(
+                stack,
+                method=method,
+                size=size,
+                passes=passes,
+                sigma=sigma,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
             )
+
+        details = {
+            "function_name": "apply_image_filter",
+            "method": method,
+            "matrix_size": size,
+            "passes": passes,
+            **({"sigma": sigma} if method in {"bilateral", "unsharp"} else {}),
+            "apply_to": "all_layers" if apply_all else "current_layer",
+            "current_layer": int(display.current_index),
+        }
+        if (
+            method not in LINEAR_IMAGE_FILTERS
+            and self._shown_part(item, display) is not None
+        ):
+            # Median and bilateral need real values; the linear filters
+            # work on complex values (both parts) in place.
+            self._run_on_shown_part(
+                item, display, run, title=f"{method.capitalize()} filter",
+                suffix=method, kind="filtered", record="apply_image_filter",
+                details=details,
+            )
+            return
+        try:
+            result = self._per_chunk(item, run, in_place=True)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot filter image", str(exc))
             return
@@ -6853,12 +6925,12 @@ class MainWindow(
         )
 
     def threshold_active_image(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
-        dialog = ThresholdDialog(item.stack, self)
+        dialog = ThresholdDialog(self._values_stack(item, display), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         method = dialog.threshold_method()
@@ -6866,20 +6938,35 @@ class MainWindow(
         polarity = dialog.polarity()
         output = dialog.output_mode()
         apply_all = dialog.apply_all_layers()
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: threshold_image_stack(
-                    stack,
-                    method=method,
-                    threshold=threshold,
-                    polarity=polarity,
-                    output=output,
-                    apply_all_layers=apply_all,
-                    current_index=display.current_index,
-                ),
-                in_place=True,
+
+        def run(stack: ImageStack) -> ImageStack:
+            return threshold_image_stack(
+                stack,
+                method=method,
+                threshold=threshold,
+                polarity=polarity,
+                output=output,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
             )
+
+        if self._shown_part(item, display) is not None:
+            self._run_on_shown_part(
+                item, display, run, title="Threshold", suffix="threshold",
+                kind="threshold", record="threshold_image",
+                details={
+                    "function_name": "threshold_image_stack",
+                    "method": method,
+                    "threshold": threshold,
+                    "polarity": polarity,
+                    "output": output,
+                    "apply_to": "all_layers" if apply_all else "current_layer",
+                    "current_layer": int(display.current_index),
+                },
+            )
+            return
+        try:
+            result = self._per_chunk(item, run, in_place=True)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot threshold image", str(exc))
             return
@@ -6936,7 +7023,7 @@ class MainWindow(
     def open_image_rotation(self) -> None:
         """Igor athina "Image rotation": rotate the active image or stack by
         any angle in a window with a live preview."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -7114,12 +7201,12 @@ class MainWindow(
         )
 
     def detect_active_edges(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
-        dialog = EdgeDetectionDialog(item.stack, self)
+        dialog = EdgeDetectionDialog(self._values_stack(item, display), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         method = dialog.edge_method()
@@ -7127,21 +7214,36 @@ class MainWindow(
         passes = dialog.pass_count()
         low, high = dialog.thresholds()
         apply_all = dialog.apply_all_layers()
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: detect_image_edges(
-                    stack,
-                    method=method,
-                    size=size,
-                    passes=passes,
-                    threshold_low=low,
-                    threshold_high=high,
-                    apply_all_layers=apply_all,
-                    current_index=display.current_index,
-                ),
-                in_place=True,
+
+        def run(stack: ImageStack) -> ImageStack:
+            return detect_image_edges(
+                stack,
+                method=method,
+                size=size,
+                passes=passes,
+                threshold_low=low,
+                threshold_high=high,
+                apply_all_layers=apply_all,
+                current_index=display.current_index,
             )
+
+        if self._shown_part(item, display) is not None:
+            self._run_on_shown_part(
+                item, display, run, title="Edge detection", suffix="edges",
+                kind="edges", record="detect_image_edges",
+                details={
+                    "function_name": "detect_image_edges",
+                    "method": method,
+                    "matrix_size": size,
+                    "passes": passes,
+                    "thresholds": {"low": low, "high": high},
+                    "apply_to": "all_layers" if apply_all else "current_layer",
+                    "current_layer": int(display.current_index),
+                },
+            )
+            return
+        try:
+            result = self._per_chunk(item, run, in_place=True)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot detect edges", str(exc))
             return
@@ -7174,7 +7276,7 @@ class MainWindow(
         self._add_selected_images_to_active(append=True)
 
     def _add_selected_images_to_active(self, *, append: bool) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         target, display = context
@@ -7200,8 +7302,6 @@ class MainWindow(
                 "No images selected",
                 "Select one or more image datasets in the Data Browser.",
             )
-            return
-        if self._refuse_complex(selected, "Add images"):
             return
         insertion_index = (
             target.stack.n_images if append else int(display.current_index)
@@ -7571,7 +7671,7 @@ class MainWindow(
         self._sync_processing_target()
 
     def remove_active_images(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -7628,7 +7728,7 @@ class MainWindow(
         )
 
     def extract_active_images(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context
@@ -7672,7 +7772,7 @@ class MainWindow(
         )
 
     def save_active_layer(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -7729,7 +7829,7 @@ class MainWindow(
             index += 1
 
     def extract_active_images_to_folder(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context
@@ -7800,7 +7900,7 @@ class MainWindow(
 
     def _partition_active_region(self, *, current_layer_only: bool) -> None:
         """Partition wave / Partition layer: the marquee, else the ROI."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -7962,12 +8062,15 @@ class MainWindow(
         return True
 
     def segment_active_domains(self) -> None:
-        context = self._active_context()
+        # Complex data: the part the window shows (the name says which).
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
         assert item.stack is not None
-        dialog = DomainSegmentationDialog(item.stack, self)
+        source = self._values_stack(item, display)
+        source_name = self._part_name(item, display)
+        dialog = DomainSegmentationDialog(source, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         method = dialog.threshold_method()
@@ -7979,7 +8082,7 @@ class MainWindow(
         apply_all = dialog.apply_all_layers()
         try:
             result = segment_domains(
-                item.stack,
+                source,
                 method=method,
                 mode=mode,
                 manual_threshold=threshold,
@@ -7988,7 +8091,7 @@ class MainWindow(
                 fill_holes=fill_holes,
                 apply_all_layers=apply_all,
                 current_index=display.current_index,
-                name=f"{item.name}_domains",
+                name=f"{source_name}_domains",
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot segment domains", str(exc))
@@ -8008,10 +8111,11 @@ class MainWindow(
                 "all_layers" if apply_all else "current_layer"
             ),
             current_layer=int(display.current_index),
+            **self._part_details(item, display),
         )
         saved = self._save_derived_image(
             result,
-            name=f"{item.name}_domains",
+            name=f"{source_name}_domains",
             kind="domain segmentation",
         )
         self.display_experiment_item(saved.item_id)
@@ -8114,7 +8218,9 @@ class MainWindow(
             window = AngleHistogramWindow(
                 self,
                 # Opening a file replaces self.experiment: look it up each time.
-                item_for=self._real_image_item,
+                # The active image may be complex: the histogram counts what
+                # its window shows. Maps for Only where are real images.
+                item_for=lambda item_id: self.experiment.get(item_id),
                 image_items=lambda: [
                     item for item in self.experiment.items()
                     if self._real_image_item(item.item_id) is not None
@@ -8261,10 +8367,12 @@ class MainWindow(
         """OD = −ln(I/I₀) of the target stack, saved as ``<name>_od`` and
         shown. I₀ comes from the STXM tab: an ROI on an empty area (drawn
         first, or drawn now), a value or a dataset."""
-        context = self._active_context(show_message=show_errors)
+        context = self._active_context(show_message=show_errors, complex_ok=True)
         if context is None:
             return None
         item, display = context
+        if self._refuse_complex_intensity(item, "Optical density", show_errors):
+            return None
         if not isinstance(display, StackDisplayWindow):
             if show_errors:
                 QMessageBox.information(
@@ -8340,10 +8448,12 @@ class MainWindow(
         """OD(on-edge) − OD(pre-edge) of the target (or −ln(I_on/I_pre) of
         intensities), with the layers set in the STXM tab; saved as
         ``<name>_map`` and shown."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return None
         item, _display = context
+        if self._refuse_complex_intensity(item, "Element map"):
+            return None
         pre, on, width = self.processing.stxm_layers()
         source = self.processing.stxm_map_source()
         try:
@@ -8416,7 +8526,7 @@ class MainWindow(
                 "two layers.",
             )
             return None
-        if self._refuse_complex([source], operation_name):
+        if self._refuse_complex_intensity(source, operation_name):
             return None
         return source
 
@@ -8688,8 +8798,6 @@ class MainWindow(
                 "Select exactly two image datasets in the Data Browser.",
             )
             return
-        if self._refuse_complex(selected, "Calculate"):
-            return
         dialog = ImageCalculationDialog(selected[0], selected[1], self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -8915,7 +9023,7 @@ class MainWindow(
                 "Both selected datasets must be images or image stacks.",
             )
             return None
-        if self._refuse_complex(items, title or "XMCD"):
+        if any(self._refuse_complex_intensity(item, "XMCD") for item in items):
             return None
         first, second = items
         assert first.stack is not None
@@ -9144,6 +9252,9 @@ class MainWindow(
         )
         window.extract_complex_requested.connect(
             lambda _item_id, target=window: self.extract_complex_parts(target)
+        )
+        window.phase_ramp_requested.connect(
+            lambda _item_id, target=window: self.remove_phase_ramp(target)
         )
         self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
@@ -9879,6 +9990,121 @@ class MainWindow(
             return True
         return False
 
+    def _shown_part(self, item, display=None) -> complex_data.ShownPart | None:
+        """None for real data. For complex data, the part a tool that works
+        on real values takes: the one ``display`` shows (else the item's
+        first image window; the magnitude without one)."""
+        stack = getattr(item, "stack", None)
+        if stack is None or not complex_data.is_complex(stack.data):
+            return None
+        if not isinstance(display, StackDisplayWindow):
+            windows = self._stack_displays_for_item(item.item_id)
+            display = windows[0] if windows else None
+        if display is None:
+            return complex_data.ShownPart("magnitude")
+        return complex_data.ShownPart.of_view(
+            display.complex_view,
+            degrees=display.phase_degrees,
+            unwrap=display.unwrap_phase,
+        )
+
+    def _values_stack(self, item, display=None) -> ImageStack:
+        """The stack a tool that works on real values reads: the item's
+        own, or for complex data the part its window shows (kept while it
+        stays the same, for the profiles that follow the mouse)."""
+        part = self._shown_part(item, display)
+        if part is None:
+            return item.stack
+        key = (id(item.stack), id(item.stack.data), part.key())
+        cache = self.__dict__.setdefault("_values_stack_cache", {})
+        cached = cache.get(item.item_id)
+        if cached is not None and cached[0] == key:
+            return cached[2]
+        stack = part.stack(item.stack)
+        # The source is kept with its part, so that its ids cannot be
+        # those of other data later.
+        cache[item.item_id] = (key, (item.stack, item.stack.data), stack)
+        while len(cache) > 4:  # a few images at most
+            cache.pop(next(iter(cache)))
+        return stack
+
+    def _part_name(self, item, display=None) -> str:
+        """The item's name, with the part a real-valued tool took of complex
+        data (``obj_phase``), for the names of its results."""
+        part = self._shown_part(item, display)
+        return item.name if part is None else f"{item.name}_{part.suffix()}"
+
+    def _part_details(self, item, display=None) -> dict:
+        """What a result's record says of the part of complex data used."""
+        part = self._shown_part(item, display)
+        return {} if part is None else {"complex_part": part.record()}
+
+    def _run_on_shown_part(
+        self,
+        item: ExperimentItem,
+        display,
+        operation: Callable[[ImageStack], ImageStack],
+        *,
+        title: str,
+        suffix: str,
+        kind: str,
+        record: str,
+        details: dict | None = None,
+    ) -> ExperimentItem | None:
+        """A tool that changes real data in place, run on complex data: on
+        the part ``display`` shows, into a new dataset
+        ``<name>_<part>_<suffix>`` opened in its own window. The complex
+        dataset stays as it is (its imaginary part is never dropped)."""
+        part = self._shown_part(item, display)
+        assert part is not None
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            result = self._per_chunk(item, lambda stack: operation(part.stack(stack)))
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, title, str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._record_image_operation(
+            result,
+            item,
+            record,
+            **(details or {}),
+            complex_part=part.record(),
+        )
+        saved = self._save_derived_image(
+            result,
+            name=f"{item.name}_{part.suffix()}_{suffix}",
+            kind=kind,
+        )
+        self._mark_experiment_dirty(record)
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"{title}: applied to the {part.text()} of {item.name} as "
+            f"{saved.name}; {item.name} stays complex."
+        )
+        return saved
+
+    def _refuse_complex_intensity(self, item, title: str, show_message: bool = True) -> bool:
+        """True, after saying so, for complex data in a tool that needs
+        intensities (optical density, XMCD): the magnitude of a
+        ptychography object is the amplitude, whose square is the intensity,
+        so which part to use is the user's to choose."""
+        if item is None or item.stack is None or not complex_data.is_complex(item.stack.data):
+            return False
+        if show_message:
+            QMessageBox.information(
+                self,
+                title,
+                f"{item.name} holds complex values. {title} needs "
+                "intensities: for a ptychography object, the transmitted "
+                "intensity is its magnitude squared |z|² (not the magnitude, "
+                "which would give half the optical density). Make it with "
+                "Extract to dataset… in the Show as box, then use that "
+                "dataset.",
+            )
+        return True
+
     def _real_image_item(self, item_id) -> ExperimentItem | None:
         """The image dataset ``item_id`` when it holds real values (for the
         windows that list images to work on), else None."""
@@ -9928,6 +10154,7 @@ class MainWindow(
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
+        self._update_waves_target()
 
     def _rebind_script_session(self) -> None:
         self.script_session.experiment = self.experiment
@@ -10127,6 +10354,93 @@ class MainWindow(
             window.close()
             return
         self.show_python_console()
+
+    # ------------------------------------------------- Waves (Data menu)
+    def _console_window(self) -> PythonConsoleWindow:
+        """The console window, made (not shown) when needed: the Waves
+        dialogs run their commands in its Igor console."""
+        if self.python_console_window is None:
+            self.python_console_window = PythonConsoleWindow(self.script_session, self)
+        return self.python_console_window
+
+    def _waves_context(self) -> WavesContext:
+        window = self._console_window()
+        return WavesContext(
+            experiment=self.experiment,
+            runtime=window.console.igor,
+            run=self._run_waves_command,
+            to_console=self._waves_command_to_console,
+            help=self._waves_help,
+            selected_ids=lambda: list(self.workspace.selected_item_ids()),
+        )
+
+    def _run_waves_command(self, text: str) -> str | None:
+        """Run a Waves dialog's command in the Igor console; its error
+        (Igor's message), or None."""
+        captured = self._console_window().run_igor_command(text)
+        errors = [
+            line[len("error:"):].strip()
+            for line in captured.splitlines()
+            if line.startswith("error:")
+        ]
+        if errors:
+            return "\n".join(errors)
+        self.statusBar().showMessage(f"Ran {text}")
+        return None
+
+    def _waves_command_to_console(self, text: str) -> None:
+        window = self._console_window()
+        self.show_python_console()
+        window.put_igor_command(text)
+
+    def _waves_help(self, term: str) -> None:
+        window = self._console_window()
+        self.show_python_console()
+        window.show_guide_for(term)
+
+    def open_waves_dialog(self, key: str) -> bool:
+        """The Waves tab: open the dialog of Igor's Data-menu operation
+        ``key`` (waves_dialogs.DIALOGS), or athina's scaling dialog for
+        Change scaling…. True when it was accepted."""
+        if key == "scaling":
+            # The wave the tab's line names: the first selected, else the
+            # active window's.
+            selected = list(self.workspace.selected_item_ids())
+            item = self.experiment.get(selected[0] if selected else self.active_window_id or "")
+            if item is None:
+                QMessageBox.information(
+                    self,
+                    "Change scaling",
+                    "Select a wave (dataset) in the Data Browser, or bring its "
+                    "window to the front, first.",
+                )
+                return False
+            self.set_item_scaling(item.item_id)
+            return True
+        dialog_class = WAVE_DIALOGS.get(str(key))
+        if dialog_class is None:
+            return False
+        dialog = dialog_class(self._waves_context(), self)
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def _update_waves_target(self, *_args) -> None:
+        """The Waves tab's line: the current data folder and the waves
+        selected in the Data Browser."""
+        processing = getattr(self, "processing", None)
+        if processing is None or not hasattr(processing, "set_waves_target"):
+            return
+        folder = self.experiment.folder_path(self.experiment.current_folder_id) or "root"
+        folder_text = ":".join(part for part in folder.split("/") if part) + ":"
+        names = [
+            item.name
+            for item in (self.experiment.get(i) for i in self.workspace.selected_item_ids())
+            if item is not None
+        ]
+        text = f"Data folder: {folder_text}"
+        if names:
+            shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+            text += f"  ·  selected: {shown}"
+        processing.set_waves_target(text)
 
     def show_python_console(self) -> None:
         if self.python_console_window is None:
@@ -10945,6 +11259,13 @@ class MainWindow(
                 bool(getattr(target, "is_complex", False))
             ),
         )
+        viewer.add_context_action(
+            "Remove phase ramp…",
+            lambda target=window: self.remove_phase_ramp(target),
+            update=lambda action, target=window: action.setVisible(
+                bool(getattr(target, "is_complex", False))
+            ),
+        )
         viewer.scene().contextMenu = []
         # Igor athina's "Delete backup wave" and "Close and delete".
         viewer.add_context_separator()
@@ -11052,6 +11373,91 @@ class MainWindow(
                 f"Extracted {', '.join(saved.name for saved in made)} from {item.name}."
             )
         return made
+
+    def remove_phase_ramp(self, window=None) -> bool:
+        """Show as ▸ Remove phase ramp…: multiply each layer of a complex
+        dataset (the window's, else the active one) by e^(−iφ), φ the phase
+        ramp a·x + b·y + c (or the offset c only) fitted to it, in place
+        with a backup. True when it was removed."""
+        title = "Remove phase ramp"
+        target = self._complex_target(window)
+        if target is None:
+            QMessageBox.information(
+                self,
+                title,
+                "Bring the image window of a complex dataset to the front first.",
+            )
+            return False
+        item, display = target
+        if item.kind == "backup":
+            QMessageBox.information(
+                self, "Backup is protected", "Make a copy of regular data for processing."
+            )
+            return False
+        dialog = PhaseRampDialog(
+            item.name, roi_available=display.viewer.has_roi(), parent=self
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        plane, weighted, all_layers = dialog.plane(), dialog.weighted(), dialog.all_layers()
+        region = (
+            item.stack.physical_roi_to_pixel(display.viewer.get_roi_bounds())
+            if dialog.use_roi()
+            else None
+        )
+        fits_by_chunk: dict[int, list[dict]] = {}
+
+        def run(stack: ImageStack) -> ImageStack:
+            result, fits = complex_data.remove_phase_ramp_stack(
+                stack,
+                plane=plane,
+                weighted=weighted,
+                region=region,
+                apply_all_layers=all_layers,
+                current_index=display.current_index,
+            )
+            info = stack.chunk_info
+            fits_by_chunk[info.index if info is not None else 0] = fits
+            return result
+
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            result = self._per_chunk(item, run, in_place=True)
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, title, str(exc))
+            return False
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not self._ensure_processing_backup(item, display):
+            return False
+        fits = [fits_by_chunk[index] for index in sorted(fits_by_chunk)]
+        self._record_image_operation(
+            result,
+            item,
+            "remove_phase_ramp",
+            function_name="complex_data.remove_phase_ramp_stack",
+            removed="ramp and offset" if plane else "offset",
+            weighted_by_magnitude=weighted,
+            fit_region_px=list(region) if region is not None else "whole image",
+            apply_to="all_layers" if all_layers else "current_layer",
+            fits=fits[0] if len(fits) == 1 else fits,
+        )
+        self._replace_active_processed_stack(item, display, result)
+        shown = fits[0][0] if fits and fits[0] else None
+        if shown is not None and len(fits) == 1 and len(fits[0]) == 1:
+            detail = (
+                f": a = {shown['a_rad_per_px']:.4g}, b = {shown['b_rad_per_px']:.4g} "
+                f"rad/px, offset {shown['offset_rad']:.4g} rad"
+                if plane
+                else f": offset {shown['offset_rad']:.4g} rad"
+            )
+        else:
+            detail = " layer by layer (the fits are in the History)"
+        self.statusBar().showMessage(
+            f"Removed the phase {'ramp' if plane else 'offset'} of {item.name}"
+            f"{detail}; backup retained."
+        )
+        return True
 
     def combine_selected_as_complex(self, item_ids=None) -> ExperimentItem | None:
         """Combine as complex…: one complex dataset from two real image
@@ -11302,16 +11708,17 @@ class MainWindow(
         if target is None or rect is None:
             return
         item, display = target
-        if self._refuse_complex([item], "ROI stats"):
-            return
         try:
+            # Complex data: of the part the window shows (named so).
             stats = region_statistics(
-                item.stack, self._rect_tuple(rect), int(display.current_index)
+                self._values_stack(item, display),
+                self._rect_tuple(rect),
+                int(display.current_index),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "ROI stats", str(exc))
             return
-        text = format_region_statistics(stats, item.name)
+        text = format_region_statistics(stats, self._part_name(item, display))
         # Parented to the image window, which keeps it alive; it deletes
         # itself when closed, so no Python list of open dialogs is kept.
         dialog = RegionStatisticsDialog(text, display)
@@ -11334,8 +11741,6 @@ class MainWindow(
         if target is None or rect is None:
             return None
         item, _display = target
-        if self._refuse_complex([item], "Partition region"):
-            return None
         region = self._rect_tuple(rect)
         try:
             result = self._per_chunk(
@@ -11523,7 +11928,7 @@ class MainWindow(
     # ------------------------------- 4D: the 4D data processing panel
     def _active_4d_context(self, title: str):
         """The active 4D dataset and its window, or None (with a message)."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return None
         item, display = context
@@ -11761,8 +12166,10 @@ class MainWindow(
         mask, geometry_metadata, _roi = region
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         QApplication.setOverrideCursor(wait_cursor())
+        # Complex data: of the part the window shows (the name says which).
+        part = self._shown_part(item, display)
         try:
-            result = chunk_ops.tz_map(item.full_stack, mask, statistic=mode)
+            result = chunk_ops.tz_map(item.full_stack, mask, statistic=mode, part=part)
         finally:
             QApplication.restoreOverrideCursor()
         self._record_image_operation(
@@ -11773,8 +12180,11 @@ class MainWindow(
             statistic=mode,
             region=geometry_metadata,
             chunks="all",
+            **self._part_details(item, display),
         )
-        saved = self._save_derived_image(result, name=f"{item.name}_tz", kind="t-z map")
+        saved = self._save_derived_image(
+            result, name=f"{self._part_name(item, display)}_tz", kind="t-z map"
+        )
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}.")
 

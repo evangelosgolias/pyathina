@@ -94,7 +94,7 @@ class AlignmentMixin:
     window)."""
 
     def show_auto_drift_panel(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         self._save_alignment_settings()
@@ -107,7 +107,7 @@ class AlignmentMixin:
         )
 
     def show_manual_drift_panel(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -300,7 +300,7 @@ class AlignmentMixin:
             )
 
     def show_alignment_roi(self, visible: bool) -> None:
-        context = self._active_context(show_message=visible)
+        context = self._active_context(show_message=visible, complex_ok=True)
         if context is None:
             if visible:
                 with signals_blocked(self.processing.chk_alignment_roi):
@@ -402,7 +402,7 @@ class AlignmentMixin:
         )
 
     def set_manual_drift_enabled(self, enabled: bool) -> None:
-        context = self._active_context(show_message=enabled)
+        context = self._active_context(show_message=enabled, complex_ok=True)
         if context is None:
             self.processing.set_manual_drift_state(
                 enabled=False,
@@ -438,7 +438,7 @@ class AlignmentMixin:
         )
 
     def set_manual_drift_anchor(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -455,7 +455,7 @@ class AlignmentMixin:
         )
 
     def save_global_drift_reference(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -487,7 +487,7 @@ class AlignmentMixin:
         )
 
     def show_global_drift_reference(self, visible: bool) -> None:
-        context = self._active_context(show_message=visible)
+        context = self._active_context(show_message=visible, complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -500,7 +500,7 @@ class AlignmentMixin:
         self._sync_manual_drift_controls(item, display)
 
     def drift_wrt_global_reference(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -597,7 +597,7 @@ class AlignmentMixin:
         return None
 
     def set_click_to_drift(self, enabled: bool) -> None:
-        context = self._active_context(show_message=enabled)
+        context = self._active_context(show_message=enabled, complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -617,7 +617,7 @@ class AlignmentMixin:
         )
 
     def drift_current_image_manually(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -629,7 +629,7 @@ class AlignmentMixin:
         )
 
     def cascade_manual_drift(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -719,7 +719,7 @@ class AlignmentMixin:
             display.set_frame(display.current_index + 1)
 
     def linear_manual_drift(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -958,7 +958,7 @@ class AlignmentMixin:
             )
             self._update_saved_drift_selection()
             return
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         target, display = context
@@ -1035,7 +1035,7 @@ class AlignmentMixin:
         )
 
     def run_alignment(self, auto_roi: bool = False) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         self._save_alignment_settings()
@@ -1082,7 +1082,10 @@ class AlignmentMixin:
             QApplication.processEvents()
             try:
                 auto_rois, auto_roi_details = suggest_alignment_rois(
-                    item.stack.data,
+                    # Complex data: their magnitude, as the drift itself.
+                    np.abs(item.stack.data)
+                    if np.iscomplexobj(item.stack.data)
+                    else item.stack.data,
                     reference_index=reference_index,
                     roi_count=auto_roi_count,
                 )

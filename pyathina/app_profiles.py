@@ -112,7 +112,7 @@ class LiveProfilesMixin:
         plane_window = self._active_plane_profile_window()
         if plane_window is not None:
             return None, plane_window
-        return self._active_context(show_message=show_message)
+        return self._active_context(show_message=show_message, complex_ok=True)
 
     def launch_line_profile_shortcut(self) -> None:
         context = self._active_line_profile_source()
@@ -178,7 +178,7 @@ class LiveProfilesMixin:
             return None
 
     def launch_xps_profile(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -974,7 +974,7 @@ class LiveProfilesMixin:
     ) -> XPSProfileWindow:
         key = str(source_id or "")
         if not key:
-            context = self._active_context(show_message=False)
+            context = self._active_context(show_message=False, complex_ok=True)
             if context is not None:
                 key = str(context[0].item_id)
         if key:
@@ -1197,7 +1197,8 @@ class LiveProfilesMixin:
             # The same pixels as the profile itself: those whose centres lie
             # in the area (every pixel the rectangle touched was taken here,
             # so the comparison summed up to half as many pixels again).
-            stack = comparison.stack
+            # Complex data: the part its window shows.
+            stack = self._values_stack(comparison)
             mask = area_mask(geometry, stack.x_coords, stack.y_coords)
             if not np.any(mask):
                 window.clear_comparison_profile()
@@ -1239,7 +1240,7 @@ class LiveProfilesMixin:
             window.clear_comparison_profile()
             return
         frame_index = 0
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if context is not None:
             _item, display = context
             frame_index = int(display.current_index)
@@ -1247,7 +1248,7 @@ class LiveProfilesMixin:
         try:
             start_xy, end_xy = line_points
             sample = sample_line_profile_from_points(
-                comparison.stack,
+                self._values_stack(comparison),
                 frame_index,
                 start_xy,
                 end_xy,
@@ -1284,7 +1285,7 @@ class LiveProfilesMixin:
             window.clear_comparison_profile()
             return
         frame_index = 0
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if context is not None:
             _item, display = context
             frame_index = int(display.current_index)
@@ -1292,7 +1293,7 @@ class LiveProfilesMixin:
         try:
             start_xy, end_xy = line_points
             sample = sample_xps_profile_from_points(
-                comparison.stack,
+                self._values_stack(comparison),
                 frame_index,
                 start_xy,
                 end_xy,
@@ -1318,7 +1319,7 @@ class LiveProfilesMixin:
         )
 
     def save_z_profile_parameters(self) -> None:
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         window = self.z_profile_window
         if context is None or window is None or window._roi is None:
             return
@@ -1360,7 +1361,7 @@ class LiveProfilesMixin:
         self.statusBar().showMessage("Restored z-profile parameters.")
 
     def save_line_profile_parameters(self) -> None:
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         window = self.line_profile_window
         if context is None or window is None or window._line_points is None:
             return
@@ -1456,7 +1457,7 @@ class LiveProfilesMixin:
         params = self._saved_xps_parameters()
         if not params:
             return
-        context = self._active_context(show_message=True)
+        context = self._active_context(show_message=True, complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -1731,7 +1732,8 @@ class LiveProfilesMixin:
         show_errors: bool = True,
         bring_to_front: bool = True,
     ) -> None:
-        context = self._active_context(show_message=show_errors)
+        # Complex data: the part the window shows (its name says which).
+        context = self._active_context(show_message=show_errors, complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -1753,7 +1755,7 @@ class LiveProfilesMixin:
             mask = display.viewer.selection_mask()
             if geometry is None or not np.any(mask):
                 raise ValueError("The active selection contains no pixels.")
-            selected = np.asarray(item.stack.data)[:, mask]
+            selected = np.asarray(self._values_stack(item, display).data)[:, mask]
             mode = str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             )
@@ -1786,6 +1788,7 @@ class LiveProfilesMixin:
             parameters={
                 "statistic": mode,
                 "statistic_label": statistic,
+                **self._part_details(item, display),
             },
             result={
                 "x_label": item.stack.axis_label("z"),
@@ -1800,7 +1803,7 @@ class LiveProfilesMixin:
             profile,
             item.stack.z_coords,
             roi_phys,
-            item.name,
+            self._part_name(item, display),
             x_label=item.stack.axis_label("z"),
             y_label=y_label,
             title=title,
@@ -1872,7 +1875,7 @@ class LiveProfilesMixin:
             else None
         )
         if display is None:
-            context = self._active_context(show_message=False)
+            context = self._active_context(show_message=False, complex_ok=True)
             if context is None:
                 return
             _, display = context
@@ -1925,7 +1928,7 @@ class LiveProfilesMixin:
             else None
         )
         if display is None:
-            context = self._active_context(show_message=False)
+            context = self._active_context(show_message=False, complex_ok=True)
             display = context[1] if context is not None else None
         if display is None or not display.viewer.has_line_profile_roi():
             return
@@ -2167,7 +2170,8 @@ class LiveProfilesMixin:
                     restore_geometry=restore_geometry,
                 )
                 return
-            context = self._active_context(show_message=show_errors)
+            # Complex data: the part the window shows (its name says which).
+            context = self._active_context(show_message=show_errors, complex_ok=True)
             if context is None:
                 return
             item, display = context
@@ -2202,7 +2206,7 @@ class LiveProfilesMixin:
         display.viewer.set_line_endpoint_labels_visible(True)
         try:
             sample = sample_line_profile_from_surface(
-                item.stack,
+                self._values_stack(item, display),
                 display,
                 width_px=width,
             )
@@ -2231,6 +2235,7 @@ class LiveProfilesMixin:
                 "frame_value": item.stack.z_value(display.current_index),
                 "interpolation_order": 1,
                 "averaging": "mean across perpendicular line width",
+                **self._part_details(item, display),
             },
             result={
                 "x_label": item.stack.distance_label(),
@@ -2253,7 +2258,7 @@ class LiveProfilesMixin:
             sample.distance,
             sample.profile,
             frame_value=item.stack.z_value(display.current_index),
-            stack_name=item.name,
+            stack_name=self._part_name(item, display),
             line_points=(sample.start_xy, sample.end_xy),
             profile_width=width,
             x_label=item.stack.distance_label(),
@@ -2283,7 +2288,7 @@ class LiveProfilesMixin:
         self.xps_profile_window = window
         display = self._display_for_profile_window(window)
         if display is None:
-            context = self._active_context(show_message=True)
+            context = self._active_context(show_message=True, complex_ok=True)
             if context is None:
                 return
             candidate = context[1]
@@ -2360,7 +2365,7 @@ class LiveProfilesMixin:
         low_ke_xy = scale.low_ke_xy
         high_ke_xy = scale.high_ke_xy
         display = self._display_for_profile_window(window)
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if display is None and context is not None:
             candidate = context[1]
             display = (
@@ -2458,7 +2463,8 @@ class LiveProfilesMixin:
         self.xps_profile_window = window
         display = source_display or self._display_for_profile_window(window)
         if display is None:
-            context = self._active_context(show_message=show_errors)
+            # Complex data: the part the window shows (its name says which).
+            context = self._active_context(show_message=show_errors, complex_ok=True)
             if context is None:
                 return
             candidate = context[1]
@@ -2499,7 +2505,7 @@ class LiveProfilesMixin:
             )
         try:
             sample = sample_xps_profile_from_surface(
-                item.stack,
+                self._values_stack(item, display),
                 display,
                 width_px=width,
                 scale=scale,
@@ -2522,7 +2528,7 @@ class LiveProfilesMixin:
             energy,
             sample.profile,
             frame_value=item.stack.z_value(display.current_index),
-            stack_name=item.name,
+            stack_name=self._part_name(item, display),
             line_points=(sample.start_xy, sample.end_xy),
             profile_width=sample.width_px,
             x_label=axis_label,
@@ -2547,7 +2553,8 @@ class LiveProfilesMixin:
         restore_geometry: QRect | None = None,
     ) -> None:
         if source_display is None:
-            context = self._active_context(show_message=show_errors)
+            # Complex data: the part the window shows (its name says which).
+            context = self._active_context(show_message=show_errors, complex_ok=True)
             if context is None:
                 return
             item, display = context
@@ -2581,7 +2588,7 @@ class LiveProfilesMixin:
                 end_xy,
             )
             _, slice_image = line_slice_from_stack(
-                item.stack.data,
+                self._values_stack(item, display).data,
                 start_px,
                 end_px,
                 width_px=width,
@@ -2621,6 +2628,7 @@ class LiveProfilesMixin:
                 "interpolation_order": 1,
                 "averaging": "mean across perpendicular line width",
                 "source_frames": int(item.stack.n_images),
+                **self._part_details(item, display),
             },
             result={
                 "x_label": item.stack.distance_label(),
@@ -2635,7 +2643,7 @@ class LiveProfilesMixin:
             distance,
             item.stack.z_coords,
             slice_image,
-            stack_name=item.name,
+            stack_name=self._part_name(item, display),
             line_points=(start_xy, end_xy),
             profile_width=width,
             x_label=item.stack.distance_label(),
@@ -3240,8 +3248,9 @@ class LiveProfilesMixin:
 
     def plot_t_profile(self, *, show_errors: bool = True, bring_to_front: bool = True) -> None:
         """4D data processing ▸ t profile: the region's mean (or sum) on the
-        layer shown, for every chunk."""
-        context = self._active_context(show_message=show_errors)
+        layer shown, for every chunk (complex data: of the part the window
+        shows)."""
+        context = self._active_context(show_message=show_errors, complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -3260,7 +3269,9 @@ class LiveProfilesMixin:
         full = item.full_stack
         layer = int(display.current_index)
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
-        values = chunk_ops.t_profile(full, mask, layer, statistic=mode)
+        values = chunk_ops.t_profile(
+            full, mask, layer, statistic=mode, part=self._shown_part(item, display)
+        )
         if mode == "mean":
             y_label, statistic, export_name = "Mean value", "mean value", "mean_value"
         else:
@@ -3276,6 +3287,7 @@ class LiveProfilesMixin:
                 "statistic_label": statistic,
                 "layer": layer,
                 "layer_value": float(full.z_value(layer)),
+                **self._part_details(item, display),
             },
             result={
                 "x_label": full.axis_label("t"),
@@ -3289,7 +3301,7 @@ class LiveProfilesMixin:
             values,
             full.t_coords,
             roi_phys,
-            item.name,
+            self._part_name(item, display),
             x_label=full.axis_label("t"),
             y_label=y_label,
             title=f"{y_label} vs t (layer {layer}, {layer_text})",

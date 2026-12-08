@@ -7,6 +7,34 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Tools on complex data.** Averaging, binning, resampling, rotation,
+  normalising, FFT, Calculate, crops, layer and chunk tools and the
+  linear filters keep complex values (interpolating and filtering the real
+  and imaginary parts). Drift correction finds the drift on the magnitude
+  and moves both parts. Profiles, ROI stats, segmentation, particle
+  analysis and the angle histogram take the part the window shows, named
+  after it; threshold, edges, flattening, background removal and the
+  median and bilateral filters do too, into a new dataset. See
+  :ref:`complex-data`.
+* **Remove phase ramp…** (Show as box, right-click a complex image): removes
+  the phase ramp and offset, or the offset only, of each layer, fitted to
+  the whole image or to the ROI.
+* **Calculate** knows ``real``, ``imag``, ``conj`` and ``phase``.
+* **Waves** tab (Operations window): Igor Pro's Data menu. Make,
+  Duplicate, Concatenate, Split, Redimension, Rotate, Insert and Delete
+  points, Compose expression (with Test), Unwrap, Change scaling, Rename
+  and Kill, each in a dialog like Igor's that shows its command and runs it
+  in the Igor console (**Do It**, **To Console**, **Copy**). See
+  :ref:`waves-tab`.
+* **Igor console:** ``Make/C`` and ``Redimension /C /R`` make complex and
+  real waves, and ``Unwrap`` and ``SplitWave`` are new.
+
 1.19.0 — 8 December 2026
 ------------------------
 

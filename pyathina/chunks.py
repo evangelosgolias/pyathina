@@ -17,6 +17,7 @@ from copy import deepcopy
 import numpy as np
 import xarray as xr
 
+from pyathina import complex_data
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
 
 CHUNKS_METADATA_KEY = "pyathina_chunks"
@@ -227,10 +228,12 @@ def reduce_chunks(
     for index in chosen:
         stack._chunk_position(index)
     data = np.asarray(stack.data)
-    accumulator = np.zeros(data.shape[1:], dtype=np.float64)
+    # float64, or complex128 for complex values (both parts summed).
+    working = complex_data.working_dtype(data.dtype)
+    accumulator = np.zeros(data.shape[1:], dtype=working)
     counts = np.zeros(data.shape[1:], dtype=np.int64)
     for index in chosen:  # one chunk in memory at a time (on-demand data)
-        values = np.asarray(data[index], dtype=np.float64)
+        values = np.asarray(data[index], dtype=working)
         finite = np.isfinite(values)
         accumulator += np.where(finite, values, 0.0)
         counts += finite
@@ -239,7 +242,9 @@ def reduce_chunks(
             result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), np.nan)
         else:
             result_values = np.where(counts > 0, accumulator, np.nan)
-    dtype = np.float64 if data.dtype == np.float64 else np.float32
+    dtype = np.float64 if complex_data.real_dtype(data.dtype) == np.float64 else np.float32
+    if complex_data.is_complex(data):
+        dtype = complex_data.complex_dtype(dtype)
     da = stack.data_array
     data_array = xr.DataArray(
         result_values.astype(dtype),
@@ -279,18 +284,26 @@ def _region_statistic(values: np.ndarray, statistic: str) -> np.ndarray:
 
 
 def _region_by_chunk(
-    stack: ImageStack, mask: np.ndarray, layer: int | None, statistic: str
+    stack: ImageStack,
+    mask: np.ndarray,
+    layer: int | None,
+    statistic: str,
+    part=None,
 ) -> np.ndarray:
     """The region's statistic for every chunk: (t, layers), or (t,) for one
     layer. One chunk is read at a time, so data read on demand stay out of
-    memory."""
+    memory. Complex values: of ``part`` (complex_data.ShownPart), taken
+    from each chunk in turn."""
     mask = _region_mask(stack, mask)
     if layer is not None and not 0 <= int(layer) < stack.n_images:
         raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
     data = np.asarray(stack.data)
     rows = []
     for t in range(stack.n_chunks):
-        values = data[t][:, mask] if layer is None else data[t, int(layer)][mask]
+        chunk = data[t] if layer is None else data[t, int(layer)]
+        if part is not None and complex_data.is_complex(chunk):
+            chunk = part.values(chunk)  # unwrapping needs whole images
+        values = chunk[:, mask] if layer is None else chunk[mask]
         rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic))
     return np.stack(rows)
 
@@ -300,22 +313,26 @@ def t_profile(
     mask: np.ndarray,
     layer: int,
     statistic: str = "mean",
+    part=None,
 ) -> np.ndarray:
     """Mean (or sum) inside a region of one layer, for every chunk: the 4D
-    counterpart of the z profile (values along t)."""
+    counterpart of the z profile (values along t). Complex values: of
+    ``part`` (complex_data.ShownPart)."""
     _require_4d(stack)
-    return _region_by_chunk(stack, mask, int(layer), statistic)
+    return _region_by_chunk(stack, mask, int(layer), statistic, part)
 
 
 def tz_map(
     stack: ImageStack,
     mask: np.ndarray,
     statistic: str = "mean",
+    part=None,
 ) -> ImageStack:
     """Mean (or sum) inside a region for every layer and chunk, as one
-    image: x is the layer axis z, y the chunk axis t."""
+    image: x is the layer axis z, y the chunk axis t. Complex values: of
+    ``part`` (complex_data.ShownPart)."""
     _require_4d(stack)
-    image = _region_by_chunk(stack, mask, None, statistic)  # (t, z)
+    image = _region_by_chunk(stack, mask, None, statistic, part)  # (t, z)
     da = stack.data_array
     z_coord = da.coords["z"]
     t_coord = da.coords["t"]

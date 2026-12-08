@@ -265,6 +265,8 @@ class StackDisplayWindow(QMainWindow):
     # Show as ▸ Extract to dataset… of a complex image (the app asks which
     # parts).
     extract_complex_requested = pyqtSignal(str)
+    # Show as ▸ Remove phase ramp… (the app asks how).
+    phase_ramp_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -690,6 +692,9 @@ class StackDisplayWindow(QMainWindow):
         self.cmb_show_as.wheel_toggled.connect(self.set_complex_key_visible)
         self.cmb_show_as.extract_requested.connect(
             lambda: self.extract_complex_requested.emit(self.item_id)
+        )
+        self.cmb_show_as.phase_ramp_requested.connect(
+            lambda: self.phase_ramp_requested.emit(self.item_id)
         )
         # A window shortcut: Qt runs it before the app's key handling, so
         # the Data Browser's ⌘⌫ and Delete keep their meaning there, and

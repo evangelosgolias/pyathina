@@ -1108,7 +1108,16 @@ def apply_shift(
     """``image`` with its content moved by ``shift_yx`` (dy, dx). Pixels
     without a value (NaN) stay a local gap: a cubic spline used to spread
     one NaN over the whole image, and a linear one to the pixels beside it
-    even for a shift of whole pixels."""
+    even for a shift of whole pixels. Complex values: their real and
+    imaginary parts are moved (``cval`` fills the real part)."""
+    if np.iscomplexobj(image):
+        values = np.asarray(image)
+        real = apply_shift(values.real, shift_yx, order=order, mode=mode, cval=cval)
+        imag = apply_shift(values.imag, shift_yx, order=order, mode=mode, cval=0.0)
+        result = np.empty(values.shape, dtype=values.dtype)
+        result.real = real
+        result.imag = imag
+        return result
 
     def shifted(values: np.ndarray, spline_order: int, is_mask: bool) -> np.ndarray:
         return nd_shift(
@@ -1384,6 +1393,12 @@ def apply_warp(
     cval: float = 0.0,
 ) -> np.ndarray:
     image_np = np.asarray(image)
+    if np.iscomplexobj(image_np):
+        # The real and imaginary parts (OpenCV takes real images only).
+        result = np.empty(image_np.shape, dtype=image_np.dtype)
+        result.real = apply_warp(image_np.real.copy(), warp_matrix, mode=mode, cval=cval)
+        result.imag = apply_warp(image_np.imag.copy(), warp_matrix, mode=mode, cval=0.0)
+        return result
     h, w = image_np.shape[:2]
 
     border_map = {
@@ -1885,7 +1900,30 @@ def align_stack_multi_roi_translation(
     reference_mode: str = ALIGNMENT_REFERENCE_GLOBAL,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Align a stack by robustly combining translation estimates from ROIs."""
+    """Align a stack by robustly combining translation estimates from ROIs.
+    Complex values: estimated on their magnitude, their real and imaginary
+    parts moved."""
+    if np.iscomplexobj(stack):
+        values = np.asarray(stack)
+        _magnitude, shifts, transforms, models = align_stack_multi_roi_translation(
+            np.abs(values),
+            rois,
+            reference_index=reference_index,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+            num_workers=num_workers,
+            reference_mode=reference_mode,
+            progress_callback=progress_callback,
+        )
+        aligned = _apply_alignment_to_complex(
+            values, shifts, transforms, models, reference_index=reference_index,
+            shift_only=True, cumulative=False,
+            interpolation_order=interpolation_order, mode=mode, cval=cval,
+        )
+        return aligned, shifts, transforms, models
     method_key = str(method).strip().casefold()
     if method_key not in (ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE):
         method_key = ALIGNMENT_METHOD_CORRELATION
@@ -2125,6 +2163,43 @@ def _align_stack_cumulative(
     return aligned, shifts, transforms, transform_models
 
 
+def _apply_alignment_to_complex(
+    stack: np.ndarray,
+    shifts: np.ndarray,
+    transforms: np.ndarray,
+    models: Sequence[str],
+    *,
+    reference_index: int,
+    shift_only: bool,
+    cumulative: bool,
+    interpolation_order: int,
+    mode: str,
+    cval: float,
+) -> np.ndarray:
+    """Complex layers moved as an alignment moved their magnitude, each the
+    way the alignment moves a layer: by its shift (:func:`apply_shift`) for
+    phase and plain correlation, the multi-ROI translation, and the
+    translation fallbacks of registration; by its matrix (:func:`apply_warp`)
+    for image and feature registration. A layer left in place (the
+    reference, a failed estimate: no shift) is copied as it is."""
+    values = np.asarray(stack)
+    aligned = np.empty_like(values)
+    for index in range(values.shape[0]):
+        shift = np.asarray(shifts[index], dtype=np.float64)
+        matrix = np.asarray(transforms[index], dtype=np.float32)
+        model = str(models[index])
+        use_shift = shift_only or (not cumulative and model.endswith("[fallback]"))
+        if index == int(reference_index) or (use_shift and not np.any(shift)):
+            aligned[index] = values[index]
+        elif use_shift:
+            aligned[index] = apply_shift(
+                values[index], shift, order=interpolation_order, mode=mode, cval=cval
+            )
+        else:
+            aligned[index] = apply_warp(values[index], matrix, mode=mode, cval=cval)
+    return aligned
+
+
 def align_stack_to_reference(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -2151,8 +2226,40 @@ def align_stack_to_reference(
     method), its matrix (as :func:`apply_warp` takes it, so
     ``apply_warp(layer, matrix)`` corrects the layer again, as Apply saved
     drift correction does) and the name of its model.
+
+    Complex values: the drift is estimated on their magnitude, then their
+    real and imaginary parts are moved (never the magnitude and phase).
     """
     reference_mode_key = str(reference_mode).strip().casefold()
+    if np.iscomplexobj(stack):
+        values = np.asarray(stack)
+        _magnitude, shifts, transforms, models = align_stack_to_reference(
+            np.abs(values),
+            reference_index=reference_index,
+            roi=roi,
+            method=method,
+            upsample_factor=upsample_factor,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
+            num_workers=num_workers,
+            reference_mode=reference_mode,
+            progress_callback=progress_callback,
+        )
+        aligned = _apply_alignment_to_complex(
+            values, shifts, transforms, models,
+            reference_index=reference_index,
+            shift_only=str(method).strip().casefold()
+            in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION),
+            cumulative=reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE,
+            interpolation_order=interpolation_order,
+            mode=mode,
+            cval=cval,
+        )
+        return aligned, shifts, transforms, models
     if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:
         return _align_stack_cumulative(
             stack,

@@ -110,6 +110,8 @@ class ProcessingPanel(QWidget):
     average_delete_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
     fft_requested = pyqtSignal()
+    # The Waves tab (Igor's Data menu): the operation's key (waves_dialogs).
+    waves_operation_requested = pyqtSignal(str)
     # 4D data (Chunks group).
     extract_chunks_requested = pyqtSignal()
     split_chunks_requested = pyqtSignal()
@@ -208,6 +210,11 @@ class ProcessingPanel(QWidget):
                 self._build_stxm_tab(),
                 "STXM",
                 "Transmission (STXM) stacks: the optical density OD = −ln(I/I₀) with I₀ from an ROI on an empty area, a value or a dataset; element maps OD(on-edge) − OD(pre-edge); the OD spectrum of an ROI; an RGB composite of maps.",
+            ),
+            "waves": (
+                self._build_waves_tab(),
+                "Waves",
+                "Igor Pro's Data menu: make, duplicate, join, split, redimension and rename waves (the datasets) or compose an expression. Each dialog shows its Igor command and runs it in athina's Igor console.",
             ),
         }
         self.tab_pages = {
@@ -1161,6 +1168,58 @@ class ProcessingPanel(QWidget):
             self.partition_image_requested
         )
         return tab
+
+    def _build_waves_tab(self) -> QWidget:
+        """Igor's Data menu: each button opens its dialog (waves_dialogs)."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(6)
+        self.lbl_waves_target = QLabel("Data folder: root:")
+        self.lbl_waves_target.setWordWrap(True)
+        set_label_role(self.lbl_waves_target, "heading")
+        layout.addWidget(self.lbl_waves_target)
+        self.waves_buttons: dict[str, QPushButton] = {}
+
+        def buttons(*entries):
+            made = []
+            for key, text, tip in entries:
+                button = QPushButton(text)
+                button.setToolTip(tip)
+                button.clicked.connect(
+                    lambda _checked=False, value=key: self.waves_operation_requested.emit(value)
+                )
+                self.waves_buttons[key] = button
+                made.append(button)
+            return [tuple(made[index:index + 2]) for index in range(0, len(made), 2)]
+
+        layout.addWidget(self._compact_group("Create", buttons(
+            ("make", "Make…", "New waves (Make): their names, size, number type and values"),
+            ("duplicate", "Duplicate…", "A copy of a wave under a new name (Duplicate)"),
+            ("concatenate", "Concatenate…", "Join waves into one (Concatenate)"),
+            ("split", "Split…", "The columns, layers or chunks of a wave as waves of their own (SplitWave)"),
+        )))
+        layout.addWidget(self._compact_group("Size and type", buttons(
+            ("redimension", "Redimension…", "New size, precision, or real or complex values (Redimension)"),
+            ("rotate", "Rotate…", "Shift the values, wrapping around (Rotate)"),
+            ("insert_points", "Insert points…", "Insert rows, columns, layers or chunks (InsertPoints)"),
+            ("delete_points", "Delete points…", "Delete rows, columns, layers or chunks (DeletePoints)"),
+        )))
+        layout.addWidget(self._compact_group("Values", buttons(
+            ("compose", "Compose expression…", "Set waves or variables from an expression (wave assignment)"),
+            ("unwrap", "Unwrap…", "Undo a modulus in 1D waves, such as a phase (Unwrap)"),
+            ("scaling", "Change scaling…", "The axes' start, step and units (athina's Set dataset scaling)"),
+        )))
+        layout.addWidget(self._compact_group("Names", buttons(
+            ("rename", "Rename…", "Rename a wave (Rename)"),
+            ("kill", "Kill…", "Remove waves (KillWaves)"),
+        )))
+        layout.addStretch()
+        return tab
+
+    def set_waves_target(self, text: str) -> None:
+        """What the Waves tab's dialogs start from: the current data folder
+        and the waves selected in the Data Browser."""
+        self.lbl_waves_target.setText(text)
 
     def _build_four_d_panel(self) -> QWidget:
         """The 4D data processing panel: operations on the chunk axis ``t``."""

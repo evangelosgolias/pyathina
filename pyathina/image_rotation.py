@@ -41,6 +41,12 @@ SLIDER_STEPS_PER_DEGREE = 10
 PREVIEW_DELAY_MS = 30
 
 
+def _preview_values(values) -> np.ndarray:
+    """What the preview draws: the values, or the magnitude of complex ones."""
+    values = np.asarray(values)
+    return np.abs(values) if np.iscomplexobj(values) else values
+
+
 def _coordinate_edges(values: np.ndarray) -> np.ndarray:
     values = np.asarray(values, dtype=np.float64)
     if values.size == 1:
@@ -295,9 +301,13 @@ class ImageRotationWindow(QMainWindow):
     def update_preview(self) -> None:
         self._preview_timer.stop()
         rotated = self.preview_stack()
-        image = np.asarray(rotated.data[0], dtype=np.float64)
+        # Complex values: the preview shows their magnitude (the rotation
+        # itself turns the real and imaginary parts).
+        image = np.asarray(_preview_values(rotated.data[0]), dtype=np.float64)
         if self._levels is None:
-            source = np.asarray(self.stack.data[self.current_layer], dtype=np.float64)
+            source = np.asarray(
+                _preview_values(self.stack.data[self.current_layer]), dtype=np.float64
+            )
             finite = source[np.isfinite(source)]
             if finite.size:
                 low, high = np.percentile(finite, (0.5, 99.5))

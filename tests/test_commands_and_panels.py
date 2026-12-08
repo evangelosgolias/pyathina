@@ -479,7 +479,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
 
         self.assertFalse(individual.isVisible())
         # STXM is not one of its tabs unless chosen in Preferences.
-        self.assertEqual(self.window.processing.tabs.count(), 5)
+        self.assertEqual(self.window.processing.tabs.count(), 6)
         self.assertEqual(
             [
                 self.window.processing.tabs.tabText(index)
@@ -491,6 +491,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
+                "Waves",
             ],
         )
 
@@ -667,7 +668,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Operations window (all tabs)", "1D data processing",
                 "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
-                "Explore datasets", "Magnetism", "STXM", "-",
+                "Explore datasets", "Magnetism", "STXM", "Waves", "-",
                 "Spectral PCA / clusters", "Robust PCA background",
                 "Particle analysis", "-",
                 "Cleanup experiment...",
