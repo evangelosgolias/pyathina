@@ -662,8 +662,8 @@ More: :doc:`how_to_stxm`.
 
 .. _waves-tab:
 
-Waves
------
+Make/Edit data
+--------------
 
 Igor Pro's **Data** menu for athina's datasets ("waves"): 1D waves are
 profiles, 2D waves images, 3D waves stacks and 4D waves stacks of chunks,
@@ -718,7 +718,7 @@ stays open.
    **Rename…** and **Kill…** (the console's **Undo** brings killed waves
    back).
 
-Complex 1D waves (profiles) are not supported yet: Make offers Complex for
-2D waves and more, and the console refuses a complex 1D wave.
+Make and Redimension make complex waves of any dimension; a complex 1D
+wave opens as a complex curve (:ref:`complex-curves`).
 
 

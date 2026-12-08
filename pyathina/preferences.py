@@ -52,7 +52,7 @@ OPERATIONS_WINDOW_PANELS = (
     ("explore_images", "Explore", True),
     ("xmcd", "Magnetism", True),
     ("stxm", "STXM", False),
-    ("waves", "Waves", True),
+    ("waves", "Make/Edit data", True),
     ("one_d", "1D data processing", False),
     ("four_d", "4D data processing", False),
 )

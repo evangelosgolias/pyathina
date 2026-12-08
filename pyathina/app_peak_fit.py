@@ -276,9 +276,9 @@ class PeakFitMixin:
         result = result if isinstance(result, dict) else {}
         return SetSpectrum(
             item_id=item.item_id,
-            name=item.name,
+            name=self._profile_part_name(item),
             x=x,
-            y=np.asarray(profile.values, dtype=np.float64),
+            y=self._profile_values(item),
             x_label=str(result.get("x_label") or self._profile_axis_label(profile)),
             y_label=str(result.get("y_label") or "Signal"),
             photon_energy=self._photon_energy_in(metadata, profile.attrs),

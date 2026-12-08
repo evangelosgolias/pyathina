@@ -15,6 +15,7 @@ from copy import deepcopy
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina import complex_data
 from pyathina.analysis import (
     add_analysis_annotation,
     ANALYSIS_ANNOTATION_KEY,
@@ -90,6 +91,9 @@ class SavedProfilesMixin:
                 if window is None or not isinstance(state, dict):
                     continue
                 self._restore_geometry_text(window, state.get("geometry"))
+                view = state.get("curve_view")
+                if window.is_complex and view in complex_data.CURVE_VIEWS:
+                    window.set_curve_view(view)
                 self._restore_plot_range(window.plot_widget, state)
         overviews = layout.get("profile_overviews", {})
         if isinstance(overviews, dict):

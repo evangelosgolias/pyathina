@@ -252,6 +252,12 @@ def restore_geometry(window: QWidget, key: str) -> bool:
         return False
     if not window.restoreGeometry(QByteArray.fromHex(raw.encode("ascii"))):
         return False
+    # A panel left zoomed (Window > Zoom, a double-click on its title bar)
+    # comes back at its own size: restored zoomed, it covered the screen at
+    # every start.
+    zoomed = Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
+    if window.windowState() & zoomed:
+        window.setWindowState(window.windowState() & ~zoomed)
     frame = window.frameGeometry()
     return any(
         screen.availableGeometry().intersects(frame)

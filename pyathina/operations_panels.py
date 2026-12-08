@@ -110,7 +110,7 @@ class ProcessingPanel(QWidget):
     average_delete_stack_requested = pyqtSignal()
     flip_stack_requested = pyqtSignal()
     fft_requested = pyqtSignal()
-    # The Waves tab (Igor's Data menu): the operation's key (waves_dialogs).
+    # The Make/Edit data tab (Igor's Data menu): the operation's key (waves_dialogs).
     waves_operation_requested = pyqtSignal(str)
     # 4D data (Chunks group).
     extract_chunks_requested = pyqtSignal()
@@ -213,7 +213,7 @@ class ProcessingPanel(QWidget):
             ),
             "waves": (
                 self._build_waves_tab(),
-                "Waves",
+                "Make/Edit data",
                 "Igor Pro's Data menu: make, duplicate, join, split, redimension and rename waves (the datasets) or compose an expression. Each dialog shows its Igor command and runs it in athina's Igor console.",
             ),
         }
@@ -1217,7 +1217,7 @@ class ProcessingPanel(QWidget):
         return tab
 
     def set_waves_target(self, text: str) -> None:
-        """What the Waves tab's dialogs start from: the current data folder
+        """What the Make/Edit data tab's dialogs start from: the current data folder
         and the waves selected in the Data Browser."""
         self.lbl_waves_target.setText(text)
 

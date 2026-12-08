@@ -162,9 +162,11 @@ _IGOR_OPERATIONS = (
         "Results go into V_ variables (V_avg, V_LevelX …) and Igor's output "
         "waves (W_Histogram, W_FindLevels …) in the current data folder.",
         entries=(
-            Entry("WaveStats", "WaveStats [/Q /M=1 /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W /ALPH=a] wave",
+            Entry("WaveStats", "WaveStats [/Q /M=1 /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W /ALPH=a /C=method] wave",
                   "V_npnts, V_avg, V_sdev, V_rms, V_min, V_max, their locations …; "
-                  "/W also M_WaveStats (Igor's 33 rows, with the confidence interval of the mean)"),
+                  "/W also M_WaveStats (Igor's 33 rows, with the confidence interval of the mean); "
+                  "complex waves: the real part, or /C=1 real, 2 imaginary, 4 magnitude, 8 phase "
+                  "(added up: a column of M_WaveStats each)"),
             Entry("Smooth", "Smooth [/B[=passes] /M=threshold /MPCT=n /S=2|4 /E=end /DIM=dim] num, wave, …",
                   "binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; "
                   "the whole wave as 1D unless /DIM"),
@@ -190,8 +192,18 @@ _IGOR_OPERATIONS = (
                   "every crossing → W_FindLevels"),
             Entry("FindPeak", "FindPeak [/B=box /I /M=min /N /P /Q /R=(x1,x2)] wave",
                   "the first peak → V_PeakLoc, V_PeakVal, V_PeakWidth (/N a minimum)"),
-            Entry("FFT", "FFT [/MAG /MAGS /REAL /OUT=2…7 /DEST=d /ROWS /COLS /WINF=Hanning] wave",
-                  "Fourier transform with a real output → W_FFT or M_FFT", "FFT/MAG "),
+            Entry("FFT", "FFT [/OUT=1…7 /MAG /MAGS /REAL /DEST=d /PAD={n,…} /RP=[a,b] /RX=(x1,x2) "
+                  "/WINF=Hanning /ROWS /COLS /Z] wave",
+                  "Igor's transform, Σ f[k] exp(+2πi kn/N): complex (a real wave keeps the N/2+1 "
+                  "non-negative frequencies of its rows; other dimensions and complex waves are "
+                  "centred on zero unless /Z), or /OUT=2 real part, 3 magnitude, 4 its square, "
+                  "5 phase, 6 and 7 scaled (√2 and 2 but at zero and Nyquist frequency); "
+                  "no flags: the wave itself, else W_FFT or M_FFT", "FFT/DEST="),
+            Entry("IFFT", "IFFT [/C /R /Z /DEST=d /ROWS /COLS] wave",
+                  "the inverse, (1/N) Σ F[n] exp(−2πi kn/N): real values of 2·(N−1) points, or "
+                  "complex for a 1D wave of 2^n points (/R real) or with /C, centred dimensions "
+                  "rotated back unless /Z; x from 0, units back (Hz → s, 1/m → m)",
+                  "IFFT/DEST="),
         ),
     ),
     Section(
@@ -212,7 +224,8 @@ _IGOR_OPERATIONS = (
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
             Entry("MatrixOp", "MatrixOp [/O /KCLS /P=1|2 /S] dest = expression",
                   "matrix expressions, layer by layer: a x b (matrix product), a . b (dot product), "
-                  "a^t and a^h (transposes) and MatrixOp's functions (below); an M×1 result is 1D "
+                  "a^t and a^h (transposes) and MatrixOp's functions (below); a complex expression "
+                  "makes a complex wave; an M×1 result is 1D "
                   "unless /KCLS, /P=1 prints it, /P=2 only prints it, /S keeps dest's scaling",
                   "MatrixOp/O "),
             Entry("FastOp", "FastOp dest = expression", "the same as the assignment"),
@@ -256,6 +269,13 @@ _IGOR_OPERATIONS = (
             Entry("AppendToGraph", "AppendToGraph wave, …", "open a viewer for each wave"),
             Entry("AppendImage", "AppendImage image", "open a viewer"),
             Entry("Edit", "Edit wave, …", "open Edit data (a table of values)"),
+            Entry("ModifyImage", "ModifyImage image, imCmplxMode=m",
+                  "what the image windows of a complex wave show: 0 magnitude, 1 real, 2 imaginary, "
+                  "3 phase (radians); athina takes imCmplxMode only", "ModifyImage "),
+            Entry("ModifyGraph", "ModifyGraph cmplxMode[(wave)]=c",
+                  "what curve windows show of complex values: 0 real and imaginary (dashed), 1 real, "
+                  "2 imaginary, 3 magnitude, 4 phase (radians); without a wave the front curve "
+                  "window; athina takes cmplxMode only", "ModifyGraph cmplxMode="),
             Entry("Abort", 'Abort ["message"]', "stop the command line with a message"),
             Entry("DoAlert", 'DoAlert type, "message"', "print the message"),
             Entry("Silent", "Silent num", "accepted, no effect"),
@@ -379,9 +399,10 @@ _IGOR_EXTRAS = (
     ),
     Section(
         "Not available",
-        "Text and complex waves, := dependencies, user "
+        "Text waves, := dependencies, user "
         "functions, macros and flow control (procedures only in Igor), graph and "
-        "layout commands, CurveFit, Resample, Interpolate2 and Convolve.",
+        "layout commands (ModifyGraph and ModifyImage take only the complex display "
+        "modes), CurveFit, Resample, Interpolate2 and Convolve.",
     ),
 )
 

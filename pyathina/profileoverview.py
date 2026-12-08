@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import complex_data
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.analysis import (
     ANALYSIS_ANNOTATION_KEY,
@@ -167,7 +168,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 axis = item.profile.dims[0]
                 curve = plot.plot(
                     item.profile.coords[axis].values,
-                    item.profile.values,
+                    complex_data.curve_values(item.profile.values),
                     pen=pg.mkPen(
                         str(annotation.get("color", "#000000")),
                         width=2,
@@ -251,12 +252,12 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 (
                     item.name,
                     item.profile.coords[item_axis].values,
-                    item.profile.values,
+                    complex_data.curve_values(item.profile.values),
                 )
             )
         return (
             first.profile.coords[axis].values,
-            first.profile.values,
+            complex_data.curve_values(first.profile.values),
             extra_profiles,
         )
 

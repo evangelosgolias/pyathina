@@ -1023,15 +1023,12 @@ def evaluate(runtime, node: Node, ctx: Ctx):
 
 
 def result(value, *, keep_dims: bool = False) -> np.ndarray:
-    """The values to store, a new real array: an (M×1) result is a 1D wave
-    and a single-layer result 2D unless ``keep_dims`` (/KCLS)."""
+    """The values to store, a new array: float64, or complex128 when the
+    expression is complex (Igor: the destination "may be complex if
+    expression evaluates to a complex quantity"). An (M×1) result is a 1D
+    wave and a single-layer result 2D unless ``keep_dims`` (/KCLS)."""
     array = _values(value)
-    if np.iscomplexobj(array):
-        if np.any(array.imag[~np.isnan(array.imag)] != 0):
-            raise IgorError(
-                "MatrixOp: the result is complex, and athina waves are real (use real(), imag(), mag() or phase())"
-            )
-        array = array.real
+    is_complex = np.iscomplexobj(array)
     if array.size == 0:
         raise IgorError("MatrixOp: the result has no points")
     if array.ndim == 0:
@@ -1044,7 +1041,7 @@ def result(value, *, keep_dims: bool = False) -> np.ndarray:
             array = array[0]
     if array.ndim > 4:
         raise IgorError("MatrixOp: the result has more than four dimensions")
-    return np.array(array, dtype=np.float64)
+    return np.array(array, dtype=np.complex128 if is_complex else np.float64)
 
 
 def printed(name: str, array: np.ndarray) -> list[str]:

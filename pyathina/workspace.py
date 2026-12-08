@@ -1636,9 +1636,10 @@ class WorkspaceDock(QWidget):
         source = _item_source_path(item) or "in memory"
         if item.profile is not None:
             self.thumbnail.set_preview(profile_thumbnail(item.profile))
+            values = ", complex" if complex_data.is_complex(item.profile) else ""
             self.preview_details.setText(
                 f"{item.name}\n"
-                f"{item.profile.size} point line\n{source}"
+                f"{item.profile.size} point line{values}\n{source}"
             )
             return
         assert item.stack is not None

@@ -1,4 +1,4 @@
-"""The Waves tab's dialogs: Igor Pro's Data menu (Make, Duplicate,
+"""The Make/Edit data tab's dialogs: Igor Pro's Data menu (Make, Duplicate,
 Redimension, Compose expression…) for athina's datasets.
 
 Each dialog builds the Igor command its settings stand for and shows it as
@@ -230,7 +230,7 @@ class WaveCommandDialog(QDialog):
     """An Igor Data-menu dialog: a form, the command it makes, and Do It,
     To Console, Copy, Help and Cancel."""
 
-    title = "Waves"
+    title = "Make/Edit data"
     operation = ""  # the Igor operation, for Help
 
     def __init__(self, context: WavesContext, parent=None) -> None:
@@ -426,9 +426,8 @@ class MakeWavesDialog(WaveCommandDialog):
             label.setVisible(index < count)
 
     def _update_complex(self, *_args) -> None:
-        # Complex values: single or double precision, images and stacks
-        # (athina's profiles are real curves).
-        allowed = self.cmb_type.currentIndex() in (0, 1) and int(self.cmb_dims.currentData()) > 1
+        # Complex values: single or double precision.
+        allowed = self.cmb_type.currentIndex() in (0, 1)
         self.chk_complex.setEnabled(allowed)
         if not allowed:
             self.chk_complex.setChecked(False)
@@ -608,6 +607,10 @@ class RedimensionDialog(WaveCommandDialog):
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setMinimumSectionSize(40)
+        # Long names (an HDF5 path) keep their start and end: which scan,
+        # which dataset; the tooltip has the whole name.
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setWordWrap(False)  # wrapped at "/", a name lost its end
         self.table.verticalHeader().hide()
         self.table.setMinimumHeight(120)
         self.table.setMinimumWidth(680)
@@ -641,6 +644,7 @@ class RedimensionDialog(WaveCommandDialog):
             self.table.insertRow(index)
             label = QTableWidgetItem(item.name)
             label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            label.setToolTip(item.name)
             self.table.setItem(index, 0, label)
             spins = []
             for dim in range(4):
@@ -666,7 +670,22 @@ class RedimensionDialog(WaveCommandDialog):
                 "type": kind, "reshape": reshape,
                 "initial": (sizes, precision.currentIndex(), kind.currentIndex()),
             })
+        self._fit_width()
         self.refresh()
+
+    # The Wave column's least width: enough for both ends of a long name,
+    # such as "rec_scan_000034_DM…obj/Sscan00G00/data".
+    WAVE_COLUMN_WIDTH = 280
+
+    def _fit_width(self) -> None:
+        """Room for every column and a readable Wave column. The macOS
+        combo boxes are wide; without this the names showed as "re…" and
+        the Reshape column was cut off (its scroll bar hidden by macOS)."""
+        self.table.resizeColumnsToContents()
+        header = self.table.horizontalHeader()
+        others = sum(header.sectionSize(column) for column in range(1, self.table.columnCount()))
+        frame = 2 * self.table.frameWidth() + self.table.verticalScrollBar().sizeHint().width()
+        self.table.setMinimumWidth(max(680, others + self.WAVE_COLUMN_WIDTH + frame))
 
     def _remove_selected(self) -> None:
         for index in sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True):
@@ -708,8 +727,6 @@ class RedimensionDialog(WaveCommandDialog):
                 flags += "/C" if kind == 1 else "/R"
             if kind == 1 and precision > 1:
                 raise ValueError(f"{row['item'].name}: complex waves are single or double precision.")
-            if kind == 1 and len(sizes) == 1:
-                raise ValueError(f"{row['item'].name}: complex 1D waves (profiles) are not supported yet.")
             if row["reshape"].isChecked():
                 flags += "/E=1"
             if flags:

@@ -44,6 +44,8 @@ _IBW_TYPE_CODES = {
     np.dtype("int16"): 0x10,
     np.dtype("uint16"): 0x50,  # 0x40: unsigned
     np.dtype("int32"): 0x20,
+    # Complex 16-bit integers: igor2 reads them as pairs of fields.
+    np.dtype([("real", "<i2"), ("imag", "<i2")]): 0x11,
 }
 
 
@@ -517,6 +519,94 @@ class IgorIOTests(unittest.TestCase):
             np.testing.assert_array_equal(items[0].stack.data[0], inside.T)
 
 
+class IgorComplexWaveTests(unittest.TestCase):
+    """Complex waves load as they are (stage 3 of complex data)."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def test_ibw_complex_curve(self) -> None:
+        path = self.directory / "fft.ibw"
+        wave = np.array([1 + 2j, -0.5j, 3, -1 - 1j], dtype=np.complex64)
+        _write_test_ibw(path, wave, name="fft", sf_a=[0.25], sf_b=[-0.5], data_units="V")
+        profile = load_ibw(path)
+        self.assertEqual(profile.dtype, np.complex128)  # profiles: double
+        np.testing.assert_array_equal(profile.values, wave)
+        np.testing.assert_allclose(profile.coords["x"].values, [-0.5, -0.25, 0.0, 0.25])
+        self.assertEqual(profile.attrs["units"], "V")
+
+    def test_ibw_complex_image_and_stack(self) -> None:
+        rows, columns = np.indices((3, 4))
+        wave = (rows - 1j * columns).astype(np.complex128)
+        path = self.directory / "image.ibw"
+        _write_test_ibw(path, wave, name="image", sf_a=[0.5, 2.0], sf_b=[10.0, -4.0])
+        stack = load_ibw_stack(path)
+        self.assertEqual(stack.data.dtype, np.complex64)  # images: single
+        np.testing.assert_array_equal(stack.data[0], wave.T)
+        np.testing.assert_allclose(stack.x_coords, [10.0, 10.5, 11.0])
+        volume = (np.arange(3 * 4 * 2).reshape(3, 4, 2) * (1 + 1j)).astype(np.complex64)
+        path = self.directory / "volume.ibw"
+        _write_test_ibw(path, volume, name="volume")
+        stack = load_ibw(path)
+        np.testing.assert_array_equal(stack.data, volume.transpose(2, 1, 0))
+
+    def test_ibw_complex_integer_wave(self) -> None:
+        pairs = np.zeros((2, 3), dtype=[("real", "<i2"), ("imag", "<i2")])
+        pairs["real"] = [[1, 2, 3], [4, 5, 6]]
+        pairs["imag"] = [[-1, 0, 7], [300, -300, 2]]
+        path = self.directory / "ints.ibw"
+        _write_test_ibw(path, pairs, name="ints")
+        stack = load_ibw_stack(path)
+        self.assertEqual(stack.data.dtype, np.complex64)
+        expected = pairs["real"] + 1j * pairs["imag"]
+        np.testing.assert_array_equal(stack.data[0], expected.T)
+
+    def test_pxp_complex_image(self) -> None:
+        rows, columns = np.indices((2, 3))
+        wave = (rows + 1j * (columns + 1)).astype(np.complex64)
+        path = self.directory / "experiment.pxp"
+        _write_test_pxp(path, [(_PXP_WAVE, _test_ibw_bytes(wave, name="obj"))])
+        (item,) = load_pxp_experiment(path).items()
+        self.assertEqual(item.stack.data.dtype, np.complex64)
+        np.testing.assert_array_equal(item.stack.data[0], wave.T)
+
+    def test_h5xp_complex_wave_has_twice_the_rows(self) -> None:
+        # Igor's HDF5 guide: HDF5SaveData writes a complex wave "as if its
+        # number of rows were doubled" and marks it IGORComplexWave.
+        rows, columns = np.indices((3, 4))
+        wave = (rows + 0.5 - 1j * (columns + 2 * rows)).astype(np.complex64)
+        doubled = np.empty((6, 4), dtype=np.float32)
+        doubled[0::2] = wave.real
+        doubled[1::2] = wave.imag
+        path = self.directory / "igor.h5xp"
+        with h5py.File(path, "w") as h5:
+            image = h5.create_dataset("obj", data=doubled)
+            image.attrs["IGORComplexWave"] = 1
+            image.attrs["IGORWaveType"] = 3  # NT_CMPLX | NT_FP32
+            image.attrs["IGORWaveScaling"] = [[0.0, 0.0], [0.5, 1.0], [2.0, -4.0]]
+            typed = h5.create_dataset("typed", data=doubled.astype(np.float64))
+            typed.attrs["IGORWaveType"] = 5  # NT_CMPLX | NT_FP64, no marker
+            plain = h5.create_dataset("plain", data=doubled)
+            plain.attrs["IGORWaveType"] = 2
+        items = {item.name: item for item in load_h5xp_experiment(path).items()}
+        stack = items["obj"].stack
+        self.assertEqual(stack.data.dtype, np.complex64)
+        np.testing.assert_array_equal(stack.data[0], wave.T)
+        np.testing.assert_allclose(stack.x_coords, [1.0, 1.5, 2.0])  # 3 rows
+        np.testing.assert_allclose(stack.y_coords, [-4.0, -2.0, 0.0, 2.0])
+        typed = items["typed"].stack
+        self.assertEqual(typed.data.dtype, np.complex128)
+        np.testing.assert_array_equal(typed.data[0], wave.astype(np.complex128).T)
+        self.assertFalse(np.iscomplexobj(items["plain"].stack.data))
+        self.assertEqual(items["plain"].stack.data.shape, (1, 4, 6))
+
+    def test_h5xp_odd_rows_are_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            igor_io._h5_complex_values(np.zeros((3, 2), dtype=np.float32))
+
+
 class IgorPackedExperimentTests(unittest.TestCase):
     def setUp(self) -> None:
         self._directory = tempfile.TemporaryDirectory()
@@ -670,7 +760,7 @@ class IgorPackedExperimentTests(unittest.TestCase):
                     _test_ibw_bytes(image + 1, name="image"),
                 ),
                 (_PXP_WAVE, _test_ibw_bytes(image + 2, name="image")),
-                (_PXP_WAVE, _test_ibw_bytes(np.ones(3, np.complex64), name="fft")),
+                (_PXP_WAVE, _test_ibw_bytes(np.array([1 + 2j, -3j, 4], np.complex64), name="fft")),
                 (_PXP_WAVE, _test_ibw_bytes(np.zeros(0, np.float32), name="empty")),
                 (_PXP_WAVE, _test_ibw_bytes(np.array(["x"]), name="labels")),
             ],
@@ -679,24 +769,26 @@ class IgorPackedExperimentTests(unittest.TestCase):
         experiment = load_pxp_experiment(path)
 
         items = experiment.items()
-        self.assertEqual([item.name for item in items], [long_name, "image"])
+        self.assertEqual([item.name for item in items], [long_name, "image", "fft"])
         np.testing.assert_array_equal(items[0].stack.data[0], image.T)
         np.testing.assert_array_equal(items[1].stack.data[0], (image + 2).T)
         self.assertEqual(
             items[0].stack.data_array.attrs[IGOR_WAVE_METADATA_KEY]["path"],
             f"root:'{long_name}'",
         )
+        # A complex wave stays complex (a complex curve here).
+        self.assertEqual(items[2].profile.dtype, np.complex128)
+        np.testing.assert_array_equal(items[2].profile.values, [1 + 2j, -3j, 4])
         self.assertEqual(
             experiment.metadata[IGOR_SKIPPED_WAVES_KEY],
             [
-                {"path": "root:fft", "reason": "complex wave"},
                 {"path": "root:empty", "reason": "empty wave"},
                 {"path": "root:labels", "reason": "text wave"},
             ],
         )
         self.assertEqual(
             skipped_waves_summary(experiment),
-            "not imported: 1 complex wave, 1 empty wave, 1 text wave",
+            "not imported: 1 empty wave, 1 text wave",
         )
 
     def test_pxp_big_endian_file_and_version_2_wave(self) -> None:

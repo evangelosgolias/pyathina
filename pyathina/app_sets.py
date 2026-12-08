@@ -90,7 +90,9 @@ class SetsMixin:
                 dtype=np.float64,
             )
             try:
-                values, name, details = repeat_operation(operation, x, profile.values)
+                values, name, details = repeat_operation(
+                    operation, x, self._profile_values(item)
+                )
             except ValueError as exc:
                 failed.append(f"{item.name}: {exc}")
                 continue

@@ -26,8 +26,8 @@ from pyathina.preferences import (
 )
 from tests.main_window_case import MainWindowTestCase
 
-# The tabs by default (Waves: Igor's Data menu).
-DEFAULT_TABS = ["Profilers", "Drift", "Processing", "Explore", "Magnetism", "Waves"]
+# The tabs by default (Make/Edit data: Igor's Data menu).
+DEFAULT_TABS = ["Profilers", "Drift", "Processing", "Explore", "Magnetism", "Make/Edit data"]
 
 
 class _Settings:
@@ -88,7 +88,7 @@ class OperationsWindowPreferenceTests(unittest.TestCase):
         )
         self.assertEqual(
             [check.text() for check in group.checks.values()][-4:],
-            ["STXM", "Waves", "1D data processing", "4D data processing"],
+            ["STXM", "Make/Edit data", "1D data processing", "4D data processing"],
         )
         self.assertEqual(group.value(), DEFAULT_OPERATIONS_WINDOW_PANELS)
         for panel_id in ("stxm", "one_d", "four_d"):
@@ -152,7 +152,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
     def test_tabs_chosen_apply_at_once(self) -> None:
         self.window._show_processing_window()
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "stxm")
-        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS[:5], "STXM", "Waves"])
+        self.assertEqual(self.tab_texts(), [*DEFAULT_TABS[:5], "STXM", "Make/Edit data"])
         self.assertEqual(  # in the Operations window's order
             Preferences.load(self.window.settings).operations_window_panels,
             ("profilers", "drift", "image_processing", "explore_images", "xmcd", "stxm", "waves"),

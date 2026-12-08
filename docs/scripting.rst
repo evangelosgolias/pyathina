@@ -233,6 +233,10 @@ Names, strings and variables
 * ``'liberal name'`` is a wave whose name has spaces or other characters
   (``'source [bin]' *= 2``). Paths reach other folders:
   ``root:'Run 1':wave1``, ``:sub:wave1``, ``::wave1`` (the parent folder).
+* athina names may hold ``:``, which Igor's cannot: a dataset loaded from an
+  HDF5 file is named after its path (``'scan.ptyr:/content/obj/data'``).
+  A quoted name or ``$str`` with ``:`` means the dataset called so when
+  there is one, else a path (``'sub:wave1'``).
 * ``$str`` uses a string as a name, also in operations
   (``Make $str``, ``Duplicate w, $("w_" + num2str(3))``).
 * Text takes double quotes with Igor's escapes (``\r``, ``\t``, ``\"``,
@@ -370,15 +374,28 @@ athina additions
 Differences from Igor Pro
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* athina waves are numeric and real with one to four dimensions: no text
-  or complex waves (complex variables work). A single image counts as 2D even
+* athina waves are numeric with one to four dimensions, real or complex
+  (``Make/C``; single or double precision, no complex integers); there are
+  no text waves. A single image counts as 2D even
   if it came from a 3D wave, and one chunk as 3D (``Make/N=(10,10,5,1)`` is a
   3D wave).
 * No dependency formulas (``:=``), user functions, macros or flow control
   (Igor allows those only in procedures, not on the command line).
-* Graph, table and layout commands (``ModifyGraph``, ``SetAxis``, ``Label``…)
-  and some analysis operations (``CurveFit``, ``Resample``, ``Interpolate2``,
-  ``Convolve``…) are not available; they report so.
+* Graph, table and layout commands (``SetAxis``, ``Label``…) and some
+  analysis operations (``CurveFit``, ``Resample``, ``Interpolate2``,
+  ``Convolve``…) are not available; they report so. ``ModifyGraph`` and
+  ``ModifyImage`` take only the complex display modes (``cmplxMode``,
+  ``imCmplxMode``).
+* ``FFT`` and ``IFFT`` give what Igor Pro 9.05 gives (checked there): the
+  forward transform is Σ f[k] exp(+2πi kn/N), the conjugate of numpy's,
+  and IFFT its inverse. Where Igor's reference pages say otherwise, athina
+  follows Igor itself: IFFT rotates a complex result's input back by N/2
+  whatever its first x (unless ``/Z``) and turns the units back (Hz → s,
+  1/m → m) instead of setting s; ``/OUT=6`` and ``7`` double \|F\|² at every
+  frequency but zero and the Nyquist frequency. Two small differences
+  remain on purpose: ``WaveStats`` on a complex wave of N points sets
+  ``V_endRow`` to N − 1, where Igor gives 2·(N − 1); and the Kaiser-Bessel
+  windows use an exact Bessel function, about 1e-8 from Igor's.
 * ``MatrixOp`` has Igor's operators and the functions listed in
   :doc:`console_guide`; others (FFT, convolution, quaternions, bitwise and
   number types, …) are missing. Operators of the same precedence group from

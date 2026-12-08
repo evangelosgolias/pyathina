@@ -128,8 +128,11 @@ class STXMFitMixin:
         else:
             energies = np.arange(profile.size, dtype=np.float64)
             units = ""
-        values = np.asarray(profile.values, dtype=np.float64)
-        return item.name, energies, values, units, self.experiment.item_path(item.item_id)
+        values = self._profile_values(item)
+        return (
+            self._profile_part_name(item), energies, values, units,
+            self.experiment.item_path(item.item_id),
+        )
 
     def _reference_fit_draw_roi(self) -> None:
         """Draw an ROI on the target (its window opened if need be): the

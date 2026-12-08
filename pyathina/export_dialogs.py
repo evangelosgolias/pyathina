@@ -60,9 +60,12 @@ class DatasetImageExportDialog(QDialog):
         *,
         stack_size: int,
         current_index: int = 0,
+        complex_part: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
+        # Complex values: the part exported, in words ("phase (rad)").
+        self._complex_part = str(complex_part)
         self.stack_size = max(1, int(stack_size))
         self.current_index = max(
             0,
@@ -138,18 +141,24 @@ class DatasetImageExportDialog(QDialog):
             index = self.cmb_format.findText(previous)
             self.cmb_format.setCurrentIndex(max(0, index))
         if self.cmb_scope.currentData() == "stack":
-            self.note.setText(
+            text = (
                 "Stack formats are limited to multi-image TIFF, multi-page "
                 "PDF, animated GIF, and animated WebP. TIFF preserves the "
                 "original numerical values and metadata; other formats are "
                 "normalized grayscale renderings with a metadata sidecar."
             )
         else:
-            self.note.setText(
+            text = (
                 "TIFF preserves the original numerical values and metadata. "
                 "Other formats export a normalized grayscale image and write "
                 "the dataset metadata beside it as JSON."
             )
+        if self._complex_part:
+            text = (
+                f"Complex values: the {self._complex_part} is exported, as the "
+                "window shows it (Show as). " + text
+            )
+        self.note.setText(text)
         self._replace_path_suffix()
 
     def _replace_path_suffix(self, *_args) -> None:

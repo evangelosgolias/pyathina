@@ -370,16 +370,53 @@ How the tools treat complex data:
   detection, Flatten and Remove background, Centre histogram and the median
   and bilateral filters do too, but make a new dataset
   ``<name>_<part>_<tool>`` instead of changing the complex one.
+* **Exports:** **File > Export > Image/stack…** writes the part shown, as
+  TIFF holds real values; its dialog says which part, and the TIFF's
+  metadata (``complex_part``) and a picture's JSON sidecar record it.
+  athina experiment files keep the complex values.
 * **Still real values only** (they say so; extract the part you need):
   optical density and element maps and the XMCD tools, which need
   intensities (the transmitted intensity of a ptychography object is its
   magnitude squared, \|z\|², which Extract makes), Spectral PCA, Robust PCA,
   FFT filtering, RGB composite, the domain polar plot, Fit XMLD map, the
   sum rules, XPS profiles from saved settings, the STXM reference fit, RGB
-  conversions, Unpack to source and Export image.
+  conversions and Unpack to source.
 
 athina never drops an imaginary part without telling you: a tool that would
 stops with an error.
+
+.. _complex-curves:
+
+Complex curves
+~~~~~~~~~~~~~~
+
+A complex 1D dataset (a complex Igor wave, ``Make/C`` in the console, an
+FFT) opens in a curve window whose toolbar has a **Show as** box, as in
+Igor's ``cmplxMode``:
+
+* **Real + imaginary** (the default, as in Igor): the real part, and the
+  imaginary part dashed in the same style. Igor draws the imaginary part
+  half a point to the right; athina keeps it at its own x, so that cursor A
+  reads both where they are.
+* **Real**, **Imaginary**, **Magnitude** or **Phase** (atan2(im, re), in
+  radians).
+
+The 1D tools (**Process**, peak fitting, Calibrate, the 1D operations)
+take the part shown, the real part with **Real + imaginary**, and name
+their results after it (``wave_phase_smooth``). Tools that read a curve
+from the Data Browser — sets, the sum rules, the STXM reference fit,
+normalising by a curve, a curve dropped on another window — take the part
+its window shows, or the real part without a window. The Data Browser draws
+both parts, the imaginary one dashed, and says "complex"; **File > Export >
+Profile as TXT…** writes the real and imaginary parts as two columns
+(``wave.real`` and ``wave.imag``), as Igor saves a complex wave. The
+window's choice is kept with the experiment's layout.
+
+In the Igor console, ``ModifyImage image, imCmplxMode=m`` and ``ModifyGraph
+cmplxMode(wave)=c`` choose what the windows show; ``FFT`` gives complex
+results, ``IFFT`` inverts them, ``WaveStats /C`` takes the real or
+imaginary part, the magnitude or the phase, and ``MatrixOp`` keeps complex
+results complex (:doc:`../console_guide`).
 
 .. _remove-from-window:
 

@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
 from pyathina.tiff_export import _metadata_value, export_image_item_tiff
 
@@ -34,10 +35,15 @@ def _export_metadata(
     frame_index: int,
     format_name: str,
     dpi: int,
+    part: complex_data.ShownPart | None = None,
 ) -> dict[str, Any]:
     stack = item.stack
     assert stack is not None
     data_array = stack.data_array
+    attrs = dict(data_array.attrs)
+    complex_values = part is not None and complex_data.is_complex(stack.data)
+    if complex_values:
+        attrs = part.attrs(attrs)
     return {
         "pyathina_image_export": 1,
         "name": item.name,
@@ -48,7 +54,8 @@ def _export_metadata(
         "chunk_index": int(item.current_chunk) if item.is_4d else None,
         "format": format_name,
         "resolution_dpi": int(dpi),
-        "attrs": _metadata_value(dict(data_array.attrs)),
+        **({"complex_part": part.record()} if complex_values else {}),
+        "attrs": _metadata_value(attrs),
         "coordinates": {
             axis: {
                 "values": _metadata_value(
@@ -71,7 +78,11 @@ def export_image_item(
     scope: str,
     frame_index: int = 0,
     dpi: int = 300,
+    part: complex_data.ShownPart | None = None,
 ) -> Path:
+    """A frame or the stack as a picture (TIFF: the values themselves).
+    Complex values are exported as ``part`` (the part an image window
+    shows), which the metadata records."""
     if item.stack is None:
         raise ValueError("The selected dataset is not an image stack.")
     destination = Path(path).expanduser()
@@ -88,6 +99,7 @@ def export_image_item(
             destination,
             frame_index=None if entire_stack else index,
             dpi=dpi,
+            part=part,
         )
 
     data = (
@@ -95,6 +107,10 @@ def export_image_item(
         if entire_stack
         else np.asarray(stack.data[index : index + 1])
     )
+    if complex_data.is_complex(data):
+        if part is None:
+            raise ValueError("Give the part of the complex values to export.")
+        data = part.values(data)
     rendered = _normalized_uint8(data)
     images = [Image.fromarray(frame, mode="L") for frame in rendered]
     first, rest = images[0], images[1:]
@@ -131,6 +147,7 @@ def export_image_item(
                 frame_index=index,
                 format_name=format_key,
                 dpi=dpi,
+                part=part,
             ),
             indent=2,
             default=str,

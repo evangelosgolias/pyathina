@@ -4,17 +4,21 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QComboBox,
     QLabel,
     QMainWindow,
     QVBoxLayout,
     QWidget,
 )
 
+from pyathina import complex_data
+
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_operations import ProfileDropPlotWidget
+from pyathina.profile_style import apply_profile_curve_style
 from pyathina.toolbar import Toolbar, ToolButton
 
 
@@ -47,7 +51,12 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_name = str(name)
         self.profile_type = str(profile_type)  # e.g. "xps profile"
         self._x = np.asarray(x, dtype=np.float64).copy()
-        self._y = np.asarray(y, dtype=np.float64).copy()
+        # Complex values (complex_data.CURVE_VIEWS): the window draws the
+        # part chosen; tools take that part (the real part when both show).
+        self._complex: np.ndarray | None = None
+        self.curve_view = complex_data.CURVE_VIEWS[0]
+        self.curve_imaginary = None
+        self._y = self._take_values(y)
         self._annotation_color = str(annotation_color)
         self._x_scale = 1.0
         self._y_scale = 1.0
@@ -80,6 +89,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.info_label = QLabel(
             f"Saved {profile_type} | Source: {source_name} | "
             f"Points: {self._y.size}"
+            + (" | complex" if self._complex is not None else "")
         )
         self.info_label.setWordWrap(True)
         self.chk_show_source = ToolButton(
@@ -126,7 +136,26 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         for button in self._measurement_detail_buttons:
             button.hide()
+        # Complex values only: what the curve shows (Igor's cmplxMode).
+        self.cmb_curve_view = QComboBox()
+        for view in complex_data.CURVE_VIEWS:
+            self.cmb_curve_view.addItem(complex_data.CURVE_VIEW_TEXT[view], view)
+        self.cmb_curve_view.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_curve_view.setMinimumContentsLength(15)
+        self.cmb_curve_view.setToolTip(
+            "Show as: what the curve shows of its complex values. Real + "
+            "imaginary draws the imaginary part dashed; tools take the part "
+            "shown (the real part with both)."
+        )
+        self.cmb_curve_view.setAccessibleName("Show as")
+        self.cmb_curve_view.setVisible(self._complex is not None)
+        self.cmb_curve_view.currentIndexChanged.connect(
+            lambda _index: self.set_curve_view(self.cmb_curve_view.currentData())
+        )
         self.toolbar = Toolbar()
+        self.toolbar.add_group(self.cmb_curve_view)
         self.toolbar.add_group(self.chk_show_source, self.btn_show_all)
         self.toolbar.add_group(self.btn_measure, self.btn_process)
         self.toolbar.add_group(self.btn_curve_menu, self.btn_style)
@@ -165,6 +194,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         )
         self._profile_graph_apply_target_style("main")
         self.legend.hide()
+        self._draw_imaginary()
         self.plot_widget.getViewBox().sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
@@ -205,12 +235,95 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_name = str(name)
         self._update_window_title()
         self.plot_widget.setTitle(self._profile_name)
+        self._draw_imaginary()
         self._refresh_profile_legend()
+
+    # ------------------------------------------------------- complex data
+    def _take_values(self, y) -> np.ndarray:
+        """Keep complex values aside; the real values the curve draws."""
+        values = np.asarray(y)
+        if np.iscomplexobj(values):
+            self._complex = values.copy()
+            return self._view_values()
+        self._complex = None
+        return np.asarray(values, dtype=np.float64).copy()
+
+    def _view_values(self) -> np.ndarray:
+        return np.asarray(self.shown_part().values(self._complex), dtype=np.float64)
+
+    @property
+    def is_complex(self) -> bool:
+        return self._complex is not None
+
+    def shown_part(self) -> complex_data.ShownPart | None:
+        """None for real values; for complex values the part the tools take
+        (the one shown; the real part when both show)."""
+        if self._complex is None:
+            return None
+        return complex_data.curve_part(self.curve_view)
+
+    def set_curve_view(self, view: str) -> None:
+        """Show complex values as ``view`` (complex_data.CURVE_VIEWS)."""
+        if view not in complex_data.CURVE_VIEWS:
+            raise ValueError(f"Unknown view {view!r}")
+        self.curve_view = view
+        index = self.cmb_curve_view.findData(view)
+        if index != self.cmb_curve_view.currentIndex():
+            self.cmb_curve_view.blockSignals(True)
+            self.cmb_curve_view.setCurrentIndex(index)
+            self.cmb_curve_view.blockSignals(False)
+        if self._complex is None:
+            return
+        self._y = self._view_values()
+        self.curve.setData(self._x, self._y)
+        self._profile_graph_apply_target_style("main")
+        self._draw_imaginary()
+        self._update_window_title()
+        self.plot_widget.autoRange()
+
+    def _draw_imaginary(self) -> None:
+        """The imaginary part, dashed, in the Real + imaginary view."""
+        shown = self._complex is not None and self.curve_view == "real_imaginary"
+        if not shown:
+            if self.curve_imaginary is not None:
+                self.curve_imaginary.hide()
+            return
+        imaginary = np.asarray(self._complex.imag, dtype=np.float64)
+        if self.curve_imaginary is None:
+            self.curve_imaginary = self.plot_widget.plot(
+                self._x, imaginary, symbol=None, connect="finite"
+            )
+            self._style_imaginary()
+        else:
+            self.curve_imaginary.setData(self._x, imaginary)
+        # Cursor A names the trace (it lists the window's curves by name).
+        self.curve_imaginary.opts["name"] = f"{self._profile_name} (imaginary)"
+        self.curve_imaginary.show()
+
+    def _style_imaginary(self) -> None:
+        """The imaginary part in the curve's style, dashed and unfilled."""
+        curve = self.curve_imaginary
+        if curve is None:
+            return
+        apply_profile_curve_style(curve, self._profile_graph_style_for_target("main"))
+        pen = pg.mkPen(curve.opts["pen"])
+        pen.setStyle(Qt.PenStyle.DashLine)
+        curve.setPen(pen)
+        curve.setSymbolPen(pen)
+        curve.setFillLevel(None)
+        curve.setBrush(None)
+
+    def _profile_graph_apply_target_style(self, target_id: str) -> None:
+        super()._profile_graph_apply_target_style(target_id)
+        if str(target_id) == "main":
+            self._style_imaginary()
 
     def set_profile(self, x, y, *, x_label: str | None = None) -> None:
         self._x = np.asarray(x, dtype=np.float64).copy()
-        self._y = np.asarray(y, dtype=np.float64).copy()
+        self._y = self._take_values(y)
+        self.cmb_curve_view.setVisible(self._complex is not None)
         self.curve.setData(self._x, self._y)
+        self._draw_imaginary()
         self._profile_graph_apply_target_style("main")
         if x_label is not None:
             self.plot_widget.setLabel("bottom", str(x_label))
@@ -284,7 +397,10 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     clear_measurements = LineProfileWindow.clear_measurements
 
     def _update_window_title(self) -> None:
-        self.setWindowTitle(f"Saved profile - {self._profile_name}")
+        title = f"Saved profile - {self._profile_name}"
+        if self._complex is not None:
+            title += f" ({complex_data.CURVE_VIEW_TEXT[self.curve_view].lower()})"
+        self.setWindowTitle(title)
 
     def closeEvent(self, event) -> None:
         self.closed.emit(self.item_id)

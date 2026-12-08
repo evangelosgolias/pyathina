@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import numpy as np
 import xarray as xr
 
+from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
 from pyathina.igor_runtime import (
     Assign,
@@ -302,7 +303,7 @@ def op_rename(runtime, cursor, name) -> None:
     cursor.expect(",", "a new name")
     new_node = cursor.name_node()
     cursor.end()
-    if isinstance(new_node, Ref) and new_node.folder:
+    if isinstance(new_node, Ref) and new_node.folder and not new_node.literal:
         raise IgorError("Rename: the new name must be a simple name (use MoveWave to move)")
     new_name = cursor.target(new_node)[1]
     kind = runtime.resolve(node, cursor.ctx)
@@ -1187,13 +1188,45 @@ def _igor_order(values: np.ndarray, dims: Dims) -> np.ndarray:
     return np.transpose(values, axes)
 
 
-@operation("WaveStats", summary="WaveStats [/Q /M=1|2 /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W /ALPH=a] wave")
+# WaveStats /C=method: the parts of complex values, by bit.
+_WAVESTATS_PARTS = ((1, "real"), (2, "imaginary"), (4, "magnitude"), (8, "phase"))
+
+
+def _wavestats_part(values: np.ndarray, part: str | None) -> np.ndarray:
+    """The values WaveStats takes (float64): a part of complex values
+    (/C), else the values; the phase is atan2(imag, real) in radians."""
+    if part is None:
+        return np.asarray(values, dtype=np.float64)
+    if part == "real":
+        return np.asarray(values.real, dtype=np.float64)
+    if part == "imaginary":
+        return np.asarray(values.imag, dtype=np.float64)
+    if part == "magnitude":
+        return np.abs(values.astype(np.complex128))
+    return np.arctan2(values.imag.astype(np.float64), values.real.astype(np.float64))
+
+
+@operation(
+    "WaveStats",
+    summary="WaveStats [/Q /M=1|2 /R=[a,b] or (x1,x2) /RMD=[..][..] /P /W /ALPH=a /C=method] wave",
+)
 def op_wavestats(runtime, cursor, name) -> None:
     """Igor's WaveStats, as Igor Pro 9.05 gives it (checked there): the
     statistics of the finite values; V_minloc and V_maxloc are the X of the
     point in the wave taken as one dimension (x0 + dx * point); with /RMD
     the ranges are the block's; locations of dimensions the wave lacks, and
-    the higher moments with /M=1, are NaN."""
+    the higher moments with /M=1, are NaN.
+
+    Complex waves (/C=method, Igor's documented bits): 1 the real part, 2
+    the imaginary part, 4 the magnitude, 8 the phase atan2(imag, real).
+    Method 0 (the default) takes the real part. A method other than 0
+    makes M_WaveStats, one column per part chosen in that order (2D even
+    for one part; the range rows only in the first column, the confidence
+    interval of the real part only, as Igor 9.05 gives it); the V_
+    variables are those of the
+    first, and V_numINFs is 0. Igor 9.05 sets V_endRow to 2·(N−1) for a
+    complex wave of N points; athina gives the last row, N−1, as Igor's
+    page defines it."""
     flags = cursor.flags()
     item = cursor.wave()
     cursor.end()
@@ -1201,7 +1234,15 @@ def op_wavestats(runtime, cursor, name) -> None:
     data = wave.xr
     dims = Dims(data)
     # Igor's flat order: rows fastest, then columns, layers and chunks.
-    flat = _igor_order(np.asarray(data.values, dtype=np.float64), dims).ravel(order="F")
+    raw = _igor_order(np.asarray(data.values), dims).ravel(order="F")
+    method = 0
+    parts: list[str | None] = [None]
+    if np.iscomplexobj(raw):
+        value = flags.number("C", 0)
+        method = int(value) if value is not None and math.isfinite(value) else -1
+        if not 0 <= method <= 15 or method != value:
+            raise IgorError("WaveStats: /C is a sum of 1 (real), 2 (imaginary), 4 (magnitude) and 8 (phase)")
+        parts = [part for bit, part in _WAVESTATS_PARTS if method & bit] or ["real"]
     rmd = flags.ranges("RMD")
     specs = flags.ranges("R")
     ranges = {f"V_{end}{label}": math.nan for label in _DIM_LABELS for end in ("start", "end")}
@@ -1218,17 +1259,73 @@ def op_wavestats(runtime, cursor, name) -> None:
         grids = np.meshgrid(*vectors, indexing="ij")
         points = np.ravel_multi_index(grids, dims.sizes, order="F").ravel(order="F")
     else:
-        start, end = 0, flat.size - 1
+        start, end = 0, raw.size - 1
         if specs:
-            start, end = _flat_range(runtime, cursor, dims, flat.size, specs[0])
+            start, end = _flat_range(runtime, cursor, dims, raw.size, specs[0])
         ranges["V_startRow"], ranges["V_endRow"] = float(start), float(end)
         points = np.arange(start, end + 1)
-    segment = flat[points]
-    stats = _stats(segment)
     lower_only = flags.choice("M", (1, 2), 2) == 1
+    unscaled = "P" in flags
+    alpha = flags.number("ALPH", 0.05)
+    results = []
+    for index, part in enumerate(parts):
+        segment = _wavestats_part(raw[points], part)
+        stats = _wavestats_of(segment, points, dims, lower_only=lower_only, unscaled=unscaled, rmd=bool(rmd))
+        stats.update(ranges)
+        if method:
+            stats["V_numINFs"] = 0.0  # as Igor's /C mode
+            if index:  # Igor 9.05 gives the range in the first column only
+                stats.update(dict.fromkeys(ranges, math.nan))
+        # The confidence interval of the mean at significance /ALPH (0.05);
+        # Igor 9.05 gives it for the real part only (NaN for the others).
+        count = stats["V_npnts"]
+        stats["meanL1"] = stats["meanL2"] = math.nan
+        if count > 1 and not lower_only and 0.0 < alpha < 1.0 and part in (None, "real"):
+            from scipy.stats import t as student_t
+
+            reach = float(student_t.ppf(1.0 - alpha / 2.0, count - 1)) * stats["V_sem"]
+            stats["meanL1"] = stats["V_avg"] - reach
+            stats["meanL2"] = stats["V_avg"] + reach
+        results.append(stats)
+    stats = results[0]
+    for key, value in stats.items():
+        if key not in ("meanL1", "meanL2"):
+            dict.__setitem__(runtime.variables, key, float(value))
+    if "Q" not in flags:
+        def show(keys):
+            parts_text = [f"{k}= {format_number(stats[k])};" for k in keys if k in stats]
+            if parts_text:
+                runtime.write("  " + " ".join(parts_text))
+
+        shown_labels = _DIM_LABELS[: dims.ndims]
+        show(("V_npnts", "V_numNaNs", "V_numINFs", "V_avg"))
+        show(("V_Sum",) if lower_only else ("V_Sum", "V_sdev", "V_sem"))
+        if not lower_only:
+            show(("V_rms", "V_adev", "V_skew", "V_kurt"))
+        show(("V_minloc", "V_min", "V_maxloc", "V_max"))
+        show(tuple(f"V_{prefix}{label}Loc" for label in shown_labels for prefix in ("min", "max")))
+        show(tuple(f"V_{end}{label}" for label in shown_labels for end in ("start", "end")
+                   if label == "Row" or rmd))
+    if "W" in flags or method:
+        table = np.array(
+            [[result[key] for key in _M_WAVESTATS_ROWS] for result in results], dtype=np.float64
+        ).T
+        if table.shape[1] == 1 and not method:
+            table = table[:, 0]  # a column per part with /C, as in Igor
+        runtime.create_wave(
+            runtime.current_folder(), "M_WaveStats",
+            runtime.new_data(table.shape, np.float64, values=_from_igor_array(table)),
+            overwrite=True,
+        )
+
+
+def _wavestats_of(segment, points, dims: Dims, *, lower_only: bool, unscaled: bool, rmd: bool) -> dict:
+    """WaveStats of the real values ``segment``, taken from the wave's
+    ``points`` (flat Igor order): the moments and where the minimum and
+    maximum are."""
+    stats = _stats(segment)
     if lower_only:
         stats.update(dict.fromkeys(_HIGHER_MOMENTS, math.nan))
-    unscaled = "P" in flags
     # The places of V_min and V_max, which leave out NaN and INF as the
     # other statistics do (not of an INF in the wave).
     finite = np.isfinite(segment)
@@ -1253,37 +1350,7 @@ def op_wavestats(runtime, cursor, name) -> None:
         for dim, label in enumerate(_DIM_LABELS[: dims.ndims]):
             index = where[dim]
             stats[f"V_{prefix}{label}Loc"] = float(index if unscaled else dims.to_scale(dim, index))
-    stats.update(ranges)
-    for key, value in stats.items():
-        dict.__setitem__(runtime.variables, key, float(value))
-    if "Q" not in flags:
-        def show(keys):
-            parts = [f"{k}= {format_number(stats[k])};" for k in keys if k in stats]
-            if parts:
-                runtime.write("  " + " ".join(parts))
-
-        shown_labels = _DIM_LABELS[: dims.ndims]
-        show(("V_npnts", "V_numNaNs", "V_numINFs", "V_avg"))
-        show(("V_Sum",) if lower_only else ("V_Sum", "V_sdev", "V_sem"))
-        if not lower_only:
-            show(("V_rms", "V_adev", "V_skew", "V_kurt"))
-        show(("V_minloc", "V_min", "V_maxloc", "V_max"))
-        show(tuple(f"V_{prefix}{label}Loc" for label in shown_labels for prefix in ("min", "max")))
-        show(tuple(f"V_{end}{label}" for label in shown_labels for end in ("start", "end")
-                   if label == "Row" or rmd))
-    if "W" in flags:
-        # The confidence interval of the mean at significance /ALPH (0.05).
-        alpha = flags.number("ALPH", 0.05)
-        count = stats["V_npnts"]
-        stats["meanL1"] = stats["meanL2"] = math.nan
-        if count > 1 and not lower_only and 0.0 < alpha < 1.0:
-            from scipy.stats import t as student_t
-
-            reach = float(student_t.ppf(1.0 - alpha / 2.0, count - 1)) * stats["V_sem"]
-            stats["meanL1"] = stats["V_avg"] - reach
-            stats["meanL2"] = stats["V_avg"] + reach
-        column = np.array([stats[key] for key in _M_WAVESTATS_ROWS], dtype=np.float64)
-        runtime.create_wave(runtime.current_folder(), "M_WaveStats", runtime.new_data((column.size,), np.float64, values=column))
+    return stats
 
 
 def _range_ends(runtime, cursor, dims: Dims, count: int, spec) -> tuple[int, int]:
@@ -2122,70 +2189,226 @@ def op_matrixtranspose(runtime, cursor, name) -> None:
         _store(runtime, item, data)
 
 
-@operation("FFT", summary="FFT [/MAG /MAGS /REAL /OUT=2..5 /DEST=d /ROWS /COLS /WINF=Hanning] wave")
+def _fourier_destination(runtime, cursor, flags, item, default: str | None):
+    """(folder, name) of an FFT or IFFT result: /DEST, else ``default`` in
+    the current data folder, else None to overwrite the source wave."""
+    dest_node = flags.name_node("DEST")
+    if dest_node is not None:
+        folder, dest_name = cursor.target(dest_node)
+        existing = runtime.find_wave(dest_name, folder, alias=False)
+        if existing is not None and existing.item_id == item.item_id:
+            raise IgorError(f"{cursor.name}: the destination cannot be the source wave")
+        return folder, dest_name
+    if default is None:
+        return None
+    return runtime.current_folder(), default
+
+
+def _fourier_store(runtime, item, destination, data) -> None:
+    if destination is None:
+        _store(runtime, item, data)
+    else:
+        runtime.create_wave(destination[0], destination[1], data, overwrite=True)
+
+
+def _fourier_rows_cols(flags, name: str, dims) -> int | None:
+    """The one axis /COLS (rows: along each column) or /ROWS (along each
+    row) transforms, or None for every dimension."""
+    chosen = [flag for flag in ("ROWS", "COLS") if flag in flags]
+    if not chosen:
+        return None
+    if len(chosen) > 1:
+        raise IgorError(f"{name}: /ROWS or /COLS, not both")
+    if dims.ndims != 2:
+        raise IgorError(f"{name}: /ROWS and /COLS are for 2D waves")
+    return 1 if chosen[0] == "ROWS" else 0
+
+
+@operation(
+    "FFT",
+    summary="FFT [/OUT=1…7 /MAG /MAGS /REAL /DEST=d /PAD={n,…} /RP=[a,b] /RX=(x1,x2) "
+    "/WINF=window /ROWS /COLS /Z] wave",
+    flags="FREE HCC HCS",
+)
 def op_fft(runtime, cursor, name) -> None:
+    """Igor's FFT (see igor_fourier for the definition): a complex result by
+    default (/OUT=1), the real part, magnitude, its square, the phase or the
+    scaled magnitude (squared) with /OUT=2…7. Without flags (or with /Z
+    only) the result replaces the wave, as in Igor; with others it goes to
+    W_FFT (1D) or M_FFT unless /DEST. Each transformed dimension gets the
+    step 1/(N·dx), from 0 or centred on 0 where rotated, and conjugate
+    units (s ↔ Hz, m ↔ m^-1)."""
+    from pyathina import igor_fourier as fourier
+
     flags = cursor.flags()
     item = cursor.wave()
     cursor.end()
-    out = int(flags.number("OUT", 1))
-    if "MAG" in flags:
-        out = 3
-    if "MAGS" in flags:
-        out = 4
-    if "REAL" in flags:
-        out = 2
-    if out in (1,):
-        raise IgorError(
-            "FFT: athina waves are real; use /MAG, /MAGS, /REAL or /OUT=2..7 (magnitude, phase, …)"
-        )
+    if "HCC" in flags or "HCS" in flags:
+        raise IgorError("FFT: the hypercomplex transforms (/HCC, /HCS) are not available in athina")
+    if "FREE" in flags:
+        raise IgorError("FFT: /FREE is for user functions; give the result a name with /DEST")
+    convenience = [mode for flag, mode in (("REAL", 2), ("MAG", 3), ("MAGS", 4)) if flag in flags]
+    if len(convenience) > 1:
+        raise IgorError("FFT: /REAL, /MAG and /MAGS go one at a time")
+    out = flags.number("OUT")
+    if out is None:
+        out = convenience[0] if convenience else 1
+    if out not in (1, 2, 3, 4, 5, 6, 7):
+        raise IgorError("FFT: /OUT is 1 (complex) to 7")
+    out = int(out)
     wave = runtime.read(item)
     dims = dims_of(wave)
-    igor = _to_igor_array(np.asarray(wave.values, dtype=np.float64), dims)
-    if igor.shape[0] % 2:
-        raise IgorError("FFT: the number of rows must be even")
-    window = flags.string("WINF")
-    if window:
-        windows = {"hanning": np.hanning, "hamming": np.hamming, "blackman": np.blackman, "bartlett": np.bartlett}
-        maker = windows.get(window.casefold())
-        if maker is None:
-            raise IgorError(f"FFT: window {window} is not available (Hanning, Hamming, Blackman, Bartlett)")
-        igor = igor * maker(igor.shape[0]).reshape((-1,) + (1,) * (igor.ndim - 1))
-    if igor.ndim == 1 or "ROWS" in flags:
-        spectrum = np.fft.rfft(igor, axis=0)
-        shift_dims: tuple = ()
-    elif "COLS" in flags:
-        spectrum = np.fft.fft(igor, axis=1)
-        shift_dims = (1,)
-    else:
-        spectrum = np.fft.rfftn(igor, axes=tuple(range(igor.ndim)))
-        shift_dims = tuple(range(1, igor.ndim))
-    if shift_dims:
-        spectrum = np.fft.fftshift(spectrum, axes=shift_dims)
-    count = igor.shape[0]
+    along = _fourier_rows_cols(flags, "FFT", dims)
+    if along is not None and flags.name_node("DEST") is None:
+        raise IgorError("FFT: /ROWS and /COLS need /DEST")
+    values = _to_igor_array(np.asarray(wave.values), dims)
+    double = values.dtype in (np.float64, np.complex128)
+    starts = [dims.scaling(dim)[0] for dim in range(dims.ndims)]
+    deltas = [dims.scaling(dim)[1] or 1.0 for dim in range(dims.ndims)]
+    segment = flags.ranges("RP") or flags.ranges("RX")
+    if segment:
+        if dims.ndims != 1:
+            raise IgorError("FFT: /RP and /RX are for 1D waves")
+        first, last = sorted(_range_ends(runtime, cursor, dims, values.size, segment[0]))
+        first, last = max(first, 0), min(last, values.size - 1)
+        values = values[first:last + 1]
+        starts[0] = float(dims.to_scale(0, first))
+        if values.size < 4 or values.size % 2:
+            raise IgorError("FFT: the range needs an even number of points, four or more")
+    if not np.all(np.isfinite(values)):
+        raise IgorError("FFT: the wave holds NaN or INF values")
+    kind = flags.string("WINF")
+    if kind:
+        if dims.ndims != 1:
+            raise IgorError("FFT: /WINF is for 1D waves")
+        try:
+            values = values * fourier.window(kind, values.shape[0])
+        except ValueError:
+            raise IgorError(
+                f"FFT: no window named {kind} (" + ", ".join(fourier.window_names()) + ")"
+            ) from None
+    pad = flags.numbers("PAD")
+    if pad:
+        if len(pad) > values.ndim:
+            raise IgorError(f"FFT: /PAD gives {len(pad)} sizes for a wave of {values.ndim} dimensions")
+        widths = []
+        for dim, size in enumerate(values.shape):
+            target = int(pad[dim]) if dim < len(pad) else size
+            if target < size:
+                raise IgorError("FFT: /PAD sizes cannot be smaller than the wave's")
+            widths.append((0, target - size))
+        values = np.pad(values, widths)
+    axes = tuple(range(values.ndim)) if along is None else (along,)
+    is_complex = np.iscomplexobj(values)
+    if not is_complex and values.shape[axes[0]] % 2:
+        what = "columns" if along == 1 else "rows"
+        raise IgorError(f"FFT: the number of {what} of a real wave must be even")
+    if values.shape[axes[0]] < 2 or values.size < 4:
+        raise IgorError("FFT: the wave needs four points or more")
+    sizes = values.shape
+    spectrum, rotated = fourier.fft(values, axes, rotate="Z" not in flags)
     with np.errstate(all="ignore"):
-        result = {
-            2: spectrum.real,
-            3: np.abs(spectrum),
-            4: np.abs(spectrum) ** 2,
-            5: np.angle(spectrum),
-            6: np.abs(spectrum) * (2.0 / count),
-            7: (np.abs(spectrum) * (2.0 / count)) ** 2,
-        }.get(out)
-    if result is None:
-        raise IgorError("FFT: /OUT must be 2 to 7")
-    dest_node = flags.name_node("DEST")
-    folder, dest_name = cursor.target(dest_node) if dest_node is not None else (
-        runtime.current_folder(), "W_FFT" if igor.ndim == 1 else "M_FFT"
-    )
-    data = runtime.new_data(result.shape, np.float64 if wave.dtype == np.float64 else np.float32, values=_from_igor_array(result))
+        if out == 1:
+            result = spectrum
+        elif out == 2:
+            result = spectrum.real
+        elif out == 3:
+            result = np.abs(spectrum)
+        elif out == 4:
+            result = np.abs(spectrum) ** 2
+        elif out == 5:
+            result = np.angle(spectrum)
+        else:
+            power = fourier.scaled_power(spectrum, None if is_complex else axes[0])
+            result = np.sqrt(power) if out == 6 else power
+    if out == 1:
+        dtype = np.complex128 if double else np.complex64
+    else:
+        dtype = np.float64 if double else np.float32
+    data = runtime.new_data(result.shape, dtype, values=_from_igor_array(result))
     new_dims = Dims(data)
     for dim in range(new_dims.ndims):
-        _, delta = dims.scaling(dim) if dim < dims.ndims else (0.0, 1.0)
-        size = igor.shape[dim] if dim < igor.ndim else 1
-        step = 1.0 / (size * (delta or 1.0))
-        start = 0.0 if dim not in shift_dims else -step * (new_dims.sizes[dim] // 2)
-        data = _set_coords(data, new_dims.name(dim), start + step * np.arange(new_dims.sizes[dim]))
-    runtime.create_wave(folder, dest_name, data, overwrite=True)
+        count = result.shape[dim]
+        if dim in axes:
+            step = 1.0 / (sizes[dim] * deltas[dim])
+            start = -step * (count // 2) if dim in rotated else 0.0
+            data = _set_coords(
+                data, new_dims.name(dim), start + step * np.arange(count),
+                units=fourier.conjugate_units(dims.units(dim)), delta=step,
+            )
+        else:  # not transformed: as they were
+            data = _set_coords(
+                data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
+            )
+    data.attrs = dict(wave.xr.attrs)
+    only_z = set(flags.values) <= {"Z"}
+    default = None if only_z else ("W_FFT" if values.ndim == 1 else "M_FFT")
+    _fourier_store(runtime, item, _fourier_destination(runtime, cursor, flags, item, default), data)
+
+
+@operation("IFFT", summary="IFFT [/C /R /Z /DEST=d /ROWS /COLS] wave", flags="FREE")
+def op_ifft(runtime, cursor, name) -> None:
+    """Igor's IFFT (igor_fourier), as Igor 9.05 gives it: a real result of
+    2·(N−1) points by default, reading the wave as the non-negative
+    frequencies of real values; a complex result of N points for a 1D wave
+    of 2^n points (unless /R) or with /C. The dimensions an FFT centres are
+    rotated back by N/2 first, whatever the scaling (unless /Z). Each
+    transformed dimension gets the step 1/(points·dx) from 0 and the
+    conjugate units (Hz → s, 1/m → m). The result replaces the wave unless
+    /DEST (/ROWS: M_RowFFT, /COLS: M_ColFFT)."""
+    from pyathina import igor_fourier as fourier
+
+    flags = cursor.flags()
+    item = cursor.wave()
+    cursor.end()
+    if "FREE" in flags:
+        raise IgorError("IFFT: /FREE is for user functions; give the result a name with /DEST")
+    if "C" in flags and "R" in flags:
+        raise IgorError("IFFT: /C or /R, not both")
+    wave = runtime.read(item)
+    dims = dims_of(wave)
+    along = _fourier_rows_cols(flags, "IFFT", dims)
+    values = _to_igor_array(np.asarray(wave.values), dims)
+    if not np.iscomplexobj(values):
+        raise IgorError("IFFT: the wave must be complex (an FFT's result)")
+    if not np.all(np.isfinite(values)):
+        raise IgorError("IFFT: the wave holds NaN or INF values")
+    axes = tuple(range(values.ndim)) if along is None else (along,)
+    if along is None:
+        count = values.shape[0]
+        power_of_two = dims.ndims == 1 and count > 0 and count & (count - 1) == 0
+        complex_result = "C" in flags or (power_of_two and "R" not in flags)
+    else:
+        complex_result = "C" in flags
+    deltas = [dims.scaling(dim)[1] or 1.0 for dim in range(dims.ndims)]
+    # Igor rotates back whatever the first point's x (its IFFT page says
+    # only when it is not 0; Igor 9.05 does it for x = 0 too).
+    unrotate = () if "Z" in flags else (axes if complex_result else axes[1:])
+    if not complex_result and values.shape[axes[0]] < 2:
+        raise IgorError("IFFT: a real result needs two points or more")
+    result = fourier.ifft(values, axes, real_result=not complex_result, unrotate=unrotate)
+    double = values.dtype == np.complex128
+    if complex_result:
+        dtype = np.complex128 if double else np.complex64
+    else:
+        dtype = np.float64 if double else np.float32
+    data = runtime.new_data(result.shape, dtype, values=_from_igor_array(result))
+    new_dims = Dims(data)
+    for dim in range(new_dims.ndims):
+        count = result.shape[dim]
+        if dim in axes:
+            step = 1.0 / (count * deltas[dim])
+            data = _set_coords(
+                data, new_dims.name(dim), step * np.arange(count),
+                units=fourier.conjugate_units(dims.units(dim)), delta=step,
+            )
+        else:  # not transformed: as they were
+            data = _set_coords(
+                data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
+            )
+    data.attrs = dict(wave.xr.attrs)
+    default = {None: None, 1: "M_RowFFT", 0: "M_ColFFT"}[along]
+    _fourier_store(runtime, item, _fourier_destination(runtime, cursor, flags, item, default), data)
 
 
 @operation("SplitString", summary="SplitString /E=regex str, s1, s2, …")
@@ -2238,11 +2461,11 @@ def op_setrandomseed(runtime, cursor, name) -> None:
 # Common Igor operations athina does not provide: a clear message instead
 # of a syntax error.
 UNSUPPORTED = (
-    "Resample Interpolate2 Interpolate3D Loess CurveFit FuncFit FuncFitMD IFFT Convolve Correlate "
+    "Resample Interpolate2 Interpolate3D Loess CurveFit FuncFit FuncFitMD Convolve Correlate "
     "FilterFIR FilterIIR Hanning WindowFunction ImageInterpolate ImageRotate ImageRegistration "
     "ImageThreshold ImageAnalyzeParticles ImageEdgeDetection ImageMorphology ImageGenerateROIMask "
-    "ImageLineProfile ImageSave ImageLoad LoadWave Save SaveExperiment LoadData HDF5LoadData ModifyGraph "
-    "SetAxis Label Legend TextBox Tag ModifyImage ColorScale RemoveFromGraph DoWindow KillWindow "
+    "ImageLineProfile ImageSave ImageLoad LoadWave Save SaveExperiment LoadData HDF5LoadData "
+    "SetAxis Label Legend TextBox Tag ColorScale RemoveFromGraph DoWindow KillWindow "
     "MoveWindow NewLayout AppendToLayout Notebook NewPanel Button Slider PopupMenu SetVariable "
     "ValDisplay PulseStats StatsLinearRegression Optimize FindRoots MatrixMultiply MatrixInverse "
     "MatrixEigenV MatrixSVD MatrixLUD SplitWave WaveTransform SetDimLabel CopyDimLabels Cursor "
@@ -2372,6 +2595,91 @@ def op_display(runtime, cursor, name) -> None:
 @operation("NewImage", "AppendToGraph", "AppendImage", summary="NewImage image; AppendToGraph/AppendImage open a viewer", any_flags=True)
 def op_newimage(runtime, cursor, name) -> None:
     _display(runtime, cursor, name)
+
+
+def _complex_view_request(runtime, item, kind: str, view: str, name: str, what: str) -> None:
+    try:
+        count = runtime.session.set_complex_view(item, kind, view)
+    except RuntimeError as error:
+        raise IgorError(f"{name}: {error}") from error
+    if not count:
+        raise IgorError(f"{name}: no window shows {what} (Display it first)")
+
+
+@operation(
+    "ModifyImage",
+    summary="ModifyImage image, imCmplxMode=m (0 magnitude, 1 real, 2 imaginary, 3 phase; "
+    "athina takes imCmplxMode only)",
+)
+def op_modifyimage(runtime, cursor, name) -> None:
+    """What the image windows of a complex wave show (Igor's imCmplxMode:
+    0 magnitude, 1 real part, 2 imaginary part, 3 phase in radians). Igor's
+    other image settings are not available."""
+    cursor.flags()
+    item = cursor.wave()
+    if cursor.tok.is_op("#"):
+        cursor.parser.advance()
+        cursor.number()  # an instance number: athina has one image per window
+    modes = []
+    while cursor.accept(","):
+        keyword = cursor.word("a keyword")
+        if keyword.casefold() != "imcmplxmode":
+            raise IgorError(f"ModifyImage: athina takes imCmplxMode only, not {keyword}")
+        cursor.expect("=", "'='")
+        value = cursor.number()
+        if value not in (0, 1, 2, 3):
+            raise IgorError("ModifyImage: imCmplxMode is 0 (magnitude), 1 (real), 2 (imaginary) or 3 (phase)")
+        modes.append(int(value))
+    cursor.end()
+    if not modes:
+        raise IgorError("ModifyImage: give imCmplxMode=m")
+    if item.profile is not None:
+        raise IgorError(f"ModifyImage: '{item.name}' is not an image (ModifyGraph cmplxMode for curves)")
+    if not complex_data.is_complex(item.stack.data):
+        return  # Igor: no effect on real images
+    view = ("magnitude", "real", "imaginary", "phase")[modes[-1]]
+    _complex_view_request(runtime, item, "image", view, name, f"'{item.name}'")
+
+
+@operation(
+    "ModifyGraph",
+    summary="ModifyGraph cmplxMode[(trace)]=c (0 real and imaginary, 1 real, 2 imaginary, "
+    "3 magnitude, 4 phase; athina takes cmplxMode only)",
+)
+def op_modifygraph(runtime, cursor, name) -> None:
+    """What curve windows show of complex values (Igor's cmplxMode: 0 both
+    parts, 1 real, 2 imaginary, 3 magnitude, 4 phase in radians), for the
+    trace named or, without one, the front curve window. Igor's other graph
+    settings are not available."""
+    cursor.flags()
+    changes = []
+    while True:
+        keyword = cursor.word("a keyword")
+        if keyword.casefold() != "cmplxmode":
+            raise IgorError(f"ModifyGraph: athina takes cmplxMode only, not {keyword}")
+        trace = None
+        if cursor.accept("("):
+            trace = cursor.wave()
+            if cursor.tok.is_op("#"):
+                cursor.parser.advance()
+                cursor.number()  # an instance: athina has one curve per window
+            cursor.expect(")", "')'")
+        cursor.expect("=", "'='")
+        value = cursor.number()
+        if value not in (0, 1, 2, 3, 4):
+            raise IgorError(
+                "ModifyGraph: cmplxMode is 0 (real and imaginary), 1 (real), 2 (imaginary), "
+                "3 (magnitude) or 4 (phase)"
+            )
+        changes.append((trace, complex_data.CURVE_VIEWS[int(value)]))
+        if not cursor.accept(","):
+            break
+    cursor.end()
+    for trace, view in changes:
+        if trace is not None and trace.profile is None:
+            raise IgorError(f"ModifyGraph: '{trace.name}' is not a curve (ModifyImage imCmplxMode for images)")
+        what = f"'{trace.name}'" if trace is not None else "a curve in front"
+        _complex_view_request(runtime, trace, "curve", view, name, what)
 
 
 @operation("Edit", summary="Edit wave, … (opens Edit data)", any_flags=True)

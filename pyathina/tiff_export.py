@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import tifffile
 
+from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
 
 
@@ -44,7 +45,11 @@ def export_image_item_tiff(
     *,
     frame_index: int | None = None,
     dpi: int = 300,
+    part: complex_data.ShownPart | None = None,
 ) -> Path:
+    """The values of a dataset (or of one frame) as a TIFF file. TIFF holds
+    real values: of complex values ``part`` is written (the part an image
+    window shows), and the file's metadata says which."""
     if item.stack is None:
         raise ValueError("The selected dataset is not an image stack.")
     destination = Path(path).expanduser()
@@ -52,12 +57,21 @@ def export_image_item_tiff(
     # from the current chunk.
     stack = item.full_stack if frame_index is None else item.stack
     data_array = stack.data_array
-    data = np.asarray(stack.data)
+    data = stack.data
     axes = "TZYX" if stack.is_4d else "ZYX"
     if frame_index is not None:
         index = max(0, min(int(frame_index), stack.n_images - 1))
         data = data[index]
         axes = "YX"
+    data = np.asarray(data)
+    attrs = dict(data_array.attrs)
+    if complex_data.is_complex(data):
+        if part is None:
+            raise ValueError(
+                "TIFF holds real values: give the part of the complex values to write."
+            )
+        data = part.values(data)
+        attrs = part.attrs(attrs)
     metadata = {
         "axes": axes,
         "pyathina_tiff_export": TIFF_EXPORT_VERSION,
@@ -74,7 +88,12 @@ def export_image_item_tiff(
         "kind": item.kind,
         "source_path": stack.source_path,
         "data_array_name": data_array.name,
-        "attrs": _metadata_value(dict(data_array.attrs)),
+        **(
+            {"complex_part": part.record()}
+            if part is not None and complex_data.is_complex(stack.data)
+            else {}
+        ),
+        "attrs": _metadata_value(attrs),
         "coordinates": {
             axis: {
                 "values": _metadata_value(

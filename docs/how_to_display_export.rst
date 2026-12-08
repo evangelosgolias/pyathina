@@ -191,7 +191,11 @@ processing:
 * stacks can be exported as multi-image TIFF, multi-page PDF, animated GIF, or
   animated WebP;
 * TIFF keeps numerical values, coordinates, and metadata;
-* rendered formats receive a JSON sidecar with metadata.
+* rendered formats receive a JSON sidecar with metadata;
+* complex datasets export the part their window shows (magnitude, real or
+  imaginary part, or phase), which the metadata records; experiment files
+  keep the complex values, and **Profile as TXT…** writes a complex curve's
+  real and imaginary parts as two columns.
 
 RGB and grayscale conversion
 ----------------------------

@@ -223,8 +223,7 @@ class ComplexWindowTests(MainWindowTestCase):
         shown, patcher = self._messages()
         with patcher:
             self.window.convert_active_rgb_to_grayscale()
-            self.window.export_image_dialog()
-        self.assertEqual(len(shown), 2)
+        self.assertEqual(len(shown), 1)
         for _title, text in shown:
             self.assertIn("obj holds complex values", text)
             self.assertIn("Extract to dataset", text)

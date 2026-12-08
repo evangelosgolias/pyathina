@@ -73,12 +73,16 @@ def export_profile_item_txt(
         _write_header(handle, "dimension", dimension)
         _write_header(handle, "axis_attrs", dict(coordinate.attrs))
         _write_header(handle, "metadata", dict(profile.attrs))
-        handle.write(f"{axis_label}\t{value_label}\n")
-        table = np.column_stack(
-            (
-                np.asarray(coordinate.values),
-                np.asarray(profile.values),
-            )
-        )
+        values = np.asarray(profile.values)
+        if np.iscomplexobj(values):
+            # As Igor saves a complex wave: real and imaginary columns (its
+            # tables name them wave.d.real and wave.d.imag).
+            _write_header(handle, "values", "complex")
+            handle.write(f"{axis_label}\t{value_label}.real\t{value_label}.imag\n")
+            columns = (np.asarray(coordinate.values), values.real, values.imag)
+        else:
+            handle.write(f"{axis_label}\t{value_label}\n")
+            columns = (np.asarray(coordinate.values), values)
+        table = np.column_stack(columns)
         np.savetxt(handle, table, delimiter="\t", fmt="%.17g")
     return destination

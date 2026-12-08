@@ -568,6 +568,42 @@ class IgorRuntime:
                     return item
         return None
 
+    def has_object(self, name: str, folder_id: str) -> bool:
+        """Whether a wave or data folder in ``folder_id`` is called ``name``
+        (any case)."""
+        if self.find_wave(name, folder_id, alias=False) is not None:
+            return True
+        key = str(name).casefold()
+        return any(folder.name.casefold() == key for folder in self.experiment.folders(folder_id))
+
+    def ref_location(self, node: "Ref", folder_id: str) -> tuple[str, str]:
+        """(folder id, name) of a name reference from ``folder_id``. athina
+        names may hold ``:`` (datasets named after an HDF5 path), which Igor
+        reads as folder separators: a quoted name with ``:`` names the object
+        called so when there is one, else it is a path (to a folder that
+        exists) or a new object's name."""
+        if node.literal:
+            if self.has_object(node.literal, folder_id):
+                return folder_id, node.literal
+            try:
+                folder = self.folder_from_path(node.folder, folder_id)
+            except IgorError:
+                return folder_id, node.literal
+            return folder, node.name
+        folder = self.folder_from_path(node.folder, folder_id) if node.folder else folder_id
+        return folder, node.name
+
+    def split_target(self, text: str, folder_id: str) -> tuple[str, str]:
+        """(folder id, name) of a ``$"…"`` string: the object called so in
+        ``folder_id`` when there is one (athina names may hold ``:``), else
+        an Igor path."""
+        text = str(text)
+        if ":" in text and self.has_object(text, folder_id):
+            return folder_id, text
+        prefix, leaf = self.split_name(text)
+        folder = self.folder_from_path(prefix, folder_id) if prefix else folder_id
+        return folder, leaf
+
     def split_name(self, text: str) -> tuple[str, str]:
         """``"root:sub:w"`` → (folder path, ``"w"``)."""
         text = str(text)
@@ -693,9 +729,14 @@ class IgorRuntime:
                 raise IgorError("$ needs a string expression")
             if not text:
                 raise IgorError("$ got an empty name")
-            prefix, leaf = self.split_name(text)
-            return self._resolve_name(leaf, prefix, quoted=True, ctx=ctx)
+            folder, leaf = self.split_target(text, ctx.folder_id)
+            item = self.find_wave(leaf, folder, alias=False)
+            return ("wave", item) if item is not None else ("new", folder, leaf)
         if isinstance(node, Ref):
+            if node.literal:
+                folder, leaf = self.ref_location(node, ctx.folder_id)
+                item = self.find_wave(leaf, folder, alias=False)
+                return ("wave", item) if item is not None else ("new", folder, leaf)
             return self._resolve_name(node.name, node.folder, quoted=node.quoted, ctx=ctx)
         if isinstance(node, Group):
             return self.resolve(node.expr, ctx)
@@ -746,6 +787,12 @@ class IgorRuntime:
         raise IgorError(f"cannot evaluate {type(node).__name__}")
 
     def lookup(self, node: Ref, ctx: Ctx):
+        if node.literal:
+            folder, name = self.ref_location(node, ctx.folder_id)
+            item = self.find_wave(name, folder, alias=False)
+            if item is None:
+                raise IgorError(f"no wave named '{name}' in {self.folder_text(folder)}")
+            return self.read(item)
         name = node.name
         key = name.casefold()
         if not node.quoted and not node.folder:
@@ -1704,7 +1751,6 @@ class IgorRuntime:
     def replace_data(self, item: ExperimentItem, data: xr.DataArray) -> ExperimentItem:
         """Replace an item's data (any shape); a profile becomes an image or
         the reverse by removing and adding it under the same name."""
-        _refuse_complex_profile(data)
         is_profile = item.profile is not None
         if (data.ndim == 1) == is_profile:
             self.console._replace(item, data)
@@ -1717,7 +1763,6 @@ class IgorRuntime:
         return self.add_wave(folder_id, name, data)
 
     def add_wave(self, folder_id: str, name: str, data) -> ExperimentItem:
-        _refuse_complex_profile(data)
         new = self.session.add(
             data,
             name=name,
@@ -1961,18 +2006,6 @@ def igor_regex(pattern: str) -> str:
         out.append("".join(body))
         index = position + 1
     return "".join(out)
-
-
-def _refuse_complex_profile(data) -> None:
-    """Complex values are images and stacks in athina; its profile windows
-    show real curves only, so a complex 1D wave is refused."""
-    values = data.data if isinstance(data, xr.DataArray) else np.asarray(data)
-    if np.ndim(values) == 1 and np.iscomplexobj(values):
-        raise IgorError(
-            "complex 1D waves (profiles) are not supported in athina yet: make "
-            "a 2D wave of one column, Make/C/N=(n,1), or keep the real and "
-            "imaginary parts as two waves"
-        )
 
 
 def _is_variable(value) -> bool:
@@ -2256,12 +2289,9 @@ class OpCursor:
             text = runtime.eval(node.expr, self.ctx)
             if not isinstance(text, str) or not text:
                 raise IgorError(f"{self.name}: $ needs a non-empty string")
-            prefix, leaf = runtime.split_name(text)
-            folder = runtime.folder_from_path(prefix, self.ctx.folder_id) if prefix else self.ctx.folder_id
-            return folder, leaf
+            return runtime.split_target(text, self.ctx.folder_id)
         if isinstance(node, Ref):
-            folder = runtime.folder_from_path(node.folder, self.ctx.folder_id) if node.folder else self.ctx.folder_id
-            return folder, node.name
+            return runtime.ref_location(node, self.ctx.folder_id)
         raise IgorError(f"{self.name}: expected a name")
 
     def wave(self, node: Node | None = None):

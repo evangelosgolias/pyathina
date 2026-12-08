@@ -139,43 +139,59 @@ def stack_thumbnail(stack: ImageStack) -> QPixmap:
 
 
 def profile_thumbnail(profile) -> QPixmap:
+    """A small picture of a curve; for complex values its real part, with
+    the imaginary part dashed (as a curve window first shows them)."""
     width, height = 260, 130
     pixmap = QPixmap(width, height)
     pixmap.fill(Qt.GlobalColor.white)
-    values = np.asarray(profile.values, dtype=np.float64)
+    raw = np.asarray(profile.values)
     axis = np.asarray(
         profile.coords[profile.dims[0]].values,
         dtype=np.float64,
     )
-    finite = np.isfinite(values) & np.isfinite(axis)
-    if np.count_nonzero(finite) < 2:
+    if complex_data.is_complex(raw):
+        traces = [
+            (np.asarray(raw.real, dtype=np.float64), Qt.PenStyle.SolidLine),
+            (np.asarray(raw.imag, dtype=np.float64), Qt.PenStyle.DashLine),
+        ]
+    else:
+        traces = [(np.asarray(raw, dtype=np.float64), Qt.PenStyle.SolidLine)]
+    kept = []
+    for values, style in traces:
+        finite = np.isfinite(values) & np.isfinite(axis)
+        if np.count_nonzero(finite) >= 2:
+            kept.append((axis[finite], values[finite], style))
+    if not kept:
         return pixmap
-    values = values[finite]
-    axis = axis[finite]
-    x_min, x_max = float(np.min(axis)), float(np.max(axis))
-    y_min, y_max = float(np.min(values)), float(np.max(values))
+    x_min = min(float(np.min(x)) for x, _values, _style in kept)
+    x_max = max(float(np.max(x)) for x, _values, _style in kept)
+    y_min = min(float(np.min(values)) for _x, values, _style in kept)
+    y_max = max(float(np.max(values)) for _x, values, _style in kept)
     x_span = x_max - x_min or 1.0
     y_span = y_max - y_min or 1.0
     margin = 8.0
-    points = [
-        QPointF(
-            margin
-            + (float(x) - x_min)
-            / x_span
-            * (width - 2.0 * margin),
-            height
-            - margin
-            - (float(y) - y_min)
-            / y_span
-            * (height - 2.0 * margin),
-        )
-        for x, y in zip(axis, values)
-    ]
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(QPen(Qt.GlobalColor.black, 2))
-    for start, end in zip(points[:-1], points[1:]):
-        painter.drawLine(start, end)
+    for x_values, values, style in kept:
+        points = [
+            QPointF(
+                margin
+                + (float(x) - x_min)
+                / x_span
+                * (width - 2.0 * margin),
+                height
+                - margin
+                - (float(y) - y_min)
+                / y_span
+                * (height - 2.0 * margin),
+            )
+            for x, y in zip(x_values, values)
+        ]
+        pen = QPen(Qt.GlobalColor.black, 2)
+        pen.setStyle(style)
+        painter.setPen(pen)
+        for first, second in zip(points[:-1], points[1:]):
+            painter.drawLine(first, second)
     painter.end()
     return pixmap
 
@@ -411,6 +427,11 @@ def _metadata_dict(item: ExperimentItem) -> dict:
             "source_path": _item_source_path(item),
             "shape": tuple(data_array.shape),
             "dims": tuple(data_array.dims),
+            **(
+                {"values": f"complex ({data_array.dtype})"}
+                if complex_data.is_complex(data_array)
+                else {}
+            ),
             "coordinates": {
                 dim: {
                     "start": compact_number(data_array.coords[dim].values[0]),

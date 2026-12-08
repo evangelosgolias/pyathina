@@ -55,7 +55,13 @@ class _MonitorAwarePanelWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self.isVisible() and not self._fitting_to_screen:
+        # A zoomed size (Window > Zoom) is not the panel's own: kept, it
+        # filled the screen again at the next fit.
+        if (
+            self.isVisible()
+            and not self._fitting_to_screen
+            and not (self.isMaximized() or self.isFullScreen())
+        ):
             self._preferred_panel_size = QSize(event.size())
 
     def _screen_changed(self, screen) -> None:

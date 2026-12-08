@@ -491,7 +491,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Processing",
                 "Explore",
                 "Magnetism",
-                "Waves",
+                "Make/Edit data",
             ],
         )
 
@@ -668,7 +668,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Operations window (all tabs)", "1D data processing",
                 "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
-                "Explore datasets", "Magnetism", "STXM", "Waves", "-",
+                "Explore datasets", "Magnetism", "STXM", "Make/Edit data", "-",
                 "Spectral PCA / clusters", "Robust PCA background",
                 "Particle analysis", "-",
                 "Cleanup experiment...",

@@ -65,14 +65,17 @@ Imported image formats
 
 ``.h5xp``
    Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
-   notes, and available HDF5 attributes.
+   notes, and available HDF5 attributes. Complex waves, which Igor writes
+   with twice the rows (the real and imaginary parts of each value one after
+   the other, marked ``IGORComplexWave``), open complex.
 
 ``.pxp``
    Igor Pro packed experiments, browsed with their data folders. 1D waves
    become profiles; waves of two to four dimensions become image datasets
    (Igor's chunks become ``t``). Scaling, units, dimension labels, wave
-   notes and long wave names (Igor Pro 8 and later) are kept. Text, complex
-   and empty waves are left out: the status bar counts them and the browsed
+   notes and long wave names (Igor Pro 8 and later) are kept. Complex waves
+   stay complex (:ref:`complex-data`, :ref:`complex-curves`). Text and
+   empty waves are left out: the status bar counts them and the browsed
    experiment's ``igor_skipped_waves`` metadata lists them. Variables,
    procedures, notebooks and the history are not read. Experiments from
    older Igor versions and from PowerPC Macs open too.
@@ -82,7 +85,8 @@ Imported image formats
    frames and slices (ImageJ ``TZYX``) as 4D data. Four-dimensional files
    without a time axis (channels, for example) are not opened. Colour images
    become gray (see `Colour pictures`_). Exporting a 4D dataset as TIFF
-   writes all chunks (axes ``TZYX``).
+   writes all chunks (axes ``TZYX``). TIFF holds real values, so a complex
+   dataset exports the part its window shows (:ref:`complex-data`).
 
 ``.png``, ``.jpg``, ``.jpeg``, ``.gif``
    Pictures. The frames of an animated GIF or PNG become the layers of one
@@ -96,6 +100,8 @@ Imported image formats
 
 ``.ibw``
    Igor binary waves of two to four dimensions; Igor's chunks become ``t``.
+   Complex waves stay complex: complex64 images and complex128 curves
+   (complex integer waves too).
 
 Colour pictures
 ---------------

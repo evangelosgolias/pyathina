@@ -49,6 +49,18 @@ VIEW_TEXT = {
 }
 DEFAULT_VIEW = VIEWS[0]
 
+# What a curve window can show of complex values (Igor's cmplxMode 0…4,
+# in that order): both parts (the default, as in Igor), one part, the
+# magnitude or the phase.
+CURVE_VIEWS = ("real_imaginary", "real", "imaginary", "magnitude", "phase")
+CURVE_VIEW_TEXT = {
+    "real_imaginary": "Real + imaginary",
+    "real": "Real",
+    "imaginary": "Imaginary",
+    "magnitude": "Magnitude",
+    "phase": "Phase",
+}
+
 # What Extract can make of complex values, each a real dataset.
 COMPONENTS = ("magnitude", "magnitude_squared", "real", "imaginary", "phase")
 COMPONENT_TEXT = {
@@ -322,6 +334,11 @@ class ShownPart:
         and metadata, the values' units set as Extract sets them."""
         return part_stack(stack, self.part, degrees=self.degrees, unwrap=self.unwrap)
 
+    def attrs(self, attrs: dict) -> dict:
+        """Metadata of the complex values for this part: the units set as
+        Extract sets them."""
+        return part_attrs(attrs, self.part, degrees=self.degrees)
+
     def suffix(self) -> str:
         """The part in dataset names: ``phase``, ``phase_deg``, ``magnitude``…"""
         return extract_name("", self.part, degrees=self.degrees, unwrap=self.unwrap)[1:]
@@ -347,6 +364,24 @@ class ShownPart:
         return record
 
 
+def curve_part(view: str) -> ShownPart:
+    """The part of complex values a curve window's ``view``
+    (:data:`CURVE_VIEWS`) gives the tools: the real part when both parts
+    show, as Igor's cmplxMode 0 draws the real part first."""
+    if view not in CURVE_VIEWS:
+        raise ValueError(f"Unknown view {view!r}")
+    return ShownPart("real" if view == "real_imaginary" else view)
+
+
+def curve_values(values) -> np.ndarray:
+    """A curve's values as float64 to draw or measure: the real part of
+    complex values (the first part a curve shows), else the values."""
+    values = np.asarray(values)
+    if is_complex(values):
+        return np.asarray(values.real, dtype=np.float64)
+    return np.asarray(values, dtype=np.float64)
+
+
 def part_stack(
     stack: ImageStack,
     part: str,
@@ -358,17 +393,24 @@ def part_stack(
     axes (also a 4D stack's chunks) and metadata, for a tool that works on
     real values. The values' units are set as Extract sets them."""
     values = component(stack.data, part, degrees=degrees, unwrap=unwrap)
-    attrs = dict(stack.data_array.attrs)
-    units = str(attrs.get("units", "") or "").strip()
-    if part == "phase":
-        attrs["units"] = phase_units(degrees)
-    elif part == "magnitude_squared" and units:
-        attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
+    attrs = part_attrs(stack.data_array.attrs, part, degrees=degrees)
     data_array = stack.data_array.copy(deep=False, data=values)
     data_array.attrs = attrs
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
     result.chunk_info = getattr(stack, "chunk_info", None)
     return result
+
+
+def part_attrs(attrs, part: str, *, degrees: bool = False) -> dict:
+    """A copy of the metadata ``attrs`` of complex values for one part of
+    them: the phase in rad or °, the magnitude squared in units²."""
+    attrs = dict(attrs)
+    units = str(attrs.get("units", "") or "").strip()
+    if part == "phase":
+        attrs["units"] = phase_units(degrees)
+    elif part == "magnitude_squared" and units:
+        attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
+    return attrs
 
 
 def by_parts(function, stack: ImageStack) -> ImageStack:

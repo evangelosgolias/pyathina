@@ -1238,7 +1238,6 @@ class IgorEmulationTests(_ConsoleCase):
             ("Make/O/N=(2,3) m23 = p + 10*q; MatrixOp/O t = inv(m23)", "inv: needs a square matrix"),
             ("MatrixOp/O t = m23 x m23", "the left matrix has 3 columns and the right one 2 rows"),
             ("MatrixOp/O t = v . a3", "the two sides have 2 and 3 points"),
-            ("MatrixOp/O t = A * cmplx(0, 1)", "the result is complex"),
             ("MatrixOp/O t = chol(A - 9)", "the matrix is not positive definite"),
             ("MatrixOp/O t = sum(A) x", "MatrixOp: unexpected 'x'"),
             ("MatrixOp/O/Q t = A", "MatrixOp: unknown flag /Q"),
@@ -1525,7 +1524,9 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.igor("mt").shape, (3, 2))
         self.run_lines("Make/O/N=64 sig = sin(2*pi*4*p/64); FFT/MAG/DEST=spec sig")
         self.assertEqual(self.printed("Print numpnts(spec), WaveMax(spec), x2pnt(spec, 4/64)"), ["33  32  4"])
-        self.assertIn("athina waves are real", self.run_lines("FFT sig"))
+        # Without flags the wave itself becomes its (complex) transform.
+        self.assertEqual(self.run_lines("FFT sig"), "")
+        self.assertEqual(self.printed("Print numpnts(sig), WaveType(sig)"), ["33  3"])
         self.assertEqual(
             self.printed('SplitString/E="([a-z]+)([0-9]+)" "abc123", s1, s2; Print s1, s2, V_flag'),
             ["abc  123  2"],

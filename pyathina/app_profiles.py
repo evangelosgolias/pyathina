@@ -1113,9 +1113,9 @@ class LiveProfilesMixin:
             dimension = item.profile.dims[0]
             window.add_dropped_profile(
                 item.item_id,
-                item.name,
+                self._profile_part_name(item),
                 np.asarray(item.profile.coords[dimension].values),
-                np.asarray(item.profile.values),
+                self._profile_values(item),
             )
             added.append(item.name)
         if added:
@@ -2912,6 +2912,11 @@ class LiveProfilesMixin:
         item = self.experiment.get(window.item_id)
         if item is None or item.profile is None:
             return None
+        part = self._profile_part(item, window)
+        if part is not None:
+            # Complex values: the tool worked on the part shown, named so.
+            details = {**dict(details), "complex_part": part.record()}
+            result_name = f"{part.suffix()}_{result_name}"
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(result_values, dtype=np.float64)
         if x.ndim != 1 or values.shape != x.shape or x.size == 0:
@@ -3007,6 +3012,9 @@ class LiveProfilesMixin:
             for key, value in source.attrs.items()
             if key != PROFILE_OPERATION_METADATA_KEY
         }
+        part = details.get("complex_part") if isinstance(details, dict) else None
+        if isinstance(part, dict) and part.get("part") == "phase":
+            attrs["units"] = str(part.get("phase_units", "rad"))
         operation = deepcopy(dict(details))
         operation["input_profiles"] = deepcopy(inputs) if inputs else [
             {"variable": "w1", "item_id": item.item_id, "name": item.name}

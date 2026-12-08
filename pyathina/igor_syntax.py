@@ -163,11 +163,15 @@ class Str(Node):
 @dataclass
 class Ref(Node):
     """A name, optionally with a data folder path: ``w``, ``'a b'``,
-    ``root:sub:w`` (``folder="root:sub:"``)."""
+    ``root:sub:w`` (``folder="root:sub:"``). ``literal`` is a quoted name
+    with ``:`` in it as typed (``'file.h5:/entry/data'``): athina names may
+    hold ``:``, so it names that object when one is called so, and is read
+    as ``folder`` + ``name`` only otherwise."""
 
     name: str
     quoted: bool = False
     folder: str = ""
+    literal: str = ""
 
 
 @dataclass
@@ -557,9 +561,13 @@ class Parser:
                     self.advance()
                 continue
             if token.kind == "qname" and ":" in token.value and not folder:
-                # 'root:sub:wave' typed as one quoted name (athina extension).
+                # 'root:sub:wave' typed as one quoted name (athina extension),
+                # unless an object has that whole name (the runtime decides).
                 path, _, leaf = token.value.rstrip(":").rpartition(":")
-                return Ref(leaf, quoted=True, folder=path + ":" if path else "", pos=start)
+                return Ref(
+                    leaf, quoted=True, folder=path + ":" if path else "",
+                    literal=token.value, pos=start,
+                )
             return Ref(
                 token.value if token.kind == "qname" else token.text,
                 quoted=token.kind == "qname",

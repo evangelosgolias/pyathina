@@ -13,7 +13,7 @@ import h5py
 import numpy as np
 import xarray as xr
 
-from pyathina import ondemand
+from pyathina import complex_data, ondemand
 from pyathina.experiment import Experiment
 from pyathina.io import load_h5_dataset_stacks
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
@@ -189,9 +189,10 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
     experiment (``.pxp``).
 
     1D waves become profiles; 2D to 4D waves become image datasets, Igor's
-    chunks the chunk axis t. Scaling, units, dimension labels and the wave
-    note are kept as for ``.ibw`` files. Text, complex and empty waves are
-    left out and listed in ``experiment.metadata[IGOR_SKIPPED_WAVES_KEY]``
+    chunks the chunk axis t; complex waves stay complex. Scaling, units,
+    dimension labels and the wave note are kept as for ``.ibw`` files. Text
+    and empty waves are left out and listed in
+    ``experiment.metadata[IGOR_SKIPPED_WAVES_KEY]``
     (see :func:`skipped_waves_summary`); data folders without numeric waves
     are omitted. Variables, procedures, notebooks and the history are not
     read.
@@ -254,7 +255,7 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
 
 
 def skipped_waves_summary(experiment: Experiment) -> str:
-    """'not imported: 3 text waves, 1 complex wave' for the waves an Igor
+    """'not imported: 3 text waves, 1 empty wave' for the waves an Igor
     experiment import left out; empty when none were."""
     counts: dict[str, int] = {}
     for entry in experiment.metadata.get(IGOR_SKIPPED_WAVES_KEY, []):
@@ -344,12 +345,10 @@ def _import_packed_wave(
     wave = payload["wave"]
     name = _wave_name(b"", payload) or "wave"
     wave_path = f"{folder_path}:{_igor_path_name(name)}"
-    values = np.asarray(wave["wData"])
+    values = _wave_values(wave)
     wave_type = int(wave["wave_header"].get("type", 0))
     if wave_type == 0:
         reason = "text wave"
-    elif wave_type & _IGOR_COMPLEX_TYPE:
-        reason = "complex wave"
     elif not np.issubdtype(values.dtype, np.number):
         # Types igor2 does not decode: 64-bit integers, wave references.
         reason = "unsupported wave"
@@ -414,6 +413,24 @@ def load_ibw(path: str | Path) -> ImageStack | xr.DataArray:
     return _ibw_payload_to_stack(source, payload)
 
 
+def _wave_values(wave: dict[str, Any]) -> np.ndarray:
+    """The values of a binary wave: complex integer waves, which igor2 reads
+    as pairs of fields, as complex values (complex64 up to 16-bit integers,
+    complex128 for 32-bit ones)."""
+    values = wave["wData"]
+    if ondemand.is_on_demand(values):
+        return values
+    values = np.asarray(values)
+    names = values.dtype.names
+    if names is not None and set(names) == {"real", "imag"}:
+        dtype = complex_data.complex_dtype(values.dtype["real"])
+        result = np.empty(values.shape, dtype=dtype)
+        result.real = values["real"]
+        result.imag = values["imag"]
+        return result
+    return values
+
+
 def _ibw_payload_to_stack(
     source: Path,
     payload: dict[str, Any],
@@ -429,17 +446,16 @@ def _ibw_payload_to_stack(
     """
     version = int(payload.get("version", 0))
     wave = payload["wave"]
-    source_data = np.asarray(wave["wData"])
+    source_data = _wave_values(wave)
     if source_data.ndim not in {2, 3, 4}:
         raise ValueError(
             "Only 2D, 3D or 4D numeric Igor binary waves can be imported as images."
         )
     if not np.issubdtype(source_data.dtype, np.number):
         raise ValueError("Text Igor binary waves can not be imported as images.")
-    if np.iscomplexobj(source_data):
-        raise ValueError(
-            "Complex Igor binary waves can not be imported as image stacks."
-        )
+    if complex_data.is_complex(source_data):
+        # Complex values stay complex (complex64 for float32 images).
+        dtype = complex_data.complex_dtype(dtype)
 
     values = _igor_array_to_zyx(source_data)
     if ondemand.is_on_demand(values) and values.dtype == np.dtype(dtype):
@@ -488,13 +504,13 @@ def _ibw_payload_to_profile(
     ``igor_path`` as for :func:`_ibw_payload_to_stack`)."""
     version = int(payload.get("version", 0))
     wave = payload["wave"]
-    source_data = np.asarray(wave["wData"])
+    source_data = _wave_values(wave)
     if source_data.ndim != 1:
         raise ValueError("Only 1D Igor binary waves can be imported as profiles.")
     if not np.issubdtype(source_data.dtype, np.number):
         raise ValueError("Text Igor binary waves can not be imported as profiles.")
-    if np.iscomplexobj(source_data):
-        raise ValueError("Complex Igor binary waves can not be imported as profiles.")
+    if complex_data.is_complex(source_data):
+        dtype = complex_data.complex_dtype(dtype)  # complex128 for float64
 
     axis_info = _ibw_axis_info(wave, source_data.shape)
     wave_name = wave_name or _ibw_wave_name(source, payload)
@@ -941,6 +957,33 @@ def _is_dimension_scale(dataset: h5py.Dataset) -> bool:
     return _text(dataset.attrs.get("CLASS")).casefold() == "dimension_scale"
 
 
+def _h5_is_complex_wave(attrs: dict[str, Any]) -> bool:
+    """Whether Igor wrote this dataset from a complex wave: it marks one with
+    an IGORComplexWave attribute, and its IGORWaveType has the complex bit."""
+    if "IGORComplexWave" in attrs:
+        return True
+    wave_type = attrs.get("IGORWaveType")
+    try:
+        wave_type = int(np.asarray(wave_type).ravel()[0])
+    except (TypeError, ValueError, IndexError):
+        return False
+    # Text waves are 0, wave and data folder reference waves 16384 and 256.
+    return wave_type not in (0, 256, 16384) and bool(wave_type & _IGOR_COMPLEX_TYPE)
+
+
+def _h5_complex_values(values: np.ndarray) -> np.ndarray:
+    """A complex wave as Igor writes it to HDF5 ("as if its number of rows
+    were doubled": the real and imaginary parts of each value one after the
+    other down a column) back as complex values."""
+    if values.ndim == 0 or values.shape[0] % 2:
+        raise ValueError("A complex Igor wave in HDF5 has an even number of rows.")
+    dtype = complex_data.complex_dtype(values.dtype)
+    result = np.empty((values.shape[0] // 2, *values.shape[1:]), dtype=dtype)
+    result.real = values[0::2]
+    result.imag = values[1::2]
+    return result
+
+
 def _h5_wave_to_stack(
     dataset: h5py.Dataset,
     *,
@@ -948,8 +991,10 @@ def _h5_wave_to_stack(
     file_attrs: dict[str, Any],
 ) -> ImageStack:
     source_data = np.asarray(dataset)
-    data = _igor_array_to_zyx(source_data)
     attrs = _h5_attrs(dataset)
+    if _h5_is_complex_wave(attrs) and not complex_data.is_complex(source_data):
+        source_data = _h5_complex_values(source_data)
+    data = _igor_array_to_zyx(source_data)
     axis_info = _h5_axis_info(dataset, source_data.shape, attrs)
     metadata = {
         IGOR_SOURCE_FORMAT_KEY: "igor_h5xp",

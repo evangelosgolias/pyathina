@@ -332,7 +332,7 @@ class SumRulesMixin:
                     else np.arange(profile.size),
                     dtype=np.float64,
                 )
-                values = np.asarray(profile.values, dtype=np.float64)
+                values = self._profile_values(item)
                 labels.append(self._profile_axis_label(profile))
             curves.append((x, values))
             record[variable] = {

@@ -25,6 +25,7 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     QSize,
+    QThread,
     QTimer,
     Qt,
 )
@@ -315,7 +316,7 @@ OPERATIONS_MENU_TITLES = {
     "explore_images": "Explore datasets",
     "xmcd": "Magnetism",
     "stxm": "STXM",
-    "waves": "Waves",
+    "waves": "Make/Edit data",
 }
 # The Plot menu: (section title, ((command id, menu text), ...)). Each entry
 # runs that command, shows its current shortcut and greys out when the
@@ -545,6 +546,9 @@ class MainWindow(
             lambda item: self.show_data_editor(item.item_id)
         )
         self.script_session.edit_requested = self._script_change_bridge.edit.emit
+        # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
+        # console runs in this thread).
+        self.script_session.complex_view_requested = self._console_complex_view
         self.python_console_window: PythonConsoleWindow | None = None
         self.jupyter_kernel = JupyterKernelController(self.script_session)
 
@@ -2330,6 +2334,8 @@ class MainWindow(
                 "view_range": self._view_range_state(
                     window.plot_widget.plotItem.vb.viewRange()
                 ),
+                # Complex curves: what the window shows of them.
+                **({"curve_view": window.curve_view} if window.is_complex else {}),
             }
             for profile_id, window in self._all_saved_profile_entries()
             if window.isVisible()
@@ -3396,15 +3402,17 @@ class MainWindow(
                 "Select an image dataset or activate an image window first.",
             )
             return False
-        if self._refuse_complex([item], "Export image"):
-            return False
         assert item.stack is not None
         display = self.stack_display_windows.get(item.item_id)
         current_index = display.current_index if display is not None else 0
+        # Complex values: TIFF and pictures hold real values, so the part the
+        # window shows is exported (the magnitude without a window).
+        part = self._shown_part(item, display)
         dialog = DatasetImageExportDialog(
             self._export_initial_path(item, ".tiff"),
             stack_size=item.stack.n_images,
             current_index=current_index,
+            complex_part=part.text() if part is not None else "",
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -3420,6 +3428,7 @@ class MainWindow(
                 scope=scope,
                 frame_index=current_index,
                 dpi=dpi,
+                part=part,
             )
         except Exception as exc:
             logger.exception("Image export failed")
@@ -3429,8 +3438,9 @@ class MainWindow(
             "export/last_directory",
             str(destination.parent),
         )
+        part_text = f" ({part.text()})" if part is not None else ""
         self.statusBar().showMessage(
-            f"Exported {item.name} to {destination.name}"
+            f"Exported {item.name}{part_text} to {destination.name}"
         )
         return True
 
@@ -6165,7 +6175,7 @@ class MainWindow(
         reference: ExperimentItem,
     ) -> np.ndarray:
         if reference.profile is not None:
-            return np.asarray(reference.profile.values, dtype=np.float64)
+            return self._profile_values(reference)
         if reference.stack is not None:
             data = np.asarray(reference.stack.data, dtype=np.float64)
             squeezed = np.squeeze(data)
@@ -8346,7 +8356,7 @@ class MainWindow(
             axis = profile.dims[0]
             coords = profile.coords[axis] if axis in profile.coords else None
             values = match_i0_spectrum(
-                profile.values,
+                self._profile_values(reference),
                 None if coords is None else coords.values,
                 "" if coords is None else str(coords.attrs.get("units", "")),
                 target.stack,
@@ -10008,6 +10018,59 @@ class MainWindow(
             unwrap=display.unwrap_phase,
         )
 
+    def _console_complex_view(self, item, kind: str, view: str) -> int:
+        """Igor's ModifyImage imCmplxMode (``kind`` "image") and ModifyGraph
+        cmplxMode ("curve") from the console: the windows of ``item`` (a
+        curve's: without one, the front curve window) show its complex
+        values as ``view``. Returns how many windows show it."""
+        if QThread.currentThread() is not self.thread():
+            raise RuntimeError("Showing complex values needs the athina window's thread.")
+        if kind == "image":
+            if item is None:
+                return 0
+            windows = self._stack_displays_for_item(item.item_id)
+            for window in windows:
+                # Igor's modes show the phase in radians, wrapped.
+                window.set_phase_degrees(False)
+                window.set_unwrap_phase(False)
+                window.set_complex_view(view)
+            return len(windows)
+        if item is not None:
+            windows = self._saved_profile_viewers_for_item(item.item_id)
+        else:
+            target = self._one_d_operations_target
+            windows = [target] if isinstance(target, SavedProfileWindow) else []
+        for window in windows:
+            window.set_curve_view(view)
+        return len(windows)
+
+    def _profile_part(self, item, window=None) -> complex_data.ShownPart | None:
+        """None for a real curve. For complex values, the part a tool that
+        works on real values takes: the one ``window`` shows (else the
+        curve's first window; the real part without one, as a curve shows
+        the real part first)."""
+        profile = getattr(item, "profile", None)
+        if profile is None or not complex_data.is_complex(profile):
+            return None
+        if window is None or not callable(getattr(window, "shown_part", None)):
+            window = self._saved_profile_viewer_for_item(item.item_id)
+        part = window.shown_part() if window is not None else None
+        return part if part is not None else complex_data.ShownPart("real")
+
+    def _profile_values(self, item, window=None) -> np.ndarray:
+        """A curve's values (float64) for a tool that works on real values:
+        for complex values the part :meth:`_profile_part` names."""
+        part = self._profile_part(item, window)
+        if part is None:
+            return np.asarray(item.profile.values, dtype=np.float64)
+        return np.asarray(part.values(item.profile.values), dtype=np.float64)
+
+    def _profile_part_name(self, item, window=None) -> str:
+        """A curve's name, with the part a real-valued tool took of complex
+        values (``wave_real``), for the names of its results."""
+        part = self._profile_part(item, window)
+        return item.name if part is None else f"{item.name}_{part.suffix()}"
+
     def _values_stack(self, item, display=None) -> ImageStack:
         """The stack a tool that works on real values reads: the item's
         own, or for complex data the part its window shows (kept while it
@@ -10399,7 +10462,7 @@ class MainWindow(
         window.show_guide_for(term)
 
     def open_waves_dialog(self, key: str) -> bool:
-        """The Waves tab: open the dialog of Igor's Data-menu operation
+        """The Make/Edit data tab: open the dialog of Igor's Data-menu operation
         ``key`` (waves_dialogs.DIALOGS), or athina's scaling dialog for
         Change scaling…. True when it was accepted."""
         if key == "scaling":
@@ -10424,7 +10487,7 @@ class MainWindow(
         return dialog.exec() == QDialog.DialogCode.Accepted
 
     def _update_waves_target(self, *_args) -> None:
-        """The Waves tab's line: the current data folder and the waves
+        """The Make/Edit data tab's line: the current data folder and the waves
         selected in the Data Browser."""
         processing = getattr(self, "processing", None)
         if processing is None or not hasattr(processing, "set_waves_target"):

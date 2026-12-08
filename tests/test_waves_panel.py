@@ -1,4 +1,4 @@
-"""The Waves tab (Igor's Data menu): the console operations it needs
+"""The Make/Edit data tab (Igor's Data menu): the console operations it needs
 (complex Make and Redimension, Unwrap, SplitWave, Test), the commands its
 dialogs build, and how Do It, To Console and Help reach the console.
 Expected values follow Igor's documentation and its examples, worked out
@@ -72,9 +72,17 @@ class ComplexMakeRedimensionTests(_Console):
         self.run_lines("Make/C/D/N=(2,2) zd")
         self.assertEqual(self.igor("zd").dtype, np.complex128)
         self.assertIn("complex integer waves", self.run_lines("Make/C/I/N=(2,2) zi"))
-        # Profiles are real curves in athina.
-        self.assertIn("complex 1D waves", self.run_lines("Make/C/N=5 line"))
-        self.assertEqual([item.name for item in self.experiment.items()], ["z", "zd"])
+        # Complex curves (1D waves) too.
+        self.assertEqual(self.run_lines("Make/C/N=5 line = cmplx(p, 2*p)"), "")
+        line = self.igor("line")
+        self.assertEqual(line.dtype, np.complex64)
+        np.testing.assert_array_equal(line, np.arange(5) * (1 + 2j))
+        self.assertEqual([item.name for item in self.experiment.items()], ["z", "zd", "line"])
+        self.run_lines("Redimension/R line")
+        np.testing.assert_array_equal(self.igor("line"), np.arange(5))
+        self.run_lines("Redimension/C/D line", "line = cmplx(0, p)")
+        np.testing.assert_array_equal(self.igor("line"), 1j * np.arange(5))
+        self.assertEqual(self.igor("line").dtype, np.complex128)
 
     def test_redimension_between_real_and_complex(self) -> None:
         self.run_lines("Make/N=(3,2) a = p + 10*q", "Redimension/C a")
@@ -91,6 +99,34 @@ class ComplexMakeRedimensionTests(_Console):
         self.assertIn("not both", self.run_lines("Redimension/C/R a"))
         self.run_lines("Make/W/N=(2,2) small = 7", "Redimension/C small")
         self.assertEqual(self.igor("small").dtype, np.complex64)
+
+
+class NamesWithColonsTests(_Console):
+    """athina names may hold ":" (datasets named after an HDF5 path); Igor
+    reads ":" as a folder separator, so a quoted name or $ string with
+    ":" means the object called so when there is one, else a path."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.name = "scan.ptyr:/content/obj/S00/data"
+        values = (np.arange(12.0).reshape(1, 3, 4) * (1 + 1j)).astype(np.complex64)
+        self.experiment.add_stack(ImageStack(values, name=self.name), name=self.name, kind="HDF5 dataset")
+
+    def test_commands_expressions_and_dollar_strings(self) -> None:
+        quoted = f"'{self.name}'"
+        self.assertEqual(self.run_lines(f"Redimension/N=(5,3) {quoted}"), "")
+        self.assertEqual(self.igor(self.name).shape, (5, 3))
+        self.assertEqual(self.run_lines(f"Duplicate/O {quoted}, copy1", f"copy1 = {quoted} * 2"), "")
+        np.testing.assert_array_equal(self.igor("copy1"), 2 * self.igor(self.name))
+        self.assertIn("1", self.run_lines(f'Print WaveExists($"{self.name}")'))
+        self.assertEqual(self.run_lines(f'Redimension/N=(2,2) $"{self.name}"'), "")
+        self.assertEqual(self.igor(self.name).shape, (2, 2))
+        self.assertIn("no wave named 'nosuch:thing'", self.run_lines("Print 'nosuch:thing'[0]"))
+
+    def test_a_quoted_path_still_reaches_a_folder(self) -> None:
+        # The athina shortcut 'folder:wave' when no object has the whole name.
+        self.assertEqual(self.run_lines("NewDataFolder sub", "Make/O 'sub:made' = 3"), "")
+        self.assertEqual([item.name for item in self.experiment.items(self.experiment.folders(self.experiment.root_folder_id)[0].folder_id)], ["made"])
 
 
 class UnwrapTests(_Console):
@@ -255,7 +291,11 @@ class WaveDialogTests(MainWindowTestCase):
             "Make/O/N=(8,6,4)/D/C img = cmplx(x, y), 'second one' = cmplx(x, y)",
         )
         dialog.cmb_dims.setCurrentIndex(dialog.cmb_dims.findData(1))
-        self.assertFalse(dialog.chk_complex.isEnabled())  # no complex profiles
+        self.assertTrue(dialog.chk_complex.isEnabled())  # complex curves too
+        self.assertEqual(
+            dialog.command(),
+            "Make/O/N=8/D/C img = cmplx(x, y), 'second one' = cmplx(x, y)",
+        )
         dialog.cmb_type.setCurrentIndex(9)
         self.assertEqual(dialog.command(), "Make/O/N=8/B/U img = cmplx(x, y), 'second one' = cmplx(x, y)")
 
@@ -271,6 +311,28 @@ class WaveDialogTests(MainWindowTestCase):
         np.testing.assert_array_equal(values[0].T, np.add.outer(np.arange(4), 10 * np.arange(3)))
         history = self.window._console_window().output.toPlainText()
         self.assertIn("• Make/N=(4,3) img = p + 10*q", history)
+
+    def test_a_dataset_named_after_an_hdf5_path(self) -> None:
+        # PtyPy datasets loaded one by one are named "file.ptyr:/content/…":
+        # Do It said "no data folder named 'file.ptyr'" (the ":" read as a
+        # folder separator).
+        name = "rec_scan_000034_DM_cupy_0500.ptyr:/content/obj/Sscan00G00/data"
+        values = (np.arange(12.0).reshape(1, 3, 4) * (1 + 1j)).astype(np.complex64)
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name=name))
+        dialog = self.dialog("redimension")
+        dialog.waves.select_ids([item_id])
+        dialog.add(dialog.waves.items())
+        row = dialog.rows[0]
+        self.assertEqual(dialog.table.item(0, 0).toolTip(), name)
+        self.assertFalse(dialog.table.wordWrap())
+        row["sizes"][0].setValue(2)
+        self.assertEqual(dialog.command(), f"Redimension/N=(2,3) '{name}'")
+        dialog.do_it()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted, dialog.lbl_error.text())
+        data = np.asarray(self.window.experiment.get(item_id).stack.data)
+        self.assertEqual(data.shape, (1, 3, 2))
+        np.testing.assert_array_equal(data, values[:, :, :2])
+        self.assertTrue(np.iscomplexobj(data))
 
     def test_an_error_keeps_the_dialog_open(self) -> None:
         dialog = self.dialog("make")

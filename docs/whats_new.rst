@@ -7,6 +7,62 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* The **Waves** tab of the Operations window (Igor's Data menu) is now
+  called **Make/Edit data**, in the Operations menu too.
+
+New
+~~~
+
+* **Complex curves.** A complex 1D dataset (a complex Igor wave, ``Make/C``
+  or an FFT in the console) opens in a curve window with a **Show as** box:
+  **Real + imaginary** (the default, as in Igor, the imaginary part dashed),
+  **Real**, **Imaginary**, **Magnitude** or **Phase**. The 1D tools take the
+  part shown and name their results after it; the Data Browser draws both
+  parts. See :ref:`complex-curves`.
+* **Complex Igor waves** load as they are from ``.ibw``, ``.pxp`` and
+  ``.h5xp`` files: complex images and curves, complex integer waves too.
+* **Exporting complex data:** **Export > Image/stack…** writes the part the
+  window shows (TIFF holds real values; the file's metadata says which
+  part), and **Profile as TXT…** writes a complex curve's real and
+  imaginary parts as two columns, as Igor's Save does.
+* **Igor console:** ``FFT`` gives complex results (``/OUT=1``, Igor's
+  default) and takes ``/PAD``, ``/RP``, ``/RX``, ``/Z`` and all of Igor's
+  ``/WINF`` windows; ``IFFT`` inverts it; ``WaveStats /C`` takes the real
+  or imaginary part, the magnitude or the phase; ``MatrixOp`` keeps complex
+  results complex; ``ModifyImage imCmplxMode`` and ``ModifyGraph
+  cmplxMode`` choose what the windows show. The same commands were run in
+  Igor Pro 9.05: FFT, IFFT, WaveStats and MatrixOp give Igor's results.
+
+Fixed
+~~~~~
+
+* A complex wave in an Igor ``.h5xp`` file opened as a real image with
+  twice the rows (its real and imaginary parts interleaved). It opens
+  complex now.
+* The console's ``FFT`` now follows Igor's definitions. Its phase
+  (``/OUT=5``) had the opposite sign (numpy's convention); a real 2D wave's
+  transform halved the columns instead of the rows (4×6 gave 4×4, Igor
+  3×6); ``/ROWS`` and ``/COLS`` transformed the other dimension; the
+  ``/WINF`` windows were numpy's (N − 1 in place of N); and ``/OUT=6`` and
+  ``7`` divided by N instead of doubling \|F\|² away from zero and the
+  Nyquist frequency.
+* The **Make/Edit data** dialogs and the Igor console failed on datasets
+  whose names hold ``:``, as datasets loaded from an HDF5 or PtyPy file are
+  named after their path ("no data folder named 'scan.ptyr'"). A quoted
+  name now means the dataset called so. The Redimension table showed such
+  names as "re…" and cut off its Reshape column: names now keep their start
+  and end, with the whole name as a tooltip.
+* The Operations window covered the whole screen at every start once it had
+  been zoomed (**Window > Zoom**, or a double-click on its title bar). Panels
+  now come back at their own size, and a zoomed size is no longer taken as
+  their size.
+
 1.20.0 — 8 December 2026
 ------------------------
 

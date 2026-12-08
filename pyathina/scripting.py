@@ -196,6 +196,12 @@ class PyAthinaSession:
         self.display_requested: Callable[[ExperimentItem], None] | None = None
         # Set by the GUI: opens Edit data for a dataset (Igor's ``Edit``).
         self.edit_requested: Callable[[ExperimentItem], None] | None = None
+        # Set by the GUI: what windows show of complex values (Igor's
+        # ModifyImage imCmplxMode and ModifyGraph cmplxMode); returns how
+        # many windows it changed.
+        self.complex_view_requested: (
+            Callable[[ExperimentItem | None, str, str], int] | None
+        ) = None
         self._lock = RLock()
 
     def list(self) -> list[dict[str, Any]]:
@@ -443,6 +449,21 @@ class PyAthinaSession:
             raise RuntimeError("Edit needs the athina window.")
         self.edit_requested(item)
         return item
+
+    def set_complex_view(
+        self,
+        reference: str | ExperimentItem | None,
+        kind: str,
+        view: str,
+    ) -> int:
+        """Ask the GUI to show complex values as ``view``: in the image
+        windows of a dataset (``kind`` "image", complex_data.VIEWS) or its
+        curve windows (``kind`` "curve", complex_data.CURVE_VIEWS; with no
+        dataset the front curve window). Returns how many windows changed."""
+        item = self.resolve(reference) if reference is not None else None
+        if self.complex_view_requested is None:
+            raise RuntimeError("Showing complex values needs the athina window.")
+        return int(self.complex_view_requested(item, kind, view))
 
     def save(self, path: str | Path | None = None) -> Path:
         """Save without overwriting any imported source data file."""

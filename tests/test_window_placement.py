@@ -113,6 +113,32 @@ class PlacementWidgetTests(unittest.TestCase):
         QTest.qWait(10)
         self.assertEqual(again.frameGeometry().topLeft(), moved_to)
 
+    def test_panel_left_zoomed_reopens_at_its_own_size(self) -> None:
+        # Window > Zoom (or a double-click on the title bar) once, then
+        # every start brought the Operations window back over the screen.
+        panel = QWidget()
+        panel.resize(180, 160)
+        self.addCleanup(panel.close)
+        show_remembered(panel, "zoomed_panel", self.parent)
+        QTest.qWait(10)
+        panel.move(300, 200)
+        QTest.qWait(10)
+        normal = panel.geometry()
+        panel.showMaximized()
+        QTest.qWait(10)
+        self.assertTrue(panel.isMaximized())
+        panel.hide()
+
+        again = QWidget()
+        again.resize(180, 160)
+        self.addCleanup(again.close)
+        show_remembered(again, "zoomed_panel", self.parent)
+        QTest.qWait(10)
+        self.assertFalse(again.isMaximized())
+        self.assertFalse(again.isFullScreen())
+        self.assertEqual(again.size(), normal.size())
+        self.assertEqual(again.geometry().topLeft(), normal.topLeft())
+
     def test_dialog_opens_beside_its_parent(self) -> None:
         install_dialog_placement()
         dialog = QDialog(self.parent)
