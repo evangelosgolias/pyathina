@@ -256,7 +256,7 @@ class AlignmentMixin:
     def _active_item_is_aligning(self) -> bool:
         if not self._alignment_running:
             return False
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         return (
             context is not None
             and context[0].item_id == self._alignment_target_id

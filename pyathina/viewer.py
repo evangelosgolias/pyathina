@@ -5,7 +5,7 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QAction, QBrush, QColor, QPainter, QPen, QPicture, QPolygonF
+from PyQt6.QtGui import QAction, QBrush, QColor, QImage, QPainter, QPen, QPicture, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsPolygonItem,
@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import complex_data
 from pyathina.analysis import area_mask
 from pyathina.drawing import (
     LINE_END_COLORS,
@@ -307,6 +308,46 @@ class VisibleHistogramImageItem(pg.ImageItem):
         super().__init__(*args, **kwargs)
         self._histogram_image: np.ndarray | None = None
         self._export_pixel_scale: int | None = None
+        # The complex Colour view: each pixel's hue (RGB, 0…1), lit by the
+        # image (the magnitude) between the levels; None draws as usual.
+        self._hue_rgb: np.ndarray | None = None
+
+    def set_hue(self, hue: np.ndarray | None) -> None:
+        """Draw the image in colour: ``hue`` (rows × columns × 3, from
+        complex_data.hue_rgb) times the brightness of each value between the
+        levels, so the histogram, its levels, Auto and µ±3σ act on the
+        brightness. None goes back to the colour table."""
+        self._hue_rgb = None if hue is None else np.asarray(hue, dtype=np.float32)
+        self._renderRequired = True
+        self.update()
+
+    def render(self):  # noqa: D401 (pyqtgraph API)
+        hue = self._hue_rgb
+        image = self.image
+        if (
+            hue is None
+            or image is None
+            or np.ndim(image) != 2
+            or hue.shape[:2] != np.shape(image)
+        ):
+            super().render()
+            return
+        self._unrenderable = True
+        levels = self.levels
+        try:
+            low, high = (float(value) for value in np.asarray(levels).ravel()[:2])
+        except (TypeError, ValueError):
+            low, high = float(np.nanmin(image)), float(np.nanmax(image))
+        rgba = complex_data.colour_rgba(hue, image, low, high)
+        if self.axisOrder == "col-major":
+            rgba = rgba.swapaxes(0, 1)
+        rgba = np.ascontiguousarray(rgba)
+        rows, columns = rgba.shape[:2]
+        self.qimage = QImage(
+            rgba.data, columns, rows, 4 * columns, QImage.Format.Format_RGBA8888
+        ).copy()
+        self._renderRequired = False
+        self._unrenderable = False
 
     def set_export_pixel_scale(self, scale: int | None) -> None:
         """Paint only the pixels in view, each enlarged ``scale`` times

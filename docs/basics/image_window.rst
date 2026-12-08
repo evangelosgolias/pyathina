@@ -300,6 +300,55 @@ after the graph was saved, athina asks first: **Put back saved drawing**
 Saved graphs are saved with the experiment and come back when you open it
 again; a new experiment starts with none.
 
+.. _complex-data:
+
+Complex data: Show as
+---------------------
+
+A dataset is complex when its values are stored as complex numbers, as the
+object and probe of a PtyPy reconstruction are (:doc:`../file_formats`).
+The values stay complex; as in Igor Pro, the window chooses what to show.
+Its toolbar then has a **Show as** box between **t** and the copy button
+(other images do not have it):
+
+* **Magnitude** \|z\| (the default, as in Igor), **Real** or **Imaginary**
+  part — with the usual colours and contrast.
+* **Phase** — atan2(im, re), from −π to π, on a cyclic colour table
+  (twilight), so −π and π look the same. The contrast keeps the whole range
+  −π…π while you change layers or zoom; **Auto** or **µ±3σ** take it from
+  the values instead.
+* **Colour** — the phase as the hue (0 cyan, ±π red, as PtyPy shows it) and
+  the magnitude as the brightness. The histogram and its levels, **Auto**
+  and **µ±3σ** set the brightness.
+
+The rest of the list:
+
+* **Phase in degrees** — −180…180° instead of −π…π.
+* **Unwrap phase** — removes the 2π jumps within each image (scikit-image's
+  ``unwrap_phase``); the contrast then follows the values.
+* **Colour wheel** — the key of the Phase and Colour views in the top-right
+  corner of the image. Drag it elsewhere; Copy and Export graphics include
+  it.
+* **Extract to dataset…** — real datasets of the **magnitude**, **magnitude
+  squared** (re² + im²), **real** or **imaginary** part, or **phase** (in
+  degrees or unwrapped if ticked), with the same axes. It suggests the part
+  shown. Right-click the image for the same command.
+
+Cursor A reads the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
+Colour view it adds the phase. The window's choice is kept with saved graphs
+and the experiment's layout.
+
+**Combine as complex…** in the Data Browser's right-click menu makes a
+complex dataset of two real ones with the same pixels: real + i · imaginary,
+or magnitude · e^(i · phase) with the phase in radians or degrees. It takes
+the axes and metadata of the first.
+
+For now, only the window, its views and contrast, drawing, measurements and
+Extract work on complex data. The other tools (profiles, filters, drift
+correction, XMCD and the rest) say that the dataset holds complex values:
+extract the part you need and use that dataset. athina never drops an
+imaginary part without telling you: a tool that would stops with an error.
+
 .. _remove-from-window:
 
 Removing data from the window

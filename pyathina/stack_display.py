@@ -42,6 +42,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import complex_data
+from pyathina.colormaps import twilight_shifted
+from pyathina.complex_view import ComplexKeyItem, ShowAsBox
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -259,6 +262,9 @@ class StackDisplayWindow(QMainWindow):
     # The save button: keep this window as a saved graph (the app asks for
     # its name; Plot > Saved graphs recreates it).
     save_graph_requested = pyqtSignal(str)
+    # Show as ▸ Extract to dataset… of a complex image (the app asks which
+    # parts).
+    extract_complex_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -287,6 +293,17 @@ class StackDisplayWindow(QMainWindow):
         )
         self._contrast_mode = "mean_sigma"
         self._has_contrast_levels = False
+        # Complex data (pyathina.complex_data): what the image shows of its
+        # values, and the colours and contrast mode to go back to after the
+        # Phase or Colour view.
+        self.complex_view = complex_data.DEFAULT_VIEW
+        self.phase_degrees = False
+        self.unwrap_phase = False
+        self.show_complex_key = True
+        self._gradient_before_complex: dict | None = None
+        self._contrast_mode_before_phase: str | None = None
+        # The last image computed from complex values: (key, image).
+        self._complex_image_cache: tuple | None = None
         # The pixels the contrast was last taken from (contrast_region_key).
         self._contrast_region = None
         self._suspend_contrast_updates = False
@@ -363,6 +380,9 @@ class StackDisplayWindow(QMainWindow):
             "recreates it."
         )
         self.btn_save_graph.setAccessibleName("Save graph")
+        # Complex data only: what the image shows (Show as).
+        self.cmb_show_as = ShowAsBox()
+        self.cmb_show_as.hide()
         for button, width in (
             (self.btn_auto_contrast, 50),
             (self.btn_hist_mean_sigma, 54),
@@ -448,6 +468,9 @@ class StackDisplayWindow(QMainWindow):
         primary_controls.addWidget(self.btn_hist)
         primary_controls.addWidget(self.chk_lock_aspect)
         primary_controls.addWidget(self.chk_tight_area)
+        primary_controls.addSpacing(12)
+        # Shown for complex data only (it takes its space with it).
+        primary_controls.addWidget(self.cmb_show_as)
         primary_controls.addSpacing(12)
         primary_controls.addWidget(self.btn_copy_display)
         primary_controls.addSpacing(8)
@@ -655,6 +678,19 @@ class StackDisplayWindow(QMainWindow):
         self.btn_save_graph.clicked.connect(
             lambda: self.save_graph_requested.emit(self.item_id)
         )
+        self.complex_key = ComplexKeyItem(self.viewer.hist)
+        self.complex_key.place(self.viewer.plot.vb)
+        self.viewer.hist.sigLevelsChanged.connect(self.complex_key.refresh)
+        self.viewer.hist.gradient.sigGradientChanged.connect(
+            self.complex_key.refresh
+        )
+        self.cmb_show_as.view_chosen.connect(self.set_complex_view)
+        self.cmb_show_as.degrees_toggled.connect(self.set_phase_degrees)
+        self.cmb_show_as.unwrap_toggled.connect(self.set_unwrap_phase)
+        self.cmb_show_as.wheel_toggled.connect(self.set_complex_key_visible)
+        self.cmb_show_as.extract_requested.connect(
+            lambda: self.extract_complex_requested.emit(self.item_id)
+        )
         # A window shortcut: Qt runs it before the app's key handling, so
         # the Data Browser's ⌘⌫ and Delete keep their meaning there, and
         # Delete still removes a selected measurement mark here.
@@ -688,6 +724,7 @@ class StackDisplayWindow(QMainWindow):
         self.signals.drawing_stopped.connect(
             lambda: self.drawing_stopped.emit(self.item_id)
         )
+        self._update_complex_controls()
         self.set_frame(0)
         self._set_aspect_locked(self.chk_lock_aspect.isChecked())
         self.load_drawing()
@@ -767,7 +804,7 @@ class StackDisplayWindow(QMainWindow):
     def display_state(self) -> dict:
         """Capture the image appearance separately from numerical data."""
         levels = self.viewer.hist.getLevels()
-        return {
+        state = {
             "levels": list(levels) if levels is not None else None,
             "gradient": self.viewer.hist.gradient.saveState(),
             "contrast_mode": self._contrast_mode,
@@ -776,6 +813,16 @@ class StackDisplayWindow(QMainWindow):
             "aspect_locked": self.chk_lock_aspect.isChecked(),
             "tight_display": self.chk_tight_area.isChecked(),
         }
+        if self.is_complex:
+            state["complex"] = {
+                "view": self.complex_view,
+                "phase_degrees": self.phase_degrees,
+                "unwrap_phase": self.unwrap_phase,
+                "key": self.show_complex_key,
+                "gradient_before": self._gradient_before_complex,
+                "contrast_mode_before": self._contrast_mode_before_phase,
+            }
+        return state
 
     def restore_display_state(self, state: dict) -> None:
         if not isinstance(state, dict) or not state:
@@ -784,6 +831,7 @@ class StackDisplayWindow(QMainWindow):
         self._contrast_update_timer.stop()
         self._tight_contrast_timer.stop()
         try:
+            self._restore_complex_state(state.get("complex"))
             self._contrast_mode = state.get("contrast_mode", self._contrast_mode)
             self.chk_lock_levels.setChecked(bool(state.get("lock_contrast", False)))
             self.btn_hist.setChecked(bool(state.get("hist_visible", False)))
@@ -1552,6 +1600,8 @@ class StackDisplayWindow(QMainWindow):
         info = getattr(self.stack, "chunk_info", None)
         if info is not None and info.count > 1:
             metadata["Chunk"] = str(info.index)
+        if self.is_complex:
+            metadata["ShownAs"] = self.shown_as_text()
         return metadata
 
     def measure_figure(
@@ -1588,6 +1638,8 @@ class StackDisplayWindow(QMainWindow):
         image.setText("Dataset", self.windowTitle())
         image.setText("ItemId", self.item_id)
         image.setText("DisplayedLayer", str(self.current_index))
+        if self.is_complex:
+            image.setText("ShownAs", self.shown_as_text())
         image.setText(
             "SourcePath",
             str(self.stack.source_path or ""),
@@ -1700,6 +1752,8 @@ class StackDisplayWindow(QMainWindow):
 
     def set_stack(self, stack: ImageStack, title: str | None = None) -> None:
         self.stack = stack
+        self._complex_image_cache = None
+        self._update_complex_controls()
         self.current_index = min(self.current_index, stack.n_images - 1)
         self.slider.setRange(0, max(0, stack.n_images - 1))
         self.spin_layer.setRange(0, max(0, stack.n_images - 1))
@@ -1802,6 +1856,18 @@ class StackDisplayWindow(QMainWindow):
                 label = label[: -len(units) - 2].strip()
             return label or axis
 
+        value_label = "value"
+        value_units = str(self.stack.data_array.attrs.get("units", "") or "")
+        more_values = []
+        if self.is_complex:
+            value_label, value_units = self._complex_value_label(value_units)
+            if self.complex_view == "colour":
+                frame = self.stack.data[self.current_index]
+                more_values.append((
+                    "φ",
+                    complex_data.component(frame, "phase", degrees=self.phase_degrees),
+                    complex_data.phase_units(self.phase_degrees),
+                ))
         return ImageReadout(
             image=np.asarray(image),
             x=np.asarray(self.viewer.x_coords, dtype=np.float64),
@@ -1810,10 +1876,11 @@ class StackDisplayWindow(QMainWindow):
             x_units=str(self.stack.axis_units("x") or "").strip(),
             y_label=name("y"),
             y_units=str(self.stack.axis_units("y") or "").strip(),
-            value_label="value",
-            value_units=str(self.stack.data_array.attrs.get("units", "") or ""),
+            value_label=value_label,
+            value_units=value_units,
             extra=extra,
             rect=self.viewer._image_rect(),
+            more_values=more_values,
         )
 
     def _layer_info_text(self, z_value: float) -> str:
@@ -1824,6 +1891,184 @@ class StackDisplayWindow(QMainWindow):
             return ""
         value = f"{z_value:.6g}"
         return value if plain_units else f"{value} {units}"
+
+    # ------------------------------------------------------- complex data
+    @property
+    def is_complex(self) -> bool:
+        """Whether the dataset shown holds complex values."""
+        return complex_data.is_complex(self.stack.data)
+
+    def shown_as_text(self) -> str:
+        """What the image shows of complex values, e.g. 'Phase (°, unwrapped)'."""
+        text = complex_data.VIEW_TEXT.get(self.complex_view, self.complex_view)
+        if self.complex_view == "phase":
+            details = [complex_data.phase_units(self.phase_degrees)]
+            if self.unwrap_phase:
+                details.append("unwrapped")
+            text += f" ({', '.join(details)})"
+        return text
+
+    def _complex_value_label(self, units: str) -> tuple[str, str]:
+        """The readout's name and unit of the value shown."""
+        view = self.complex_view
+        if view == "phase":
+            return "φ", complex_data.phase_units(self.phase_degrees)
+        names = {"magnitude": "|z|", "colour": "|z|", "real": "Re", "imaginary": "Im"}
+        return names.get(view, "value"), units
+
+    def _displayed_values(self, frame: np.ndarray) -> np.ndarray:
+        """The real image shown for one layer: the layer itself, or what
+        Show as asks of complex values."""
+        if not complex_data.is_complex(frame):
+            return frame
+        key = (
+            id(self.stack.data),
+            self.current_index,
+            self.complex_view,
+            self.phase_degrees,
+            self.unwrap_phase,
+        )
+        cached = self._complex_image_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        image = complex_data.view_image(
+            frame,
+            self.complex_view,
+            degrees=self.phase_degrees,
+            unwrap=self.unwrap_phase,
+        )
+        self._complex_image_cache = (key, image)
+        return image
+
+    def _update_complex_controls(self) -> None:
+        """Show the Show as box (and the key) for complex data only; a
+        dataset that is no longer complex gets its colours back."""
+        complex_values = self.is_complex
+        if not complex_values and self.complex_view != complex_data.DEFAULT_VIEW:
+            self._leave_view(self.complex_view)
+            self.complex_view = complex_data.DEFAULT_VIEW
+        self.cmb_show_as.set_view(self.complex_view)
+        self.cmb_show_as.degrees = self.phase_degrees
+        self.cmb_show_as.unwrap = self.unwrap_phase
+        self.cmb_show_as.wheel = self.show_complex_key
+        self.cmb_show_as.setVisible(complex_values)
+        self.cmb_show_as.setFixedHeight(self.btn_hist.sizeHint().height())
+        self._update_complex_key()
+
+    def _update_complex_key(self) -> None:
+        mode = None
+        if self.is_complex and self.show_complex_key:
+            if self.complex_view == "colour":
+                mode = "colour"
+            elif self.complex_view == "phase" and not self.unwrap_phase:
+                mode = "phase"
+        self.complex_key.set_mode(mode, degrees=self.phase_degrees)
+
+    def _leave_view(self, view: str) -> None:
+        """Give back the colours (and the contrast mode) a view replaced."""
+        if view in ("phase", "colour") and self._gradient_before_complex is not None:
+            try:
+                self.viewer.hist.gradient.restoreState(self._gradient_before_complex)
+            except (KeyError, TypeError, ValueError, IndexError):
+                LOGGER.warning("Colours before the %s view not restored", view)
+            self.viewer.hist.gradient.showTicks(False)
+            self._gradient_before_complex = None
+        if view == "phase" and self._contrast_mode_before_phase is not None:
+            if self._contrast_mode == "phase_range":
+                self._contrast_mode = self._contrast_mode_before_phase
+            self._contrast_mode_before_phase = None
+
+    def _enter_view(self, view: str) -> None:
+        if view in ("phase", "colour") and self._gradient_before_complex is None:
+            self._gradient_before_complex = self.viewer.hist.gradient.saveState()
+        if view == "phase":
+            # A cyclic colour table: −π and π look the same.
+            self.viewer.hist.gradient.setColorMap(twilight_shifted())
+            self.viewer.hist.gradient.showTicks(False)
+            if not self.unwrap_phase:
+                self._use_phase_range()
+        elif view == "colour":
+            # The colour bar shows the brightness the levels give.
+            self.viewer.hist.gradient.loadPreset("grey")
+            self.viewer.hist.gradient.showTicks(False)
+
+    def _use_phase_range(self) -> None:
+        if self._contrast_mode != "phase_range":
+            self._contrast_mode_before_phase = self._contrast_mode
+            self._contrast_mode = "phase_range"
+
+    def set_complex_view(self, view: str) -> None:
+        """Show complex values as ``view`` (complex_data.VIEWS)."""
+        view = str(view)
+        if view not in complex_data.VIEWS:
+            raise ValueError(f"Unknown view {view!r}")
+        if not self.is_complex:
+            return
+        previous = self.complex_view
+        if view != previous:
+            self._leave_view(previous)
+            self.complex_view = view
+            self._enter_view(view)
+        self.cmb_show_as.set_view(view)
+        self._redraw_complex(new_levels=view != previous)
+
+    def set_phase_degrees(self, degrees: bool) -> None:
+        degrees = bool(degrees)
+        if degrees == self.phase_degrees:
+            return
+        self.phase_degrees = degrees
+        self.cmb_show_as.degrees = degrees
+        self._redraw_complex(new_levels=self.complex_view == "phase")
+
+    def set_unwrap_phase(self, unwrap: bool) -> None:
+        unwrap = bool(unwrap)
+        if unwrap == self.unwrap_phase:
+            return
+        self.unwrap_phase = unwrap
+        self.cmb_show_as.unwrap = unwrap
+        if self.complex_view == "phase":
+            if unwrap:
+                # Unwrapped phases go beyond ±π: contrast from the values.
+                self._leave_phase_range()
+            else:
+                self._use_phase_range()
+        self._redraw_complex(new_levels=self.complex_view == "phase")
+
+    def _leave_phase_range(self) -> None:
+        if self._contrast_mode == "phase_range":
+            self._contrast_mode = self._contrast_mode_before_phase or "mean_sigma"
+        self._contrast_mode_before_phase = None
+
+    def set_complex_key_visible(self, visible: bool) -> None:
+        self.show_complex_key = bool(visible)
+        self.cmb_show_as.wheel = self.show_complex_key
+        self._update_complex_key()
+
+    def _redraw_complex(self, *, new_levels: bool) -> None:
+        if new_levels:
+            self._has_contrast_levels = False
+        self._update_complex_key()
+        # The image changes, so Cursor A reads the new values too.
+        self.set_frame(self.current_index)
+
+    def _restore_complex_state(self, state) -> None:
+        """A saved window's Show as settings, without changing its colours
+        or levels (they are restored with the rest)."""
+        if not isinstance(state, dict) or not self.is_complex:
+            return
+        view = state.get("view")
+        if view in complex_data.VIEWS:
+            self.complex_view = view
+        self.phase_degrees = bool(state.get("phase_degrees", False))
+        self.unwrap_phase = bool(state.get("unwrap_phase", False))
+        self.show_complex_key = bool(state.get("key", True))
+        gradient = state.get("gradient_before")
+        self._gradient_before_complex = gradient if isinstance(gradient, dict) else None
+        mode = state.get("contrast_mode_before")
+        self._contrast_mode_before_phase = mode if isinstance(mode, str) else None
+        self._complex_image_cache = None
+        self._update_complex_controls()
+        self.set_frame(self.current_index)
 
     def step_layer(self, step: int) -> None:
         """Move ``step`` layers (the slider stops at the first and last)."""
@@ -1840,8 +2085,9 @@ class StackDisplayWindow(QMainWindow):
         info = self._layer_info_text(z_value)
         self.lbl_layer_info.setText(info)
         self.lbl_layer_info.setVisible(bool(info))
+        frame = self.stack.data[self.current_index]
         self.viewer.set_image(
-            self.stack.data[self.current_index],
+            self._displayed_values(frame),
             x_coords=self.stack.x_coords,
             y_coords=self.stack.y_coords,
             axis_labels={
@@ -1849,6 +2095,12 @@ class StackDisplayWindow(QMainWindow):
                 "y": self.stack.axis_label("y"),
             },
             auto_levels=False,
+        )
+        # The Colour view: hue from the phase, brightness from the levels.
+        self.viewer.image_item.set_hue(
+            complex_data.hue_rgb(np.angle(frame))
+            if self.is_complex and self.complex_view == "colour"
+            else None
         )
         self.viewer.drawing_layer.set_current_layer(self.current_index)
         self._update_visible_contrast(force=not self._has_contrast_levels)
@@ -2104,6 +2356,9 @@ class StackDisplayWindow(QMainWindow):
         self._update_histogram_level_fields()
 
     def _contrast_levels(self, finite: np.ndarray) -> tuple[float, float]:
+        if self._contrast_mode == "phase_range":
+            # The wrapped phase: its whole range, as for a cyclic colour table.
+            return complex_data.phase_range(self.phase_degrees)
         if self._contrast_mode == "mean_sigma":
             mean = float(np.mean(finite))
             sigma = float(np.std(finite))

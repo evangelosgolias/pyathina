@@ -7,6 +7,29 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Complex datasets.** Values stored as complex numbers stay complex, as
+  in Igor Pro, and their image window has a **Show as** box: the
+  magnitude (the default), the real or imaginary part, the phase (on a
+  cyclic colour table, in radians or degrees, unwrapped if you like), or
+  colour, with the phase as hue and the magnitude as brightness. A colour
+  wheel in the corner is the key. **Extract to dataset…** makes real
+  datasets of these parts, and **Combine as complex…** (Data Browser) makes
+  a complex dataset of two real ones. Tools that need real values say so
+  and point to Extract. See :ref:`complex-data`.
+
+Changed
+~~~~~~~
+
+* **PtyPy reconstructions** (``.ptyr``) and other complex HDF5 datasets
+  open as one complex dataset each. They opened as two real datasets, an
+  amplitude and a phase.
+
 1.18.0 — 8 December 2026
 ------------------------
 

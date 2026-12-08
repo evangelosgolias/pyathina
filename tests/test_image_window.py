@@ -576,16 +576,19 @@ class ImageWindowTests(MainWindowTestCase):
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
         start = entries.index("Drawing tools")
         self.assertEqual(
-            entries[start + 1 : start + 6],
+            entries[start + 1 : start + 7],
             [
                 "Show source data",
                 "Export graphics…",
+                "Extract to dataset…",
                 "----",
                 "Remove backup",
                 "Close and remove dataset…",
             ],
         )
-        remove_backup, close_remove = actions[start + 4], actions[start + 5]
+        # Extract to dataset… is for complex data only: hidden here.
+        self.assertFalse(actions[start + 3].isVisible())
+        remove_backup, close_remove = actions[start + 5], actions[start + 6]
         self.assertFalse(remove_backup.isEnabled())  # no backup yet
         self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
 
@@ -1418,14 +1421,15 @@ class ImageWindowTests(MainWindowTestCase):
         # remove items, between lines of their own.
         self.assertTrue(actions[4].isSeparator())
         self.assertEqual(
-            texts[5:8], ["Drawing tools", "Show source data", "Export graphics…"]
+            texts[5:9],
+            ["Drawing tools", "Show source data", "Export graphics…", "Extract to dataset…"],
         )
-        self.assertTrue(actions[8].isSeparator())
+        self.assertTrue(actions[9].isSeparator())
         self.assertEqual(
-            texts[9:11], ["Remove backup", "Close and remove dataset…"]
+            texts[10:12], ["Remove backup", "Close and remove dataset…"]
         )
-        self.assertTrue(actions[11].isSeparator())
-        self.assertEqual(texts[12], "View All")
+        self.assertTrue(actions[12].isSeparator())
+        self.assertEqual(texts[13], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

@@ -14,7 +14,7 @@ import tifffile
 import xarray as xr
 
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
-from pyathina import ondemand, softimax_ptycho, stxm_hdr
+from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -48,8 +48,9 @@ HDF5_FILE_EXTENSIONS = frozenset({".h5", ".hdf5", ".hdf", ".ptyr"})
 # become the layers of one stack.
 PICTURE_FILE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif"})
 
-# Real-valued images derived from complex datasets. The first entry is the
-# default when a single image is requested.
+# The real images a complex dataset can be read as, when one is asked for
+# (complex_component); without one, complex datasets stay complex and their
+# image windows choose what to show (pyathina.complex_data).
 COMPLEX_IMAGE_COMPONENTS = ("amplitude", "phase")
 _COMPLEX_COMPONENT_FUNCTIONS = {
     "amplitude": np.abs,
@@ -104,16 +105,20 @@ def _read_h5_image_data(
     dtype,
     complex_component: str | None = None,
 ) -> tuple[np.ndarray, str | None]:
-    """Read an HDF5 dataset as a real array, converting complex values.
+    """Read an HDF5 dataset as an array of ``dtype``.
 
-    HDF5 can not convert complex compounds to floats while reading, so complex
-    data are read natively and reduced to one real component in NumPy.
+    Complex values stay complex, in the complex type of ``dtype`` (complex64
+    for float32), unless ``complex_component`` asks for one real part. HDF5
+    can not convert complex compounds to floats while reading, so a part is
+    taken in NumPy.
     """
     is_complex = np.issubdtype(ds.dtype, np.complexfloating)
-    component = (complex_component or COMPLEX_IMAGE_COMPONENTS[0]) if is_complex else None
+    component = complex_component if is_complex else None
+    if is_complex and component is None:
+        dtype = complex_data.complex_dtype(dtype)
     if ondemand.wants_on_demand(ds.shape, dtype):
         return _read_h5_on_demand(ds, dtype, component), component
-    if is_complex:
+    if component is not None:
         return np.asarray(_complex_to_real(ds[()], component), dtype=dtype), component
     return np.asarray(ds, dtype=dtype), None
 
@@ -717,9 +722,9 @@ def load_stack_from_h5(
 ) -> ImageStack:
     """Load a numeric HDF5 dataset as a calibrated image stack.
 
-    Complex datasets (such as PtyPy object and probe arrays) are reduced to one
-    real ``complex_component``: ``"amplitude"`` (default), ``"phase"``,
-    ``"real"`` or ``"imag"``.
+    Complex datasets (such as PtyPy object and probe arrays) stay complex,
+    unless ``complex_component`` asks for one real part: ``"amplitude"``,
+    ``"phase"``, ``"real"`` or ``"imag"``.
     """
     path = Path(path)
     if (
@@ -790,25 +795,14 @@ def load_h5_dataset_stacks(
     dataset_path: str,
     dtype=np.float32,
 ) -> list[ImageStack]:
-    """Load one HDF5 image dataset; complex data give amplitude and phase."""
-    if h5_dataset_is_complex(path, dataset_path):
-        return [
-            load_stack_from_h5(
-                path,
-                dataset_path=dataset_path,
-                dtype=dtype,
-                complex_component=component,
-            )
-            for component in COMPLEX_IMAGE_COMPONENTS
-        ]
+    """Load one HDF5 image dataset (complex data stay complex)."""
     return [load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)]
 
 
 def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageStack]:
     """Load every compatible numeric image dataset from an HDF5 file.
 
-    Complex datasets, such as PtyPy object and probe arrays, each give an
-    amplitude and a phase stack.
+    Complex datasets, such as PtyPy object and probe arrays, stay complex.
     """
     path = Path(path)
     if softimax_ptycho.is_softimax_ptycho_file(path):

@@ -55,7 +55,7 @@ class SavedProfilesMixin:
         return self.saved_profile_registry.first_for_item(item_id)
 
     def _active_has_saved_profiles(self) -> bool:
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         return context is not None and bool(
             self._saved_analyses_for_source(context[0].item_id)
         )
@@ -63,7 +63,7 @@ class SavedProfilesMixin:
     def show_active_saved_profiles(self) -> None:
         """The saved profiles of the active image, drawn over it (as Show
         saved profiles in its window)."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is not None:
             self.show_saved_profiles_overview(context[0].item_id)
 

@@ -167,14 +167,14 @@ class CommandsMixin:
         return False
 
     def _build_command_registry(self) -> None:
-        has_active = lambda: self._active_context(show_message=False) is not None
+        has_active = lambda: self._active_context(show_message=False, complex_ok=True) is not None
         has_histogram_target = (
             lambda: self._active_histogram_target() is not None
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
 
         def has_active_4d() -> bool:
-            context = self._active_context(show_message=False)
+            context = self._active_context(show_message=False, complex_ok=True)
             return context is not None and context[0].is_4d
 
         def image_count() -> int:
@@ -247,6 +247,20 @@ class CommandsMixin:
                     ("chunks_t_profile", "t profile (4D)", self.plot_t_profile),
                     ("chunks_tz_map", "t–z map (4D)", self.make_active_tz_map),
                 )
+            ),
+            UserCommand(
+                "complex_extract",
+                "Extract parts of complex data to datasets",
+                self.extract_complex_parts,
+                "Image processing",
+                lambda: self._complex_target() is not None,
+            ),
+            UserCommand(
+                "complex_combine",
+                "Combine two datasets as complex",
+                self.combine_selected_as_complex,
+                "Image processing",
+                two_selected,
             ),
             UserCommand(
                 "chunks_combine",

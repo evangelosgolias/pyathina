@@ -62,6 +62,7 @@ from pyathina.analysis import (
     rectangular_roi_metadata,
     source_metadata,
 )
+from pyathina.complex_dialogs import CombineComplexDialog, ExtractComplexDialog
 from pyathina.experiment import (
     BACKUP_METADATA_KEY,
     COPY_METADATA_KEY,
@@ -132,7 +133,7 @@ from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
-from pyathina import qt_gc
+from pyathina import complex_data, qt_gc
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_peak_fit import PeakFitMixin
@@ -460,6 +461,9 @@ class MainWindow(
         install_application_event_filter(self)
         # Garbage is collected in the GUI thread only, at safe moments.
         qt_gc.install()
+        # A tool not made for complex values stops with an error instead of
+        # quietly keeping only the real part.
+        complex_data.install_cast_guard()
         self._connect_spaces_panel()
         self._connect_workspace()
         # Menu bar order: File, Edit, Operations, Plot, Utilities, Window,
@@ -1218,6 +1222,9 @@ class MainWindow(
         )
         self.workspace.combine_4d_requested.connect(self.combine_stacks_to_4d)
         self.workspace.rgb_composite_requested.connect(self.show_rgb_composite)
+        self.workspace.combine_complex_requested.connect(
+            self.combine_selected_as_complex
+        )
         self.workspace.make_stack_requested.connect(
             self.make_stack_from_selected
         )
@@ -2030,7 +2037,7 @@ class MainWindow(
         )
 
     def _place_window_beside_active_display(self, window) -> None:
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if context is None:
             self._place_window_on_available_screen(window)
             return
@@ -2039,7 +2046,7 @@ class MainWindow(
 
     def _placement_anchor(self):
         """Window new tools open beside: the active image, else this one."""
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if context is not None:
             return context[1]
         return self
@@ -2130,7 +2137,7 @@ class MainWindow(
         )
 
     def _active_display(self) -> StackDisplayWindow | None:
-        context = self._active_context(show_message=False)
+        context = self._active_context(show_message=False, complex_ok=True)
         if context is None:
             return None
         _item, display = context
@@ -2184,7 +2191,7 @@ class MainWindow(
         )
 
     def copy_active_image_shortcut(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _display = context
@@ -3379,6 +3386,8 @@ class MainWindow(
                 "No image selected",
                 "Select an image dataset or activate an image window first.",
             )
+            return False
+        if self._refuse_complex([item], "Export image"):
             return False
         assert item.stack is not None
         display = self.stack_display_windows.get(item.item_id)
@@ -5564,6 +5573,8 @@ class MainWindow(
         assert item.stack is not None
         if item.stack.n_images <= 1:
             return
+        if self._refuse_complex([item], "Average stack"):
+            return
         labels = layer_labels(item.stack, source_name=item.name)
         result = self._per_chunk(
             item,
@@ -5759,7 +5770,7 @@ class MainWindow(
         )
 
     def _active_measurement_window(self) -> StackDisplayWindow | None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return None
         _item, display = context
@@ -6097,6 +6108,8 @@ class MainWindow(
                 title,
                 "The selected reference must be a line/profile dataset.",
             )
+            return None
+        if self._refuse_complex([item], title):
             return None
         return item
 
@@ -6564,6 +6577,8 @@ class MainWindow(
     def open_spectral_pca(self) -> None:
         """Open spectral analysis on a snapshot of the target stack."""
         item = self._analysis_tool_item()
+        if item is not None and self._refuse_complex([item], "Spectral PCA"):
+            return
         if item is None or item.stack.n_images < 2:
             QMessageBox.information(
                 self,
@@ -6621,6 +6636,8 @@ class MainWindow(
     def open_pca_background(self) -> None:
         """Open interactive PCA background modelling for the target stack."""
         item = self._analysis_tool_item()
+        if item is not None and self._refuse_complex([item], "Robust PCA background"):
+            return
         if item is None:
             QMessageBox.information(
                 self,
@@ -6708,6 +6725,8 @@ class MainWindow(
     def open_particle_analysis(self) -> None:
         """Open robust particle analysis for the target image dataset."""
         item = self._analysis_tool_item()
+        if item is not None and self._refuse_complex([item], "Particle analysis"):
+            return
         if item is None:
             QMessageBox.information(
                 self,
@@ -6895,6 +6914,8 @@ class MainWindow(
                 "Select an image",
                 "Select an image dataset in the Data Browser first.",
             )
+            return
+        if self._refuse_complex([item], "FFT filtering"):
             return
         display = self.stack_display_windows.get(item.item_id)
         initial_layer = display.current_index if display is not None else 0
@@ -7179,6 +7200,8 @@ class MainWindow(
                 "No images selected",
                 "Select one or more image datasets in the Data Browser.",
             )
+            return
+        if self._refuse_complex(selected, "Add images"):
             return
         insertion_index = (
             target.stack.n_images if append else int(display.current_index)
@@ -8031,6 +8054,8 @@ class MainWindow(
                 "The polar-angle and radius datasets must be different.",
             )
             return
+        if self._refuse_complex([angle_item, radius_item], "Domain polar plot"):
+            return
         if angle_item.stack.data.shape != radius_item.stack.data.shape:
             QMessageBox.warning(
                 self,
@@ -8089,17 +8114,18 @@ class MainWindow(
             window = AngleHistogramWindow(
                 self,
                 # Opening a file replaces self.experiment: look it up each time.
-                item_for=lambda item_id: self.experiment.get(item_id),
+                item_for=self._real_image_item,
                 image_items=lambda: [
-                    item for item in self.experiment.items() if item.is_image
+                    item for item in self.experiment.items()
+                    if self._real_image_item(item.item_id) is not None
                 ],
                 selected_items=lambda: [
                     item
                     for item in (
-                        self.experiment.get(item_id)
+                        self._real_image_item(item_id)
                         for item_id in self.workspace.selected_item_ids()
                     )
-                    if item is not None and item.is_image
+                    if item is not None
                 ],
                 save_profile=lambda profile, name: self._save_line_analysis(
                     profile, name=name, kind="angle histogram"
@@ -8151,15 +8177,18 @@ class MainWindow(
             and item.stack is not None
             and not item.is_4d
         ]
+        if self._refuse_complex(items, "RGB composite"):
+            return
         window = self.rgb_composite_window
         if window is None:
             window = RGBCompositeWindow(
                 self,
                 # Opening a file replaces self.experiment: look it up each time.
                 image_items=lambda: [
-                    item for item in self.experiment.items() if item.is_image
+                    item for item in self.experiment.items()
+                    if self._real_image_item(item.item_id) is not None
                 ],
-                item_for=lambda item_id: self.experiment.get(item_id),
+                item_for=self._real_image_item,
                 layer_for=self._rgb_composite_layer,
                 save_stack=lambda stack, kind: self._save_analysis_stack(
                     stack, kind=kind
@@ -8386,6 +8415,8 @@ class MainWindow(
                 f"{operation_name} requires an image stack with at least "
                 "two layers.",
             )
+            return None
+        if self._refuse_complex([source], operation_name):
             return None
         return source
 
@@ -8657,6 +8688,8 @@ class MainWindow(
                 "Select exactly two image datasets in the Data Browser.",
             )
             return
+        if self._refuse_complex(selected, "Calculate"):
+            return
         dialog = ImageCalculationDialog(selected[0], selected[1], self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -8882,6 +8915,8 @@ class MainWindow(
                 "Both selected datasets must be images or image stacks.",
             )
             return None
+        if self._refuse_complex(items, title or "XMCD"):
+            return None
         first, second = items
         assert first.stack is not None
         assert second.stack is not None
@@ -9106,6 +9141,9 @@ class MainWindow(
         window.close_and_remove_requested.connect(self.close_and_remove_dataset)
         window.save_graph_requested.connect(
             lambda _item_id, target=window: self.save_graph(target)
+        )
+        window.extract_complex_requested.connect(
+            lambda _item_id, target=window: self.extract_complex_parts(target)
         )
         self._install_region_menus(window, item.item_id)
         # Click-to-drift owns left clicks: keep the marquee menu closed.
@@ -9784,10 +9822,15 @@ class MainWindow(
         self,
         *,
         show_message: bool = True,
+        complex_ok: bool = False,
     ) -> tuple[
         ExperimentItem,
         StackDisplayWindow | InteractiveXMCDWindow,
     ] | None:
+        """The active image and its window, or None (with a message unless
+        ``show_message`` is False). A complex dataset counts only where
+        ``complex_ok`` says the caller takes complex values (its window,
+        views and geometry); the other tools work on real values for now."""
         item, window = self._target_for_id(self.active_window_id)
         if item is None or window is None:
             if show_message:
@@ -9805,7 +9848,48 @@ class MainWindow(
                     "Make a copy of regular data for processing.",
                 )
             return None
+        if not complex_ok and self._refuse_complex(
+            [item], show_message=show_message
+        ):
+            return None
         return item, window
+
+    def _refuse_complex(
+        self,
+        items,
+        title: str = "Complex data",
+        *,
+        show_message: bool = True,
+    ) -> bool:
+        """True, after telling the user (unless ``show_message`` is False),
+        when one of ``items`` (experiment items or stacks) holds complex
+        values: the tool asking works on real values only for now."""
+        for item in items:
+            if item is None:
+                continue
+            stack = item if isinstance(item, ImageStack) else item.stack
+            if stack is None or not complex_data.is_complex(stack.data):
+                continue
+            if show_message:
+                QMessageBox.information(
+                    self,
+                    title,
+                    complex_data.REAL_ONLY_MESSAGE.format(name=getattr(item, "name", "")),
+                )
+            return True
+        return False
+
+    def _real_image_item(self, item_id) -> ExperimentItem | None:
+        """The image dataset ``item_id`` when it holds real values (for the
+        windows that list images to work on), else None."""
+        item = self.experiment.get(str(item_id or ""))
+        if (
+            item is None
+            or not item.is_image
+            or (item.stack is not None and complex_data.is_complex(item.stack.data))
+        ):
+            return None
+        return item
 
     @contextmanager
     def one_browser_refresh(self):
@@ -10104,7 +10188,7 @@ class MainWindow(
         self.statusBar().showMessage("Stopped Jupyter kernel")
 
     def show_active_roi(self, visible: bool) -> None:
-        context = self._active_context(show_message=visible)
+        context = self._active_context(show_message=visible, complex_ok=True)
         if context is None:
             if visible:
                 with signals_blocked(self.processing.chk_profile_roi):
@@ -10128,7 +10212,7 @@ class MainWindow(
                 self.processing.chk_alignment_roi.setChecked(True)
 
     def save_active_roi_view(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -10187,7 +10271,7 @@ class MainWindow(
         """Grab default: keep the active image window's display range
         (H_low, H_high) with its Lock tick, its colormap, 1:1 and Tight, for
         Apply settings. New windows are not changed by it."""
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -10242,7 +10326,7 @@ class MainWindow(
                 )
                 return
         else:
-            context = self._active_context()
+            context = self._active_context(complex_ok=True)
             if context is None:
                 return
             _item, display = context
@@ -10317,7 +10401,7 @@ class MainWindow(
                 expected_units,
             )
             return
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
@@ -10683,7 +10767,7 @@ class MainWindow(
             plane_window = self._active_plane_profile_window()
             if plane_window is not None:
                 return plane_window
-        context = self._active_context(show_message=show_message)
+        context = self._active_context(show_message=show_message, complex_ok=True)
         if context is None:
             return None
         return context[1]
@@ -10852,6 +10936,15 @@ class MainWindow(
                 self._effective_command_shortcuts().get("export_graphics", ""),
             ),
         )
+        # Complex data only (hidden for real images): Show as ▸ Extract to
+        # dataset… of this window.
+        viewer.add_context_action(
+            "Extract to dataset…",
+            lambda target=window: self.extract_complex_parts(target),
+            update=lambda action, target=window: action.setVisible(
+                bool(getattr(target, "is_complex", False))
+            ),
+        )
         viewer.scene().contextMenu = []
         # Igor athina's "Delete backup wave" and "Close and delete".
         viewer.add_context_separator()
@@ -10870,6 +10963,177 @@ class MainWindow(
                 action, CLOSE_AND_REMOVE_SHORTCUT
             ),
         )
+
+    # ----------------------------------------------------------- complex data
+    def _complex_target(self, window=None):
+        """The complex dataset to extract from and its image window: the
+        window given, else the active one."""
+        if window is None:
+            context = self._active_context(show_message=False, complex_ok=True)
+            window = context[1] if context is not None else None
+        item = (
+            self.experiment.get(str(window.item_id))
+            if isinstance(window, StackDisplayWindow)
+            else None
+        )
+        if item is None or item.stack is None or not complex_data.is_complex(item.stack.data):
+            return None
+        return item, window
+
+    def extract_complex_parts(self, window=None) -> list[ExperimentItem]:
+        """Show as ▸ Extract to dataset…: real datasets of the magnitude,
+        magnitude squared, real or imaginary part, or phase of a complex
+        dataset (the window's, else the active one), with its axes; 4D data
+        as other operations (the chunk shown, or All chunks). Returns the
+        datasets made."""
+        title = "Extract to dataset"
+        target = self._complex_target(window)
+        if target is None:
+            QMessageBox.information(
+                self,
+                title,
+                "Bring the image window of a complex dataset to the front first.",
+            )
+            return []
+        item, display = target
+        if item.kind == "backup":
+            QMessageBox.information(
+                self, "Backup is protected", "Make a copy of regular data for processing."
+            )
+            return []
+        dialog = ExtractComplexDialog(
+            item.name,
+            selected=complex_data.selected_components(display.complex_view),
+            degrees=display.phase_degrees,
+            unwrap=display.unwrap_phase,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return []
+        degrees, unwrap = dialog.degrees(), dialog.unwrap()
+        made: list[ExperimentItem] = []
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            for part in dialog.parts():
+                result = self._per_chunk(
+                    item,
+                    lambda stack, part=part: complex_data.extract_stack(
+                        stack, part, degrees=degrees, unwrap=unwrap,
+                        source_name=item.name,
+                    ),
+                )
+                details = {"part": part}
+                if part == "phase":
+                    details["phase_units"] = complex_data.phase_units(degrees)
+                    details["unwrapped"] = bool(unwrap)
+                self._record_image_operation(
+                    result,
+                    item,
+                    "extract_complex_part",
+                    function_name="complex_data.extract_stack",
+                    **details,
+                )
+                # 4D data (All chunks) come back under the source's name.
+                name = complex_data.extract_name(
+                    item.name, part, degrees=degrees, unwrap=unwrap
+                )
+                made.append(
+                    self._save_derived_image(result, name=name, kind="Complex part")
+                )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, title, str(exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if made:
+            self._mark_experiment_dirty("extract_complex_parts")
+            for saved in made:
+                self.display_experiment_item(saved.item_id)
+            self.statusBar().showMessage(
+                f"Extracted {', '.join(saved.name for saved in made)} from {item.name}."
+            )
+        return made
+
+    def combine_selected_as_complex(self, item_ids=None) -> ExperimentItem | None:
+        """Combine as complex…: one complex dataset from two real image
+        datasets of the same size and axes selected in the Data Browser,
+        as real + i · imaginary or magnitude · e^(i · phase)."""
+        title = "Combine as complex"
+        if not isinstance(item_ids, (list, tuple)):
+            item_ids = self.workspace.selected_item_ids()
+        items = [
+            item
+            for item in (self.experiment.get(str(item_id)) for item_id in item_ids)
+            if item is not None and item.is_image and item.stack is not None
+        ]
+        if len(items) != 2 or len(item_ids) != 2:
+            QMessageBox.information(
+                self,
+                title,
+                "Select exactly two image datasets in the Data Browser: the "
+                "real and imaginary parts, or the magnitude and the phase.",
+            )
+            return None
+        for item in items:
+            if complex_data.is_complex(item.stack.data):
+                QMessageBox.information(
+                    self, title, f"{item.name} already holds complex values."
+                )
+                return None
+        dialog = CombineComplexDialog(items, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        first_id, second_id = dialog.item_ids()
+        if first_id == second_id:
+            QMessageBox.warning(
+                self, title, "Choose two different datasets."
+            )
+            return None
+        by_id = {item.item_id: item for item in items}
+        first, second = by_id[first_id], by_id[second_id]
+        mode, degrees = dialog.mode(), dialog.degrees()
+        first_stack, second_stack = first.full_stack, second.full_stack
+        if mode == "magnitude_phase":
+            negatives = complex_data.negative_count(first_stack.data)
+            if negatives:
+                answer = QMessageBox.question(
+                    self,
+                    title,
+                    f"{first.name} has {negatives} negative value(s). A "
+                    "negative magnitude turns the phase by π. Combine anyway?",
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return None
+        try:
+            result = complex_data.combine_stacks(
+                first_stack, second_stack, mode,
+                degrees=degrees, name=dialog.name() or None,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return None
+        details = {
+            "mode": mode,
+            "second": source_metadata(
+                second,
+                data_browser_path=self.experiment.item_path(second.item_id),
+            ),
+        }
+        if mode == "magnitude_phase":
+            details["phase_units"] = complex_data.phase_units(degrees)
+        self._record_image_operation(
+            result,
+            first,
+            "combine_as_complex",
+            function_name="complex_data.combine_stacks",
+            **details,
+        )
+        saved = self._save_derived_image(result, name=result.name, kind="Complex")
+        self._mark_experiment_dirty("combine_as_complex")
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(
+            f"Combined {first.name} and {second.name} as {saved.name}."
+        )
+        return saved
 
     def show_source_data(self, item_id: str) -> None:
         """Igor's Show source data: the Data Browser comes to the front
@@ -11038,6 +11302,8 @@ class MainWindow(
         if target is None or rect is None:
             return
         item, display = target
+        if self._refuse_complex([item], "ROI stats"):
+            return
         try:
             stats = region_statistics(
                 item.stack, self._rect_tuple(rect), int(display.current_index)
@@ -11068,6 +11334,8 @@ class MainWindow(
         if target is None or rect is None:
             return None
         item, _display = target
+        if self._refuse_complex([item], "Partition region"):
+            return None
         region = self._rect_tuple(rect)
         try:
             result = self._per_chunk(
@@ -11765,7 +12033,7 @@ class MainWindow(
         )
 
     def restore_original_stack(self) -> None:
-        context = self._active_context()
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, _ = context

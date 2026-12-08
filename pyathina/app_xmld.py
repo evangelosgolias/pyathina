@@ -65,6 +65,8 @@ class XMLDFitMixin:
             return
         item = items[0]
         assert item.stack is not None
+        if self._refuse_complex([item], "XMLD map fit"):
+            return
         if item.stack.n_images < 3:
             QMessageBox.warning(
                 self,

@@ -31,6 +31,11 @@ Imported image formats
    opens its largest stack, else its largest 4D dataset, else its largest
    image.
 
+   Complex datasets, such as the object and probe of a PtyPy
+   reconstruction (``.ptyr``), open as complex datasets (complex64): their
+   image windows choose what to show (:ref:`complex-data`). A PtyPy file
+   opens its object.
+
    A raw SoftiMAX ptychography scan (``ptycho_<nr>.hdf5``, NXstxm, with its
    Eiger frames in ``ptycho_<nr>_eiger.hdf5`` beside it) opens as its
    **transmission map**: the total counts of each frame at the point's

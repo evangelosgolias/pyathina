@@ -19,6 +19,7 @@ import xarray as xr
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
+from pyathina import complex_data
 from pyathina import moment_maps as mm
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
@@ -84,6 +85,8 @@ class SumRulesMixin:
                 and item.stack is not None
                 and not item.is_4d
                 and item.stack.n_images >= 8
+                # Complex stacks: a real part first (Extract to dataset…).
+                and not complex_data.is_complex(item.stack.data)
             ):
                 entries.append(
                     (item.item_id, f"{item.name}  ({item.stack.n_images} energies)")

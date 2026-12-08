@@ -74,6 +74,9 @@ class ImageReadout:
     # Where the image is drawn: its columns and rows evenly across it (so a
     # pixel's place on screen when its x or y are not evenly spaced).
     rect: QRectF | None = None
+    # More readings of the same pixel: (name, image, unit), such as the
+    # phase of a complex image shown in colour.
+    more_values: list[tuple[str, np.ndarray, str]] = field(default_factory=list)
 
 
 def _pixel_centre(readout: ImageReadout, column: int, row: int) -> tuple[float, float]:
@@ -660,6 +663,11 @@ class InfoCursor(QObject):
         self._set_target(*_pixel_centre(readout, self.column, self.row))
         self.target.show()
         value = image[self.row, self.column]
+        more = [
+            Quantity(name, np.asarray(values)[self.row, self.column], unit).text()
+            for name, values, unit in readout.more_values
+            if np.shape(values) == image.shape
+        ]
         return info_lines(
             f"p {self.column}, q {self.row}",
             [
@@ -667,7 +675,7 @@ class InfoCursor(QObject):
                 Quantity(readout.y_label or "y", y, readout.y_units),
             ],
             Quantity(readout.value_label or "value", value, readout.value_units),
-            readout.extra,
+            [*more, *readout.extra],
         )
 
     def _refresh_graph(self) -> list[str]:

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import h5py
 import numpy as np
 
+from pyathina import ondemand
 from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
@@ -94,13 +97,37 @@ class PtyPyImportTests(unittest.TestCase):
         stack = load_stack_auto(self.path)
         self.assertIn("/content/obj/Sscan00G00/data", stack.name)
 
-    def test_auto_load_prefers_object_and_returns_amplitude(self) -> None:
+    def test_auto_load_prefers_object_and_keeps_it_complex(self) -> None:
         stack = load_stack_auto(self.path)
 
         self.assertEqual(stack.data.shape, (1, 6, 8))
+        # complex64 as stored (athina's float32 as a complex type).
+        self.assertEqual(stack.data.dtype, np.complex64)
+        np.testing.assert_array_equal(stack.data, _object_data())
+        self.assertNotIn("complex_component", stack.data_array.attrs)
+        self.assertNotIn("[", stack.name)
+
+    def test_one_part_can_still_be_asked_for(self) -> None:
+        stack = load_stack_from_h5(
+            self.path,
+            dataset_path="/content/obj/Sscan00G00/data",
+            complex_component="amplitude",
+        )
         self.assertEqual(stack.data.dtype, np.float32)
         np.testing.assert_allclose(stack.data, np.abs(_object_data()), rtol=1e-6)
         self.assertEqual(stack.data_array.attrs["complex_component"], "amplitude")
+
+    def test_large_4d_complex_data_read_on_demand_stay_complex(self) -> None:
+        path = self.directory / "big.h5"
+        rng = np.random.default_rng(5)
+        data = (rng.normal(size=(3, 2, 6, 5)) + 1j * rng.normal(size=(3, 2, 6, 5))).astype(np.complex64)
+        with h5py.File(path, "w") as h5:
+            h5.create_dataset("/field", data=data, chunks=(1, 2, 6, 5))
+        with patch.dict(os.environ, {"PYATHINA_ON_DEMAND_BYTES": "1"}):
+            stack = load_stack_from_h5(path)
+        self.assertTrue(ondemand.is_on_demand(stack.data))
+        self.assertEqual(stack.data.dtype, np.complex64)
+        np.testing.assert_array_equal(np.asarray(stack.data), data)
 
     def test_object_phase_and_pixel_size_calibration(self) -> None:
         stack = load_stack_from_h5(
@@ -121,19 +148,17 @@ class PtyPyImportTests(unittest.TestCase):
             (OBJ_ORIGIN[1] + np.arange(8) * PSIZE) * 1e6,
         )
 
-    def test_load_all_gives_amplitude_and_phase_for_object_and_probe(self) -> None:
+    def test_load_all_gives_complex_object_and_probe(self) -> None:
         stacks = load_all_stacks_from_h5(self.path)
 
         names = [stack.name for stack in stacks]
-        self.assertEqual(len(stacks), 4)
-        self.assertTrue(names[0].endswith("/content/obj/Sscan00G00/data [amplitude]"))
-        self.assertTrue(names[1].endswith("/content/obj/Sscan00G00/data [phase]"))
-        self.assertTrue(names[2].endswith("/content/probe/Sscan00G00/data [amplitude]"))
-        self.assertTrue(names[3].endswith("/content/probe/Sscan00G00/data [phase]"))
-        probe = stacks[2]
+        self.assertEqual(len(stacks), 2)
+        self.assertTrue(names[0].endswith("/content/obj/Sscan00G00/data"))
+        self.assertTrue(names[1].endswith("/content/probe/Sscan00G00/data"))
+        probe = stacks[1]
         self.assertEqual(probe.data.shape, (3, 10, 10))
         self.assertEqual(probe.data_array.coords["z"].attrs["long_name"], "mode")
-        np.testing.assert_allclose(probe.data, np.abs(_probe_data()), rtol=1e-6)
+        np.testing.assert_array_equal(probe.data, _probe_data())
 
     def test_complex_and_compound_metadata_is_json_friendly(self) -> None:
         stack = load_stack_auto(self.path)
@@ -148,10 +173,8 @@ class PtyPyImportTests(unittest.TestCase):
         experiment = load_browsable_experiment(self.path)
 
         names = sorted(item.name for item in experiment.items())
-        self.assertEqual(
-            names,
-            ["data amplitude", "data amplitude", "data phase", "data phase"],
-        )
+        self.assertEqual(names, ["data", "data"])
+        self.assertTrue(all(np.iscomplexobj(item.stack.data) for item in experiment.items()))
         folder_names = {folder.name for folder in experiment.folders()}
         self.assertTrue({"content", "obj", "probe", "Sscan00G00"} <= folder_names)
         # Groups without image datasets are not kept as empty folders.
@@ -168,7 +191,12 @@ class PtyPyImportTests(unittest.TestCase):
         destination = save_experiment_hdf5(experiment, self.directory / "project.h5")
 
         reloaded = load_experiment_hdf5(destination)
-        self.assertEqual(len(reloaded.items()), 4)
+        self.assertEqual(len(reloaded.items()), 2)
+        values = sorted(
+            (item.stack.data for item in reloaded.items()), key=lambda data: data.shape
+        )
+        np.testing.assert_array_equal(values[0], _object_data())
+        np.testing.assert_array_equal(values[1], _probe_data())
 
     def test_generic_complex_hdf5_dataset_loads(self) -> None:
         path = self.directory / "complex.h5"
@@ -178,10 +206,14 @@ class PtyPyImportTests(unittest.TestCase):
 
         stacks = load_all_stacks_from_h5(path)
 
-        self.assertEqual(len(stacks), 2)
-        np.testing.assert_allclose(stacks[0].data[0], np.abs(data), rtol=1e-6)
-        np.testing.assert_allclose(stacks[1].data[0], np.angle(data), atol=1e-6)
+        self.assertEqual(len(stacks), 1)
+        # complex128 in the file, read as complex64 (float32's complex type).
+        self.assertEqual(stacks[0].data.dtype, np.complex64)
+        np.testing.assert_array_equal(stacks[0].data[0], data.astype(np.complex64))
         self.assertEqual(stacks[0].axis_units("x"), "px")
+        double = load_all_stacks_from_h5(path, dtype=np.float64)
+        self.assertEqual(double[0].data.dtype, np.complex128)
+        np.testing.assert_array_equal(double[0].data[0], data)
 
 
 if __name__ == "__main__":

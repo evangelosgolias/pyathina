@@ -56,6 +56,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import complex_data
 from pyathina.experiment import (
     ROOT_FOLDER_ID,
     Experiment,
@@ -264,6 +265,8 @@ class WorkspaceDock(QWidget):
     make_stack_requested = pyqtSignal(list)
     combine_4d_requested = pyqtSignal(list)
     rgb_composite_requested = pyqtSignal(list)
+    # Two real image datasets as one complex dataset (Combine as complex…).
+    combine_complex_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
     xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
@@ -1645,10 +1648,11 @@ class WorkspaceDock(QWidget):
             if item.is_4d
             else ""
         )
+        values = ", complex" if complex_data.is_complex(item.stack.data) else ""
         self.preview_details.setText(
             f"{item.name}\n"
             f"{chunks}{item.stack.n_images} frame(s), {item.stack.shape2d[0]} x "
-            f"{item.stack.shape2d[1]} pixels\n{source}"
+            f"{item.stack.shape2d[1]} pixels{values}\n{source}"
         )
 
     def selected_node(self) -> tuple[str, str] | None:
@@ -1951,6 +1955,31 @@ class WorkspaceDock(QWidget):
             return []
         return item_ids
 
+    def _complex_pair_item_ids(self) -> list[str]:
+        """The two datasets Combine as complex… would take: exactly two
+        real image datasets (no backups) selected; else []."""
+        if self._experiment is None:
+            return []
+        item_ids = self.selected_item_ids()
+        if len(item_ids) != 2:
+            return []
+        items = [self._experiment.get(item_id) for item_id in item_ids]
+        if any(
+            item is None
+            or not item.is_image
+            or item.stack is None
+            or item.kind == "backup"
+            or complex_data.is_complex(item.stack.data)
+            for item in items
+        ):
+            return []
+        return item_ids
+
+    def _emit_combine_complex_selected(self) -> None:
+        item_ids = self._complex_pair_item_ids()
+        if item_ids:
+            self.combine_complex_requested.emit(item_ids)
+
     def _emit_rgb_composite_selected(self) -> None:
         item_ids = self._rgb_composite_item_ids()
         if item_ids:
@@ -2227,6 +2256,11 @@ class WorkspaceDock(QWidget):
                         "RGB composite…",
                         self._emit_rgb_composite_selected,
                         enabled=bool(self._rgb_composite_item_ids()),
+                    ),
+                    DataBrowserMenuAction(
+                        "Combine as complex…",
+                        self._emit_combine_complex_selected,
+                        enabled=bool(self._complex_pair_item_ids()),
                     ),
                     DataBrowserMenuAction(
                         "Average stack",

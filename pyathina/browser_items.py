@@ -16,6 +16,7 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QIcon, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QTreeWidgetItem
 
+from pyathina import complex_data
 from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import (
     data_nbytes,
@@ -105,7 +106,11 @@ def _item_acquisition_timestamp(item: ExperimentItem) -> float | None:
 
 
 def stack_thumbnail(stack: ImageStack) -> QPixmap:
-    image = np.asarray(stack.data[stack.n_images // 2], dtype=np.float64)
+    image = stack.data[stack.n_images // 2]
+    if complex_data.is_complex(image):
+        # Complex values: their magnitude, as their image windows first show.
+        image = complex_data.component(image, "magnitude")
+    image = np.asarray(image, dtype=np.float64)
     finite = image[np.isfinite(image)]
     if finite.size:
         low, high = np.percentile(finite, (1.0, 99.0))
@@ -430,6 +435,11 @@ def _metadata_dict(item: ExperimentItem) -> dict:
         "source_path": stack.source_path,
         "shape": tuple(stack.data.shape),
         "dims": tuple(da.dims),
+        **(
+            {"values": f"complex ({stack.data.dtype})"}
+            if complex_data.is_complex(stack.data)
+            else {}
+        ),
         "coordinates": {
             axis: {
                 "start": compact_number(da.coords[axis].values[0]),

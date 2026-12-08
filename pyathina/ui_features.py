@@ -99,11 +99,19 @@ class FlowLayout(QLayout):
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
         width = 0
         height = 0
-        for index, item in enumerate(self._visible_items()):
+        visible = self._visible_items()
+        for index, item in enumerate(visible):
             hint = item.sizeHint()
             width += hint.width() + (self.spacing() if index else 0)
             height = max(height, hint.height())
-        width += sum(self._gaps.values())
+        # The extra space before each shown widget but the first (a hidden
+        # widget takes its space with it, as in _do_layout).
+        shown = {id(item) for item in visible[1:]}
+        width += sum(
+            gap
+            for index, gap in self._gaps.items()
+            if index < len(self._items) and id(self._items[index]) in shown
+        )
         margins = self.contentsMargins()
         return QSize(
             width + margins.left() + margins.right(),

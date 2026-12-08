@@ -1589,6 +1589,8 @@ class LiveProfilesMixin:
             item for item in (self.experiment.get(i) for i in ids)
             if item is not None
         ]
+        if self._refuse_complex(selected, title):
+            return []
         images = [
             item
             for item in selected
