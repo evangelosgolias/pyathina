@@ -10507,6 +10507,8 @@ class MainWindow(
         target = self._stack_display_for_key(str(target_id or ""))
         if source is None or target is None:
             return
+        if getattr(source, "is_exporting_figure", False):
+            return  # laid out at an export size for a moment
         x_range, y_range = source.viewer.plot.vb.viewRange()
         self._syncing_linked_view = True
         try:

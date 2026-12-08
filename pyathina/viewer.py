@@ -306,6 +306,65 @@ class VisibleHistogramImageItem(pg.ImageItem):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._histogram_image: np.ndarray | None = None
+        self._export_pixel_scale: int | None = None
+
+    def set_export_pixel_scale(self, scale: int | None) -> None:
+        """Paint only the pixels in view, each enlarged ``scale`` times
+        without smoothing (a PDF or SVG export: viewers that smooth pictures
+        then still show sharp pixels); None paints as usual."""
+        self._export_pixel_scale = None if scale is None else max(1, int(scale))
+        self.update()
+
+    def paint(self, painter, *args) -> None:
+        scale = self._export_pixel_scale
+        if scale is None or self.image is None or self.autoDownsample:
+            super().paint(painter, *args)
+            return
+        if self._renderRequired:
+            self.render()
+            if self._unrenderable:
+                return
+        image = self.qimage
+        if image is None or image.isNull():
+            return
+        area = QRectF(0.0, 0.0, float(image.width()), float(image.height()))
+        view = self.getViewBox()
+        if view is not None:
+            area = area.intersected(
+                self.mapRectFromView(view.viewRect()).normalized()
+            )
+        left = max(0, int(np.floor(area.left())))
+        top = max(0, int(np.floor(area.top())))
+        right = min(image.width(), int(np.ceil(area.right())))
+        bottom = min(image.height(), int(np.ceil(area.bottom())))
+        if right <= left or bottom <= top:
+            return
+        columns, rows = right - left, bottom - top
+        pixels = image.copy(left, top, columns, rows).scaled(
+            columns * scale,
+            rows * scale,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.FastTransformation,
+        )
+        # Only what is in view, to the enlarged pixel: SVG files have no
+        # clipping, so pixels cut by the edge of the plot would stick out.
+        x0 = int(round((area.left() - left) * scale))
+        y0 = int(round((area.top() - top) * scale))
+        x1 = max(x0 + 1, int(round((area.right() - left) * scale)))
+        y1 = max(y0 + 1, int(round((area.bottom() - top) * scale)))
+        pixels = pixels.copy(x0, y0, x1 - x0, y1 - y0)
+        target = QRectF(
+            left + x0 / scale,
+            top + y0 / scale,
+            (x1 - x0) / scale,
+            (y1 - y0) / scale,
+        )
+        if self.paintMode is not None:
+            painter.setCompositionMode(self.paintMode)
+        painter.drawImage(target, pixels)
+        if self.border is not None:
+            painter.setPen(self.border)
+            painter.drawRect(self.boundingRect())
 
     def set_histogram_image(self, image: np.ndarray | None) -> None:
         self._histogram_image = (

@@ -9,7 +9,8 @@ import copy
 import json
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -55,6 +56,7 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
+from pyathina import figure_export
 from pyathina.export_dialogs import DisplayImageExportDialog
 from pyathina.formatting import compact_number, parse_finite_range
 from pyathina.icons import set_icon
@@ -290,6 +292,8 @@ class StackDisplayWindow(QMainWindow):
         # The pixels the contrast was last taken from (contrast_region_key).
         self._contrast_region = None
         self._suspend_contrast_updates = False
+        # True while the window is laid out for export (figure_export).
+        self.is_exporting_figure = False
         self._measurement_mode = "distance"
         self._measurement_scale = 1.0
         self._measurement_scale_reference: float | None = None
@@ -1471,6 +1475,53 @@ class StackDisplayWindow(QMainWindow):
 
     def set_saved_profiles_available(self, available: bool) -> None:
         self.btn_show_profiles.setVisible(bool(available))
+
+    @contextmanager
+    def exporting_figure(self) -> Iterator[None]:
+        """For the moment the window is laid out at an export size: its
+        contrast does not follow the visible area and a linked window does
+        not follow its view (the view range changes and comes back)."""
+        suspended = self._suspend_contrast_updates
+        self._suspend_contrast_updates = True
+        self.is_exporting_figure = True
+        try:
+            yield
+        finally:
+            self.is_exporting_figure = False
+            self._suspend_contrast_updates = suspended
+
+    def figure_metadata(self) -> dict[str, str]:
+        """What an exported figure records of where it comes from."""
+        metadata = {
+            "Dataset": self.windowTitle(),
+            "ItemId": str(self.item_id),
+            "DisplayedLayer": str(self.current_index),
+            "SourcePath": str(self.stack.source_path or ""),
+        }
+        info = getattr(self.stack, "chunk_info", None)
+        if info is not None and info.count > 1:
+            metadata["Chunk"] = str(info.index)
+        return metadata
+
+    def measure_figure(
+        self, settings: figure_export.FigureSettings
+    ) -> figure_export.FigureLayout:
+        """The size a figure of the window would have."""
+        with self.exporting_figure():
+            return figure_export.measure(self.viewer, settings)
+
+    def write_figure(
+        self, path: str | Path, settings: figure_export.FigureSettings
+    ) -> tuple[Path, figure_export.FigureLayout]:
+        """Export the window as a figure (figure_export.write_figure)."""
+        with self.exporting_figure():
+            return figure_export.write_figure(
+                self.viewer,
+                path,
+                settings,
+                title=self.windowTitle(),
+                metadata=self.figure_metadata(),
+            )
 
     def _display_export_target(self, image_axes_only: bool):
         return self.viewer.plot if image_axes_only else self.viewer.scene()
