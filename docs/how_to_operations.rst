@@ -490,10 +490,10 @@ window, which the experiment file keeps.
 Explore
 -------
 
-``Save view`` (key **S**)
+``Save view`` (key **⇧S**)
    Stores the current pan/zoom view for the active image.
 
-``Apply view`` (key **⇧S**)
+``Apply view`` (key **S**)
    Applies the saved view to the active image. Hold Shift to apply it to all
    visible image windows.
 

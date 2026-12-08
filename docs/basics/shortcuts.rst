@@ -64,7 +64,7 @@ Default keys
      - **⇧O**
      - Copy active image
    * - **S** / **⇧S**
-     - Save / apply view
+     - Apply / save view
      - **R**
      - Contrast/range panel
    * - **N**

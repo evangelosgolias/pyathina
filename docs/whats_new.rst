@@ -21,6 +21,10 @@ New
 Changed
 ~~~~~~~
 
+* **S** applies the saved view and **⇧S** saves the view (**Apply view**
+  and **Save view** in Operations > Explore datasets); they were the other
+  way round. Keys you set yourself in **Keyboard shortcuts** stay as they
+  are.
 * **Grab default** (Operations > Explore datasets) keeps only the display
   range (H\ :sub:`low` and H\ :sub:`high`) with its **Lock** tick, the
   colormap, **1:1** and **Tight**; it no longer keeps the window size or

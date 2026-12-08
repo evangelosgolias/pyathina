@@ -43,8 +43,9 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertEqual(shortcuts["z_profile"], "Z")
         self.assertEqual(shortcuts["line_profile"], "L")
         self.assertEqual(shortcuts["range_panel"], "R")
-        self.assertEqual(shortcuts["save_view"], "S")
-        self.assertEqual(shortcuts["apply_view"], "Shift+S")
+        self.assertEqual(shortcuts["save_view"], "Shift+S")
+        self.assertEqual(shortcuts["apply_view"], "S")
+        self.assertEqual(shortcuts["apply_display_settings"], "Shift+C")
         self.assertNotIn("save_display_defaults", shortcuts)
         self.assertEqual(shortcuts["unpack_to_sources"], "Ctrl+Shift+U")
         self.assertEqual(

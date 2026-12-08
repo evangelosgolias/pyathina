@@ -452,13 +452,15 @@ class CommandsMixin:
                 self.show_xps_reference,
                 "References",
             ),
+            # Applying is the frequent one, so it has the plain key; saving
+            # replaces the saved view, so it takes Shift.
             UserCommand(
                 "save_view",
                 "Save active view",
                 self.save_active_roi_view,
                 "View",
                 has_active,
-                "S",
+                "Shift+S",
             ),
             UserCommand(
                 "apply_view",
@@ -466,7 +468,7 @@ class CommandsMixin:
                 self.apply_saved_roi_view,
                 "View",
                 has_active,
-                "Shift+S",
+                "S",
             ),
             UserCommand(
                 "range_panel",

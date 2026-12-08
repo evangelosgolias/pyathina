@@ -1,6 +1,6 @@
 """Grab default and Apply settings (Explore tab): what Grab keeps of an
 image window, Apply settings on another window, and the keys ⇧C (Apply
-settings), S and ⇧S (save and apply the view)."""
+settings), S (apply the saved view) and ⇧S (save the view)."""
 
 from __future__ import annotations
 
@@ -308,40 +308,54 @@ class GrabSettingsTests(MainWindowTestCase):
         self.assertFalse(other.chk_lock_levels.isChecked())
         self.assertFalse(other.chk_lock_aspect.isChecked())
 
-    def test_s_saves_the_view_and_shift_s_applies_it_not_while_typing(
+    def test_shift_s_saves_the_view_and_s_applies_it_not_while_typing(
         self,
     ) -> None:
         shortcuts = self.window._effective_command_shortcuts()
-        self.assertEqual(shortcuts["save_view"], "S")
-        self.assertEqual(shortcuts["apply_view"], "Shift+S")
+        self.assertEqual(shortcuts["save_view"], "Shift+S")
+        self.assertEqual(shortcuts["apply_view"], "S")
+        self.assertEqual(self.window._shortcut_to_commands["Shift+S"], ["save_view"])
+        self.assertEqual(self.window._shortcut_to_commands["S"], ["apply_view"])
         source = self._display("view-source", np.zeros((1, 8, 9)))
         source.chk_lock_aspect.setChecked(False)
         source.viewer.plot.vb.setRange(
             xRange=(1.0, 4.0), yRange=(2.0, 6.0), padding=0.0
         )
         self._activate(source)
-
-        # Typed in a text field, S is a letter: no view is saved.
         source.btn_hist.setChecked(True)
+
+        # Typed in a text field, S and ⇧S are letters: nothing is saved or
+        # applied (with no saved view, S would say so in a message).
         with patch.object(
             QApplication, "focusWidget", return_value=source.edit_hist_low
-        ):
+        ), patch("pyathina.app.QMessageBox.information") as information:
+            QTest.keyClick(source.edit_hist_low, Qt.Key.Key_S, SHIFT)
             QTest.keyClick(source.edit_hist_low, Qt.Key.Key_S)
+        information.assert_not_called()
         self.assertIsNone(self.window._saved_roi_view)
 
         with patch.object(QApplication, "focusWidget", return_value=source.viewer):
-            QTest.keyClick(source.viewer, Qt.Key.Key_S)
+            QTest.keyClick(source.viewer, Qt.Key.Key_S, SHIFT)
         self.assertIsNotNone(self.window._saved_roi_view)
+        np.testing.assert_allclose(self.window._saved_roi_view["x_range"], (1.0, 4.0))
 
         target = self._display("view-target", np.ones((1, 12, 14)))
         target.chk_lock_aspect.setChecked(False)
         self._activate(target)
+        target.btn_hist.setChecked(True)
+        with patch.object(
+            QApplication, "focusWidget", return_value=target.edit_hist_low
+        ):
+            QTest.keyClick(target.edit_hist_low, Qt.Key.Key_S)
+        self.assertGreater(target.viewer.plot.vb.viewRange()[0][1], 10.0)
+
         with patch.object(QApplication, "focusWidget", return_value=target.viewer):
-            QTest.keyClick(target.viewer, Qt.Key.Key_S, SHIFT)
+            QTest.keyClick(target.viewer, Qt.Key.Key_S)
         view_x, view_y = target.viewer.plot.vb.viewRange()
         np.testing.assert_allclose(view_x, (1.0, 4.0), atol=1e-6)
         np.testing.assert_allclose(view_y, (2.0, 6.0), atol=1e-6)
-
+        # The saved view stays as it was.
+        np.testing.assert_allclose(self.window._saved_roi_view["x_range"], (1.0, 4.0))
 
 if __name__ == "__main__":
     unittest.main()
