@@ -179,13 +179,14 @@ from pyathina.io import (
     MATCHABLE_IMAGE_SUFFIXES,
     find_files_matching,
     prefer_data_files,
-    list_dat_files_in_folder,
+    list_folder_stack_files,
     HDF5_FILE_EXTENSIONS,
     load_all_stacks_from_h5,
     load_dat_folder,
     load_stack_auto,
     load_stacks_from_files,
     stack_name_from_pattern,
+    with_files_read_along,
 )
 from pyathina.lineprofile import LineProfileWindow
 from pyathina import chunks as chunk_ops
@@ -3597,7 +3598,7 @@ class MainWindow(
             "Select image files to load as one stack",
             "",
             "Image files (*.npy *.h5 *.hdf5 *.hdf *.ptyr *.tif *.tiff *.dat "
-            "*.ibw *.png *.jpg *.jpeg *.gif);;"
+            "*.ibw *.png *.jpg *.jpeg *.gif *.hdr);;"
             "All files (*)",
         )
         if paths:
@@ -3649,7 +3650,9 @@ class MainWindow(
         another experiment was opened during the download: the data were
         meant for the one open when the load started.
         """
-        pending = online_only_files(paths)
+        # With the files a load reads along (an STXM header's images, a
+        # ptychography scan's detector file), so none downloads mid-load.
+        pending = online_only_files(with_files_read_along(paths))
         if not pending:
             action()
             return True
@@ -4174,7 +4177,7 @@ class MainWindow(
         for value in paths:
             path = Path(value)
             if path.is_dir():
-                candidates = list_dat_files_in_folder(path)
+                candidates = list_folder_stack_files(path)
             elif path.is_file():
                 candidates = [path]
             else:
@@ -4310,7 +4313,7 @@ class MainWindow(
     def _load_dat_folder(self, folder, *, then=None) -> None:
         """Load a folder's DAT files as one stack once they are local."""
         try:
-            files = list_dat_files_in_folder(Path(folder))
+            files = list_folder_stack_files(Path(folder))
         except Exception:
             files = []  # the load reports what is wrong
         self._when_local(

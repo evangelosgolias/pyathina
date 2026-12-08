@@ -30,7 +30,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "input_path",
         help=(
             "Input stack file (.h5/.hdf5/.ptyr/.tif/.tiff/.npy/.dat/.ibw, "
-            "or a .png/.jpg/.jpeg/.gif picture)"
+            "an STXM .hdr scan, or a .png/.jpg/.jpeg/.gif picture)"
         ),
     )
     parser.add_argument("output_path", help="Output aligned stack (.tif/.tiff or .npy)")

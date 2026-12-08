@@ -48,6 +48,9 @@ SUPPORTED_FILE_PATTERNS = (
     "*.jpg",
     "*.jpeg",
     "*.gif",
+    # STXM_Control scans: the header; its .xim images are read with it.
+    "*.hdr",
+    "*.HDR",
 )
 IMPORTABLE_SUFFIXES = frozenset(
     pattern[1:].casefold() for pattern in SUPPORTED_FILE_PATTERNS

@@ -7,6 +7,25 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+New
+~~~
+
+* **STXM scans from SoftiMAX** (STXM_Control's ``.hdr`` header with its
+  ``.xim`` images) open in athina: images, focus scans and energy stacks,
+  with Sample X and Sample Y in µm and the layers at the header's energies
+  in eV, ready for the STXM tab. Load the ``.hdr`` file, or the folder of a
+  stack; a stack that was stopped loads the images recorded. See
+  :doc:`file_formats`.
+* **Raw SoftiMAX ptychography scans** (``ptycho_<nr>.hdf5`` with its
+  ``_eiger.hdf5``) open as a transmission map: the total counts of each
+  Eiger frame at its measured position, on a regular grid in µm. They
+  opened as ``eiger_integrals``, an image the beamline leaves empty (NaN).
+
 1.17.1 — 8 December 2026
 ------------------------
 

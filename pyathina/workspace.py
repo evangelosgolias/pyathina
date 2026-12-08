@@ -395,11 +395,13 @@ class WorkspaceDock(QWidget):
         self.btn_load_selected = QPushButton("Load")
         self.btn_load_selected.setToolTip(
             "Load each selected file separately. "
-            "Selected folders contribute their DAT files separately."
+            "Selected folders contribute their DAT files (or STXM scans) "
+            "separately."
         )
         self.btn_load_stack = QPushButton("Load as stack")
         self.btn_load_stack.setToolTip(
-            "Combine selected files and DAT-folder contents into one stack."
+            "Combine selected files and the contents of DAT or STXM-scan "
+            "folders into one stack."
         )
         self.btn_load_id_stack = QPushButton("Load ID…")
         self.btn_load_id_stack.setToolTip(
@@ -532,9 +534,9 @@ class WorkspaceDock(QWidget):
             "Set root: make the selected folder the root folder; with no "
             "folder selected, choose one in a dialog.\n"
             "Load: import each selected file separately; selected folders "
-            "contribute their DAT files separately.\n"
-            "Load as stack: combine all selected files and DAT-folder "
-            "contents into one stack.\n"
+            "contribute their DAT files (or STXM scans) separately.\n"
+            "Load as stack: combine all selected files and the contents of "
+            "DAT or STXM-scan folders into one stack.\n"
             "Load ID: search only the current root directory for files named "
             "*-ID-* and combine them as wID.\n"
             "Load matching: combine the image files whose names match the "

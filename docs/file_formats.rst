@@ -31,6 +31,33 @@ Imported image formats
    opens its largest stack, else its largest 4D dataset, else its largest
    image.
 
+   A raw SoftiMAX ptychography scan (``ptycho_<nr>.hdf5``, NXstxm, with its
+   Eiger frames in ``ptycho_<nr>_eiger.hdf5`` beside it) opens as its
+   **transmission map**: the total counts of each frame at the point's
+   measured position (``counter0/sample_x_path`` and ``sample_y_path``),
+   interpolated linearly onto a regular grid in µm whose pixel is the
+   points' mean spacing, √(scanned area / number of points). Pixels outside
+   the scanned area are NaN. Pixels at the detector type's largest value
+   (marked invalid) are left out of the counts. The layer is at the scan's
+   energy (eV); the positions and counts of the points are kept in the
+   metadata (``ptycho_point_x_um``, ``ptycho_point_y_um``,
+   ``ptycho_point_counts``). A dataset chosen by path still opens as
+   itself.
+
+``.hdr``
+   STXM scans in the STXM_Control format (SoftiMAX, as at ALS and CLS): the
+   header ``<name>.hdr`` with its images ``<name>_a.xim`` (an image or focus
+   scan) or ``<name>_a000.xim``, ``<name>_a001.xim``… (an energy stack, one
+   image per energy), beside it. x and y are the header's axis points (Sample
+   X and Sample Y in µm); each row of an image is one Sample Y point, in the
+   order scanned, so y grows down the image as in every athina window. The
+   layers are at the header's energies
+   in eV; a stack that was stopped loads the images recorded. Values are the
+   counts as recorded. The scan type, channel, dwell time, the energy, ring
+   current and time of each image, and the whole header are kept in the
+   metadata. Load the ``.hdr`` file, or the folder that holds a stack; scans
+   of several regions are not read.
+
 ``.h5xp``
    Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
    notes, and available HDF5 attributes.

@@ -14,7 +14,7 @@ import tifffile
 import xarray as xr
 
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
-from pyathina import ondemand
+from pyathina import ondemand, softimax_ptycho, stxm_hdr
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -37,6 +37,8 @@ _SUPPORTED_STACK_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".gif",
+    # STXM_Control scans: the header, whose .xim images are read with it.
+    ".hdr",
 }
 
 # HDF5 file extensions, including PtyPy reconstruction files (``.ptyr``).
@@ -720,6 +722,14 @@ def load_stack_from_h5(
     ``"real"`` or ``"imag"``.
     """
     path = Path(path)
+    if (
+        dataset_path is None
+        and _h5_import_profile_data_path(import_profile) is None
+        and softimax_ptycho.is_softimax_ptycho_file(path)
+    ):
+        # A raw SoftiMAX ptychography scan opens as its transmission map;
+        # a dataset asked for by path still opens as itself.
+        return load_ptycho_transmission_map(path, dtype=dtype)
     chosen_dataset = (
         _h5_import_profile_data_path(import_profile)
         or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path))
@@ -801,6 +811,10 @@ def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageSta
     amplitude and a phase stack.
     """
     path = Path(path)
+    if softimax_ptycho.is_softimax_ptycho_file(path):
+        # Its image datasets are placeholders (eiger_integrals is left NaN)
+        # and position tables; the frames give the transmission map.
+        return [load_ptycho_transmission_map(path, dtype=dtype)]
     dataset_paths = list_h5_image_datasets(path)
     if not dataset_paths:
         raise ValueError(
@@ -1128,7 +1142,7 @@ def _natural_path_key(path: Path) -> tuple[Any, ...]:
 
 
 MATCHABLE_IMAGE_SUFFIXES = frozenset(
-    {".dat", ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff"}
+    {".dat", ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff", ".hdr"}
 ) | PICTURE_FILE_EXTENSIONS
 _WILDCARD_CHARACTERS = frozenset("*?[")
 
@@ -1220,6 +1234,195 @@ def list_dat_files_in_folder(path: str | Path) -> list[Path]:
     if not files:
         raise ValueError(f"No .dat files were found in folder: {folder}")
     return files
+
+
+def list_folder_stack_files(path: str | Path) -> list[Path]:
+    """The files a folder loads from: its DAT files, else the STXM
+    headers (``.hdr``) in it, naturally sorted."""
+    folder = Path(path)
+    if not folder.is_dir():
+        raise ValueError(f"Not a folder: {folder}")
+    try:
+        return list_dat_files_in_folder(folder)
+    except ValueError:
+        pass
+    headers = sorted(
+        (
+            child
+            for child in folder.iterdir()
+            if child.is_file()
+            and child.suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX
+            and stxm_hdr.is_stxm_header(child)
+        ),
+        key=_natural_path_key,
+    )
+    if not headers:
+        raise ValueError(
+            f"No .dat files or STXM scans (.hdr) were found in folder: {folder}"
+        )
+    return headers
+
+
+def with_files_read_along(paths) -> list[Path]:
+    """``paths`` and the files loading them also reads, found from the
+    folder listing alone (no file is opened): an STXM header's ``.xim``
+    images (``<name>_a.xim``, ``<name>_a000.xim``…) and a SoftiMAX scan's
+    detector files (``<name>_eiger.hdf5``). For downloading cloud files
+    before a load."""
+    result: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+
+    for value in paths:
+        path = Path(value)
+        add(path)
+        suffix = path.suffix.casefold()
+        if suffix == stxm_hdr.STXM_HEADER_SUFFIX:
+            pattern = f"{glob_escape(path.stem)}_*{stxm_hdr.STXM_IMAGE_SUFFIX}"
+        elif suffix in HDF5_FILE_EXTENSIONS:
+            # Only SoftiMAX's detector file: a wider pattern would download
+            # unrelated files whose names merely start alike.
+            pattern = f"{glob_escape(path.stem)}_eiger{path.suffix}"
+        else:
+            continue
+        try:
+            companions = sorted(path.parent.glob(pattern), key=_natural_path_key)
+        except OSError:
+            continue
+        for companion in companions:
+            if companion.is_file():
+                add(companion)
+    return result
+
+
+def glob_escape(text: str) -> str:
+    """``text`` with the glob wildcards ``*?[`` taken literally."""
+    return re.sub(r"([*?\[])", r"[\1]", str(text))
+
+
+def load_stack_from_stxm_hdr(path: str | Path, dtype=np.float32) -> ImageStack:
+    """Load an STXM_Control scan (``.hdr`` header and ``.xim`` images).
+
+    x and y are the header's PAxis and QAxis points (Sample X and Sample Y
+    in µm for an image; the row of an image is its QAxis point); the
+    layers are the images recorded, at the header's energies. A stack that
+    was stopped has fewer layers than energies. The counts are as recorded.
+    """
+    path = Path(path)
+    scan = stxm_hdr.read_stxm_header(path)
+    files = scan.image_files()
+    expected = (scan.y_axis.values.size, scan.x_axis.values.size)
+    images = []
+    for file_path in files:
+        image = stxm_hdr.read_xim(file_path)
+        if image.shape != expected:
+            raise ValueError(
+                f"{file_path.name} is {image.shape[0]} × {image.shape[1]}; "
+                f"{path.name} says {expected[0]} × {expected[1]}."
+            )
+        images.append(image)
+    data = np.stack(images).astype(dtype, copy=False)
+    definition = scan.header["ScanDefinition"]
+    stack_axis = definition.get("StackAxis") or {}
+    energy_label = str(stack_axis.get("Name", "Energy") or "Energy")
+    energy_units = str(stack_axis.get("Unit", "eV") or "eV")
+    energies = scan.energies[: len(images)]
+    axis_info = {
+        "z": {"values": energies, "label": energy_label, "units": energy_units},
+        "y": {
+            "values": scan.y_axis.values,
+            "label": scan.y_axis.name,
+            "units": scan.y_axis.units,
+        },
+        "x": {
+            "values": scan.x_axis.values,
+            "label": scan.x_axis.name,
+            "units": scan.x_axis.units,
+        },
+    }
+    coords = _build_coords_from_axis_info(data.shape, axis_info)
+    channel = scan.channels[0] if scan.channels else {}
+    image_info = [
+        info for info in scan.image_info if int(info.get("index", -1)) < len(images)
+    ]
+    metadata = {
+        "source_format": "stxm_control",
+        "source_files": [str(path), *(str(file_path) for file_path in files)],
+        "stxm_scan_type": scan.scan_type,
+        "stxm_channel": str(channel.get("Name", "")),
+        "stxm_channel_units": str(channel.get("Unit", "")),
+        "stxm_dwell_ms": definition.get("Dwell"),
+        "stxm_images_recorded": len(images),
+        "stxm_energies_planned": int(scan.energies.size),
+        "stxm_energies_planned_eV": [float(value) for value in scan.energies],
+        "stxm_image_info": image_info,
+        "stxm_header": scan.header,
+        "user_metadata": {},
+    }
+    data_array = _build_xarray_from_numpy(
+        data,
+        name="intensity",
+        metadata=metadata,
+        coords=coords,
+        include_signal_name=False,
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=path.stem,
+        source_path=str(path),
+    )
+
+
+def load_ptycho_transmission_map(path: str | Path, dtype=np.float32) -> ImageStack:
+    """A raw SoftiMAX ptychography scan as its transmission map (see
+    :mod:`pyathina.softimax_ptycho`): total counts per frame at the measured
+    positions, on a regular grid in µm."""
+    path = Path(path)
+    scan = softimax_ptycho.read_ptycho_transmission(path)
+    x_grid, y_grid, image = softimax_ptycho.grid_points(scan.x, scan.y, scan.counts)
+    energy = scan.energy_eV
+    axis_info = {
+        "z": (
+            {"values": np.array([energy]), "label": "Energy", "units": "eV"}
+            if energy is not None
+            else {}
+        ),
+        "y": {"values": y_grid, "label": "Sample Y", "units": "µm"},
+        "x": {"values": x_grid, "label": "Sample X", "units": "µm"},
+    }
+    data = image[np.newaxis].astype(dtype)
+    coords = _build_coords_from_axis_info(data.shape, axis_info)
+    metadata = {
+        "source_format": "softimax_ptycho_transmission",
+        "source_files": [str(path), str(path.parent / scan.eiger_file)],
+        "ptycho_points": int(scan.counts.size),
+        "ptycho_point_x_um": [float(value) for value in scan.x],
+        "ptycho_point_y_um": [float(value) for value in scan.y],
+        "ptycho_point_counts": [float(value) for value in scan.counts],
+        "ptycho_count_time_s": scan.count_time_s,
+        "ptycho_grid_step_um": float(x_grid[1] - x_grid[0]) if x_grid.size > 1 else None,
+        "ptycho_map": (
+            "total counts of each Eiger frame at its measured position, "
+            "interpolated linearly onto the grid; NaN outside the scanned region"
+        ),
+        "user_metadata": {},
+    }
+    data_array = _build_xarray_from_numpy(
+        data,
+        name="transmission",
+        metadata=metadata,
+        coords=coords,
+        include_signal_name=False,
+    )
+    return ImageStack.from_xarray(
+        data_array,
+        name=f"{path.stem} transmission",
+        source_path=str(path),
+    )
 
 
 def _validate_stack_axes(stacks: list[ImageStack]) -> None:
@@ -1409,9 +1612,12 @@ def load_stacks_from_files(
 
 
 def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
-    """Load every DAT file in a folder as one traceable stack."""
+    """Load every DAT file in a folder as one traceable stack; a folder of
+    an STXM scan (its ``.hdr`` and ``.xim`` files) loads that scan."""
     folder = Path(path)
-    files = list_dat_files_in_folder(folder)
+    files = list_folder_stack_files(folder)
+    if files[0].suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX:
+        return load_stacks_from_files(files, dtype=dtype)
     stack = load_stacks_from_files(
         files,
         dtype=dtype,
@@ -1452,6 +1658,8 @@ def load_stack_auto(
         return load_stack_from_picture(path, dtype=dtype)
     if suffix == ".dat":
         return load_stack_from_dat(path, dtype=dtype)
+    if suffix == stxm_hdr.STXM_HEADER_SUFFIX:
+        return load_stack_from_stxm_hdr(path, dtype=dtype)
     if suffix == ".ibw":
         from pyathina.igor_io import load_ibw_stack
 

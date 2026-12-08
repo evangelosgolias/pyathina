@@ -13,6 +13,14 @@ Import and export API
    :members:
    :show-inheritance:
 
+.. automodule:: pyathina.stxm_hdr
+   :members:
+   :show-inheritance:
+
+.. automodule:: pyathina.softimax_ptycho
+   :members:
+   :show-inheritance:
+
 .. automodule:: pyathina.ondemand
    :members:
    :show-inheritance:
