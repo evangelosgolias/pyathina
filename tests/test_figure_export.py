@@ -4,6 +4,7 @@ Save Graphics."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 import xml.etree.ElementTree as ElementTree
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,12 +21,15 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
-from pyathina.figure_export import POINTS_PER_UNIT, FigureSettings
+from pyathina.app_commands import EXPORT_GRAPHICS_SHORTCUT
+from pyathina.export_dialogs import GRAPHICS_EXPORT_SETTINGS_KEY, ExportGraphicsDialog
+from pyathina.figure_export import POINTS_PER_UNIT, FigureLayout, FigureSettings
+from pyathina.settings import app_settings
 from pyathina.models import ImageStack
 from pyathina.viewer import ImageAxisItem
 from tests.main_window_case import MainWindowTestCase
@@ -322,6 +327,197 @@ class ExportGraphicsTests(MainWindowTestCase):
             self.assertAlmostEqual(layout.height_pt, 6 * CM, places=6)
         self.assertGreater(sizes[8.0], sizes[14.0])
         self.assertIsNone(display.viewer.plot.getAxis("left").style["tickFont"])
+
+
+
+class ExportGraphicsDialogTests(unittest.TestCase):
+    """The dialog alone, with a stand-in for the window's layout."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.asked = []
+
+    def measure(self, settings: FigureSettings) -> FigureLayout:
+        # A window at 72 dpi whose plot area is the figure less 40 x 30
+        # points, showing an area 3 wide and 2 high.
+        self.asked.append(settings)
+        width = settings.width_pt
+        height = (
+            (width - 40.0) * 2.0 / 3.0 + 30.0
+            if settings.square_pixels
+            else settings.height_pt
+        )
+        return FigureLayout(
+            width=width,
+            height=height,
+            source=QRectF(0.0, 0.0, width, height),
+            plot=QRectF(30.0, 25.0, width - 40.0, height - 30.0),
+            screen_dpi=72.0,
+        )
+
+    def dialog(self, **options) -> ExportGraphicsDialog:
+        arguments = dict(
+            window_size_pt=(400.0, 300.0),
+            window_font_pt=13.0,
+            square_pixels=True,
+            measure=self.measure,
+            title="closeup",
+        )
+        arguments.update(options)
+        dialog = ExportGraphicsDialog(Path.home() / "closeup", **arguments)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_defaults_a_journal_column_at_300_dpi(self) -> None:
+        dialog = self.dialog()
+        path, settings = dialog.export_settings()
+        self.assertEqual(path.name, "closeup.png")
+        self.assertEqual(settings.format, "PNG")
+        self.assertAlmostEqual(settings.width_pt, 8 * CM)
+        self.assertEqual(settings.dpi, 300.0)
+        self.assertEqual(settings.font_pt, 8.0)
+        self.assertTrue(settings.square_pixels)
+        self.assertFalse(settings.histogram)
+        self.assertEqual(dialog.cmb_font.itemText(0), "Same as window (13 pt)")
+        # The height follows: (226.77 - 40) * 2/3 + 30 points = 5.45 cm.
+        self.assertAlmostEqual(dialog.spin_width.value(), 8.0, places=2)
+        self.assertAlmostEqual(dialog.spin_height.value(), 5.45, places=2)
+        self.assertFalse(dialog.spin_height.isEnabled())
+        self.assertEqual(
+            dialog.lbl_output.text(), "945 × 644 pixels (8.00 × 5.45 cm at 300 dpi)"
+        )
+
+    def test_units_formats_and_window_size(self) -> None:
+        dialog = self.dialog(square_pixels=False)
+        dialog.cmb_units.setCurrentIndex(dialog.cmb_units.findData("in"))
+        self.assertAlmostEqual(dialog.spin_width.value(), 8 / 2.54, places=2)
+        dialog.spin_width.setValue(3.0)
+        dialog.spin_height.setValue(2.0)
+        _path, settings = dialog.export_settings()
+        self.assertAlmostEqual(settings.width_pt, 216.0)
+        self.assertAlmostEqual(settings.height_pt, 144.0)
+        self.assertEqual(dialog.lbl_output.text(), "900 × 600 pixels (3.00 × 2.00 in at 300 dpi)")
+        dialog.cmb_dpi.setEditText("600")
+        dialog.cmb_dpi.lineEdit().editingFinished.emit()
+        self.assertEqual(dialog.export_settings()[1].dpi, 600.0)
+        dialog.chk_same_as_window.setChecked(True)
+        self.assertFalse(dialog.spin_width.isEnabled())
+        _path, settings = dialog.export_settings()
+        self.assertEqual((settings.width_pt, settings.height_pt), (400.0, 300.0))
+        for name, suffix in (("TIFF", ".tif"), ("JPEG", ".jpg"), ("PDF", ".pdf"), ("SVG", ".svg")):
+            dialog.cmb_format.setCurrentIndex(dialog.cmb_format.findData(name))
+            path, settings = dialog.export_settings()
+            self.assertEqual((path.suffix, settings.format), (suffix, name))
+        self.assertIn("text and lines as vectors", dialog.lbl_output.text())
+        dialog.cmb_format.setCurrentIndex(dialog.cmb_format.findData("TIFF"))
+        dialog.edit_path.setText(str(Path.home() / "figure.tiff"))
+        self.assertEqual(dialog.export_settings()[0].name, "figure.tiff")
+
+    def test_too_many_pixels_cannot_be_saved(self) -> None:
+        dialog = self.dialog(square_pixels=False)
+        dialog.spin_width.setValue(200.0)
+        dialog.spin_height.setValue(150.0)
+        dialog.cmb_dpi.setEditText("1200")
+        dialog.cmb_dpi.lineEdit().editingFinished.emit()
+        save = dialog.buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.assertFalse(save.isEnabled())
+        self.assertIn("too large", dialog.lbl_output.text())
+        dialog.cmb_format.setCurrentIndex(dialog.cmb_format.findData("PDF"))
+        self.assertTrue(save.isEnabled())
+
+    def test_remembered_choices_come_back(self) -> None:
+        first = self.dialog()
+        first.cmb_format.setCurrentIndex(first.cmb_format.findData("SVG"))
+        first.spin_width.setValue(12.0)
+        first.cmb_font.setCurrentIndex(first.cmb_font.findData(10.0))
+        remembered = first.remembered()
+        second = self.dialog(remembered=remembered)
+        _path, settings = second.export_settings()
+        self.assertEqual(settings.format, "SVG")
+        self.assertAlmostEqual(settings.width_pt, 12 * CM)
+        self.assertEqual(settings.font_pt, 10.0)
+
+
+class ExportGraphicsCommandTests(MainWindowTestCase):
+    """⇧⌘E, File > Export > Graphics… and right-click > Export graphics…
+    export the active image window."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.directory = Path(self._directory.name)
+        settings = app_settings()
+        for key in (GRAPHICS_EXPORT_SETTINGS_KEY, "export/last_directory"):
+            previous = settings.value(key, None)
+            self.addCleanup(
+                lambda key=key, previous=previous: settings.remove(key)
+                if previous is None
+                else settings.setValue(key, previous)
+            )
+        settings.remove(GRAPHICS_EXPORT_SETTINGS_KEY)
+        settings.setValue("export/last_directory", str(self.directory))
+        stack = ImageStack(np.random.default_rng(0).random((1, 30, 40)), name="closeup")
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.display.show()
+        QTest.qWait(150)
+
+    def _accepting(self):
+        return patch.object(
+            ExportGraphicsDialog, "exec", return_value=QDialog.DialogCode.Accepted
+        )
+
+    def test_shift_cmd_e_exports_the_front_image_window(self) -> None:
+        shortcuts = self.window._effective_command_shortcuts()
+        self.assertEqual(shortcuts["export_graphics"], "Ctrl+Shift+E")
+        self.assertEqual(EXPORT_GRAPHICS_SHORTCUT, "Ctrl+Shift+E")
+        self.assertEqual(
+            [command for command, key in shortcuts.items() if key == "Ctrl+Shift+E"],
+            ["export_graphics"],
+        )
+        self.display.activateWindow()
+        self.display.viewer.setFocus()
+        self.app.processEvents()
+        with self._accepting():
+            QTest.keyClick(
+                self.display.viewer,
+                Qt.Key.Key_E,
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+            )
+            self.app.processEvents()
+        exported = QImage(str(self.directory / "closeup.png"))
+        self.assertFalse(exported.isNull())
+        self.assertEqual(exported.width(), round(8 / 2.54 * 300))  # the default
+        self.assertIn("Exported closeup.png", self.display.statusBar().currentMessage())
+        # The choices are offered again.
+        remembered = json.loads(app_settings().value(GRAPHICS_EXPORT_SETTINGS_KEY))
+        self.assertEqual(remembered["format"], "PNG")
+
+    def test_file_export_graphics_menu_entry(self) -> None:
+        self.window.export_menu.aboutToShow.emit()
+        action = self.window.action_export_graphics
+        self.assertTrue(action.isEnabled())
+        self.assertEqual(action.text(), "Graphics…\tCtrl+Shift+E")
+        with self._accepting():
+            action.trigger()
+        self.assertTrue((self.directory / "closeup.png").is_file())
+
+    def test_right_click_export_graphics_replaces_pyqtgraphs_export(self) -> None:
+        display, menu = self._image_menu(self.display.item_id)
+        texts = [action.text() for action in menu.actions()]
+        self.assertIn("Export graphics…", texts)
+        self.assertEqual(display.viewer.scene().contextMenu, [])
+        action = next(a for a in menu.actions() if a.text() == "Export graphics…")
+        self.assertEqual(action.shortcut().toString(), "Ctrl+Shift+E")
+        with self._accepting():
+            action.trigger()
+        self.assertTrue((self.directory / "closeup.png").is_file())
 
 
 if __name__ == "__main__":

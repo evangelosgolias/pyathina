@@ -309,6 +309,41 @@ save_plain("marquee-menu", viewer.marquee.build_menu())
 save_plain("roi-menu", viewer.build_roi_menu())
 viewer.marquee.clear_marquee()
 
+# ------------------------------------------- 5a export graphics (⇧⌘E)
+from pyathina import figure_export  # noqa: E402
+from pyathina.export_dialogs import ExportGraphicsDialog  # noqa: E402
+
+if not ONLY or "export-graphics" in ONLY:
+    shown_range = viewer.plot.vb.viewRange()
+    viewer.plot.vb.setRange(rect=QRectF(10.0, 6.0, 6.0, 4.5), padding=0.0)
+    export_dialog = ExportGraphicsDialog(
+        Path("~/Figures/domains"),
+        window_size_pt=figure_export.window_size_pt(viewer),
+        window_font_pt=display._axis_font_pt(),
+        square_pixels=True,
+        measure=display.measure_figure,
+        title=display.windowTitle(),
+        parent=display,
+    )
+    export_dialog.show()
+    capture(
+        "export-graphics",
+        export_dialog,
+        "Export graphics",
+        [
+            (export_dialog.cmb_format, "Format", "PNG, TIFF, JPEG: pixels. PDF, SVG: text and lines as vectors."),
+            (export_dialog.cmb_units, "Size", "Width and height in cm, inches or points, or the window's size."),
+            ((export_dialog.chk_square, QPoint(export_dialog.chk_square.sizeHint().width() + 12, 4)), "Square pixels", "The height follows the width and the area in view."),
+            (export_dialog.cmb_dpi, "Resolution", "Pixels per inch: 300 to 600 for print."),
+            (export_dialog.cmb_font, "Text size", "The axis labels and numbers, in points."),
+            ((export_dialog.lbl_output, QPoint(export_dialog.lbl_output.fontMetrics().horizontalAdvance(export_dialog.lbl_output.text()) + 14, 4)), "Output", "The figure's size, and its pixels."),
+        ],
+    )
+    export_dialog.close()
+    viewer.plot.vb.setRange(
+        xRange=shown_range[0], yRange=shown_range[1], padding=0.0
+    )
+
 # ------------------------------------------------------- 5a cursor A
 from pyathina.info_cursor import info_cursor_for  # noqa: E402
 

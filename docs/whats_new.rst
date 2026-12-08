@@ -15,12 +15,23 @@ In the development version now, and in the next release on PyPI.
 New
 ~~~
 
+* **Export graphics** (**⇧⌘E**, **File > Export > Graphics…**, or
+  right-click an image): the image window as a figure for publications, as
+  Igor's Save Graphics does. Choose the size in cm, inches or points,
+  whatever the window's size on screen, the resolution in dpi and the text
+  size in points; with **Square pixels** the height follows the width and
+  the area in view. PNG, TIFF and JPEG, or PDF and SVG with text and lines
+  as vectors. Image pixels stay sharp blocks, also in viewers that smooth
+  pictures. See :ref:`export-graphics`.
 * **⇧C** applies the grabbed window settings (**Apply settings**) to the
   image window in front.
 
 Changed
 ~~~~~~~
 
+* Right-click an image > **Export…** was pyqtgraph's own export, at the
+  window's size in screen pixels, so a close-up in a small window came out
+  tiny. It is now **Export graphics…**.
 * **S** applies the saved view and **⇧S** saves the view (**Apply view**
   and **Save view** in Operations > Explore datasets); they were the other
   way round. Keys you set yourself in **Keyboard shortcuts** stay as they

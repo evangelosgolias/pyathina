@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -16,13 +15,10 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-import tifffile
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PyQt6.QtGui import QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
     QInputDialog,
     QLabel,
     QMessageBox,
@@ -34,7 +30,7 @@ from pyathina.experiment import SAVED_ROI_VIEW_METADATA_KEY
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.theme import widget_role
-from pyathina.workspace import DisplayImageExportDialog, RegionStatisticsDialog
+from pyathina.workspace import RegionStatisticsDialog
 from tests.main_window_case import MainWindowTestCase
 
 
@@ -535,7 +531,9 @@ class ImageWindowTests(MainWindowTestCase):
             first_tree_item,
         )
 
-    def test_display_window_exports_and_copies_rendered_view(self) -> None:
+    def test_display_window_copies_rendered_view(self) -> None:
+        # Copy: the window as on screen, at least 1600 px wide, with where
+        # it comes from. Export graphics: tests/test_figure_export.py.
         item_id = self.window.add_stack_to_experiment(
             ImageStack(
                 np.arange(2 * 8 * 10, dtype=np.float64).reshape(
@@ -563,116 +561,10 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertEqual(image.text("DisplayedLayer"), "1")
         self.assertEqual(image.text("SourcePath"), "/data/rendered.h5")
 
-        axes_only_image = display._render_displayed_image(
-            1200,
-            image_axes_only=True,
-        )
-        axes_only_pixels = display._qimage_rgb_array(axes_only_image)
-        border = 6
-        self.assertTrue(np.all(axes_only_pixels[:border] == 255))
-        self.assertTrue(np.all(axes_only_pixels[-border:] == 255))
-        self.assertTrue(np.all(axes_only_pixels[:, :border] == 255))
-        self.assertTrue(np.all(axes_only_pixels[:, -border:] == 255))
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "rendered.png"
-            dialog = MagicMock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            dialog.export_settings.return_value = (path, "PNG", 300)
-            with patch(
-                "pyathina.stack_display.DisplayImageExportDialog",
-                return_value=dialog,
-            ):
-                self.assertTrue(display.save_displayed_image())
-            self.assertTrue(path.is_file())
-            exported = QPixmap(str(path))
-            self.assertGreater(exported.width(), display.viewer.width())
-            self.assertGreater(exported.height(), 0)
-            tiff_path = Path(directory) / "rendered.tiff"
-            tiff_dialog = MagicMock()
-            tiff_dialog.exec.return_value = QDialog.DialogCode.Accepted
-            tiff_dialog.export_settings.return_value = (
-                tiff_path,
-                "TIFF",
-                300,
-            )
-            with patch(
-                "pyathina.stack_display.DisplayImageExportDialog",
-                return_value=tiff_dialog,
-            ) as tiff_dialog_class, patch(
-                "pyathina.stack_display.tifffile.imwrite",
-                wraps=tifffile.imwrite,
-            ) as tiff_writer:
-                self.assertTrue(display.save_displayed_image())
-            tiff_writer.assert_called_once()
-            remembered_path = Path(tiff_dialog_class.call_args.args[0])
-            self.assertEqual(remembered_path.parent, Path(directory))
-            self.assertTrue(tiff_path.is_file())
-            tiff_view = tifffile.imread(tiff_path)
-            self.assertGreater(tiff_view.shape[1], display.viewer.width())
-
-            for format_name, suffix, signature in (
-                ("PDF", ".pdf", b"%PDF"),
-                ("SVG", ".svg", b"<?xml"),
-            ):
-                vector_path = Path(directory) / f"rendered{suffix}"
-                vector_dialog = MagicMock()
-                vector_dialog.exec.return_value = (
-                    QDialog.DialogCode.Accepted
-                )
-                vector_dialog.export_settings.return_value = (
-                    vector_path,
-                    format_name,
-                    300,
-                    True,
-                )
-                with patch(
-                    "pyathina.stack_display.DisplayImageExportDialog",
-                    return_value=vector_dialog,
-                ):
-                    self.assertTrue(display.save_displayed_image())
-                self.assertTrue(vector_path.is_file())
-                self.assertTrue(
-                    vector_path.read_bytes().lstrip().startswith(signature)
-                )
-
-            self.assertIs(
-                display._display_export_target(True),
-                display.viewer.plot,
-            )
-            self.assertIs(
-                display._display_export_target(False),
-                display.viewer.scene(),
-            )
-
         self.assertTrue(display.copy_displayed_image_to_clipboard())
         clipboard_image = QApplication.clipboard().image()
         self.assertFalse(clipboard_image.isNull())
         self.assertGreaterEqual(clipboard_image.width(), 1600)
-
-    def test_display_export_dialog_defaults_to_tiff(self) -> None:
-        dialog = DisplayImageExportDialog(Path.home() / "view")
-        try:
-            screen = dialog.screen() or QApplication.primaryScreen()
-            self.assertIsNotNone(screen)
-            available = screen.availableGeometry().adjusted(
-                12, 12, -12, -12
-            )
-            self.assertTrue(available.contains(dialog.geometry()))
-            path, format_name, dpi, image_axes_only = (
-                dialog.export_settings()
-            )
-            self.assertEqual(path.suffix, ".tiff")
-            self.assertEqual(format_name, "TIFF")
-            self.assertEqual(dpi, 300)
-            self.assertTrue(image_axes_only)
-            self.assertGreaterEqual(dialog.edit_path.minimumWidth(), 560)
-            dialog.cmb_format.setCurrentText("JPEG")
-            path, format_name, _, _ = dialog.export_settings()
-            self.assertEqual(path.suffix, ".jpg")
-            self.assertEqual(format_name, "JPEG")
-        finally:
-            dialog.close()
 
     def test_image_menu_removes_the_backup(self) -> None:
         experiment = self.window.experiment
@@ -684,15 +576,16 @@ class ImageWindowTests(MainWindowTestCase):
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
         start = entries.index("Drawing tools")
         self.assertEqual(
-            entries[start + 1 : start + 5],
+            entries[start + 1 : start + 6],
             [
                 "Show source data",
+                "Export graphics…",
                 "----",
                 "Remove backup",
                 "Close and remove dataset…",
             ],
         )
-        remove_backup, close_remove = actions[start + 3], actions[start + 4]
+        remove_backup, close_remove = actions[start + 4], actions[start + 5]
         self.assertFalse(remove_backup.isEnabled())  # no backup yet
         self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
 
@@ -1521,16 +1414,18 @@ class ImageWindowTests(MainWindowTestCase):
             texts[:4],
             ["Autoscale", "Previous view", "Save current view", "Apply saved ROI"],
         )
-        # The drawing tools and Show source data, then the remove items,
-        # between lines of their own.
+        # The drawing tools, Show source data and Export graphics, then the
+        # remove items, between lines of their own.
         self.assertTrue(actions[4].isSeparator())
-        self.assertEqual(texts[5:7], ["Drawing tools", "Show source data"])
-        self.assertTrue(actions[7].isSeparator())
         self.assertEqual(
-            texts[8:10], ["Remove backup", "Close and remove dataset…"]
+            texts[5:8], ["Drawing tools", "Show source data", "Export graphics…"]
         )
-        self.assertTrue(actions[10].isSeparator())
-        self.assertEqual(texts[11], "View All")
+        self.assertTrue(actions[8].isSeparator())
+        self.assertEqual(
+            texts[9:11], ["Remove backup", "Close and remove dataset…"]
+        )
+        self.assertTrue(actions[11].isSeparator())
+        self.assertEqual(texts[12], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

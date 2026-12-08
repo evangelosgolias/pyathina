@@ -752,7 +752,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 action.text()
                 for action in self.window.export_menu.actions()
             ],
-            ["Image/stack...", "Profile as TXT..."],
+            ["Image/stack...", "Graphics…", "Profile as TXT..."],
         )
 
     def test_1d_operations_panel_has_inline_smoothing_controls(self) -> None:

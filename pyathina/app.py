@@ -788,6 +788,11 @@ class MainWindow(
             "Image/stack..."
         )
         self.action_export_image_tiff = self.action_export_image
+        # Igor's File > Save Graphics: the active image window as a figure.
+        self.action_export_graphics = self.export_menu.addAction("Graphics…")
+        self.action_export_graphics.triggered.connect(
+            lambda _checked=False: self.run_command("export_graphics")
+        )
         self.action_export_profile_txt = self.export_menu.addAction(
             "Profile as TXT..."
         )
@@ -3290,6 +3295,11 @@ class MainWindow(
         self.action_export_image.setEnabled(
             self._image_export_item() is not None
         )
+        shortcut = self._effective_command_shortcuts().get("export_graphics", "")
+        self.action_export_graphics.setText(
+            f"Graphics…\t{shortcut}" if shortcut else "Graphics…"
+        )
+        self.action_export_graphics.setEnabled(self._graph_target() is not None)
         self.action_export_profile_txt.setEnabled(
             self._profile_export_item() is not None
         )
@@ -3407,6 +3417,21 @@ class MainWindow(
 
     def export_image_tiff_dialog(self) -> bool:
         return self.export_image_dialog()
+
+    def export_graphics(self, window: StackDisplayWindow | None = None) -> bool:
+        """Export graphics (⇧⌘E, File > Export > Graphics…, right-click an
+        image): the active image window, or ``window``, as a figure at the
+        size and resolution chosen, as Igor's Save Graphics."""
+        if window is None:
+            window = self._graph_target()
+        if window is None:
+            QMessageBox.information(
+                self,
+                "No active image",
+                "Activate a displayed image window first.",
+            )
+            return False
+        return window.export_graphics()
 
     def export_profile_txt_dialog(self) -> bool:
         item = self._profile_export_item()
@@ -10814,6 +10839,17 @@ class MainWindow(
             "Show source data",
             lambda i=item_id: self.show_source_data(i),
         )
+        # Igor's Export Graphics, in place of pyqtgraph's Export…, which
+        # exported at the window's size in screen pixels.
+        viewer.add_context_action(
+            "Export graphics…",
+            lambda target=window: self.export_graphics(target),
+            update=lambda action: show_shortcut_hint(
+                action,
+                self._effective_command_shortcuts().get("export_graphics", ""),
+            ),
+        )
+        viewer.scene().contextMenu = []
         # Igor athina's "Delete backup wave" and "Close and delete".
         viewer.add_context_separator()
         viewer.add_context_action(

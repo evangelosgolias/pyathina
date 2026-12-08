@@ -16,19 +16,13 @@ from uuid import uuid4
 
 import numpy as np
 import pyqtgraph.exporters
-import tifffile
-from PyQt6.QtCore import pyqtSignal, QEvent, QRect, QSize, QSizeF, Qt, QTimer
+from PyQt6.QtCore import pyqtSignal, QEvent, Qt, QTimer
 from PyQt6.QtGui import (
     QAction,
     QFontDatabase,
-    QImage,
     QKeySequence,
-    QPageSize,
-    QPainter,
-    QPdfWriter,
     QShortcut,
 )
-from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -57,7 +51,10 @@ from pyathina.drawing import (
     with_drawing,
 )
 from pyathina import figure_export
-from pyathina.export_dialogs import DisplayImageExportDialog
+from pyathina.export_dialogs import (
+    GRAPHICS_EXPORT_SETTINGS_KEY,
+    ExportGraphicsDialog,
+)
 from pyathina.formatting import compact_number, parse_finite_range
 from pyathina.icons import set_icon
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
@@ -71,6 +68,7 @@ from pyathina.measurement_marks import (
 from pyathina.models import ImageStack
 from pyathina.qt_signals import signals_blocked
 from pyathina.rgb_composite import apply_class_colors
+from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
 from pyathina.theme import set_button_role, set_label_role, tabular_digits
 from pyathina.ui_features import defer_call, FlowLayout
@@ -1576,34 +1574,9 @@ class StackDisplayWindow(QMainWindow):
                 metadata=self.figure_metadata(),
             )
 
-    def _display_export_target(self, image_axes_only: bool):
-        return self.viewer.plot if image_axes_only else self.viewer.scene()
-
-    def _render_displayed_image(
-        self,
-        width: int,
-        *,
-        image_axes_only: bool = False,
-    ):
-        exporter = pyqtgraph.exporters.ImageExporter(
-            self._display_export_target(image_axes_only)
-        )
-        if image_axes_only:
-            source_rect = exporter.getSourceRect()
-            padding = max(
-                16.0,
-                min(source_rect.width(), source_rect.height()) * 0.025,
-            )
-            padded_source_rect = source_rect.adjusted(
-                -padding,
-                -padding,
-                padding,
-                padding,
-            )
-            exporter.getSourceRect = lambda: padded_source_rect
-        histogram_was_visible = self.viewer.hist.isVisible()
-        if image_axes_only:
-            self.viewer.hist.hide()
+    def _render_displayed_image(self, width: int):
+        """The window's graph as on screen, ``width`` pixels wide (Copy)."""
+        exporter = pyqtgraph.exporters.ImageExporter(self.viewer.scene())
         # The drawing is exported, its selection handles are not.
         self.viewer.drawing_layer.set_decorations_visible(False)
         try:
@@ -1611,8 +1584,6 @@ class StackDisplayWindow(QMainWindow):
             image = exporter.export(toBytes=True)
         finally:
             self.viewer.drawing_layer.set_decorations_visible(True)
-            if image_axes_only:
-                self.viewer.hist.setVisible(histogram_was_visible)
         image.setText("Software", "athina")
         image.setText("Dataset", self.windowTitle())
         image.setText("ItemId", self.item_id)
@@ -1640,220 +1611,72 @@ class StackDisplayWindow(QMainWindow):
         )
         return image
 
-    def _render_displayed_image_at_dpi(
-        self,
-        dpi: int,
-        *,
-        image_axes_only: bool = False,
-    ):
-        source_dpi = max(1, int(self.logicalDpiX()))
-        base_width = max(1, int(self.viewer.width()))
-        width = max(256, int(round(base_width * int(dpi) / source_dpi)))
-        image = self._render_displayed_image(
-            width,
-            image_axes_only=image_axes_only,
+    def _square_figure(self) -> bool:
+        """Whether an exported figure should keep the pixels square: the
+        x and y axes in the same units, or 1:1 on."""
+        units = [self.stack.axis_units(axis).strip() for axis in ("x", "y")]
+        return units[0] == units[1] or self.chk_lock_aspect.isChecked()
+
+    def _axis_font_pt(self) -> float:
+        font = self.viewer.plot.getAxis("left").style["tickFont"] or self.font()
+        if font.pointSizeF() > 0:
+            return round(float(font.pointSizeF()), 1)
+        return round(
+            font.pixelSize() * figure_export.POINTS_PER_INCH
+            / figure_export.screen_dpi(self.viewer),
+            1,
         )
-        dots_per_meter = int(round(int(dpi) / 0.0254))
-        image.setDotsPerMeterX(dots_per_meter)
-        image.setDotsPerMeterY(dots_per_meter)
-        image.setText("ResolutionDPI", str(int(dpi)))
-        return image
 
-    @staticmethod
-    def _qimage_rgb_array(image: QImage) -> np.ndarray:
-        """Copy a QImage into an unpadded RGB array for scientific writers."""
-        converted = image.convertToFormat(QImage.Format.Format_RGB888)
-        pointer = converted.bits()
-        pointer.setsize(converted.sizeInBytes())
-        rows = np.frombuffer(pointer, dtype=np.uint8).reshape(
-            converted.height(),
-            converted.bytesPerLine(),
-        )
-        return rows[:, : converted.width() * 3].reshape(
-            converted.height(),
-            converted.width(),
-            3,
-        ).copy()
-
-    def _write_rendered_image(
-        self,
-        image: QImage,
-        destination: Path,
-        format_name: str,
-        dpi: int,
-        image_axes_only: bool,
-    ) -> None:
-        if format_name == "TIFF":
-            tifffile.imwrite(
-                destination,
-                self._qimage_rgb_array(image),
-                photometric="rgb",
-                resolution=(float(dpi), float(dpi)),
-                resolutionunit="INCH",
-                metadata={
-                    "Software": "athina",
-                    "Dataset": self.windowTitle(),
-                    "ItemId": self.item_id,
-                    "DisplayedLayer": int(self.current_index),
-                },
-            )
-            return
-        if format_name == "PDF":
-            width_mm = image.width() / float(dpi) * 25.4
-            height_mm = image.height() / float(dpi) * 25.4
-            writer = QPdfWriter(str(destination))
-            writer.setResolution(int(dpi))
-            writer.setPageSize(
-                QPageSize(
-                    QSizeF(width_mm, height_mm),
-                    QPageSize.Unit.Millimeter,
-                    "athina display",
-                    QPageSize.SizeMatchPolicy.ExactMatch,
-                )
-            )
-            painter = QPainter(writer)
-            try:
-                painter.drawImage(
-                    QRect(0, 0, writer.width(), writer.height()),
-                    image,
-                )
-            finally:
-                painter.end()
-            return
-        if format_name == "SVG":
-            generator = QSvgGenerator()
-            generator.setFileName(str(destination))
-            generator.setSize(QSize(image.width(), image.height()))
-            generator.setViewBox(
-                QRect(0, 0, image.width(), image.height())
-            )
-            generator.setResolution(int(dpi))
-            generator.setTitle(self.windowTitle())
-            generator.setDescription("Displayed image exported by athina")
-            painter = QPainter(generator)
-            try:
-                painter.drawImage(
-                    QRect(0, 0, image.width(), image.height()),
-                    image,
-                )
-            finally:
-                painter.end()
-            return
-        quality = 95 if format_name == "JPEG" else -1
-        if not image.save(
-            str(destination),
-            format_name.encode("ascii"),
-            quality,
-        ):
-            raise ValueError(
-                f"Qt could not write the selected {format_name} format."
-            )
-
-    def save_displayed_image(self) -> bool:
+    def export_graphics(self) -> bool:
+        """Export graphics… (⇧⌘E), as Igor's Save Graphics: the graph at
+        the size, resolution and text size chosen in the dialog, as PNG,
+        TIFF, JPEG, PDF or SVG (figure_export)."""
+        settings = app_settings()
+        directory = Path(
+            str(settings.value("export/last_directory", str(Path.home())))
+        ).expanduser()
+        if not directory.is_dir():
+            directory = Path.home()
         invalid = '\\/:*?"<>|'
-        safe_name = "".join(
+        name = "".join(
             "_" if character in invalid else character
             for character in self.windowTitle()
         ).strip() or "image"
-        parent = self.parent()
-        settings = getattr(parent, "settings", None)
-        default_directory = Path.home()
-        if settings is not None:
-            configured = Path(
-                str(
-                    settings.value(
-                        "export/last_directory",
-                        str(default_directory),
-                    )
-                )
-            ).expanduser()
-            if configured.is_dir():
-                default_directory = configured
-        dialog = DisplayImageExportDialog(
-            default_directory / f"{safe_name}.tiff",
-            self,
+        remembered = settings.value(GRAPHICS_EXPORT_SETTINGS_KEY, None)
+        try:
+            remembered = json.loads(str(remembered)) if remembered else None
+        except ValueError:
+            remembered = None
+        dialog = ExportGraphicsDialog(
+            directory / name,
+            window_size_pt=figure_export.window_size_pt(self.viewer),
+            window_font_pt=self._axis_font_pt(),
+            square_pixels=self._square_figure(),
+            measure=self.measure_figure,
+            remembered=remembered if isinstance(remembered, dict) else None,
+            title=self.windowTitle(),
+            parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         try:
-            export_settings = dialog.export_settings()
-            if len(export_settings) == 3:
-                destination, format_name, dpi = export_settings
-                image_axes_only = False
-            else:
-                (
-                    destination,
-                    format_name,
-                    dpi,
-                    image_axes_only,
-                ) = export_settings
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            image = self._render_displayed_image_at_dpi(
-                dpi,
-                image_axes_only=bool(image_axes_only),
-            )
-            self._write_rendered_image(
-                image,
-                destination,
-                format_name,
-                dpi,
-                bool(image_axes_only),
-            )
-            sidecar = destination.with_suffix(
-                destination.suffix + ".metadata.json"
-            )
-            sidecar.write_text(
-                json.dumps(
-                    {
-                        "pyathina_display_export": 1,
-                        "dataset": self.windowTitle(),
-                        "item_id": self.item_id,
-                        "source_path": self.stack.source_path,
-                        "displayed_layer": int(self.current_index),
-                        "resolution_dpi": int(dpi),
-                        "axis_summary": {
-                            axis: {
-                                "size": int(
-                                    self.stack.data_array.sizes[axis]
-                                ),
-                                "start": float(
-                                    self.stack.data_array.coords[axis].values[0]
-                                ),
-                                "stop": float(
-                                    self.stack.data_array.coords[axis].values[-1]
-                                ),
-                                "attrs": dict(
-                                    self.stack.data_array.coords[axis].attrs
-                                ),
-                            }
-                            for axis in ("z", "y", "x")
-                        },
-                        "processing_metadata": dict(
-                            self.stack.data_array.attrs
-                        ),
-                    },
-                    indent=2,
-                    default=str,
-                ),
-                encoding="utf-8",
-            )
+            path, figure = dialog.export_settings()
+            path, layout = self.write_figure(path, figure)
         except Exception as exc:
-            LOGGER.exception("Image export failed")
-            QMessageBox.critical(
-                self,
-                "Image export error",
-                str(exc),
-            )
+            LOGGER.exception("Export graphics failed")
+            QMessageBox.critical(self, "Export graphics", str(exc))
             return False
-        self.statusBar().showMessage(
-            f"Saved displayed image to {destination}"
+        settings.setValue(
+            GRAPHICS_EXPORT_SETTINGS_KEY, json.dumps(dialog.remembered())
         )
-        if settings is not None:
-            settings.setValue(
-                "export/last_directory",
-                str(destination.parent),
-            )
-            settings.sync()
+        settings.setValue("export/last_directory", str(path.parent))
+        settings.sync()
+        size = f"{layout.width_pt / figure_export.POINTS_PER_UNIT['cm']:.2f} × "
+        size += f"{layout.height_pt / figure_export.POINTS_PER_UNIT['cm']:.2f} cm"
+        if figure.format not in figure_export.VECTOR_FORMATS:
+            columns, rows = layout.pixel_size(figure.dpi)
+            size += f", {columns} × {rows} px at {figure.dpi:g} dpi"
+        self.statusBar().showMessage(f"Exported {path.name} ({size}).")
         return True
 
     def copy_displayed_image_to_clipboard(self) -> bool:

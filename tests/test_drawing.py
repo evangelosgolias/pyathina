@@ -46,6 +46,7 @@ from pyathina.drawing import (
 )
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.experiment import Experiment, keep_drawing_keys
+from pyathina.figure_export import qimage_rgb_array
 from pyathina.image_operations import fft_magnitude_stack
 from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
@@ -1046,7 +1047,7 @@ class DrawingWindowTests(MainWindowTestCase):
             image = self.display._render_displayed_image(400)
         handles.assert_not_called()
         self.assertTrue(self.layer.decorations_visible)
-        pixels = self.display._qimage_rgb_array(image).astype(int)
+        pixels = qimage_rgb_array(image).astype(int)
         green = (
             (pixels[..., 1] > 230) & (pixels[..., 0] < 40) & (pixels[..., 2] < 40)
         )

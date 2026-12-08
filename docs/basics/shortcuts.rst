@@ -99,6 +99,9 @@ Images and graphs
      - Previous view (in the Data Browser: undo the last move)
    * - **⌘C**
      - Copy the figure with axes
+   * - **⇧⌘E**
+     - Export graphics: the figure at a size and resolution you choose
+       (:ref:`export-graphics`)
    * - Drag / click inside
      - Marquee / its menu
    * - **Shift-drag** / **Shift-click** outside

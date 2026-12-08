@@ -65,9 +65,9 @@ The mouse
        new image ``<name>_view``, all layers), Apply saved ROI,
        **Drawing tools** (:ref:`below <drawing>`), **Show source data** (the
        Data Browser comes to the front with the image's dataset selected,
-       the folders on the way to it opened), the two remove items
-       (:ref:`below <remove-from-window>`), then pyqtgraph's view and export
-       options.
+       the folders on the way to it opened), **Export graphics…**
+       (:ref:`export-graphics`), the two remove items
+       (:ref:`below <remove-from-window>`), then pyqtgraph's view options.
    * - ⌘T
      - The drawing tools: text, arrows and shapes on the image.
    * - ⌘I
@@ -334,6 +334,8 @@ Good to know
   **1:1** and **Tight**. **Apply settings** (**⇧C**) gives them to the window
   in front, whatever image it shows.
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
+  **⇧⌘E** exports it at the size and resolution you choose, as PNG, TIFF,
+  JPEG, PDF or SVG, for publications (:ref:`export-graphics`).
 * The badge at the right end of the toolbar says **Active** on the window
   operations act on. When the window's view is linked to another's
   (**Plot > Linked view**) it says **Active/L**, and the linked window shows

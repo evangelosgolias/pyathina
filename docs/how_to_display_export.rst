@@ -118,25 +118,52 @@ Plot defaults
 8. **Restore plot defaults** — this tab back to athina's defaults
    (**Restore Defaults** resets every tab); **OK** or **Apply** keeps it.
 
-Saving rendered images
-----------------------
+.. _export-graphics:
 
-For a publication-style figure, use ``Copy`` or Cmd+C/Ctrl+C in the image
-window. The rendered figure includes axes, visible annotations and drawings
-(:ref:`drawing`). This is
-different from the main ``File > Export > Image/stack...`` command, which exports
-dataset values.
+Export graphics: figures for publications
+-----------------------------------------
 
-The displayed-image save dialog, where available, provides the following options.
+**⇧⌘E** (Ctrl+Shift+E on Windows and Linux), **File > Export > Graphics…**
+or right-click the image > **Export graphics…** saves the active image
+window as a figure, as Igor's Save Graphics does: at the size and the
+resolution you choose, whatever the size of the window on screen. The
+figure shows the image as the window does (the area zoomed to, contrast,
+colormap, drawings and annotations, :ref:`drawing`) with its axes. The
+window is laid out again at the export size, so text keeps its size in
+points.
 
-The export dialog supports raster formats such as TIFF, PNG, JPEG, BMP, and
-WebP, and vector/page formats such as PDF and SVG where supported by the
-current export path. The dialog remembers the last directory used, so repeated
-exports from a session start in the same folder.
+.. figure:: _static/manual/export-graphics.png
+   :alt: The Export graphics dialog for a close-up of an image.
+   :width: 520px
 
-For figure-only output, keep the ``image with axes only`` option checked. This
-exports the plot area and axes without auxiliary interface panels such as the
-histogram.
+   Export graphics: a close-up, 8 cm wide at 300 dpi.
+
+1. **Format** — PNG, TIFF and JPEG are pictures of pixels at the resolution
+   below. PDF and SVG keep text and lines as vectors and hold the image's
+   pixels in view, enlarged without smoothing to at least that resolution,
+   so they stay sharp in every viewer, Preview included.
+2. **Size** — width and height in cm, inches or points; **Same as window**
+   takes the window's size.
+3. **Square pixels** — the height follows the width: the plot takes the
+   shape of the part of the image in view, so the pixels stay square and
+   no empty space is left beside the image. Untick it to give the height
+   yourself. It starts ticked when x and y have the same units.
+4. **Resolution** — pixels per inch: 300 to 600 dpi for print, 72 for the
+   screen; type any other value.
+5. **Text size** — of the axis labels and numbers, in points (8 pt at
+   first), or as in the window.
+6. **Output** — the figure's size, and the pixels of a PNG, TIFF or JPEG.
+
+**Image and axes only** leaves the histogram out. The axis lines and ticks
+are 1 pt wide and lie on the edge of the image, as in Igor. The dialog
+offers your last choices again and starts in the folder of your last
+export. PNG and TIFF files record their resolution and where the figure
+comes from (dataset, layer, source file); PDF and SVG files carry the
+dataset's name as their title.
+
+For slides, ``Copy`` (⌘C, below) is quicker: the window as you see it. The
+``File > Export > Image/stack...`` command exports the dataset's values
+instead (:ref:`below <saving-dataset-values>`).
 
 Copying figures to other applications
 -------------------------------------
@@ -150,6 +177,8 @@ the one under the mouse pointer is copied. Figures are rendered at least
 The axis lines of an image lie on the image's edge, as in Igor's image
 plots, so a copy shows no gap between the axes and the image, however
 small the window.
+
+.. _saving-dataset-values:
 
 Saving dataset values
 ---------------------

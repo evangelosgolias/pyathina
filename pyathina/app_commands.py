@@ -55,6 +55,8 @@ DATA_EDIT_COMMANDS = frozenset(
         "restore_drift_backup",
     }
 )
+# Export graphics of the active image (Igor's Save Graphics): ⇧⌘E.
+EXPORT_GRAPHICS_SHORTCUT = "Ctrl+Shift+E"
 # Additional keys for commands that keep their default shortcut.
 COMMAND_SHORTCUT_ALIASES = {
     "browser_remove": ("Del",),
@@ -398,6 +400,14 @@ class CommandsMixin:
                 self.save_graph,
                 "Plot",
                 lambda: self._graph_target() is not None,
+            ),
+            UserCommand(
+                "export_graphics",
+                "Export graphics of the active image (size, resolution, PDF/SVG)",
+                self.export_graphics,
+                "Plot",
+                lambda: self._graph_target() is not None,
+                EXPORT_GRAPHICS_SHORTCUT,
             ),
             UserCommand(
                 "stxm_spectrum",

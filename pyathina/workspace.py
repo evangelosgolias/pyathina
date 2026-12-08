@@ -130,8 +130,7 @@ from pyathina.experiment_dialogs import (  # noqa: F401 (re-exported)
 from pyathina.export_dialogs import (  # noqa: F401 (re-exported)
     DATASET_IMAGE_EXPORT_FORMATS,
     DatasetImageExportDialog,
-    DISPLAY_EXPORT_FORMATS,
-    DisplayImageExportDialog,
+    ExportGraphicsDialog,
     STACK_EXPORT_FORMATS,
 )
 from pyathina.import_list import (  # noqa: F401 (re-exported)
