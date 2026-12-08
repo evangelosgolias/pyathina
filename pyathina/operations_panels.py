@@ -150,7 +150,8 @@ class ProcessingPanel(QWidget):
     save_roi_view_requested = pyqtSignal()
     apply_roi_view_requested = pyqtSignal(bool)
     save_image_display_defaults_requested = pyqtSignal()
-    apply_image_display_defaults_requested = pyqtSignal()
+    # Apply settings: True with Shift held (every visible image window).
+    apply_image_display_defaults_requested = pyqtSignal(bool)
     linked_view_requested = pyqtSignal()
     rotate_image_from_metadata_requested = pyqtSignal()
     measure_distance_requested = pyqtSignal()
@@ -1306,18 +1307,21 @@ class ProcessingPanel(QWidget):
             "Apply the saved view to the active image window. Hold Shift "
             "to apply it to every visible image window."
         )
+        # Grab keeps the display range (H_low, H_high) with its Lock tick,
+        # the colormap, 1:1 and Tight of the active window; Apply settings
+        # gives them to the active window, whatever image it shows.
         self.btn_save_image_display_defaults = QPushButton(
-            "Grab window settings as default"
+            "Grab window settings"
         )
         self._compact_action_button(
             self.btn_save_image_display_defaults,
             text="Grab default",
-            tooltip="Grab window settings as default",
+            tooltip=(
+                "Grab the active window's display range (H_low, H_high) "
+                "with its Lock tick, its colormap, 1:1 and Tight, for Apply "
+                "settings. New windows are not changed."
+            ),
             expand=True,
-        )
-        self.btn_save_image_display_defaults.setToolTip(
-            "Remember this window size and its display checkboxes for "
-            "current and future image windows."
         )
         self._button_role(self.btn_save_image_display_defaults, "neutral")
         self.btn_apply_image_display_defaults = QPushButton(
@@ -1326,12 +1330,12 @@ class ProcessingPanel(QWidget):
         self._compact_action_button(
             self.btn_apply_image_display_defaults,
             text="Apply settings",
-            tooltip="Apply window settings",
+            tooltip=(
+                "Apply the grabbed range and Lock, colormap, 1:1 and Tight "
+                "to the active image window. Hold Shift to apply them to "
+                "every visible image window."
+            ),
             expand=True,
-        )
-        self.btn_apply_image_display_defaults.setToolTip(
-            "Apply the grabbed window defaults to the active image window. "
-            "Hold Shift to apply them to every visible image window."
         )
         self.btn_linked_view = QPushButton("Linked view")
         self._compact_action_button(self.btn_linked_view, expand=True)
@@ -1481,7 +1485,7 @@ class ProcessingPanel(QWidget):
             self.save_image_display_defaults_requested
         )
         self.btn_apply_image_display_defaults.clicked.connect(
-            self.apply_image_display_defaults_requested
+            self._apply_image_display_defaults_clicked
         )
         self.btn_linked_view.clicked.connect(self.linked_view_requested)
         self.btn_rotate_image_from_metadata.clicked.connect(
@@ -1532,6 +1536,13 @@ class ProcessingPanel(QWidget):
             & Qt.KeyboardModifier.ShiftModifier
         )
         self.apply_roi_view_requested.emit(shift)
+
+    def _apply_image_display_defaults_clicked(self) -> None:
+        shift = bool(
+            QApplication.keyboardModifiers()
+            & Qt.KeyboardModifier.ShiftModifier
+        )
+        self.apply_image_display_defaults_requested.emit(shift)
 
     def _set_measurement_controls_active(self, active: bool) -> None:
         for widget in self._measurement_dependent_controls:

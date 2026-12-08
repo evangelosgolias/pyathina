@@ -7,6 +7,35 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+New
+~~~
+
+* **⇧C** applies the grabbed window settings (**Apply settings**) to the
+  image window in front.
+
+Changed
+~~~~~~~
+
+* **Grab default** (Operations > Explore datasets) keeps only the display
+  range (H\ :sub:`low` and H\ :sub:`high`) with its **Lock** tick, the
+  colormap, **1:1** and **Tight**; it no longer keeps the window size or
+  the contrast mode. **Apply settings** gives these four to the active
+  window, whatever image it shows; it no longer resizes the window. New
+  windows are not changed by a grab: they open with the defaults in
+  **Preferences**.
+
+Fixed
+~~~~~
+
+* **Grab default** replaced the display defaults of **Preferences**, so new
+  windows lost the **Colormap**, **Show histogram** and **Lock image aspect
+  ratio** chosen there.
+
 1.16.1 — 8 December 2026
 ------------------------
 

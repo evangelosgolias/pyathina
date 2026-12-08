@@ -490,20 +490,26 @@ window, which the experiment file keeps.
 Explore
 -------
 
-``Save view``
+``Save view`` (key **S**)
    Stores the current pan/zoom view for the active image.
 
-``Apply view``
+``Apply view`` (key **⇧S**)
    Applies the saved view to the active image. Hold Shift to apply it to all
    visible image windows.
 
 ``Grab default``
-   Saves the active window's display settings as defaults. New windows fit their
-   image inside the grabbed window size.
+   Keeps four display settings of the active window: the display range
+   (H\ :sub:`low` and H\ :sub:`high`) with its **Lock** tick, the colormap,
+   **1:1** and **Tight**. Nothing else: not the window size, **Auto** or
+   **µ±3σ**, or **Hist**. New windows are not changed; they open with the
+   defaults in **Preferences**.
 
-``Apply settings``
-   Applies the grabbed settings to the active window. Hold Shift to apply to
-   all visible windows.
+``Apply settings`` (key **⇧C**)
+   Gives the active window, whatever image it shows, the grabbed range and
+   **Lock** tick, colormap, **1:1** and **Tight**. With **Lock** off, the
+   range holds until you change the layer or show other pixels. A class map
+   keeps its class colours. Hold Shift when you click to apply them to all
+   visible image windows.
 
 ``Linked view``
    Links two calibrated image windows so panning or zooming either window

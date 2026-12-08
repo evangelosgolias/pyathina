@@ -328,6 +328,11 @@ Good to know
   freely. Turn on **1:1** to keep the pixels square (a zoomed view stays
   where it is), **Tight** to keep the window fitted to the image (zoomed
   in, to the area shown).
+* To give other windows the look of this one, press **Grab default** in
+  **Operations > Explore datasets**: it keeps the display range
+  (H\ :sub:`low`, H\ :sub:`high`) with its **Lock** tick, the colormap,
+  **1:1** and **Tight**. **Apply settings** (**⇧C**) gives them to the window
+  in front, whatever image it shows.
 * **Copy** (or ⌘C) copies the figure with axes, for slides and notes.
 * The badge at the right end of the toolbar says **Active** on the window
   operations act on. When the window's view is linked to another's

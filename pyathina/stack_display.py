@@ -697,21 +697,74 @@ class StackDisplayWindow(QMainWindow):
         self._update_layer_controls()
         self._update_chunk_controls()
 
-    def display_defaults(self) -> dict:
-        """Return user-level display preferences for image windows."""
+    def grab_display_settings(self) -> dict:
+        """What Grab keeps of this window for Apply settings: the display
+        range (H_low and H_high) with its Lock tick, the colormap, 1:1 and
+        Tight. Nothing else: not the window size, the contrast mode (Auto or
+        µ±3σ) or whether Hist is on."""
+        levels = self.viewer.hist.getLevels()
+        try:
+            low, high = (float(value) for value in levels)
+        except (TypeError, ValueError):
+            low = high = float("nan")
         return {
-            "width": int(self.width()),
-            "height": int(self.height()),
-            "viewer_width": int(self.viewer.width()),
-            "viewer_height": int(self.viewer.height()),
-            "lock_contrast": bool(self.chk_lock_levels.isChecked()),
-            # These are deliberately per-window controls. New display windows
-            # always start with both disabled, even when older settings files
-            # contain persisted values for them.
-            "aspect_1_to_1": False,
-            "tight_area": False,
-            "contrast_mode": str(self._contrast_mode),
+            "levels": (
+                [low, high]
+                if np.isfinite(low) and np.isfinite(high) and low < high
+                else None
+            ),
+            "lock_levels": bool(self.chk_lock_levels.isChecked()),
+            "gradient": self.viewer.hist.gradient.saveState(),
+            "aspect_1_to_1": bool(self.chk_lock_aspect.isChecked()),
+            "tight": bool(self.chk_tight_area.isChecked()),
         }
+
+    def apply_grabbed_display_settings(self, settings: dict) -> None:
+        """Give this window what Grab kept (grab_display_settings), whatever
+        image it shows: the colormap, 1:1 and Tight, the Lock tick and the
+        display range. A class map keeps its class colours and levels."""
+        if not isinstance(settings, dict) or not settings:
+            return
+        # Contrast updates wait until the view changes of 1:1 and Tight are
+        # done, as when a saved display is restored; the range is set again
+        # after them, so it holds with Lock off too until the next layer or
+        # view change.
+        self._suspend_contrast_updates = True
+        self._contrast_update_timer.stop()
+        self._tight_contrast_timer.stop()
+        try:
+            gradient = settings.get("gradient")
+            if isinstance(gradient, dict):
+                try:
+                    self.viewer.hist.gradient.restoreState(gradient)
+                except (KeyError, TypeError, ValueError, IndexError):
+                    LOGGER.warning("Grabbed colormap not applied: %r", gradient)
+                self.viewer.hist.gradient.showTicks(False)
+            tight = bool(settings.get("tight", False))
+            # Tight keeps the pixels square, so it comes with 1:1.
+            aspect = tight or bool(settings.get("aspect_1_to_1", False))
+            if self.chk_lock_aspect.isChecked() != aspect:
+                self.chk_lock_aspect.setChecked(aspect)
+            if self.chk_tight_area.isChecked() != tight:
+                self.chk_tight_area.setChecked(tight)
+            self.chk_lock_levels.setChecked(
+                bool(settings.get("lock_levels", False))
+            )
+            self._pending_restored_levels = None
+            levels = settings.get("levels")
+            if isinstance(levels, (list, tuple)) and len(levels) == 2:
+                try:
+                    low, high = (float(value) for value in levels)
+                except (TypeError, ValueError):
+                    low = high = float("nan")
+                if np.isfinite(low) and np.isfinite(high) and low < high:
+                    self._pending_restored_levels = (low, high)
+                    self.viewer.hist.setLevels(low, high)
+                    self._has_contrast_levels = True
+            if apply_class_colors(self):
+                self._pending_restored_levels = None  # the class levels
+        finally:
+            defer_call(self, self._finish_display_restore, 0)
 
     def display_state(self) -> dict:
         """Capture the image appearance separately from numerical data."""

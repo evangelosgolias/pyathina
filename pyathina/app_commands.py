@@ -484,12 +484,21 @@ class CommandsMixin:
                 has_active,
                 "N",
             ),
+            # The command id stays: saved keys, Favorites and Recent use it.
             UserCommand(
                 "save_display_defaults",
-                "Grab window settings as default",
-                self.save_active_image_display_defaults,
+                "Grab window settings (range and Lock, colormap, 1:1, Tight)",
+                self.grab_active_display_settings,
                 "View",
                 has_active,
+            ),
+            UserCommand(
+                "apply_display_settings",
+                "Apply grabbed settings to active window",
+                self.apply_grabbed_display_settings,
+                "View",
+                has_active,
+                "Shift+C",
             ),
             UserCommand(
                 "auto_drift",

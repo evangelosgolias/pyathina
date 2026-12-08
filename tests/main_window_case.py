@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QApplication
 from pyathina.app import (
     ALIGNMENT_SETTINGS_KEY,
     COMMAND_SHORTCUTS_SETTINGS_KEY,
+    GRABBED_DISPLAY_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
     MainWindow,
     RECENT_EXPERIMENTS_SETTINGS_KEY,
@@ -36,6 +37,7 @@ from tests.qt_cleanup import dispose
 # what was stored before is put back after it.
 SETTINGS_KEYS = (
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+    GRABBED_DISPLAY_SETTINGS_KEY,
     HDF5ImportProfileDialog.SETTINGS_KEY,
     HDF5ImportProfileDialog.ACTIVE_PROFILE_KEY,
     HDF5ImportProfileDialog.PROFILE_FILE_DIRECTORY_KEY,
@@ -47,11 +49,12 @@ SETTINGS_KEYS = (
 
 class MainWindowTestCase(unittest.TestCase):
     """Each test gets a new MainWindow (self.window) on default settings:
-    setUp removes the stored image display defaults, HDF5 import profiles,
-    recent experiments, command shortcuts and alignment settings. After the
-    test, its tearDown and its own clean-ups, the profile, image and saved
-    profile windows are closed, the window is deleted without asking to
-    save, and those settings are put back."""
+    setUp removes the stored image display defaults, the grabbed window
+    settings, HDF5 import profiles, recent experiments, command shortcuts
+    and alignment settings. After the test, its tearDown and its own
+    clean-ups, the profile, image and saved profile windows are closed, the
+    window is deleted without asking to save, and those settings are put
+    back."""
 
     # Settings groups of the tools a test class uses, such as "sum_rules":
     # removed before each test and again after its window is deleted.

@@ -71,6 +71,10 @@ Default keys
      - Square image
      - **⇧L**
      - Link graph sliders
+   * - **⇧C**
+     - Apply grabbed settings (**Grab default**)
+     -
+     -
 
 Data Browser: ↵ display · ⌘R rename · ⇧⌘N new folder · ⌘F set current
 folder · ⌘I metadata · ⌘D duplicate · ⇧⌘M make stack · ⌘⌫ remove · Space

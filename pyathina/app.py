@@ -293,6 +293,10 @@ from pyathina.app_commands import (  # noqa: F401 (the key: re-exported)
 
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
+# What Grab default keeps for Apply settings: an image window's display
+# range with its Lock tick, colormap, 1:1 and Tight. New windows do not take
+# it; they open with the defaults above (the Preferences).
+GRABBED_DISPLAY_SETTINGS_KEY = "display/grabbed_image_settings"
 RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
 CURRENT_WORKSPACE_LAYOUT_METADATA_KEY = "pyathina_current_workspace_layout"
 # Operations menu names of the tabs that open as their own windows.
@@ -641,7 +645,7 @@ class MainWindow(
             Preferences.load(self.settings).zprofile_statistic
         )
         self.processing.set_image_display_defaults_available(
-            bool(self._image_display_defaults())
+            bool(self._grabbed_display_settings())
         )
         self.processing.set_worker_range(available_worker_count())
         if self.settings.contains(PREFERENCES_KEY):
@@ -1099,7 +1103,6 @@ class MainWindow(
             ))
         else:
             self._pending_preference_workers = preferences.worker_count
-        self.processing.set_image_display_defaults_available(True)
         self.notify(
             "Preferences saved. Display and plot defaults apply to new windows."
         )
@@ -1414,10 +1417,12 @@ class MainWindow(
             )
         )
         self.processing.save_image_display_defaults_requested.connect(
-            self.save_active_image_display_defaults
+            self.grab_active_display_settings
         )
         self.processing.apply_image_display_defaults_requested.connect(
-            self.apply_image_display_defaults
+            lambda all_visible=False: self.apply_grabbed_display_settings(
+                all_visible=all_visible
+            )
         )
         self.processing.linked_view_requested.connect(
             self.toggle_linked_view
@@ -10128,12 +10133,10 @@ class MainWindow(
             f"x={x_range}, y={y_range}."
         )
 
-    def _image_display_defaults(self) -> dict:
-        """Load the persisted image-window display preferences."""
-        value = self.settings.value(
-            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
-            "",
-        )
+    def _json_setting(self, key: str) -> dict:
+        """A dictionary kept as JSON in the settings ({} when missing or
+        unreadable)."""
+        value = self.settings.value(key, "")
         if isinstance(value, dict):
             return dict(value)
         if not isinstance(value, str) or not value:
@@ -10144,8 +10147,18 @@ class MainWindow(
             return {}
         return dict(decoded) if isinstance(decoded, dict) else {}
 
-    def save_active_image_display_defaults(self) -> None:
-        """Persist the active image window's display preferences."""
+    def _image_display_defaults(self) -> dict:
+        """Load the persisted image-window display preferences."""
+        return self._json_setting(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
+
+    def _grabbed_display_settings(self) -> dict:
+        """What Grab default kept for Apply settings ({} before any grab)."""
+        return self._json_setting(GRABBED_DISPLAY_SETTINGS_KEY)
+
+    def grab_active_display_settings(self) -> None:
+        """Grab default: keep the active image window's display range
+        (H_low, H_high) with its Lock tick, its colormap, 1:1 and Tight, for
+        Apply settings. New windows are not changed by it."""
         context = self._active_context()
         if context is None:
             return
@@ -10157,17 +10170,16 @@ class MainWindow(
                 "Activate a regular displayed image window first.",
             )
             return
-        defaults = display.display_defaults()
+        grabbed = display.grab_display_settings()
+        name = item.name if item is not None else "the active image"
+        grabbed["source_name"] = name
         self.settings.setValue(
-            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
-            json.dumps(defaults, sort_keys=True),
+            GRABBED_DISPLAY_SETTINGS_KEY,
+            json.dumps(grabbed, sort_keys=True),
         )
         self.settings.sync()
         self.processing.set_image_display_defaults_available(True)
-        self.notify(
-            "Grabbed window settings as default from "
-            f"{item.name if item is not None else 'active image'}."
-        )
+        self.notify(f"Grabbed the range, Lock, colormap, 1:1 and Tight of {name}.")
 
     def _visible_stack_display_windows(self) -> list[StackDisplayWindow]:
         displays = []
@@ -10179,21 +10191,20 @@ class MainWindow(
                 continue
         return displays
 
-    def apply_image_display_defaults(self) -> None:
-        """Apply persisted image-window defaults to active or visible windows."""
-        defaults = self._image_display_defaults()
-        if not defaults:
+    def apply_grabbed_display_settings(self, all_visible: bool = False) -> None:
+        """Apply settings (⇧C): give the active image window, whatever image
+        it shows, what Grab default kept. ``all_visible`` (Shift-click on the
+        button): every visible image window."""
+        grabbed = self._grabbed_display_settings()
+        if not grabbed:
             QMessageBox.information(
                 self,
-                "No window defaults",
-                "Grab window settings as default before applying them.",
+                "No grabbed settings",
+                "Grab the settings of an image window (Grab default) "
+                "before applying them.",
             )
             return
-        shift = bool(
-            QApplication.keyboardModifiers()
-            & Qt.KeyboardModifier.ShiftModifier
-        )
-        if shift:
+        if all_visible:
             displays = self._visible_stack_display_windows()
             if not displays:
                 QMessageBox.information(
@@ -10217,9 +10228,18 @@ class MainWindow(
             displays = [display]
 
         for display in displays:
-            display.apply_display_defaults(defaults)
-        scope = "visible image window(s)" if shift else "active image window"
-        self.notify(f"Applied window settings to {len(displays)} {scope}.")
+            display.apply_grabbed_display_settings(grabbed)
+        if all_visible:
+            self.notify(
+                f"Applied the grabbed settings to {len(displays)} visible "
+                "image window(s)."
+            )
+        else:
+            item = self.experiment.get(str(displays[0].item_id))
+            self.notify(
+                "Applied the grabbed settings to "
+                f"{item.name if item is not None else 'the active image'}."
+            )
 
     def _validated_saved_roi_view(
         self,

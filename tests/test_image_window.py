@@ -1087,146 +1087,36 @@ class ImageWindowTests(MainWindowTestCase):
         QTest.qWait(40)
         self.assertEqual(display.height(), size.height() + 120)
 
-    def test_image_display_defaults_grab_apply_and_new_windows(self) -> None:
-        first_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 20, 30)), name="defaults-source")
+    def test_new_windows_fit_their_image_inside_a_stored_canvas(self) -> None:
+        # A canvas kept by an older Grab default (Grab keeps no size now;
+        # tests/test_grab_settings.py), with contrast defaults as the
+        # Preferences keep them.
+        self.window.settings.setValue(
+            IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
+            json.dumps(
+                {
+                    "viewer_width": 600,
+                    "viewer_height": 520,
+                    "lock_contrast": True,
+                    "contrast_mode": "auto",
+                }
+            ),
         )
-        second_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((5, 20, 30)), name="defaults-open-stack")
-        )
-        self.window.display_experiment_item(first_id)
-        self.window.display_experiment_item(second_id)
-        first = self.window.stack_display_windows[first_id]
-        second = self.window.stack_display_windows[second_id]
-        first.resize(760, 610)
-        self.app.processEvents()
-        source_viewer_size = (
-            first.viewer.width(),
-            first.viewer.height(),
-        )
-        first.chk_lock_levels.setChecked(True)
-        first.chk_lock_aspect.setChecked(False)
-        first.chk_tight_area.setChecked(False)
-        first._contrast_mode = "auto"
-        self.window._set_active_window(first_id)
-        self.assertFalse(
-            self.window.processing.btn_apply_image_display_defaults.isEnabled()
-        )
-
-        self.window.processing.btn_save_image_display_defaults.click()
-        QTest.qWait(20)
-        self.assertTrue(
-            self.window.processing.btn_apply_image_display_defaults.isEnabled()
-        )
-
-        self.assertNotEqual(
-            (second.viewer.width(), second.viewer.height()),
-            source_viewer_size,
-        )
-        self.assertFalse(second.chk_lock_levels.isChecked())
-        self.assertNotEqual(second._contrast_mode, "auto")
-        stored = json.loads(
-            str(
-                self.window.settings.value(
-                    IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
-                )
-            )
-        )
-        self.assertEqual(stored["width"], 760)
-        self.assertEqual(stored["height"], 610)
-        self.assertEqual(stored["viewer_width"], source_viewer_size[0])
-        self.assertEqual(stored["viewer_height"], source_viewer_size[1])
-
-        self.window.processing.set_active_target(None, None)
-        self.assertTrue(
-            self.window.processing.btn_apply_image_display_defaults.isEnabled()
-        )
-        self.window._set_active_window(second_id)
-        self.window.processing.btn_apply_image_display_defaults.click()
-        QTest.qWait(20)
-        self.assertTrue(
-            self.window.processing.btn_apply_image_display_defaults.isEnabled()
-        )
-        self.assertIsNotNone(
-            self.window.settings.value(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY)
-        )
-
-        self.assertEqual(
-            (second.viewer.width(), second.viewer.height()),
-            source_viewer_size,
-        )
-        self.assertTrue(second.chk_lock_levels.isChecked())
-        self.assertFalse(second.chk_lock_aspect.isChecked())
-        self.assertFalse(second.chk_tight_area.isChecked())
-        self.assertEqual(second._contrast_mode, "auto")
-
-        third_id = self.window.add_stack_to_experiment(
+        item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((4, 20, 30)), name="defaults-new-stack")
         )
-        self.window.display_experiment_item(third_id)
+        self.window.display_experiment_item(item_id)
         QTest.qWait(20)
-        third = self.window.stack_display_windows[third_id]
-        # New windows fit their image (square pixels) inside the saved canvas.
-        self.assertEqual(third.viewer.width(), source_viewer_size[0])
-        self.assertLessEqual(third.viewer.height(), source_viewer_size[1])
-        self.assertAlmostEqual(_pixel_aspect(third), 1.0, delta=0.02)
-        self.assertTrue(third.chk_lock_levels.isChecked())
-        self.assertFalse(third.chk_lock_aspect.isChecked())
-        self.assertFalse(third.chk_tight_area.isChecked())
-        self.assertEqual(third._contrast_mode, "auto")
+        display = self.window.stack_display_windows[item_id]
 
-    def test_shift_apply_window_settings_updates_visible_space_windows_only(
-        self,
-    ) -> None:
-        source_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-source")
-        )
-        visible_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-visible")
-        )
-        hidden_id = self.window.add_stack_to_experiment(
-            ImageStack(np.zeros((1, 20, 30)), name="space-defaults-hidden")
-        )
-        for item_id in (source_id, visible_id, hidden_id):
-            self.window.display_experiment_item(item_id)
-        source = self.window.stack_display_windows[source_id]
-        visible = self.window.stack_display_windows[visible_id]
-        hidden = self.window.stack_display_windows[hidden_id]
-        source.resize(740, 600)
-        source.chk_lock_levels.setChecked(True)
-        source._contrast_mode = "auto"
-        visible.chk_lock_levels.setChecked(False)
-        hidden.chk_lock_levels.setChecked(False)
-        visible._contrast_mode = "mean_sigma"
-        hidden._contrast_mode = "mean_sigma"
-        self.window._set_active_window(source_id)
-        self.window.processing.btn_save_image_display_defaults.click()
-
-        state = self.window._workplace_spaces_state()
-        state["spaces"] = [{"name": "Main"}, {"name": "Other"}]
-        state["active_index"] = 0
-        state["mode"] = "space"
-        state["assignments"] = {
-            f"image:{source_id}": "Main",
-            f"image:{visible_id}": "Main",
-            f"image:{hidden_id}": "Other",
-        }
-        self.window._apply_workplace_space_visibility()
-        self.assertTrue(visible.isVisible())
-        self.assertFalse(hidden.isVisible())
-
-        with patch.object(
-            QApplication,
-            "keyboardModifiers",
-            return_value=Qt.KeyboardModifier.ShiftModifier,
-        ):
-            self.window.processing.btn_apply_image_display_defaults.click()
-        QTest.qWait(20)
-
-        self.assertTrue(visible.chk_lock_levels.isChecked())
-        self.assertEqual(visible._contrast_mode, "auto")
-        self.assertFalse(hidden.chk_lock_levels.isChecked())
-        self.assertEqual(hidden._contrast_mode, "mean_sigma")
+        # Square pixels inside the stored canvas.
+        self.assertEqual(display.viewer.width(), 600)
+        self.assertLessEqual(display.viewer.height(), 520)
+        self.assertAlmostEqual(_pixel_aspect(display), 1.0, delta=0.02)
+        self.assertTrue(display.chk_lock_levels.isChecked())
+        self.assertFalse(display.chk_lock_aspect.isChecked())
+        self.assertFalse(display.chk_tight_area.isChecked())
+        self.assertEqual(display._contrast_mode, "auto")
 
     def test_autoscale_button_is_top_left_and_works_like_cmd_a(self) -> None:
         self.window.show()
