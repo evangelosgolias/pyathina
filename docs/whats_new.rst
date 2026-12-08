@@ -7,6 +7,30 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+In the development version now, and in the next release on PyPI.
+
+Changed
+~~~~~~~
+
+* **Fit XMLD map** solves sin² and cos² models exactly too, such as
+  ``K0 + K1*sin(x + K2)^2`` or ``K0 + K1*cos(x - K2)^2``, as it does the
+  default ``K0 + K1*sin(2*(x + K2))``: every model that is K0 plus K1
+  times a sine wave of 2x with its phase set by K2, however written, gets
+  the best fit at every pixel by linear least squares, with no starting
+  values. These models were fitted iteratively, more slowly, from starting
+  values meant for the default model.
+
+Fixed
+~~~~~
+
+* **Fit XMLD map** could stop at an edge of the K2 range on pixels it
+  fitted iteratively, because a K0 bound or the K2 bounds ruled out the
+  exact fit, leaving a χ² up to 63 times the best possible in a test.
+  These pixels also start from the exact fit moved inside the bounds now.
+
 1.17.0 — 8 December 2026
 ------------------------
 

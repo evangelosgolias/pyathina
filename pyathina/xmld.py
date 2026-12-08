@@ -5,6 +5,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+import itertools
 import re
 from typing import Callable
 
@@ -420,52 +421,91 @@ def parse_angle_list(text: str, count: int) -> np.ndarray:
 _CLOSED_FORM_BLOCK_PIXELS = 65536
 
 
-# Two-fold models the exact solver recognises, written as
-# ``K0 + K1*cos(2*x + scale*K2 + phi)`` and stored as ``(scale, phi)``.
-_TWO_FOLD_MODEL_FORMS = (
-    (2.0, -0.5 * np.pi),  # K0 + K1*sin(2*(x + K2))  (default)
-    (2.0, 0.0),  # K0 + K1*cos(2*(x + K2))
-    (1.0, -0.5 * np.pi),  # K0 + K1*sin(2*x + K2)
-    (1.0, 0.0),  # K0 + K1*cos(2*x + K2)
-)
+@dataclass(frozen=True)
+class _TwoFoldForm:
+    """A model ``K0 + K1*(alpha + beta*cos(2*x + scale*K2 + phi))``, ``beta > 0``.
+
+    ``scale`` is 2 when K2 is added to x (``sin(2*(x + K2))``,
+    ``sin(x + K2)^2``), 1 when it is added to 2x (``sin(2*x + K2)``), and
+    negative when K2 is subtracted. The default ``K0 + K1*sin(2*(x + K2))``
+    is ``(0, 1, 2, -pi/2)``; ``K0 + K1*sin(x + K2)^2``, which is
+    ``K0 + K1*(1/2 - cos(2*x + 2*K2)/2)``, is ``(1/2, 1/2, 2, pi)``.
+    """
+
+    alpha: float = 0.0
+    beta: float = 1.0
+    scale: float = 2.0
+    phi: float = -0.5 * np.pi
+
+    def values(self, x: np.ndarray, coefficients) -> np.ndarray:
+        k0, k1, k2 = coefficients
+        return k0 + k1 * (
+            self.alpha + self.beta * np.cos(2.0 * x + self.scale * k2 + self.phi)
+        )
+
+
+# K2 added to x inside 2*(...) or in a square, added to 2*x, or subtracted.
+_TWO_FOLD_SCALES = (2.0, 1.0, -2.0, -1.0)
+
+
+def _snapped(value: float, step: float) -> float:
+    """``value`` as the nearest multiple of ``step`` when it is that multiple
+    up to rounding, so the constants of the usual forms are exact."""
+    nearest = step * round(value / step)
+    return nearest if abs(value - nearest) <= 1e-12 * max(1.0, abs(value)) else value
 
 
 def _two_fold_model_form(
     model: Callable[[np.ndarray, np.ndarray], np.ndarray],
     parameter_names: tuple[str, ...],
-) -> tuple[float, float] | None:
-    """Return ``(scale, phi)`` if ``model`` is ``K0 + K1*cos(2x + scale*K2 + phi)``.
+) -> _TwoFoldForm | None:
+    """Return the :class:`_TwoFoldForm` that ``model`` is, or ``None``.
 
-    Recognises sine and cosine forms with ``K2`` either added to ``2x`` or
-    to ``x`` inside ``2*(...)``. The check is numerical, so equivalent
-    spellings also qualify for the closed-form solver. Returns ``None`` for
-    any other model.
+    Covers sines and cosines of ``2*(x + K2)`` or ``2*x + K2``, squared
+    sines and cosines such as ``sin(x + K2)^2``, K2 subtracted instead of
+    added, a sign or factor on the K1 term, and any other spelling of one
+    of them. alpha, beta and phi are read from the model at K = (0, 1, 0);
+    the form is then checked against the model at coefficients of every
+    sign. Returns ``None`` for any other model.
     """
     if len(parameter_names) != 3:
         return None
     rng = np.random.default_rng(20261113)
     x = rng.uniform(-np.pi, np.pi, 17)
-    samples = [rng.uniform(-2.0, 2.0, 3) for _ in range(5)]
+    # Every sign pattern of (K0, K1, K2), so abs(K1) and the like fail.
+    signs = np.array(list(itertools.product((1.0, -1.0), repeat=3)))
+    samples = signs * rng.uniform(0.2, 2.0, signs.shape)
     try:
         with np.errstate(all="raise"):
+            unit = np.asarray(model(x, np.array([0.0, 1.0, 0.0])), dtype=np.float64)
             actual = [
                 np.asarray(model(x, coefficients), dtype=np.float64)
                 for coefficients in samples
             ]
-    except (FloatingPointError, ValueError, TypeError, ZeroDivisionError):
+    except (FloatingPointError, ValueError, TypeError, ZeroDivisionError, OverflowError):
         return None
-    for scale, phi in _TWO_FOLD_MODEL_FORMS:
+    if unit.shape != x.shape or not np.all(np.isfinite(unit)):
+        return None
+    design = np.column_stack([np.ones_like(x), np.cos(2.0 * x), np.sin(2.0 * x)])
+    (alpha, cosine, sine), *_rest = np.linalg.lstsq(design, unit, rcond=None)
+    # alpha + beta*cos(2x + phi) = alpha + beta*cos(phi)*cos(2x) - beta*sin(phi)*sin(2x)
+    beta = float(np.hypot(cosine, sine))
+    # A K1 term that is (nearly) constant in x is not a two-fold model.
+    if not (np.isfinite(beta) and beta > 1e-9 * max(1.0, abs(float(alpha)))):
+        return None
+    phi = _snapped(float(np.arctan2(-sine, cosine)), 0.25 * np.pi)
+    if phi <= -np.pi:
+        phi += 2.0 * np.pi
+    alpha = _snapped(float(alpha), 0.25)
+    beta = _snapped(beta, 0.25)
+    for scale in _TWO_FOLD_SCALES:
+        form = _TwoFoldForm(alpha, beta, scale, phi)
         if all(
             values.shape == x.shape
-            and np.allclose(
-                values,
-                c[0] + c[1] * np.cos(2.0 * x + scale * c[2] + phi),
-                rtol=1e-10,
-                atol=1e-12,
-            )
+            and np.allclose(values, form.values(x, c), rtol=1e-10, atol=1e-12)
             for values, c in zip(actual, samples)
         ):
-            return scale, phi
+            return form
     return None
 
 
@@ -520,19 +560,21 @@ def _closed_form_xmld_fit(
     success: np.ndarray,
     progress: Callable[[int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
-    model_form: tuple[float, float] = (2.0, -0.5 * np.pi),
+    model_form: _TwoFoldForm = _TwoFoldForm(),
 ) -> np.ndarray:
-    """Solve ``K0 + K1*cos(2*x + scale*K2 + phi)`` exactly for every pixel.
+    """Solve ``K0 + K1*(alpha + beta*cos(2*x + scale*K2 + phi))`` exactly
+    for every pixel.
 
-    ``model_form`` is ``(scale, phi)``; the default ``(2, -pi/2)`` is
+    ``model_form`` holds alpha, beta, scale and phi; the default is
     ``K0 + K1*sin(2*(x + K2))``. The model equals
-    ``K0 + A*cos(2x) + B*sin(2x)`` with ``A = K1*cos(scale*K2 + phi)`` and
-    ``B = -K1*sin(scale*K2 + phi)``: a linear least-squares
+    ``C + A*cos(2x) + B*sin(2x)`` with ``C = K0 + alpha*K1``,
+    ``A = beta*K1*cos(scale*K2 + phi)`` and
+    ``B = -beta*K1*sin(scale*K2 + phi)``: a linear least-squares
     problem per pixel, solved here in batch over each pixel's finite
     samples. When the unconstrained amplitude violates the ``K1`` bounds,
     the convex objective's constrained minimum lies on the circle
-    ``|(A, B)| = bound``, which is solved directly. ``K1``/``K2`` are then
-    expressed in an equivalent form inside the bounds.
+    ``|(A, B)| = beta*bound``, which is solved directly. ``K0``, ``K1``
+    and ``K2`` are then expressed in an equivalent form inside the bounds.
 
     Results are written in place. Returns a boolean ``(rows, columns)`` mask
     of solved pixels; the rest (fewer than three usable samples, degenerate
@@ -551,15 +593,10 @@ def _closed_form_xmld_fit(
     flat_chi_square = chi_square.reshape(-1)
     flat_success = success.reshape(-1)
     flat_solved = solved.reshape(-1)
-    scale, phi = model_form
-    # Equivalent (K1, K2) representations: K2 has period 2*pi/scale, and a
-    # sign flip of K1 is a shift of half that period.
-    period = 2.0 * np.pi / scale
-    representations = [
-        (sign, shift + turns * period)
-        for sign, shift in ((1.0, 0.0), (-1.0, 0.5 * period))
-        for turns in (0, -1, 1, -2, 2)
-    ]
+    alpha, beta = model_form.alpha, model_form.beta
+    scale, phi = model_form.scale, model_form.phi
+    # Equivalent (K1, K2) representations (K0 follows K1 when alpha is not 0).
+    representations = _equivalent_representations(2.0 * np.pi / abs(scale))
     total = flat_values.shape[1]
     for start in range(0, total, _CLOSED_FORM_BLOCK_PIXELS):
         _raise_if_cancelled(cancelled)
@@ -585,26 +622,29 @@ def _closed_form_xmld_fit(
             )
             a = np.where(usable, (m_ss * g_c - m_cs * g_s) / determinant, np.nan)
             b = np.where(usable, (m_cc * g_s - m_cs * g_c) / determinant, np.nan)
-        amplitude = np.hypot(a, b)
-        clamp_radius = np.where(
+        # |K1|
+        amplitude = np.hypot(a, b) / beta
+        clamp_amplitude = np.where(
             amplitude < amplitude_min,
             amplitude_min,
             np.where(amplitude > amplitude_max, amplitude_max, np.nan),
         )
-        clamped = usable & np.isfinite(clamp_radius)
+        clamped = usable & np.isfinite(clamp_amplitude)
         if clamped.any():
+            radius = beta * clamp_amplitude[clamped]
             theta = _min_on_circle(
-                clamp_radius[clamped],
+                radius,
                 m_cc[clamped],
                 m_ss[clamped],
                 m_cs[clamped],
                 g_c[clamped],
                 g_s[clamped],
             )
-            a[clamped] = clamp_radius[clamped] * np.cos(theta)
-            b[clamped] = clamp_radius[clamped] * np.sin(theta)
+            a[clamped] = radius * np.cos(theta)
+            b[clamped] = radius * np.sin(theta)
             # Use the bound itself, not hypot(), to stay exactly feasible.
-            amplitude[clamped] = clamp_radius[clamped]
+            amplitude[clamped] = clamp_amplitude[clamped]
+        # C = K0 + alpha*K1
         offset = mean_y - a * mean_c - b * mean_s
         predicted = (
             offset[None, :] + a[None, :] * cos2[:, None] + b[None, :] * sin2[:, None]
@@ -613,25 +653,29 @@ def _closed_form_xmld_fit(
         chisq = np.einsum("ij,ij->j", residual, residual)
         phase = (np.arctan2(-b, a) - phi) / scale
         chosen = np.zeros(offset.shape, dtype=bool)
+        k0 = np.full(offset.shape, np.nan)
         k1 = np.full(offset.shape, np.nan)
         k2 = np.full(offset.shape, np.nan)
-        offset_ok = usable & (offset >= lower[0]) & (offset <= upper[0])
         for sign, shift in representations:
             candidate_k1 = sign * amplitude
+            candidate_k0 = offset - alpha * candidate_k1
             candidate_k2 = phase + shift
             feasible = (
                 ~chosen
-                & offset_ok
+                & usable
+                & (candidate_k0 >= lower[0])
+                & (candidate_k0 <= upper[0])
                 & (candidate_k1 >= lower[1])
                 & (candidate_k1 <= upper[1])
                 & (candidate_k2 >= lower[2])
                 & (candidate_k2 <= upper[2])
             )
+            k0[feasible] = candidate_k0[feasible]
             k1[feasible] = candidate_k1[feasible]
             k2[feasible] = candidate_k2[feasible]
             chosen |= feasible
         indices = np.flatnonzero(chosen) + start
-        flat_coefficients[0, indices] = offset[chosen]
+        flat_coefficients[0, indices] = k0[chosen]
         flat_coefficients[1, indices] = k1[chosen]
         flat_coefficients[2, indices] = k2[chosen]
         flat_chi_square[indices] = chisq[chosen]
@@ -641,6 +685,18 @@ def _closed_form_xmld_fit(
             progress(int(np.count_nonzero(chosen)))
     return solved
 
+
+
+def _equivalent_representations(period: float) -> list[tuple[float, float]]:
+    """``(sign of K1, shift of K2)`` pairs that leave a two-fold model
+    unchanged: K2 has period ``period``, and a sign flip of K1 is a shift
+    of half of it. Phases from arctan2, shifted by these, reach every K2
+    window up to two periods away from 0."""
+    return [
+        (sign, shift + turns * period)
+        for sign, shift in ((1.0, 0.0), (-1.0, 0.5 * period))
+        for turns in (0, -1, 1, -2, 2)
+    ]
 
 
 def _two_fold_start(x: np.ndarray, y: np.ndarray, start: np.ndarray) -> np.ndarray | None:
@@ -662,6 +718,41 @@ def _two_fold_start(x: np.ndarray, y: np.ndarray, start: np.ndarray) -> np.ndarr
     return seed
 
 
+def _form_start(
+    x: np.ndarray,
+    y: np.ndarray,
+    start: np.ndarray,
+    form: _TwoFoldForm,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> np.ndarray | None:
+    """``start`` with K0, K1 and K2 of the two-fold ``form`` fitted exactly
+    to ``y`` (linear least squares in 1, cos 2x and sin 2x), written as the
+    equivalent representation that lies inside the bounds: K2 first, then
+    K1, then K0. A start clipped to a K2 bound could stop there."""
+    design = np.column_stack([np.ones_like(x), np.cos(2.0 * x), np.sin(2.0 * x)])
+    try:
+        (offset, cosine, sine), *_rest = np.linalg.lstsq(design, y, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite((offset, cosine, sine))):
+        return None
+    # cosine = beta*K1*cos(scale*K2 + phi), sine = -beta*K1*sin(scale*K2 + phi)
+    amplitude = float(np.hypot(cosine, sine)) / form.beta
+    phase = (float(np.arctan2(-sine, cosine)) - form.phi) / form.scale
+    best, best_score = None, None
+    for sign, shift in _equivalent_representations(2.0 * np.pi / abs(form.scale)):
+        k1 = sign * amplitude
+        candidate = (float(offset) - form.alpha * k1, k1, phase + shift)
+        inside = [lower[i] <= value <= upper[i] for i, value in enumerate(candidate)]
+        score = (inside[2], inside[1], inside[0])
+        if best_score is None or score > best_score:
+            best, best_score = candidate, score
+    seed = np.array(start, dtype=np.float64, copy=True)
+    seed[:3] = best
+    return seed
+
+
 def fit_xmld_map(
     data: np.ndarray,
     angles_radians: np.ndarray,
@@ -677,10 +768,11 @@ def fit_xmld_map(
 ) -> XMLDFitResult:
     """Fit ``fit_function`` to every pixel's angle dependence.
 
-    For ``K0 + K1*sin(2*(x + K2))`` (the default), the related two-fold
-    forms ``cos(2*(x + K2))``, ``sin(2*x + K2)`` and ``cos(2*x + K2)``, or a
-    numerically equivalent spelling of any of them, every pixel with at least
-    three usable samples is solved exactly (including the ``K1`` bounds),
+    For ``K0 + K1*sin(2*(x + K2))`` (the default) and every other model of
+    the form ``K0 + K1*(alpha + beta*cos(2*x + scale*K2 + phi))`` (see
+    :func:`_two_fold_model_form`: ``cos(2*(x + K2))``, ``sin(2*x + K2)``,
+    ``sin(x + K2)^2``, ``cos(x - K2)^2`` and the like), every pixel with at
+    least three usable samples is solved exactly (including the ``K1`` bounds),
     which is orders of magnitude faster than per-pixel iterative fitting and
     returns the global minimum when the linear solution or amplitude-bound
     solution satisfies the remaining parameter bounds. Remaining pixels, and
@@ -701,6 +793,9 @@ def fit_xmld_map(
         raise ValueError("XMLD fitting requires at least three angles.")
     model, parameter_names = compile_fit_function(fit_function)
     lower, upper = parse_constraints(constraints, parameter_names)
+    # The two-fold form the model is, if any: solved exactly below, and one
+    # more start for the iterative fitter.
+    model_form = _two_fold_model_form(model, parameter_names)
     rows, columns = values.shape[1:]
     coefficient_maps = np.full(
         (len(parameter_names), rows, columns),
@@ -732,6 +827,16 @@ def fit_xmld_map(
             seed = _two_fold_start(x, y, initial)
             if seed is not None:
                 guesses.append(seed)
+            if model_form is not None:
+                # And from the same fit in a two-fold model's own terms,
+                # inside the bounds (the start above is in the default
+                # model's, and a K2 outside a K2 window is clipped to its
+                # edge). More starts: never a worse best fit.
+                own = _form_start(x, y, initial, model_form, lower, upper)
+                if own is not None and (
+                    seed is None or not np.allclose(own, seed, rtol=1e-12, atol=1e-12)
+                ):
+                    guesses.append(own)
         if multiple_initial_values and len(initial) > 2:
             for phase in initial_guesses:
                 candidate = initial.copy()
@@ -769,10 +874,7 @@ def fit_xmld_map(
 
     solved = np.zeros((rows, columns), dtype=bool)
     _raise_if_cancelled(cancelled)
-    model_form = (
-        _two_fold_model_form(model, parameter_names) if closed_form else None
-    )
-    if model_form is not None:
+    if closed_form and model_form is not None:
         solved = _closed_form_xmld_fit(
             values,
             angles,

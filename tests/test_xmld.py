@@ -20,6 +20,9 @@ from pyathina.xmld import (
     XMLDFitCancelled,
     XMLDFitResult,
     XMLDInteractiveFitWindow,
+    _TwoFoldForm,
+    _form_start,
+    _two_fold_model_form,
     compile_fit_function,
     fit_xmld_map,
     parse_constraints,
@@ -371,6 +374,151 @@ class XMLDClosedFormTests(unittest.TestCase):
                     atol=1e-10,
                 )
 
+    @staticmethod
+    def _squared_sine_map():
+        """5 + 0.8*sin(x + p)^2 at 19 angles from -90 to 90 degrees."""
+        angles = np.deg2rad(-90.0 + 10.0 * np.arange(19))
+        phase = np.array([[-1.2, -0.3], [0.4, 1.3]])
+        data = np.stack(
+            [5.0 + 0.8 * np.sin(angle + phase) ** 2 for angle in angles]
+        )
+        return data, angles, phase
+
+    def test_squared_and_scaled_forms_are_solved_exactly(self) -> None:
+        data, angles, p = self._squared_sine_map()
+        # By hand, from sin(u)^2 = cos(u - pi/2)^2 = 1/2 - cos(2u)/2 and
+        # sin(u)*cos(u) = sin(2u)/2:
+        #   5 + 0.8 sin(x + p)^2 = 5 + 0.8 cos(x + p - pi/2)^2
+        #                        = 5 + 0.8 cos(x - (pi/2 - p))^2
+        #                        = 5.8 - 0.8 cos(x + p)^2
+        #                        = 5.4 + 0.8 sin(x + q)cos(x + q), q = p - pi/4
+        # K2 is known up to its period, pi.
+        expected = {
+            "K0 + K1*sin(x + K2)^2": (5.0, p),
+            "K0 + K1*cos(x + K2)^2": (5.0, p - np.pi / 2),
+            "K0 + K1*cos(x - K2)^2": (5.0, np.pi / 2 - p),
+            "K0 - K1*cos(x + K2)^2": (5.8, p),
+            "K0 + K1*sin(x + K2)*cos(x + K2)": (5.4, p - np.pi / 4),
+        }
+        for function, (k0, k2) in expected.items():
+            with self.subTest(function=function):
+                result = fit_xmld_map(data, angles, fit_function=function)
+                self.assertEqual(result.closed_form_pixels, 4)
+                np.testing.assert_allclose(result.coefficients[0], k0, atol=1e-12)
+                np.testing.assert_allclose(result.coefficients[1], 0.8, rtol=1e-12)
+                np.testing.assert_allclose(
+                    np.angle(np.exp(2j * (result.coefficients[2] - k2))),
+                    0.0,
+                    atol=1e-10,
+                )
+                self.assertTrue(np.all(result.coefficients[2] > -np.pi / 2))
+                self.assertTrue(np.all(result.coefficients[2] <= np.pi / 2))
+                np.testing.assert_allclose(result.chi_square, 0.0, atol=1e-20)
+
+    def test_squared_form_k0_follows_the_sign_of_k1(self) -> None:
+        # With K1 free and K0 > 5.5, 5 + 0.8 sin(x + p)^2 is fitted as
+        # 5.8 - 0.8 sin(x + p + pi/2)^2 (sin(u + pi/2)^2 = 1 - sin(u)^2).
+        data, angles, p = self._squared_sine_map()
+        result = fit_xmld_map(
+            data,
+            angles,
+            fit_function="K0 + K1*sin(x + K2)^2",
+            constraints="K0 > 5.5\nK2 > -pi/2\nK2 <= pi/2",
+        )
+        self.assertEqual(result.closed_form_pixels, 4)
+        np.testing.assert_allclose(result.coefficients[0], 5.8, atol=1e-12)
+        np.testing.assert_allclose(result.coefficients[1], -0.8, rtol=1e-12)
+        np.testing.assert_allclose(
+            np.angle(np.exp(2j * (result.coefficients[2] - (p + np.pi / 2)))),
+            0.0,
+            atol=1e-10,
+        )
+
+    def test_squared_form_matches_iterative_with_amplitude_bounds(self) -> None:
+        # offset + a sin(2(x + phase)) = (offset - a) + 2a sin(x + phase + pi/4)^2:
+        # K1 = 2a is 0.4 to 6, so K1 < 1 clamps most pixels to the bound.
+        data, angles = self._noisy_map(3, 3)
+        data[:, 2, 2] = 5.0  # no angular dependence: K1 sits on the floor
+        exact = self._assert_matches_iterative(
+            data,
+            angles,
+            skip_curves={(2, 2)},
+            fit_function="K0 + K1*sin(x + K2)^2",
+            constraints="K1 > 1e-3\nK1 < 1\nK2 > -pi/2\nK2 <= pi/2",
+        )
+        self.assertGreater(np.count_nonzero(exact.coefficients[1] == 1.0), 3)
+        self.assertEqual(exact.coefficients[1, 2, 2], 1e-3)
+
+    def test_two_fold_form_recognition(self) -> None:
+        def form(function):
+            return _two_fold_model_form(*compile_fit_function(function))
+
+        self.assertEqual(
+            form(DEFAULT_XMLD_FIT_FUNCTION), _TwoFoldForm(0.0, 1.0, 2.0, -np.pi / 2)
+        )
+        # sin(x + K2)^2 = 1/2 + cos(2x + 2 K2 + pi)/2
+        self.assertEqual(
+            form("K0 + K1*sin(x + K2)^2"), _TwoFoldForm(0.5, 0.5, 2.0, np.pi)
+        )
+        # cos(x - K2)^2 = 1/2 + cos(2x - 2 K2)/2
+        self.assertEqual(
+            form("K0 + K1*cos(x - K2)^2"), _TwoFoldForm(0.5, 0.5, -2.0, 0.0)
+        )
+        for function in (
+            "K0 + abs(K1)*sin(2*(x + K2))",
+            "K0 + K1*sin(2*(x + abs(K2)))",
+            "K0 + K1*(sin(x)^2 + cos(x)^2)",  # K1 only adds a constant
+            "K0*K1 + K1*sin(2*x + K2)",
+            "K0 + K1*cos(x + K2)",
+        ):
+            with self.subTest(function=function):
+                self.assertIsNone(form(function))
+
+    def test_linear_start_is_in_the_models_own_terms_and_bounds(self) -> None:
+        data, angles, p = self._squared_sine_map()
+        names = ("K0", "K1", "K2")
+        form = _two_fold_model_form(*compile_fit_function("K0 + K1*sin(x + K2)^2"))
+        y = data[:, 0, 0]  # 5 + 0.8 sin(x - 1.2)^2
+        default = parse_constraints(DEFAULT_XMLD_CONSTRAINTS, names)
+        seed = _form_start(angles, y, np.zeros(3), form, *default)
+        np.testing.assert_allclose(seed, [5.0, 0.8, -1.2], atol=1e-12)
+        # In a K2 window of 0 to pi the same curve is K2 = pi - 1.2, not a
+        # start clipped to K2 = 0.
+        window = parse_constraints("K1 >= 0\nK2 >= 0\nK2 <= pi", names)
+        seed = _form_start(angles, y, np.zeros(3), form, *window)
+        np.testing.assert_allclose(seed, [5.0, 0.8, np.pi - 1.2], atol=1e-12)
+        # With K1 free and K0 > 5.5: 5.8 - 0.8 sin(x - 1.2 + pi/2)^2.
+        k0_floor = parse_constraints("K0 > 5.5\nK2 > -pi/2\nK2 <= pi/2", names)
+        seed = _form_start(angles, y, np.zeros(3), form, *k0_floor)
+        np.testing.assert_allclose(seed, [5.8, -0.8, np.pi / 2 - 1.2], atol=1e-12)
+
+    def test_extra_start_reaches_optimum_in_a_phase_window(self) -> None:
+        # K2 in [0, pi] and K0 > 5.1: no equivalent of the free best fit
+        # (K0 = 5) is allowed, so every pixel goes to the iterative fitter.
+        # 5 + 0.8 sin(x + p)^2 = 5.4 + 0.4 sin(2(x + p - pi/4)), so for
+        # p = -0.3 the default model's start has K2 = p - pi/4 = -1.09 and
+        # the usual start K2 = 0: both at the bound K2 = 0, where the fit
+        # stops. The start in the model's own terms, K2 = p + pi, is inside.
+        data, angles, p = self._squared_sine_map()
+        data += np.random.default_rng(4).normal(0.0, 0.01, data.shape)
+        function = "K0 + K1*sin(x + K2)^2"
+        constraints = "K0 > 5.1\nK1 >= 0\nK2 >= 0\nK2 <= pi"
+        result = fit_xmld_map(data, angles, fit_function=function, constraints=constraints)
+        self.assertEqual(result.closed_form_pixels, 0)
+        # The constrained optimum, from the definition: K0 = 5.1 and, for
+        # each K2 on a fine grid, the best K1 >= 0 of y - 5.1 = K1 g.
+        model, _ = compile_fit_function(function)
+        grid = np.linspace(0.0, np.pi, 20001)
+        g = np.stack([model(angles, [0.0, 1.0, k2]) for k2 in grid], axis=1)
+        for row, column in np.ndindex(p.shape):
+            residual = data[:, row, column] - 5.1
+            k1 = np.clip((g * residual[:, None]).sum(0) / (g * g).sum(0), 0.0, None)
+            chi = ((residual[:, None] - k1 * g) ** 2).sum(0)
+            with self.subTest(phase=p[row, column]):
+                self.assertTrue(result.success[row, column])
+                # The grid's minimum is an upper bound on the optimum.
+                self.assertLessEqual(result.chi_square[row, column], chi.min() * (1 + 1e-6))
+
     def test_other_models_use_iterative_fitter(self) -> None:
         data, angles = self._noisy_map(2, 2)
         result = fit_xmld_map(data, angles, fit_function="K0 + K1*cos(x + K2)")
@@ -397,7 +545,9 @@ class XMLDClosedFormTests(unittest.TestCase):
         np.testing.assert_allclose(
             exact.chi_square, iterative.chi_square, rtol=1e-5, atol=1e-11
         )
-        model, _ = compile_fit_function(DEFAULT_XMLD_FIT_FUNCTION)
+        model, _ = compile_fit_function(
+            kwargs.get("fit_function", DEFAULT_XMLD_FIT_FUNCTION)
+        )
         for row, column in np.ndindex(data.shape[1:]):
             if (row, column) in skip_curves:
                 continue

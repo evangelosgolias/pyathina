@@ -599,10 +599,16 @@ Magnetism and ferroelectric tools
 ``Fit XMLD map``
    Fits an angular XMLD model independently at each pixel. The default
    model is ``K0 + K1*sin(2*(x + K2))`` with ``K1 >= 0`` and
-   ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period); it and the
-   related two-fold sine and cosine forms are solved
-   exactly by linear least squares, while other models use iterative
-   fitting, from two starts: the usual one and the exact two-fold fit. The
+   ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period). It, and
+   every model that is K0 plus K1 times a sine wave of 2x with its phase
+   set by K2, however written, such as ``K0 + K1*cos(2*x + K2)``,
+   ``K0 + K1*sin(x + K2)^2`` (``sin(u)^2 = 1/2 - cos(2u)/2``) or
+   ``K0 + K1*cos(x - K2)^2``, is solved exactly by linear least squares in
+   1, cos 2x and sin 2x: the best fit, with no starting values. Other
+   models use iterative fitting, from two starts: the usual one and the
+   exact two-fold fit; so do pixels whose exact fit lies outside a ``K0``
+   bound or the ``K2`` bounds, which also start from that fit moved inside
+   the bounds. The
    angles are the first angle plus a step per layer, or, with ``List each
    angle``, one typed for each layer (ticked with the stack's own angles
    when they are not evenly spaced); ``FoV rotation`` (0 by default) is
