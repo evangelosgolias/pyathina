@@ -51,7 +51,8 @@ Everyday actions
      - Select a folder, **Folder > Set current folder**
      - ⌘F
    * - Move items
-     - Drag them onto a folder (**Edit > Undo Move**: ⌘Z)
+     - Drag them onto a folder, onto a dataset in it, or onto the empty
+       area below the list for root (**Edit > Undo Move**: ⌘Z)
      -
    * - Use a dataset in a tool
      - Drag it onto the tool's list: w1 or w2 of the sum rules, a map of

@@ -1999,10 +1999,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.hline.setVisible(visible)
         self.crosshair_target.setVisible(visible)
         if visible and reset_position and self.current_image is not None:
-            self.set_crosshair_position(
-                float(self.x_coords[len(self.x_coords) // 2]),
-                float(self.y_coords[len(self.y_coords) // 2]),
-            )
+            # The middle of what the window shows (kept on the image): the
+            # image's middle is out of sight when zoomed in elsewhere.
+            (x0, x1), (y0, y1) = self.plot.vb.viewRange()
+            self.set_crosshair_position(0.5 * (x0 + x1), 0.5 * (y0 + y1))
 
     def set_crosshair_position(
         self,

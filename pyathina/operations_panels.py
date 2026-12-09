@@ -784,10 +784,7 @@ class ProcessingPanel(QWidget):
         manual_mode_row.addWidget(self.btn_set_manual_anchor)
         manual_layout.addLayout(manual_mode_row)
         manual_layout.addWidget(self.chk_manual_subpixel)
-        self.lbl_manual_hint = QLabel(
-            "Turn on Manual drift and click matching features. Drift, "
-            "cascade, linear-drift and reference tools appear here."
-        )
+        self.lbl_manual_hint = QLabel(self.MANUAL_HINT)
         self.lbl_manual_hint.setWordWrap(True)
         set_label_role(self.lbl_manual_hint, "hint")
         manual_layout.addWidget(self.lbl_manual_hint)
@@ -2155,6 +2152,16 @@ class ProcessingPanel(QWidget):
         self.spin_workers.setRange(1, maximum)
         self.spin_workers.setValue(maximum)
 
+    MANUAL_HINT = (
+        "Turn on Manual drift and click matching features. Drift, "
+        "cascade, linear-drift and reference tools appear here."
+    )
+    # An Interactive XMCD window is the target: the tools here are off.
+    PREVIEW_DRIFT_HINT = (
+        "Interactive XMCD has its own drift: in its window the arrow keys "
+        "move w2 by Drift px. The drift tools here work on datasets."
+    )
+
     def set_active_target(
         self,
         item: ExperimentItem | None,
@@ -2165,6 +2172,9 @@ class ProcessingPanel(QWidget):
         roi_available: bool | None = None,
     ) -> None:
         enabled = item is not None
+        self.lbl_manual_hint.setText(
+            self.PREVIEW_DRIFT_HINT if enabled and interactive_preview else self.MANUAL_HINT
+        )
         self._backup_available = bool(enabled and backup_available)
         self._update_restore_button_style()
         if item is None:

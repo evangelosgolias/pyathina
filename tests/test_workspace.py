@@ -18,7 +18,7 @@ import numpy as np
 import tifffile
 import xarray as xr
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
-from PyQt6.QtGui import QDropEvent, QPixmap
+from PyQt6.QtGui import QDragMoveEvent, QDropEvent, QPixmap
 from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
 
 from pyathina.settings import app_settings
@@ -1518,6 +1518,75 @@ class WorkspaceTests(MainWindowTestCase):
             item_id,
         )
         self.assertTrue(target_item.isExpanded())
+
+    def _drop_into_root(self, where: str) -> None:
+        """Datasets dragged out of a folder go back to root on root's row,
+        on a dataset in root, or on the empty area below the list."""
+        experiment = self.window.experiment
+        in_root = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 4, 4)), name="w33")
+        )
+        folder = experiment.create_folder("Fresh import")
+        moved = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((1, 4, 4)), name="ath_tr_stack")
+        )
+        experiment.move_item(moved, folder.folder_id)
+        self.window._refresh_browser(select_id=moved)
+        self.window.show()
+        self.app.processEvents()
+        tree = self.window.workspace.data_tree
+        if where == "root row":
+            point = tree.visualItemRect(
+                self.window.workspace._browser_nodes[("folder", experiment.root_folder_id)]
+            ).center()
+        elif where == "dataset in root":
+            point = tree.visualItemRect(self.window.workspace._browser_items[in_root]).center()
+        else:
+            point = QPoint(40, tree.viewport().height() - 10)
+            self.assertIsNone(tree.itemAt(point))
+        mime_data = QMimeData()
+        mime_data.setData(tree.DATASET_MIME_TYPE, json.dumps([moved]).encode("utf-8"))
+        hover = QDragMoveEvent(
+            point, Qt.DropAction.MoveAction, mime_data,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        tree.dragMoveEvent(hover)
+        self.assertTrue(hover.isAccepted())
+        event = QDropEvent(
+            QPointF(point), Qt.DropAction.MoveAction, mime_data,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        tree.dropEvent(event)
+        self.app.processEvents()
+        self.assertEqual(experiment.get(moved).parent_id, experiment.root_folder_id)
+
+    def test_drop_on_root_row_moves_back_to_root(self) -> None:
+        self._drop_into_root("root row")
+
+    def test_drop_on_a_dataset_in_root_moves_back_to_root(self) -> None:
+        self._drop_into_root("dataset in root")
+
+    def test_drop_on_the_empty_area_moves_back_to_root(self) -> None:
+        self._drop_into_root("empty area")
+
+    def test_folder_dropped_on_the_empty_area_moves_to_root(self) -> None:
+        experiment = self.window.experiment
+        outer = experiment.create_folder("outer")
+        inner = experiment.create_folder("inner", parent_id=outer.folder_id)
+        self.window._refresh_browser()
+        self.window.show()
+        self.app.processEvents()
+        tree = self.window.workspace.data_tree
+        point = QPoint(40, tree.viewport().height() - 10)
+        mime_data = QMimeData()
+        mime_data.setData(tree.FOLDER_MIME_TYPE, inner.folder_id.encode("utf-8"))
+        event = QDropEvent(
+            QPointF(point), Qt.DropAction.MoveAction, mime_data,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        tree.dropEvent(event)
+        self.app.processEvents()
+        self.assertEqual(experiment.get_folder(inner.folder_id).parent_id, experiment.root_folder_id)
 
     def test_start_drag_uses_dataset_id_payload(self) -> None:
         item_id = self.window.add_stack_to_experiment(

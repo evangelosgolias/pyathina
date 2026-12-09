@@ -2454,6 +2454,43 @@ class OperationsUITests(MainWindowTestCase):
             "unpack_to_source",
         )
 
+    def test_unpack_to_sources_whose_axes_differ(self) -> None:
+        # Ptychography scans at other positions: a stack takes the first
+        # image's axes, and the others refused to unpack ("Source 'w34'
+        # has incompatible x-axis coordinates").
+        ids = []
+        for index, (x0, y0) in enumerate(((4.80, 2.30), (4.85, 2.27), (4.79, 2.31))):
+            stack = ImageStack(np.full((1, 3, 4), float(index)), name=f"w{33 + index}")
+            stack = stack.with_linear_axis_ranges(
+                x_range=(x0, x0 + 0.03), y_range=(y0, y0 + 0.02),
+                axis_units={"x": "µm", "y": "µm"},
+            )
+            ids.append(self.window.add_stack_to_experiment(stack))
+        axes = [
+            (self.window.experiment.get(item_id).stack.x_coords.copy(),
+             self.window.experiment.get(item_id).stack.y_coords.copy())
+            for item_id in ids
+        ]
+        stacked = self.window.experiment.stack_items(ids, name="ath_tr_stack")
+        aligned = np.stack([np.arange(12.0).reshape(3, 4) + 100 * layer for layer in range(3)])
+        stacked.stack.data[:] = aligned
+        self.window._refresh_browser(select_id=stacked.item_id)
+        self.window.display_experiment_item(stacked.item_id)
+        self.window._set_active_window(stacked.item_id)
+
+        with patch(
+            "pyathina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as asked, patch("pyathina.app.QMessageBox.warning") as warned:
+            self.window.processing.btn_unpack_to_source.click()
+        warned.assert_not_called()
+        self.assertIn("keeps its own x and y axes", asked.call_args.args[2])
+        for layer, (item_id, (x_coords, y_coords)) in enumerate(zip(ids, axes)):
+            source = self.window.experiment.get(item_id).stack
+            np.testing.assert_array_equal(source.data[0], aligned[layer])
+            np.testing.assert_array_equal(source.x_coords, x_coords)
+            np.testing.assert_array_equal(source.y_coords, y_coords)
+
     def test_remove_and_extract_images_update_provenance(self) -> None:
         data = np.stack(
             [

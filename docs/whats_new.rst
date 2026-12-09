@@ -7,6 +7,40 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Align in Interactive XMCD:** w1 and w2 side by side with a crosshair
+  each. Put both on one feature (drag, or click it) and **Apply shift**
+  moves w2 so that they meet, to a fraction of a pixel; the arrow keys
+  refine it. See :doc:`basics/xmcd`.
+
+Fixed
+~~~~~
+
+* **Data Browser:** a dataset or folder dragged out of a folder could only
+  go back to root on root's own row. Dropping it on a dataset now puts it in
+  that dataset's folder, and dropping it on the empty area below the list
+  puts it in root.
+* **Manual drift:** the crosshair appears in the middle of what the window
+  shows; it was placed in the middle of the image, out of sight when zoomed
+  in elsewhere.
+* **Interactive XMCD:** Manual drift (⇧D) left a crosshair there that
+  nothing could remove, as the Drift panel's tools are off for that window.
+  It no longer starts there; the panel says the window has its own drift
+  (the arrow keys move w2). **Apply saved view** (S) failed in it with an
+  error; it applies the view now, also with the visible windows.
+
+* **Unpack to source** refused every source whose axes differ from the
+  stack's ("Source 'w34' has incompatible x-axis coordinates"), as images
+  of scans at other positions do: a stack takes the axes of its first
+  image. The layers now go back pixel for pixel and each source keeps its
+  own axes, as in Igor athina. **Insert** and **Append** take such images
+  too; they still need the stack's size and axis units.
+
 1.21.0 — 8 December 2026
 ------------------------
 

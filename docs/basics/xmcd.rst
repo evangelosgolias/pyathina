@@ -40,6 +40,14 @@ Align and scale before saving. Needs two single images.
    ROI if you draw one).
 4. **Save XMCD** — saves the result with factor, drift and statistics.
 
+**Align** puts w2 on w1 by one feature. The two panes show w1 and w2 (as
+the XMCD takes it), each with a crosshair, and their zoom is linked. Put
+each crosshair on the same feature, dragging it or clicking the feature,
+then press **Apply shift**: w2 moves so that its point meets w1's, by the
+amount shown (Δx, Δy in pixels, to a fraction of a pixel). The shift adds
+to the arrow keys' translation, which can refine it; **Restore** undoes
+both. Both panes use w1's axes, pixel for pixel, as the XMCD pairs them.
+
 Good to know
 ------------
 

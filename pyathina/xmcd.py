@@ -9,6 +9,7 @@ from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -855,6 +856,11 @@ class InteractiveXMCDWindow(QMainWindow):
         self.current_index = 0
         self._w1 = w1.copy(deep=True)
         self._w2_original = w2.copy(deep=True)
+        self._w1_name = str(w1_name)
+        self._w2_name = str(w2_name)
+        # Align (click-to-align): w1 and w2 side by side with a crosshair
+        # each; Apply shift moves w2 so that its point meets w1's.
+        self._aligning = False
         self._w2_shifted = np.asarray(
             self._w2_original.data,
             dtype=np.float64,
@@ -915,9 +921,16 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_set_warp_reference = ToolButton("Reference", "pin")
         self.btn_set_warp_reference.hide()
         self._set_warp_reference_button_state(False)
+        self.btn_align = ToolButton("Align", "pin", checkable=True)
+        self.btn_align.setToolTip(
+            "Align w2 to w1: w1 and w2 side by side, a crosshair in each. "
+            "Put both on one feature (drag them, or click it), then Apply "
+            "shift moves w2."
+        )
         self.toolbar = Toolbar()
         self.toolbar.add_group(self.btn_warp_image, self.btn_set_warp_reference)
         self.toolbar.add_group(self.btn_show_stats, self.chk_show_sum)
+        self.toolbar.add_group(self.btn_align)
         self.toolbar.add_end(self.btn_restore, self.btn_save)
 
         self.spin_factor = CompactDoubleSpinBox()
@@ -997,7 +1010,8 @@ class InteractiveXMCDWindow(QMainWindow):
             lambda *_: self.line_roi_finished.emit(self.item_id)
         )
         note = QLabel(
-            "Use the keyboard arrow keys to translate a private copy of w2. "
+            "Use the keyboard arrow keys to translate a private copy of w2, "
+            "or Align to put a feature of w2 on the same feature of w1. "
             "Experimental warp uses three point pairs and always resamples "
             "from the original. The Data Browser sources are never modified."
         )
@@ -1014,8 +1028,32 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.lbl_stats.hide()
 
+        self.align_bar = QFrame()
+        align_layout = QHBoxLayout(self.align_bar)
+        align_layout.setContentsMargins(6, 4, 6, 4)
+        self.lbl_align_hint = QLabel(
+            "Align w2 to w1: put each crosshair on the same feature, in w1 "
+            "and in w2 (drag it, or click the feature; zoom is linked)."
+        )
+        self.lbl_align_hint.setWordWrap(True)
+        set_label_role(self.lbl_align_hint, "hint")
+        self.lbl_align_shift = QLabel()
+        set_label_role(self.lbl_align_shift, "panel")
+        self.btn_apply_align = QPushButton("Apply shift")
+        self.btn_apply_align.setToolTip(
+            "Move w2 so that its crosshair's point meets w1's; the arrow "
+            "keys then refine it, and Restore undoes it."
+        )
+        self.btn_cancel_align = QPushButton("Cancel")
+        align_layout.addWidget(self.lbl_align_hint, stretch=1)
+        align_layout.addWidget(self.lbl_align_shift)
+        align_layout.addWidget(self.btn_apply_align)
+        align_layout.addWidget(self.btn_cancel_align)
+        self.align_bar.hide()
+
         layout.addWidget(self.toolbar)
         layout.addLayout(view_controls)
+        layout.addWidget(self.align_bar)
         layout.addWidget(self.histogram_row)
         viewer_row = QHBoxLayout()
         viewer_row.addWidget(self.viewer, stretch=1)
@@ -1036,6 +1074,19 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_set_warp_reference.clicked.connect(
             self._capture_warp_reference
         )
+        self.btn_align.toggled.connect(self._align_toggled)
+        self.btn_apply_align.clicked.connect(self.apply_align)
+        self.btn_cancel_align.clicked.connect(
+            lambda: self.btn_align.setChecked(False)
+        )
+        for viewer, signals in (
+            (self.viewer, self.signals),
+            (self.sum_viewer, self.sum_signals),
+        ):
+            signals.crosshair_moved.connect(self._update_align_shift)
+            signals.left_clicked.connect(
+                lambda x, y, viewer=viewer: self._align_clicked(viewer, x, y)
+            )
         self.spin_factor.valueChanged.connect(self.recalculate)
         self.btn_lock_hist_sigma.clicked.connect(self._set_histogram_mean_sigma)
         self.chk_aspect_1_to_1.toggled.connect(
@@ -1268,6 +1319,119 @@ class InteractiveXMCDWindow(QMainWindow):
     def factor(self) -> float:
         return float(self.spin_factor.value())
 
+    # ---------------------------------------------------------------- Align
+    @property
+    def aligning(self) -> bool:
+        return self._aligning
+
+    def _align_toggled(self, enabled: bool) -> None:
+        """Align mode: w1 in the left pane, w2 as the XMCD takes it (shifted
+        and warped) in the right one, a crosshair each, zoom linked."""
+        enabled = bool(enabled)
+        if enabled == self._aligning:
+            return
+        if enabled and self.btn_warp_image.isChecked():
+            self.btn_warp_image.setChecked(False)  # one tool at a time
+        self._aligning = enabled
+        self.btn_warp_image.setEnabled(not enabled)
+        self.chk_show_sum.setEnabled(not enabled)
+        if enabled:
+            self.sum_viewer.setVisible(True)
+            self.sum_viewer.set_aspect_locked(self.chk_aspect_1_to_1.isChecked())
+            self._show_align_panes(reset_levels=True)
+            self.sum_viewer.plot.setXLink(self.viewer.plot)
+            self.sum_viewer.plot.setYLink(self.viewer.plot)
+            for viewer in (self.viewer, self.sum_viewer):
+                viewer.show_crosshair(True, reset_position=True)
+            self.align_bar.show()
+            self._update_align_shift()
+        else:
+            for viewer in (self.viewer, self.sum_viewer):
+                viewer.show_crosshair(False, reset_position=False)
+                viewer.plot.setTitle(None)
+            self.sum_viewer.plot.setXLink(None)
+            self.sum_viewer.plot.setYLink(None)
+            self.align_bar.hide()
+            self._show_result()
+            if self.chk_show_sum.isChecked():
+                self._show_sum()
+            else:
+                self.sum_viewer.clear_image()
+                self.sum_viewer.hide()
+        self._schedule_tight_display_resize()
+
+    def _show_align_panes(self, *, reset_levels: bool = False) -> None:
+        """w1 and w2 (shifted and warped as the XMCD takes it), both on
+        w1's axes: pixel for pixel, as the XMCD pairs them."""
+        axes = {
+            "x_coords": self._result.x_coords,
+            "y_coords": self._result.y_coords,
+            "axis_labels": {
+                "x": self._result.axis_label("x"),
+                "y": self._result.axis_label("y"),
+            },
+        }
+        self.viewer.set_image(
+            np.asarray(self._w1.data[0], dtype=np.float64),
+            auto_levels=reset_levels, reset_view=False, **axes,
+        )
+        self.sum_viewer.set_image(
+            np.asarray(self._w2_shifted[0], dtype=np.float64),
+            auto_levels=reset_levels,
+            reset_view=reset_levels or self.sum_viewer.current_image is None,
+            **axes,
+        )
+        self.viewer.plot.setTitle(f"w1 · {self._w1_name}")
+        self.sum_viewer.plot.setTitle(f"w2 · {self._w2_name}")
+
+    def _align_clicked(self, viewer, x: float, y: float) -> None:
+        """A click on a feature puts that pane's crosshair on it."""
+        if self._aligning:
+            viewer.set_crosshair_position(x, y)
+
+    def _pixel_xy(self, point: tuple[float, float]) -> np.ndarray:
+        """A point (axis units) as fractional (column, row) of w1's pixels."""
+        x, y = point
+        return np.asarray(
+            [
+                self._w1.coord_to_pixel_float_extrapolated("x", float(x)),
+                self._w1.coord_to_pixel_float_extrapolated("y", float(y)),
+            ],
+            dtype=np.float64,
+        )
+
+    def align_shift_xy(self) -> np.ndarray:
+        """How far (columns, rows) w2's crosshair point must move to meet
+        w1's: what Apply shift moves w2 by, as shown."""
+        return self._pixel_xy(self.viewer.get_crosshair_position()) - self._pixel_xy(
+            self.sum_viewer.get_crosshair_position()
+        )
+
+    def _update_align_shift(self, *_args) -> None:
+        if not self._aligning:
+            return
+        dx, dy = self.align_shift_xy()
+        self.lbl_align_shift.setText(f"w2 moves Δx {dx:+.2f} px, Δy {dy:+.2f} px")
+
+    def apply_align(self) -> None:
+        """Move w2 so that the point under its crosshair goes to w1's. The
+        shift adds to the translation w2 already has (arrow keys); with a
+        warp, the translation that moves the warped image by that much."""
+        if not self._aligning:
+            return
+        moved_xy = self.align_shift_xy()
+        linear_xy = (
+            np.eye(2)
+            if self._warp_reference_points is None
+            else np.asarray(self._warp_matrix, dtype=np.float64)[:, :2]
+        )
+        step_xy = np.linalg.solve(linear_xy, moved_xy)
+        self._drift_yx[0] += float(step_xy[1])
+        self._drift_yx[1] += float(step_xy[0])
+        self._resample_w2()
+        self.btn_align.setChecked(False)
+        self.recalculate()
+
     def drift(self, direction_y: int, direction_x: int) -> None:
         step = float(self.spin_drift.value())
         self._drift_yx[0] += int(direction_y) * step
@@ -1302,6 +1466,9 @@ class InteractiveXMCDWindow(QMainWindow):
         )
 
     def _show_result(self, *, reset_view: bool = False) -> None:
+        if self._aligning:
+            self._show_align_panes()
+            return
         self.viewer.set_image(
             self._result.data[0],
             x_coords=self._result.x_coords,
@@ -1319,7 +1486,7 @@ class InteractiveXMCDWindow(QMainWindow):
             self.viewer.fit_tight()
 
     def _show_sum(self, *, reset_view: bool = False) -> None:
-        if not self.chk_show_sum.isChecked():
+        if not self.chk_show_sum.isChecked() or self._aligning:
             return
         self.sum_viewer.set_image(
             self._sum_image[0],
@@ -1505,6 +1672,36 @@ class InteractiveXMCDWindow(QMainWindow):
         _high: float,
     ) -> None:
         pass
+
+    def apply_roi_view(
+        self,
+        x_range: tuple[float, float],
+        y_range: tuple[float, float],
+    ) -> None:
+        """Show the area of a saved view (Apply saved view, S), as an image
+        window does: 1:1 and Tight off, the contrast kept. The sum, when
+        shown, follows."""
+        x0, x1 = (float(value) for value in x_range)
+        y0, y1 = (float(value) for value in y_range)
+        previous_levels = self.viewer.hist.getLevels()
+        if self.chk_tight_display.isChecked():
+            self.chk_tight_display.setChecked(False)
+        if self.chk_aspect_1_to_1.isChecked():
+            self.chk_aspect_1_to_1.setChecked(False)
+        viewers = [self.viewer]
+        if self.chk_show_sum.isChecked():
+            viewers.append(self.sum_viewer)
+        for viewer in viewers:
+            viewer.plot.vb.setRange(
+                xRange=(x0, x1),
+                yRange=(y0, y1),
+                padding=0.0,
+                update=True,
+                disableAutoRange=True,
+            )
+        if previous_levels is not None:
+            low, high = previous_levels
+            self.viewer.hist.setLevels(float(low), float(high))
 
     def _set_viewer_aspect_locked(self, locked: bool) -> None:
         self.viewer.set_aspect_locked(bool(locked))

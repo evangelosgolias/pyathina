@@ -755,5 +755,128 @@ class XMCDTests(unittest.TestCase):
             window.close()
 
 
+
+class InteractiveXMCDAlignTests(unittest.TestCase):
+    """Align (click-to-align, mockup A): w1 and w2 side by side with a
+    crosshair each; Apply shift moves w2 so its point meets w1's."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_window(self, shift_yx=(2.6, -3.4)):
+        rows, columns = np.indices((40, 50))
+        # A smooth landscape with one dark domain at (row 18, column 27).
+        image = 1.0 - 0.8 * np.exp(-(((rows - 18) / 3.0) ** 2 + ((columns - 27) / 4.0) ** 2))
+        image += 0.1 * np.sin(columns / 7.0) * np.cos(rows / 5.0)
+        moved = nd_shift(image, shift_yx, order=1, mode="nearest")
+        axes = dict(x_range=(2.0, 2.0 + 0.01 * 49), y_range=(0.4, 0.4 + 0.01 * 39),
+                    axis_units={"x": "µm", "y": "µm"})
+        w1 = ImageStack(image[np.newaxis], name="w1").with_linear_axis_ranges(**axes)
+        w2 = ImageStack(moved[np.newaxis], name="w2").with_linear_axis_ranges(**axes)
+        window = InteractiveXMCDWindow(w1, w2, w1_name="w33_LH", w2_name="w34_LV")
+        self.addCleanup(window.close)
+        return window, w1
+
+    @staticmethod
+    def point(stack, row, column):
+        return float(stack.x_coords[0] + 0.01 * column), float(stack.y_coords[0] + 0.01 * row)
+
+    def test_align_shows_w1_and_w2_with_a_crosshair_each(self) -> None:
+        window, w1 = self.make_window()
+        window.chk_show_sum.setChecked(False)
+        window.btn_align.setChecked(True)
+        self.assertTrue(window.aligning)
+        self.assertFalse(window.align_bar.isHidden())
+        self.assertFalse(window.sum_viewer.isHidden())
+        self.assertFalse(window.chk_show_sum.isEnabled())
+        self.assertFalse(window.btn_warp_image.isEnabled())
+        np.testing.assert_array_equal(window.viewer.current_image, w1.data[0])
+        np.testing.assert_array_equal(window.sum_viewer.current_image, window._w2_shifted[0])
+        self.assertTrue(window.viewer.vline.isVisible())
+        self.assertTrue(window.sum_viewer.vline.isVisible())
+        # Zoom is linked.
+        window.viewer.plot.vb.setRange(xRange=(2.1, 2.3), yRange=(0.5, 0.6), padding=0)
+        self.app.processEvents()
+        np.testing.assert_allclose(window.sum_viewer.plot.vb.viewRange()[0], window.viewer.plot.vb.viewRange()[0])
+        # A click puts that pane's crosshair on the feature.
+        window.signals.left_clicked.emit(2.2, 0.55)
+        self.assertEqual(window.viewer.get_crosshair_position(), (2.2, 0.55))
+        window.sum_signals.left_clicked.emit(2.23, 0.52)
+        self.assertEqual(window.sum_viewer.get_crosshair_position(), (2.23, 0.52))
+        self.assertEqual(window.lbl_align_shift.text(), "w2 moves Δx -3.00 px, Δy +3.00 px")
+        # Cancel: the XMCD again, nothing moved.
+        window.btn_cancel_align.click()
+        self.assertFalse(window.aligning)
+        self.assertTrue(window.align_bar.isHidden())
+        self.assertTrue(window.sum_viewer.isHidden())
+        self.assertFalse(window.viewer.vline.isVisible())
+        self.assertEqual(window.drift_yx, (0.0, 0.0))
+        np.testing.assert_array_equal(window.viewer.current_image, window.stack.data[0])
+        self.assertTrue(window.chk_show_sum.isEnabled())
+
+    def test_apply_shift_recovers_a_known_shift(self) -> None:
+        shift_yx = (2.6, -3.4)
+        window, w1 = self.make_window(shift_yx)
+        window.btn_align.setChecked(True)
+        # The domain at (18, 27) in w1 is at (18 + 2.6, 27 - 3.4) in w2.
+        window.viewer.set_crosshair_position(*self.point(w1, 18, 27))
+        window.sum_viewer.set_crosshair_position(*self.point(w1, 18 + 2.6, 27 - 3.4))
+        np.testing.assert_allclose(window.align_shift_xy(), [3.4, -2.6], atol=1e-9)
+        window.btn_apply_align.click()
+        self.assertFalse(window.aligning)
+        np.testing.assert_allclose(window.drift_yx, [-2.6, 3.4], atol=1e-9)
+        # w2 now meets w1: the domain at the same pixel, the values close
+        # (two fractional shifts by linear interpolation soften it a little).
+        aligned = window._w2_shifted[0]
+        self.assertEqual(np.unravel_index(np.argmin(aligned), aligned.shape), (18, 27))
+        inner = (slice(6, -6), slice(6, -6))
+        np.testing.assert_allclose(aligned[inner], w1.data[0][inner], atol=0.08)
+        # The arrow keys refine from there.
+        window.spin_drift.setValue(0.5)
+        window.drift(1, 0)
+        np.testing.assert_allclose(window.drift_yx, [-2.1, 3.4], atol=1e-9)
+
+    def test_shift_adds_to_the_arrow_key_translation(self) -> None:
+        window, w1 = self.make_window((2.0, -3.0))
+        window.drift(-1, 1)  # w2 translated by (-1, +1) already
+        window.btn_align.setChecked(True)
+        # In the w2 shown, the domain is at (18 + 2 - 1, 27 - 3 + 1).
+        window.viewer.set_crosshair_position(*self.point(w1, 18, 27))
+        window.sum_viewer.set_crosshair_position(*self.point(w1, 19, 25))
+        window.apply_align()
+        np.testing.assert_allclose(window.drift_yx, [-2.0, 3.0], atol=1e-9)
+
+    def test_with_a_warp_the_warped_image_moves_by_the_shift(self) -> None:
+        window, w1 = self.make_window((0.0, 0.0))
+        angle = np.deg2rad(10.0)
+        linear = 1.1 * np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        window._warp_reference_points = np.zeros((3, 2))
+        window._warp_matrix = np.column_stack((linear, [1.5, -0.5]))
+        window.btn_align.setChecked(True)
+        window.viewer.set_crosshair_position(*self.point(w1, 20, 25))
+        window.sum_viewer.set_crosshair_position(*self.point(w1, 17, 29))
+        moved = window.align_shift_xy()
+        window.apply_align()
+        # drift (pre-warp translation) = L⁻¹ · (A − B): the warped image moves by A − B.
+        step_xy = np.array([window.drift_yx[1], window.drift_yx[0]])
+        np.testing.assert_allclose(linear @ step_xy, moved, atol=1e-9)
+
+    def test_arrow_keys_while_aligning_update_w2(self) -> None:
+        window, _w1 = self.make_window()
+        window.btn_align.setChecked(True)
+        window.drift(0, 1)
+        self.assertTrue(window.aligning)
+        np.testing.assert_array_equal(window.sum_viewer.current_image, window._w2_shifted[0])
+        self.assertEqual(window.viewer.plot.titleLabel.text, "w1 · w33_LH")
+
+    def test_align_turns_warp_off(self) -> None:
+        window, _w1 = self.make_window()
+        window.btn_warp_image.setChecked(True)
+        window.btn_align.setChecked(True)
+        self.assertFalse(window.btn_warp_image.isChecked())
+        self.assertIsNone(window._warp_window)
+
+
 if __name__ == "__main__":
     unittest.main()

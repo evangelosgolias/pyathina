@@ -161,6 +161,104 @@ class DriftCorrectionTests(MainWindowTestCase):
         critical.assert_called_once()
         self.assertFalse(self.window._alignment_running)
 
+    def test_manual_drift_crosshair_starts_in_the_middle_of_the_view(self) -> None:
+        # Zoomed in away from the image's middle, the crosshair was out of
+        # sight, so the anchor could not be placed.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(2, 40, 60), name="zoomed")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        display.viewer.plot.vb.setRange(xRange=(40, 50), yRange=(5, 12), padding=0)
+        self.app.processEvents()
+        (x0, x1), (y0, y1) = display.viewer.plot.vb.viewRange()
+        self.window.set_manual_drift_enabled(True)
+        x, y = display.viewer.get_crosshair_position()
+        self.assertTrue(display.viewer.vline.isVisible())
+        self.assertAlmostEqual(x, 0.5 * (x0 + x1), places=6)
+        self.assertAlmostEqual(y, 0.5 * (y0 + y1), places=6)
+        self.assertTrue(x0 <= x <= x1 and y0 <= y <= y1)
+        self.window.set_manual_drift_enabled(False)
+        self.assertFalse(display.viewer.vline.isVisible())
+
+    def _open_interactive_xmcd(self):
+        first = self.window.experiment.get(self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(1, 8, 9), name="w36_LH_707.2_mag")
+        ))
+        second = self.window.experiment.get(self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(1, 8, 9), name="w35_LV_707.2_mag")
+        ))
+        with patch.object(self.window, "_select_xmcd_sources", return_value=(first, second)):
+            self.window.open_interactive_xmcd()
+        item_id, window = next(iter(self.window._interactive_xmcd_windows.items()))
+        self.addCleanup(window.close)
+        return item_id, window
+
+    def test_manual_drift_does_not_start_in_interactive_xmcd(self) -> None:
+        # The Drift panel's tools are off for an Interactive XMCD window: a
+        # crosshair started there (Shift+D) could not be removed.
+        item_id, window = self._open_interactive_xmcd()
+        self.window._set_active_window(item_id, window)
+        with patch.object(self.window, "notify") as notify:
+            self.window.show_manual_drift_panel()
+        self.assertFalse(window.viewer.vline.isVisible())
+        self.assertIn("arrow keys move w2", notify.call_args.args[0])
+        self.assertNotIn(item_id, self.window._manual_drift_states)
+        processing = self.window.processing
+        self.assertFalse(processing.btn_manual_drift.isChecked())
+        self.assertEqual(processing.lbl_manual_hint.text(), processing.PREVIEW_DRIFT_HINT)
+
+    def test_a_crosshair_left_on_interactive_xmcd_goes_when_it_is_the_target(self) -> None:
+        item_id, window = self._open_interactive_xmcd()
+        # As 1.21.0 left it: manual drift on, its crosshair shown.
+        self.window._manual_drift_state(item_id)["enabled"] = True
+        window.viewer.show_crosshair(True)
+        self.window._set_active_window(item_id, window)
+        self.assertFalse(window.viewer.vline.isVisible())
+        self.assertNotIn(item_id, self.window._manual_drift_states)
+        # A dataset as the target again: the usual hint.
+        other = self.window.add_stack_to_experiment(ImageStack(np.random.rand(2, 5, 5), name="plain"))
+        self.window.display_experiment_item(other)
+        self.window._set_active_window(other, self.window.stack_display_windows[other])
+        self.assertEqual(self.window.processing.lbl_manual_hint.text(), self.window.processing.MANUAL_HINT)
+
+    def test_align_crosshairs_stay_when_the_window_becomes_the_target(self) -> None:
+        # Manual drift's clean-up runs when an iXMCD window becomes the
+        # target; it must leave Align's own crosshairs.
+        item_id, window = self._open_interactive_xmcd()
+        window.btn_align.setChecked(True)
+        self.window._set_active_window(item_id, window)
+        with patch.object(self.window, "notify"):
+            self.window.show_manual_drift_panel()  # refused, Align untouched
+        self.assertTrue(window.aligning)
+        self.assertTrue(window.viewer.vline.isVisible())
+        self.assertTrue(window.sum_viewer.vline.isVisible())
+
+    def test_saved_view_applies_to_interactive_xmcd(self) -> None:
+        # S (Apply saved view) in an Interactive XMCD window: AttributeError
+        # 'InteractiveXMCDWindow' object has no attribute 'apply_roi_view'.
+        item_id, window = self._open_interactive_xmcd()
+        source = next(item for item in self.window.experiment.items() if item.name == "w36_LH_707.2_mag")
+        self.window.display_experiment_item(source.item_id)
+        display = self.window.stack_display_windows[source.item_id]
+        self.window._set_active_window(source.item_id, display)
+        display.viewer.plot.vb.setRange(xRange=(2, 6), yRange=(1, 5), padding=0)
+        self.app.processEvents()
+        self.window.save_active_roi_view()
+        saved = display.viewer.plot.vb.viewRange()
+        self.window._set_active_window(item_id, window)
+        self.window.run_command("apply_view")
+        (x0, x1), (y0, y1) = window.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose([x0, x1, y0, y1], [*saved[0], *saved[1]], atol=1e-9)
+        # Apply to every visible window takes it too.
+        window.viewer.plot.vb.setRange(xRange=(0, 8), yRange=(0, 7), padding=0)
+        window.show()
+        self.app.processEvents()
+        self.window.apply_saved_roi_view(visible_only=True)
+        (x0, x1), (y0, y1) = window.viewer.plot.vb.viewRange()
+        np.testing.assert_allclose([x0, x1, y0, y1], [*saved[0], *saved[1]], atol=1e-9)
+
     def test_manual_drift_tools_appear_only_while_manual_drift_is_on(self) -> None:
         processing = self.window.processing
         processing.btn_manual_drift.setEnabled(True)

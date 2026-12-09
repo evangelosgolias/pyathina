@@ -7387,6 +7387,7 @@ class MainWindow(
                 f"Overwrite {len(assignments)} source dataset(s) using "
                 f"{stack_item.stack.n_images} layer(s) from "
                 f"'{stack_item.name}'?\n\n"
+                "Each source keeps its own x and y axes. "
                 "This operation does not create backups and cannot be undone."
             ),
             QMessageBox.StandardButton.Yes
@@ -7491,22 +7492,16 @@ class MainWindow(
                     f"'{target.name}' layer {target_layer}."
                 )
             used_targets.add(target_key)
+            # The layer goes back pixel for pixel; the source keeps its own x
+            # and y axes, as in Igor athina (UnpackLayersToSources copies the
+            # source's scaling). A stack takes the axes of its first image,
+            # so sources with other axes (scans at other positions) refused
+            # to unpack when the axes had to match.
             if target.stack.shape2d != stack_item.stack.shape2d:
                 raise ValueError(
                     f"Source '{target.name}' has incompatible lateral "
                     "dimensions."
                 )
-            for axis in ("x", "y"):
-                if not np.allclose(
-                    getattr(target.stack, f"{axis}_coords"),
-                    getattr(stack_item.stack, f"{axis}_coords"),
-                    rtol=1e-9,
-                    atol=1e-12,
-                ):
-                    raise ValueError(
-                        f"Source '{target.name}' has incompatible {axis}-axis "
-                        "coordinates."
-                    )
             assignments.setdefault(target.item_id, []).append(
                 (stack_layer, target_layer)
             )
@@ -9812,6 +9807,8 @@ class MainWindow(
             metadata_rotation_applied
         )
         if item.item_id in self._interactive_xmcd_items:
+            # The drift tools are off for it: no crosshair may stay there.
+            self._end_manual_drift_on(item.item_id, window)
             self._sync_manual_drift_controls(None, None)
         else:
             self._sync_manual_drift_controls(item, window)
@@ -9889,6 +9886,8 @@ class MainWindow(
             self._metadata_rotation_can_undo(item)
         )
         if item.item_id in self._interactive_xmcd_items:
+            # The drift tools are off for it: no crosshair may stay there.
+            self._end_manual_drift_on(item.item_id, window)
             self._sync_manual_drift_controls(None, None)
         else:
             self._sync_manual_drift_controls(item, window)
@@ -10807,8 +10806,13 @@ class MainWindow(
     ) -> None:
         applied = 0
         skipped = 0
-        for display in self._visible_stack_display_windows():
-            item = self.experiment.get(str(display.item_id))
+        interactive = [
+            window for window in self.interactive_xmcd_windows if window.isVisible()
+        ]
+        for display in [*self._visible_stack_display_windows(), *interactive]:
+            item = self.experiment.get(str(display.item_id)) or self._interactive_xmcd_items.get(
+                str(display.item_id)
+            )
             if item is None or item.stack is None:
                 continue
             actual_units = {

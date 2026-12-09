@@ -287,7 +287,10 @@ Manual drift correction
 -----------------------
 
 ``Manual drift``
-   Enables manual correction mode and shows the cursor used to align layers.
+   Enables manual correction mode and shows the cursor used to align layers,
+   in the middle of what the window shows (zoom in first to place it
+   precisely). An Interactive XMCD window has its own drift instead: there
+   the arrow keys move w2 by **Drift px**.
 
 ``Anchor``
    Stores the current cursor position as the reference point.
@@ -325,10 +328,13 @@ Processing operations
 ---------------------
 
 ``Insert``
-   Inserts selected images before the current layer of a stack.
+   Inserts selected images before the current layer of a stack. They need
+   the stack's size in pixels and its axis units; their axes may start
+   elsewhere (a scan at another position): the layers take the stack's axes,
+   as a stack made from selected images takes those of its first image.
 
 ``Append``
-   Appends selected images to the end of a stack.
+   Appends selected images to the end of a stack, as Insert does.
 
 ``Extract range``
    Creates a new stack from a chosen layer range.
@@ -337,7 +343,10 @@ Processing operations
    Removes selected layers from a stack.
 
 ``Unpack to source``
-   Splits a stack back into individual source images.
+   Writes each layer of a stack back into the image it came from, after
+   drift correction for instance. The source needs the stack's size in
+   pixels and keeps its own x and y axes, as in Igor athina. It overwrites
+   the sources without a backup (it asks first).
 
 ``Restore``
    Restores the selected processed dataset from its backup.

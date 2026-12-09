@@ -1586,33 +1586,20 @@ def _validate_lateral_compatibility(
     target: ImageStack,
     addition: ImageStack,
 ) -> None:
+    """An image can join a stack when it has the stack's pixels and axis
+    units. Its axes may start elsewhere (a scan at another position): the
+    layers take the stack's axes, as Stack selected images gives them its
+    first image's."""
     if addition.shape2d != target.shape2d:
         raise ValueError(
             "All inserted datasets must have the same lateral dimensions "
             "as the active stack."
         )
     for axis in ("x", "y"):
-        target_values = np.asarray(
-            target.data_array.coords[axis].values,
-            dtype=np.float64,
-        )
-        addition_values = np.asarray(
-            addition.data_array.coords[axis].values,
-            dtype=np.float64,
-        )
-        if (
-            target_values.shape != addition_values.shape
-            or not np.allclose(
-                target_values,
-                addition_values,
-                rtol=1e-9,
-                atol=1e-12,
-            )
-            or target.axis_units(axis) != addition.axis_units(axis)
-        ):
+        if target.axis_units(axis) != addition.axis_units(axis):
             raise ValueError(
-                f"Inserted datasets must have matching {axis}-axis "
-                "coordinates and units."
+                f"Inserted datasets must have the stack's {axis}-axis units "
+                f"('{target.axis_units(axis)}', not '{addition.axis_units(axis)}')."
             )
 
 

@@ -735,6 +735,27 @@ class ImageOperationTests(unittest.TestCase):
         )
 
 
+    def test_insert_takes_images_at_other_positions_but_not_other_units(self):
+        # A scan at another position joins the stack (its layers take the
+        # stack's axes, as Stack selected images does); other units do not.
+        target = ImageStack(np.zeros((1, 3, 4)), name="stack").with_linear_axis_ranges(
+            x_range=(4.80, 4.83), y_range=(2.30, 2.32), axis_units={"x": "µm", "y": "µm"},
+        )
+        moved = ImageStack(np.ones((1, 3, 4)), name="w34").with_linear_axis_ranges(
+            x_range=(4.85, 4.88), y_range=(2.27, 2.29), axis_units={"x": "µm", "y": "µm"},
+        )
+        sources = [{"source_item_id": "stack", "source_layer": 0}, {"source_item_id": "w34", "source_layer": 0}]
+        inserted = insert_stack_data(
+            target, [moved], index=1, stacked_images=["stack", "w34"], stacked_sources=sources,
+        )
+        np.testing.assert_array_equal(inserted.data[1], 1.0)
+        np.testing.assert_array_equal(inserted.x_coords, target.x_coords)
+        in_nm = moved.with_linear_axis_ranges(x_range=(4850.0, 4880.0), axis_units={"x": "nm"})
+        with self.assertRaisesRegex(ValueError, "x-axis units"):
+            insert_stack_data(
+                target, [in_nm], index=1, stacked_images=["stack", "w34"], stacked_sources=sources,
+            )
+
     def test_rotate_stack_turns_counter_clockwise_as_displayed(self):
         values = np.zeros((2, 21, 21))
         values[:, 10, 18] = 1.0  # right of the centre

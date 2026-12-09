@@ -398,12 +398,16 @@ class DataBrowserTree(QTreeWidget):
             event.accept()
             self.viewport().setStyleSheet(drop_target_style("copy"))
             return
-        if self._has_browser_payload(event.mimeData()) and target_type == "folder":
+        folder_id = self._move_drop_folder_id(target)
+        if self._has_browser_payload(event.mimeData()) and folder_id is not None:
             event.setDropAction(
                 Qt.DropAction.MoveAction
             )
             event.accept()
-            self.setCurrentItem(target)
+            # The folder the datasets would go to shows as current.
+            destination = self._folder_row(folder_id)
+            if destination is not None:
+                self.setCurrentItem(destination)
             self.viewport().setStyleSheet(drop_target_style("copy"))
             return
         self.viewport().setStyleSheet(drop_target_style("reject"))
@@ -447,14 +451,7 @@ class DataBrowserTree(QTreeWidget):
                     folder_id,
                 ), 0)
             return
-        if target is None:
-            event.ignore()
-            return
-        target_type = target.data(0, Qt.ItemDataRole.UserRole + 1)
-        if target_type != "folder":
-            event.ignore()
-            return
-        folder_id = target.data(0, Qt.ItemDataRole.UserRole)
+        folder_id = self._move_drop_folder_id(target)
         if not folder_id:
             event.ignore()
             return
@@ -487,6 +484,43 @@ class DataBrowserTree(QTreeWidget):
         event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
         schedule_drop(str(node_id), str(folder_id))
+
+    def _move_drop_folder_id(self, target: QTreeWidgetItem | None) -> str | None:
+        """Where datasets and folders dragged within the Data Browser go:
+        the folder dropped on, the folder of the dataset dropped on (as in
+        Finder's list view), or the top folder (root) in the empty area. A
+        drop had to land on a folder's row, so a dataset could only go back
+        to root on root's own row."""
+        if target is None:
+            return ROOT_FOLDER_ID
+        item = target
+        while item is not None:
+            if item.data(0, Qt.ItemDataRole.UserRole + 1) == "folder":
+                folder_id = item.data(0, Qt.ItemDataRole.UserRole)
+                return str(folder_id) if folder_id else None
+            item = item.parent()
+        return ROOT_FOLDER_ID
+
+    def _folder_row(self, folder_id: str) -> QTreeWidgetItem | None:
+        """The row of a folder in the tree."""
+        found = None
+
+        def visit(item: QTreeWidgetItem) -> None:
+            nonlocal found
+            if found is not None:
+                return
+            if (
+                item.data(0, Qt.ItemDataRole.UserRole + 1) == "folder"
+                and str(item.data(0, Qt.ItemDataRole.UserRole)) == str(folder_id)
+            ):
+                found = item
+                return
+            for index in range(item.childCount()):
+                visit(item.child(index))
+
+        for index in range(self.topLevelItemCount()):
+            visit(self.topLevelItem(index))
+        return found
 
     def _external_drop_folder_id(
         self,

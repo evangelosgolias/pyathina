@@ -20,6 +20,10 @@ Arrow keys
    Translate the private working copy of ``w2``. Source datasets in the Data
    Browser are not modified.
 
+``Align``
+   w1 and w2 side by side with a crosshair each; put both on one feature
+   (drag or click), then ``Apply shift`` moves ``w2`` so that the two meet.
+
 ``Hist``
    Show or hide the histogram panel and, under the toolbar, ``µ±3σ``, ``Lock``
    and the level fields.

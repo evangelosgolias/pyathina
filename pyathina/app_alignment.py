@@ -106,11 +106,38 @@ class AlignmentMixin:
             "Choose drift options, then press Auto drift correction."
         )
 
+    def _refuse_manual_drift_on_preview(self, item, display) -> bool:
+        """True, after saying so, for an Interactive XMCD window: it moves
+        w2 with its own drift (the arrow keys), and the Drift panel's tools
+        are off for it, so a crosshair placed there could not be removed."""
+        if item.item_id not in self._interactive_xmcd_items:
+            return False
+        self._end_manual_drift_on(item.item_id, display)
+        self.notify(
+            "Interactive XMCD has its own drift: the arrow keys move w2 by "
+            "Drift px. Manual drift works on datasets."
+        )
+        return True
+
+    def _end_manual_drift_on(self, item_id: str, display) -> None:
+        """No manual drift crosshair or markers on ``display``, when manual
+        drift had a session there (an Interactive XMCD window's Align mode
+        has crosshairs of its own, which stay)."""
+        state = self._manual_drift_states.pop(str(item_id), None)
+        if display is None or state is None:
+            return
+        display.viewer.show_crosshair(False, reset_position=False)
+        display.viewer.set_anchor_marker(None)
+        display.viewer.set_linear_reference(None)
+        display.viewer.set_global_reference_marker(None)
+
     def show_manual_drift_panel(self) -> None:
         context = self._active_context(complex_ok=True)
         if context is None:
             return
         item, display = context
+        if self._refuse_manual_drift_on_preview(item, display):
+            return
         self._save_alignment_settings()
         self._show_processing_panel_sidecar(
             "drift",
@@ -416,6 +443,9 @@ class AlignmentMixin:
             )
             return
         item, display = context
+        if enabled and self._refuse_manual_drift_on_preview(item, display):
+            self._sync_manual_drift_controls(None, None)
+            return
         state = self._manual_drift_state(item.item_id)
         state["enabled"] = bool(enabled)
         if enabled:
