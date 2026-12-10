@@ -7,8 +7,8 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.26.0 — 10 December 2026
+-------------------------
 
 New
 ~~~
@@ -50,7 +50,6 @@ Fixed
   empty corner of a rotated image, say) made the profile NaN on every
   layer. The mean and the sum now leave such pixels out; a layer with no
   value in the area shows NaN. The t profile already did.
-
 * **Export graphics:** a color wheel kept its size in points, so in a
   figure smaller than the window (8 cm wide, say) it covered half the
   image; it now keeps its share of the image, as the window shows it. A
