@@ -605,6 +605,11 @@ Magnetism and ferroelectric tools
    a rose in the image's colors. It follows the image's layer, ROI and
    levels; see :ref:`angle-histogram`.
 
+``Arrow map``
+   Draws an angle map as arrows on the front image window, one per block of
+   N × N pixels: the circular mean of the block, double arrows for a 180°
+   period such as the XMLD phase. See :ref:`arrow-map`.
+
 ``Fit XMLD map``
    Fits an angular XMLD model independently at each pixel. The default
    model is ``K0 + K1*sin(2*(x + K2))`` with ``K1 >= 0`` and

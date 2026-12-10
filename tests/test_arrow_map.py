@@ -1,0 +1,413 @@
+"""Arrow map (Operations > Magnetism > Arrow map): circular block means of an
+angle map drawn as arrows. Expected values are worked out here from the
+definition: a block's mean is the direction of the summed unit vectors at
+360°·θ/P (weighted), scaled back by P/360°, its uniformity the summed
+vector's length over the total weight."""
+
+from __future__ import annotations
+
+import math
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from pyathina.arrow_map import (
+    ArrowMapItem,
+    ArrowMapSettings,
+    arrows_of,
+    block_field,
+    csv_text,
+    drawing_records,
+    pixel_size,
+    to_degrees,
+)
+from pyathina.models import ImageStack
+from tests.main_window_case import MainWindowTestCase
+
+
+def one_block(values, period, weight=None):
+    values = np.asarray(values, dtype=np.float64)
+    blocks = block_field(values, period=period, block=values.shape[0], weight=weight)
+    return float(blocks.angle[0, 0]), float(blocks.uniformity[0, 0])
+
+
+class BlockFieldTests(unittest.TestCase):
+    def test_circular_mean_across_the_wrap(self) -> None:
+        # Directions: 179° and −179° are 2° apart; their mean is 180°.
+        values = np.full((4, 4), 179.0)
+        values[::2] = -179.0
+        angle, uniformity = one_block(values, 360)
+        self.assertAlmostEqual(angle, 180.0, places=9)
+        self.assertAlmostEqual(uniformity, math.cos(math.radians(1.0)), places=12)
+        # Axes: 89° and −89° are 2° apart; their mean is 90°.
+        values = np.full((4, 4), 89.0)
+        values[::2] = -89.0
+        angle, uniformity = one_block(values, 180)
+        self.assertAlmostEqual(angle, 90.0, places=9)
+        self.assertAlmostEqual(uniformity, math.cos(math.radians(2.0)), places=12)
+        # θ and θ + 180° are the same axis.
+        values = np.full((4, 4), 30.0)
+        values[1::2] = 210.0
+        angle, uniformity = one_block(values, 180)
+        self.assertAlmostEqual(angle, 30.0, places=9)
+        self.assertAlmostEqual(uniformity, 1.0, places=12)
+
+    def test_half_and_half_and_weights(self) -> None:
+        values = np.zeros((4, 4))
+        values[:, 2:] = 90.0
+        angle, uniformity = one_block(values, 360)
+        self.assertAlmostEqual(angle, 45.0, places=9)
+        self.assertAlmostEqual(uniformity, math.sqrt(0.5), places=12)
+        # 0° with weight 3, 90° with weight 1: atan2(1, 3), |(3, 1)| / 4.
+        weight = np.where(values == 0.0, 3.0, 1.0)
+        angle, uniformity = one_block(values, 360, weight)
+        self.assertAlmostEqual(angle, math.degrees(math.atan2(1.0, 3.0)), places=9)
+        self.assertAlmostEqual(uniformity, math.sqrt(10.0) / 4.0, places=12)
+        # Axial data double the angles: 0° and 90° cancel.
+        angle, uniformity = one_block(values, 180)
+        self.assertAlmostEqual(uniformity, 0.0, places=12)
+
+    def test_invalid_pixels_weights_and_the_grid(self) -> None:
+        values = np.full((8, 10), 20.0)
+        values[:4, :4] = np.nan  # a block without valid pixels
+        values[4:, 4:5] = np.nan  # 12 of 16 valid: still a block
+        weight = np.ones_like(values)
+        weight[4:, :4] = np.nan  # no weight: counts 0, block empty
+        x = 10.0 + 0.5 * np.arange(10)
+        y = -2.0 + 0.25 * np.arange(8)
+        blocks = block_field(values, period=360, block=4, weight=weight, x_coords=x, y_coords=y)
+        self.assertEqual((blocks.rows, blocks.columns), (2, 2))  # full blocks only
+        self.assertEqual(blocks.left_out, (2, 0))
+        np.testing.assert_allclose(blocks.x, [10.75, 12.75])  # pixel 1.5 and 5.5
+        np.testing.assert_allclose(blocks.y, [-1.625, -0.625])
+        self.assertTrue(np.isnan(blocks.angle[0, 0]))
+        self.assertTrue(np.isnan(blocks.angle[1, 0]))
+        self.assertAlmostEqual(float(blocks.angle[1, 1]), 20.0, places=9)
+        self.assertEqual(int(blocks.count[1, 1]), 12)
+        self.assertEqual(int(blocks.count[0, 0]), 0)
+        with self.assertRaises(ValueError):
+            block_field(values, period=90, block=4)
+        with self.assertRaises(ValueError):
+            block_field(values, period=360, block=9)
+
+    def test_radians_and_pixel_size(self) -> None:
+        np.testing.assert_allclose(to_degrees([np.pi / 2], "radians"), [90.0])
+        np.testing.assert_allclose(to_degrees([45.0], "degrees"), [45.0])
+        self.assertAlmostEqual(pixel_size(np.arange(5) * 0.02, np.arange(4) * 0.01), 0.01)
+
+
+class ArrowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def field(self, angle, period=360, uniformity=1.0):
+        values = np.full((4, 4), float(angle))
+        blocks = block_field(values, period=period, block=4)
+        blocks.uniformity[...] = uniformity
+        return blocks
+
+    def test_directions_as_the_image_shows_them(self) -> None:
+        settings = ArrowMapSettings(scale=1.0)
+        # 90° points up the screen: −y when y grows downward.
+        arrows = arrows_of(self.field(90.0), settings, pixel=0.5, y_down=True)
+        np.testing.assert_allclose([arrows.ux[0], arrows.uy[0]], [0.0, -1.0], atol=1e-12)
+        arrows = arrows_of(self.field(90.0), settings, pixel=0.5, y_down=False)
+        np.testing.assert_allclose([arrows.ux[0], arrows.uy[0]], [0.0, 1.0], atol=1e-12)
+        clockwise = ArrowMapSettings(anticlockwise=False, offset=30.0)
+        arrows = arrows_of(self.field(90.0), clockwise, pixel=0.5)
+        expected = math.radians(-90.0 + 30.0)
+        np.testing.assert_allclose([arrows.ux[0], arrows.uy[0]], [math.cos(expected), -math.sin(expected)], atol=1e-12)
+        self.assertEqual(arrows.length[0], 0.9 * 4 * 0.5)  # scale × block × pixel
+        self.assertFalse(arrows.double)
+        self.assertTrue(arrows_of(self.field(10.0, 180), settings, pixel=1.0).double)
+
+    def test_length_threshold_and_colour(self) -> None:
+        blocks = block_field(np.zeros((8, 8)), period=360, block=4)
+        blocks.uniformity[...] = [[1.0, 0.6], [0.4, 0.8]]
+        blocks.weight[...] = [[2.0, 1.0], [1.0, 4.0]]
+        settings = ArrowMapSettings(scale=1.0, threshold=0.5)
+        arrows = arrows_of(blocks, settings, pixel=1.0)
+        self.assertEqual((arrows.count, arrows.hidden), (3, 1))
+        np.testing.assert_allclose(arrows.length, [4.0, 2.4, 3.2])  # by uniformity
+        settings.length_mode = "weight"
+        np.testing.assert_allclose(arrows_of(blocks, settings, pixel=1.0).length, [2.0, 1.0, 4.0])
+        settings.length_mode = "fixed"
+        settings.hide = False
+        arrows = arrows_of(blocks, settings, pixel=1.0)
+        np.testing.assert_allclose(arrows.length, [4.0] * 4)
+        self.assertEqual(arrows.colours[0].hue(), 0)  # 0°: red
+        settings.colour_mode = "single"
+        settings.colour = "#00ff00"
+        self.assertEqual(arrows_of(blocks, settings, pixel=1.0).colours[0].name(), "#00ff00")
+
+    def test_item_drawing_records_and_csv(self) -> None:
+        blocks = block_field(np.full((8, 8), 0.0), period=180, block=4, x_coords=np.arange(8.0), y_coords=np.arange(8.0))
+        settings = ArrowMapSettings(period=180, scale=1.0, colour_mode="single", colour="#ffffff")
+        arrows = arrows_of(blocks, settings, pixel=1.0)
+        item = ArrowMapItem()
+        item.set_arrows(arrows, line_width=2.0, outline=True)
+        self.assertEqual(item.arrow_count, 4)
+        self.assertEqual(item.path_count(), 1)  # one colour, one path
+        self.assertFalse(item.boundingRect().isEmpty())
+        records = drawing_records(arrows, settings)
+        self.assertEqual(len(records), 4)
+        self.assertEqual(records[0]["points"], [[-0.5, 1.5], [3.5, 1.5]])  # centred, 4 long
+        self.assertTrue(records[0]["style"]["arrow_start"] and records[0]["style"]["arrow_end"])
+        text = csv_text(blocks, settings, x_units="µm", y_units="µm").splitlines()
+        self.assertEqual(text[0], "x (µm),y (µm),angle (deg),uniformity,mean weight,pixels,arrow")
+        self.assertEqual(len(text), 5)
+        self.assertEqual(text[1], "1.5,1.5,0,1,1,16,1")
+
+    def test_settings_round_trip(self) -> None:
+        settings = ArrowMapSettings(angle_item_id="a", period=180, block=8, colour_mode="single")
+        self.assertEqual(ArrowMapSettings.from_dict(settings.to_dict()), settings)
+        odd = ArrowMapSettings.from_dict({"period": 90, "block": 0, "length_mode": "x", "scale": "no"})
+        self.assertEqual((odd.period, odd.block, odd.length_mode, odd.scale), (360, 1, "uniformity", 0.9))
+
+
+class ArrowMapWindowTests(MainWindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        rows, columns = np.indices((32, 40))
+        phase = np.where(columns < 20, 60.0, -30.0) + 0.0 * rows  # two domains
+        self.phase_values = phase
+        amplitude = np.where(columns < 20, 2.0, 1.0)
+        axes = dict(x_range=(0.0, 0.39), y_range=(0.0, 0.31), axis_units={"x": "µm", "y": "µm"})
+
+        def stack(values, name, units):
+            result = ImageStack(values[np.newaxis].astype(np.float32), name=name).with_linear_axis_ranges(**axes)
+            result.data_array.attrs["units"] = units
+            return result
+
+        self.phase_id = self.window.add_stack_to_experiment(stack(phase, "w33_xmld_phase", "deg"))
+        self.amplitude_id = self.window.add_stack_to_experiment(stack(amplitude, "w33_xmld_amplitude", ""))
+        self.window.display_experiment_item(self.amplitude_id)
+        self.display = self.window.stack_display_windows[self.amplitude_id]
+        self.window._set_active_window(self.amplitude_id, self.display)
+        self.messages = []
+        for kind in ("information", "warning", "critical"):
+            patcher = patch.object(
+                QMessageBox, kind,
+                side_effect=lambda *args, kind=kind, **_kw: self.messages.append((kind, *args[1:3])),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def open(self):
+        self.window.processing.btn_arrow_map.click()
+        self.app.processEvents()
+        return self.window._arrow_map_dialog_for(self.display)
+
+    def test_the_magnetism_button_opens_the_dialog_of_the_front_window(self) -> None:
+        dialog = self.open()
+        self.assertIsNotNone(dialog)
+        settings = dialog.settings()
+        self.assertEqual(settings.angle_item_id, self.phase_id)  # the phase, not the amplitude shown
+        self.assertEqual(settings.weight_item_id, self.amplitude_id)
+        self.assertEqual(settings.period, 180)  # an XMLD phase: axes
+        self.assertEqual(settings.block, 4)  # 32 px / 24 → the nearest preset
+        # 8 × 10 blocks of one angle each: every one an arrow.
+        self.assertEqual(self.display.arrow_count, 80)
+        self.assertIn("80 arrows", dialog.lbl_status.text())
+        # Pressing again brings the same dialog back.
+        self.assertIs(self.open(), dialog)
+        # 8 px: 4 × 5 blocks; the middle column (x 16…23 px) straddles the
+        # wall: 60° (amplitude 2) and −30° (amplitude 1) are perpendicular
+        # axes, opposite once doubled, so its uniformity is (2 − 1)/3 and
+        # it is hidden below 0.5.
+        dialog.spin_block.setValue(8)
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        np.testing.assert_allclose(blocks.uniformity[:, 2], 1.0 / 3.0, atol=1e-6)
+        np.testing.assert_allclose(blocks.angle[:, 2], 60.0, atol=1e-4)
+        self.assertEqual(self.display.arrow_count, 4 * 4)
+        self.assertIn("4 hidden", dialog.lbl_status.text())
+        # 16 px: 2 × 2 blocks, the last 8 px at the right left out; the
+        # right blocks hold 4 columns at 60° (weight 2) and 12 at −30°
+        # (weight 1): 8·e^(i120°) + 12·e^(−i60°) = 4·e^(−i60°) → −30°, 4/20.
+        dialog.spin_block.setValue(16)
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertEqual((blocks.rows, blocks.columns, blocks.left_out), (2, 2, (8, 0)))
+        np.testing.assert_allclose(blocks.angle[:, 0], 60.0, atol=1e-4)
+        np.testing.assert_allclose(blocks.angle[:, 1], -30.0, atol=1e-4)
+        np.testing.assert_allclose(blocks.uniformity[:, 1], 0.2, atol=1e-6)
+        self.assertIn("No arrows on the last 8 px at the right.", dialog.lbl_status.text())
+
+    def test_a_renamed_xmld_phase_finds_its_amplitude_by_the_fit(self) -> None:
+        self.window.rename_experiment_item(self.phase_id, "domains")
+        self.window.rename_experiment_item(self.amplitude_id, "strength")
+        # A map of the same size, named like an amplitude, from no fit.
+        self.window.add_stack_to_experiment(ImageStack(np.ones((1, 32, 40)), name="w33_xmld_amplitude"))
+        for item_id, quantity in ((self.phase_id, "XMLD phase"), (self.amplitude_id, "XMLD amplitude")):
+            item = self.window.experiment.get(item_id)
+            self.window._record_image_operation(
+                item.stack, item, "xmld_map_fit", fit_id="fit-7", output_quantity=quantity
+            )
+        settings = self.open().settings()
+        self.assertEqual(settings.angle_item_id, self.phase_id)
+        self.assertEqual(settings.period, 180)
+        self.assertEqual(settings.weight_item_id, self.amplitude_id)
+
+    def test_save_export_copy_and_remove(self) -> None:
+        dialog = self.open()
+        dialog.spin_block.setValue(8)
+        count = len(self.window.experiment.items())
+        dialog.btn_save.click()
+        saved = self.window.experiment.items()[count:]
+        self.assertEqual([item.name for item in saved], ["w33_xmld_phase_block8_angle", "w33_xmld_phase_block8_uniformity"])
+        angle = np.asarray(saved[0].stack.data[0])
+        self.assertEqual(angle.shape, (4, 5))
+        np.testing.assert_allclose(angle[:, :2], 60.0, atol=1e-4)
+        np.testing.assert_allclose(angle[:, 3:], -30.0, atol=1e-4)
+        np.testing.assert_allclose(saved[0].stack.x_coords, 0.01 * (np.arange(5) * 8 + 3.5), atol=1e-9)
+        self.assertEqual(saved[0].stack.data_array.attrs["units"], "deg")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "arrows.csv"
+            with patch("pyathina.angle_histogram.QFileDialog.getSaveFileName", return_value=(str(path), "")):
+                dialog.btn_csv.click()
+            lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1 + 20)
+        layer = self.display.viewer.drawing_layer
+        before = len(layer.records())
+        dialog.btn_copy.click()
+        self.assertEqual(len(layer.records()), before + 16)  # the arrows shown
+        self.assertEqual(self.display.arrow_count, 0)  # now drawing objects
+        self.assertIsNone(self.display.arrow_map_settings)
+        layer.undo()
+        self.assertEqual(len(layer.records()), before)
+        dialog.spin_block.setValue(4)  # draws again
+        self.assertEqual(self.display.arrow_count, 80)
+        dialog.btn_remove.click()
+        self.assertEqual(self.display.arrow_count, 0)
+        self.assertIsNone(self.display.arrow_map_settings)
+
+    def test_saved_graphs_keep_it_and_changed_data_redraw(self) -> None:
+        dialog = self.open()
+        state = self.window._image_window_state(self.display)
+        self.assertEqual(state["arrow_map"]["angle_item_id"], self.phase_id)
+        dialog.btn_remove.click()
+        self.window._restore_image_window_state(self.display, state)
+        self.assertEqual(self.display.arrow_count, 80)
+        # New angles in the phase map (processing): the arrows follow.
+        item = self.window.experiment.get(self.phase_id)
+        item.stack.data[0, :16] = np.nan  # the top half: no angles
+        self.window._on_datasets_changed([self.phase_id])
+        self.assertEqual(self.display.arrow_count, 40)
+
+    def test_renamed_deleted_and_console_changed_datasets(self) -> None:
+        dialog = self.open()
+        self.window.rename_experiment_item(self.phase_id, "domains_phase")
+        self.assertEqual(dialog.cmb_angles.currentText(), "domains_phase (deg)")
+        self.window.rename_experiment_item(self.amplitude_id, "strength")
+        self.assertEqual(dialog.windowTitle(), "Arrow map — strength")
+        self.assertEqual(dialog.cmb_angles.currentData(), self.phase_id)
+        # The console changes the phase map in place: the arrows follow.
+        item = self.window.experiment.get(self.phase_id)
+        item.stack.data[0, :, :20] = np.nan  # the left domain: no angles
+        self.window._refresh_views_of_item(item)
+        self.assertEqual(self.display.arrow_count, 40)
+        # The weight map goes: the arrows take no weight.
+        other = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 32, 40)), name="weights"))
+        settings = dialog.settings()
+        settings.weight_item_id = other
+        dialog.set_settings(settings)
+        dialog.changed.emit(dialog.settings())
+        self.assertEqual(self.display.arrow_map_settings["weight_item_id"], other)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([other])
+        self.assertEqual(self.display.arrow_map_settings["weight_item_id"], "")
+        self.assertEqual(dialog.cmb_weight.currentData(), "")
+        self.assertIn("weight map is gone", dialog.lbl_status.text())
+        self.assertEqual(self.display.arrow_count, 40)
+        # The angle map goes: so do the arrows.
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([self.phase_id])
+        self.assertEqual(self.display.arrow_count, 0)
+        self.assertIsNone(self.display.arrow_map_settings)
+        self.assertIn("angle map is gone", dialog.lbl_status.text())
+
+    def test_angles_without_units_and_reopening(self) -> None:
+        values = np.where(np.indices((32, 40))[1] < 20, 0.3, -1.2)  # radians, no units
+        item_id = self.window.add_stack_to_experiment(ImageStack(values[np.newaxis], name="spin_angle"))
+        dialog = self.open()
+        settings = dialog.settings()
+        settings.angle_item_id = item_id
+        settings.weight_item_id = ""
+        settings.period = 360
+        dialog.set_settings(settings)
+        dialog.changed.emit(dialog.settings())
+        self.assertEqual(dialog.cmb_angles.currentText(), "spin_angle")
+        self.assertIn("read as radians", dialog.lbl_status.text())
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertAlmostEqual(float(blocks.angle[0, 0]), np.degrees(0.3), places=4)
+        self.assertAlmostEqual(float(blocks.angle[0, -1]), np.degrees(-1.2), places=4)
+        # Removed and closed: the button draws them again.
+        dialog.btn_remove.click()
+        dialog.close()
+        self.assertIs(self.open(), dialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(self.display.arrow_count, 80)
+        # Its window closes: so does the dialog.
+        self.display.close()
+        self.app.processEvents()
+        self.assertIsNone(self.window._arrow_map_dialogs.get(self.amplitude_id))
+
+    def test_arrows_of_a_stack_follow_its_layer(self) -> None:
+        values = np.stack([np.full((32, 40), 10.0), np.full((32, 40), 70.0)]).astype(np.float32)
+        stack = ImageStack(values, name="angles").with_linear_axis_ranges(
+            x_range=(0.0, 0.39), y_range=(0.0, 0.31), axis_units={"x": "µm", "y": "µm"}
+        )
+        stack.data_array.attrs["units"] = "deg"
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.processing.btn_arrow_map.click()
+        dialog = self.window._arrow_map_dialog_for(display)
+        settings = dialog.settings()
+        self.assertEqual(settings.angle_item_id, item_id)
+        self.assertEqual(settings.period, 360)
+        field = self.window._arrow_map_field(display, settings)
+        self.assertAlmostEqual(float(field.angle[0, 0]), 10.0, places=4)
+        display.set_frame(1)
+        self.app.processEvents()
+        field = self.window._arrow_map_field(display, settings)
+        self.assertAlmostEqual(float(field.angle[0, 0]), 70.0, places=4)
+        self.assertEqual(display.arrow_count, field.rows * field.columns)
+
+    def test_any_real_image_of_the_window_size_is_offered(self) -> None:
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 5, 6)), name="other"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.processing.btn_arrow_map.click()
+        dialog = self.window._arrow_map_dialog_for(display)
+        self.assertEqual(dialog.settings().angle_item_id, item_id)  # takes itself
+        self.assertIn("read as degrees", dialog.lbl_status.text())
+        self.assertEqual(display.arrow_count, 1)  # one 4 px block
+
+    def test_a_complex_image_alone_has_no_angle_map(self) -> None:
+        values = np.exp(1j * np.ones((1, 6, 7)))
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="wave"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.processing.btn_arrow_map.click()
+        self.assertIsNone(self.window._arrow_map_dialog_for(display))
+        self.assertEqual(self.messages[-1][0], "information")
+        self.assertIn("No real image of 7 × 6 pixels", self.messages[-1][2])
+
+
+if __name__ == "__main__":
+    unittest.main()

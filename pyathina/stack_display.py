@@ -282,6 +282,9 @@ class StackDisplayWindow(QMainWindow):
         self.item_id = str(item_id)
         self.stack = stack
         self.current_index = 0
+        # Arrow map (Operations > Magnetism): its overlay and settings.
+        self.arrow_map_item = None
+        self.arrow_map_settings: dict | None = None
         # The marks of the dataset's saved profiles, from the main window:
         # () -> [{"mark_id", "geometry", "source", "text", "default_text",
         # "style", "hidden"}, …] (see ImageViewer.profile_mark_record).
@@ -805,6 +808,35 @@ class StackDisplayWindow(QMainWindow):
                 self._pending_restored_levels = None  # the class levels
         finally:
             defer_call(self, self._finish_display_restore, 0)
+
+    # ------------------------------------------------------------ arrow map
+    def show_arrow_map(self, arrows, settings: dict) -> None:
+        """Draw the arrows of an arrow map (pyathina.arrow_map) over the
+        image; ``settings`` are kept with saved graphs and the layout."""
+        from pyathina.arrow_map import ArrowMapItem
+
+        if self.arrow_map_item is None:
+            self.arrow_map_item = ArrowMapItem()
+            self.viewer.plot.addItem(self.arrow_map_item)
+        self.arrow_map_item.set_arrows(
+            arrows,
+            line_width=float(settings.get("line_width", 2.0)),
+            outline=settings.get("colour_mode") == "single",
+        )
+        self.arrow_map_settings = dict(settings)
+
+    def clear_arrow_map(self, *, keep_settings: bool = False) -> None:
+        """No arrows (``keep_settings``: until the arrow map can be drawn
+        again, as when its angle map is being changed)."""
+        if self.arrow_map_item is not None:
+            self.arrow_map_item.clear()
+        if not keep_settings:
+            self.arrow_map_settings = None
+
+    @property
+    def arrow_count(self) -> int:
+        item = self.arrow_map_item
+        return 0 if item is None else int(getattr(item, "arrow_count", 0))
 
     def display_state(self) -> dict:
         """Capture the image appearance separately from numerical data."""

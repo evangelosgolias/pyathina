@@ -141,6 +141,7 @@ from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
 from pyathina import complex_data, qt_gc
+from pyathina.app_arrow_map import ArrowMapMixin
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_peak_fit import PeakFitMixin
@@ -424,6 +425,7 @@ IMPORT_SHORTCUT = "Ctrl+Shift+I"
 
 
 class MainWindow(
+    ArrowMapMixin,
     PeakFitMixin,
     STXMFitMixin,
     UpdatesMixin,
@@ -461,6 +463,7 @@ class MainWindow(
         self._init_live_profiles()
         self._init_alignment()
         self._init_xmld_fit()
+        self._init_arrow_map()
         self._init_view_state()
         self._init_commands()
         self._init_tasks()
@@ -1527,6 +1530,7 @@ class MainWindow(
         self.processing.angle_histogram_requested.connect(
             self.show_angle_histogram
         )
+        self.processing.arrow_map_requested.connect(self.open_arrow_map_dialog)
         self.processing.rgb_composite_requested.connect(
             self.show_rgb_composite
         )
@@ -8256,6 +8260,7 @@ class MainWindow(
         Set scaling): windows that show them, and do not follow an image
         window's signals, look again."""
         changed = {str(item_id) for item_id in item_ids}
+        self._refresh_arrow_maps(changed)
         window = self.rgb_composite_window
         if (
             window is not None
@@ -10213,6 +10218,7 @@ class MainWindow(
         self._refresh_spectrum_sets()
         self._refresh_quantify()
         self._reference_fit_experiment_changed()
+        self._arrow_map_experiment_changed()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
@@ -10249,6 +10255,7 @@ class MainWindow(
         if item.stack is not None:
             for window in self._stack_displays_for_item(item.item_id):
                 window.set_stack(item.stack, item.name)
+            self._refresh_arrow_maps({item.item_id})
         elif item.profile is not None:
             viewers = self._saved_profile_viewers_for_item(item.item_id)
             for viewer in viewers:

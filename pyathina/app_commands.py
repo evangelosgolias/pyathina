@@ -402,6 +402,13 @@ class CommandsMixin:
                 lambda: image_count() >= 1,
             ),
             UserCommand(
+                "arrow_map",
+                "Arrow map of an angle map",
+                self.open_arrow_map_dialog,
+                "Magnetism/FE",
+                has_active,
+            ),
+            UserCommand(
                 "rgb_composite",
                 "RGB composite of three maps",
                 self.show_rgb_composite,

@@ -24,7 +24,7 @@ import h5py
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -84,6 +84,41 @@ def capture(name: str, widget, title: str, notes: list) -> None:
         return
     settle()
     pixmap = widget.grab()
+    badges(pixmap, [anchor(widget, note[0]) for note in notes], widget.width(), widget.height())
+    pixmap.save(str(OUT / f"{name}.png"))
+    print("wrote", name, title, flush=True)
+
+
+def capture_beside(name: str, widgets, title: str, notes: list, gap: int = 12) -> None:
+    """Like capture, for windows side by side, left to right, with a
+    transparent gap; ``notes`` are ``(index of the window, target, label,
+    explanation)``."""
+    if ONLY and name not in ONLY:
+        return
+    settle()
+    grabs = [widget.grab() for widget in widgets]
+    width = sum(grab.width() for grab in grabs) + gap * (len(grabs) - 1)
+    height = max(grab.height() for grab in grabs)
+    pixmap = QPixmap(width, height)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    lefts, left = [], 0
+    for grab in grabs:
+        painter.drawPixmap(left, 0, grab)
+        lefts.append(left)
+        left += grab.width() + gap
+    painter.end()
+    points = [
+        anchor(widgets[index], target) + QPoint(lefts[index], 0)
+        for index, target, *_rest in notes
+    ]
+    badges(pixmap, points, width, height)
+    pixmap.save(str(OUT / f"{name}.png"))
+    print("wrote", name, title, flush=True)
+
+
+def badges(pixmap, points, width: int, height: int) -> None:
+    """Numbered badges at ``points``, kept inside ``width`` × ``height``."""
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     font = QFont("Helvetica")
@@ -91,10 +126,9 @@ def capture(name: str, widget, title: str, notes: list) -> None:
     font.setBold(True)
     painter.setFont(font)
     radius = 11
-    for index, note in enumerate(notes, 1):
-        point = anchor(widget, note[0])
-        x = min(max(point.x(), radius + 2), widget.width() - radius - 2)
-        y = min(max(point.y(), radius + 2), widget.height() - radius - 2)
+    for index, point in enumerate(points, 1):
+        x = min(max(point.x(), radius + 2), width - radius - 2)
+        y = min(max(point.y(), radius + 2), height - radius - 2)
         painter.setPen(QPen(QColor("white"), 2))
         painter.setBrush(QColor(ACCENT))
         painter.drawEllipse(QPoint(x, y), radius, radius)
@@ -105,8 +139,6 @@ def capture(name: str, widget, title: str, notes: list) -> None:
             str(index),
         )
     painter.end()
-    pixmap.save(str(OUT / f"{name}.png"))
-    print("wrote", name, title, flush=True)
 
 
 def save_plain(name: str, widget) -> None:
@@ -787,6 +819,46 @@ capture(
 )
 roses.close()
 
+# ------------------------------------------------------- 15b arrow map
+# On the amplitude map: stripes, weak at the walls.
+amplitude_layers = [
+    np.where(walls, 0.25, 0.75 + 0.15 * np.tanh(3 * stripes)) + rng.normal(0.0, 0.04, xx.shape)
+    for _ in range(3)
+]
+amplitude_id = window.add_stack_to_experiment(
+    calibrated(
+        np.asarray(amplitude_layers, dtype=np.float32),
+        "xmld_amplitude",
+        z=np.array([1.6, 5.0, 10.0]),
+        z_label="Thickness",
+        z_units="nm",
+    )
+)
+window.display_experiment_item(amplitude_id)
+amplitude_display = window.stack_display_windows[amplitude_id]
+amplitude_display.resize(560, 470)
+amplitude_display.show()
+window._set_active_window(amplitude_id, amplitude_display)
+window.processing.btn_arrow_map.click()
+arrow_dialog = window._arrow_map_dialog_for(amplitude_display)
+arrow_dialog.resize(470, 470)
+capture_beside(
+    "arrow-map",
+    (amplitude_display, arrow_dialog),
+    "Arrow map",
+    [
+        (1, arrow_dialog.cmb_angles, "Angles", "The angle map and its period: 180° double arrows, 360° arrows."),
+        (1, arrow_dialog.spin_block, "Block", "One arrow per block: the circular mean of its N × N pixels."),
+        (1, arrow_dialog.cmb_weight, "Weight and length", "Weak pixels count less; mixed blocks get short arrows, or none."),
+        (0, (amplitude_display.viewer, QPoint(150, 60)), "Arrows", "On the image, in the colour of their angle."),
+        (1, arrow_dialog.lbl_status, "Status", "Arrows drawn and hidden, and the pixels left out."),
+    ],
+)
+arrow_dialog.close()
+amplitude_display.close()
+experiment.remove(amplitude_id)
+window._refresh_browser()
+
 # ------------------------------------------------------- 16 RGB composite
 # Three element maps of one area, overlapping in places.
 def element_blob(cx: float, cy: float) -> np.ndarray:
@@ -872,15 +944,16 @@ window.display_experiment_item(stxm_id)
 stxm_display = window.stack_display_windows[stxm_id]
 stxm_display.set_frame(9)
 window._set_active_window(stxm_id, stxm_display)
-panel.resize(560, 610)
-panel.show()
-window.processing.select_tab("stxm")
+# Not a tab unless chosen (Preferences > Workspace): Operations > STXM opens
+# it on its own.
+stxm_window = window._show_individual_processing_window("stxm")
+stxm_window.resize(560, 560)
 p.spin_stxm_pre.setValue(5)
 p.spin_stxm_on.setValue(9)
 p.spin_stxm_width.setValue(1)
 capture(
     "stxm-tab",
-    panel,
+    stxm_window,
     "STXM",
     [
         (p.cmb_stxm_i0, "I₀ from", "An ROI on an empty area, a value or a dataset."),
@@ -897,7 +970,7 @@ capture(
         (p.btn_stxm_spectrum, "Spectra", "The OD spectrum of the ROI, and the RGB composite."),
     ],
 )
-panel.hide()
+stxm_window.hide()
 
 # The reference fit: an OD stack of two iron oxides that overlap (made for
 # it), their spectra from files: the OD of 1 nm of FeO, μ/ρ of Fe2O3 with

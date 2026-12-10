@@ -100,6 +100,8 @@ class ProcessingPanel(QWidget):
     domain_segmentation_requested = pyqtSignal()
     domain_polar_plot_requested = pyqtSignal()
     angle_histogram_requested = pyqtSignal()
+    # Arrow map: block-averaged arrows of an angle map on the front window.
+    arrow_map_requested = pyqtSignal()
     rgb_composite_requested = pyqtSignal()
     stxm_od_requested = pyqtSignal()
     stxm_map_requested = pyqtSignal()
@@ -1703,6 +1705,16 @@ class ProcessingPanel(QWidget):
             text="Polar plot",
             tooltip="Make domain polar plot",
         )
+        self.btn_arrow_map = QPushButton("Arrow map")
+        self._compact_action_button(
+            self.btn_arrow_map,
+            text="Arrow map",
+            tooltip=(
+                "Arrows of an angle map on the front image window: the circular "
+                "mean of each block of N × N pixels, double arrows for 180° "
+                "(axes, such as the XMLD phase), arrows for 360°"
+            ),
+        )
         self.btn_angle_histogram = QPushButton("Angle histogram")
         self._compact_action_button(
             self.btn_angle_histogram,
@@ -1759,7 +1771,7 @@ class ProcessingPanel(QWidget):
             (
                 (self.btn_domain_segmentation, self.btn_domain_polar_plot),
                 (self.btn_fit_xmld, self.btn_inspect_xmld),
-                (self.btn_angle_histogram,),
+                (self.btn_angle_histogram, self.btn_arrow_map),
             ),
         )
 
@@ -1793,6 +1805,7 @@ class ProcessingPanel(QWidget):
         self.btn_angle_histogram.clicked.connect(
             self.angle_histogram_requested
         )
+        self.btn_arrow_map.clicked.connect(self.arrow_map_requested)
         self.btn_domain_polar_plot.clicked.connect(
             self.domain_polar_plot_requested
         )

@@ -163,3 +163,99 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    The counts and percentages per bin as CSV, or as a profile in the Data
    Browser (``<name>_angles``) that records the image, layer, ROI and
    settings. The button in the plot's corner copies the figure.
+
+.. _arrow-map:
+
+Arrow map
+---------
+
+Which way the domains point, as arrows on the image. **Operations >
+Magnetism > Domains > Arrow map** (or **⌘K**, "arrow") opens the arrow map
+of the front image window, beside it. Every change draws at once. The
+arrows stay when the dialog closes; the button opens it again.
+
+.. figure:: _static/manual/arrow-map.png
+   :alt: An amplitude map with the arrows of its XMLD phase map, and the Arrow map dialog.
+   :width: 720px
+
+   (1) the angle map, (2) the block, (3) weight and length, (4) the arrows,
+   (5) what was drawn.
+
+One arrow per pixel cannot be read, so the angle map is cut into blocks of
+N × N pixels and each block gets one arrow at its centre: the *circular
+mean* of its angles. Each angle becomes a unit vector, at 2θ for a 180°
+period; the vectors are added (weighted, if a weight is chosen), and the
+arrow takes the direction of the sum (halved again). An ordinary mean goes
+wrong where the angles wrap: 179° and −179° are 2° apart, and their mean is
+180°, not 0°. The length of the sum over the total weight is the block's
+*uniformity*: 1 when every pixel has the same angle, near 0 on a domain
+wall or in noise.
+
+``Angles``
+   The angle map: any real image with the window's pixels, those with
+   angle units or a name such as phase, angle or direction first. The
+   window may show another map, the amplitude say: the arrows go on it.
+   The list shows the units ``deg`` or ``rad``; a map without units is read
+   as radians when all its values lie within ±2π and spread over more than
+   half a radian, else as degrees, and the status says which.
+
+``Period``
+   ``180°``: θ and θ + 180° are one axis, as XMLD sees it, drawn as double
+   arrows. ``360°``: directions, drawn as arrows. An XMLD phase map starts
+   at 180°, weighted by the amplitude map of its fit.
+
+``Block``
+   N pixels square: 4, 8, 16, 32 or any size. The blocks start at the
+   top-left corner; the last pixels at the right and bottom, fewer than a
+   block, get no arrow, and the status says how many. A block needs half
+   its pixels with an angle.
+
+``Weight``
+   Pixels count by the value of this map, the XMLD amplitude say, so weak,
+   noisy pixels count less. A missing or negative weight counts 0.
+
+``Length``
+   ``By uniformity`` (a wall gets a short arrow), ``Fixed``, or ``By
+   weight`` (the block's mean weight over the largest). ``Hide blocks with
+   uniformity below`` leaves out mixed blocks (0.5 by default).
+
+``Colour``
+   ``By angle (cyclic)``: the hue goes once round over the period, so an
+   axis has one colour wherever it is. ``One colour``, with an edge that
+   shows on any image.
+
+``Size``
+   ``Length ×``: a full arrow's length in blocks (0.9). ``Line``: its width
+   in screen pixels (2), the same at any zoom.
+
+``Angle``
+   0° points right and angles grow anticlockwise, as the image shows them
+   and as the angle histogram counts them. ``Offset`` is added to every
+   angle; untick ``Anticlockwise`` for clockwise angles. The arrows show the
+   values of the map: for an XMLD phase map that is the fit's phase K2. The
+   default model ``K0 + K1*sin(2*(x + K2))`` peaks at x = 45° − K2; with
+   ``Anticlockwise`` unticked and an offset of 45°, the arrows show that
+   angle.
+
+The arrows of a stack follow its layer when the angle map is the window's
+own stack or has as many layers. They follow new values of the maps; they
+go when the angle map is deleted, and drop a deleted weight. Saved graphs
+and the experiment's layout keep them.
+
+``Save as datasets…``
+   Two small images on the grid of the block centres,
+   ``<angles>_block<N>_angle`` (degrees) and
+   ``<angles>_block<N>_uniformity``, with the settings recorded.
+
+``Export CSV…``
+   One line per block: x, y, angle (degrees), uniformity, mean weight,
+   pixels, and 1 where it has an arrow.
+
+``Copy to drawing layer``
+   The arrows as drawing objects of the image, to move, recolour or delete
+   one by one (at most 3000), in place of the arrow map; **Edit > Undo**
+   takes them back. Like all drawing objects, they show on every layer.
+
+``Remove arrows``
+   Takes the arrows away; a change in the dialog, or the button, draws them
+   again.

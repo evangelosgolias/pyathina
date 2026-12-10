@@ -54,6 +54,12 @@ class SavedGraphsMixin:
             "aspect_locked": bool(window.chk_lock_aspect.isChecked()),
             "tight_display": bool(window.chk_tight_area.isChecked()),
             "display_state": window.display_state(),
+            # Arrow map (Magnetism): drawn again from its datasets.
+            **(
+                {"arrow_map": dict(window.arrow_map_settings)}
+                if getattr(window, "arrow_map_settings", None)
+                else {}
+            ),
         }
 
     def _restore_image_window_state(
@@ -77,6 +83,13 @@ class SavedGraphsMixin:
         window.restore_display_state(
             display_state if isinstance(display_state, dict) else {}
         )
+        arrow_map = state.get("arrow_map")
+        if isinstance(arrow_map, dict) and hasattr(self, "_apply_arrow_map"):
+            from pyathina.arrow_map import ArrowMapSettings
+
+            self._apply_arrow_map(window, ArrowMapSettings.from_dict(arrow_map))
+        elif getattr(window, "arrow_map_settings", None):
+            window.clear_arrow_map()
 
     # ------------------------------------------------------------ the menu
     def _create_saved_graphs_menu(self) -> None:

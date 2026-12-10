@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Arrow map** (Magnetism > Domains): an angle map as arrows on its image
+  window, one per block of N × N pixels (4, 8, 16, 32…), each the circular
+  mean of its block, so that 179° and −179° average to 180°. Double arrows
+  for a 180° period such as the XMLD phase, arrows for 360°; weighted by
+  the XMLD amplitude, shorter or hidden where a block is mixed. The block
+  means can be saved as datasets or a CSV file, and the arrows copied to
+  the drawing layer. See :ref:`arrow-map`.
+
 1.22.0 — 9 December 2026
 ------------------------
 

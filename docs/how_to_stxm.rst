@@ -5,12 +5,13 @@ STXM: optical density, element maps and reference fits
 
 A scanning transmission X-ray microscope (STXM) records the intensity *I*
 that passes the sample, pixel by pixel and energy by energy. The **STXM**
-tab of the Operations panel (or **Operations > STXM**) turns such a stack into
-optical density, element maps and maps of materials with known spectra. It
-works on the image window in front, the *target*, like the other tabs.
+panel (**Operations > STXM**, or a tab of the Operations window when ticked
+in Preferences > Workspace) turns such a stack into optical density, element
+maps and maps of materials with known spectra. It works on the image window
+in front, the *target*, like the other tools.
 
 .. figure:: _static/manual/stxm-tab.png
-   :alt: The STXM tab.
+   :alt: The STXM panel.
    :width: 380px
 
    (1) where I₀ comes from, (2) Calculate OD, (3) whether the target holds

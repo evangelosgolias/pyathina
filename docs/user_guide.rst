@@ -192,13 +192,14 @@ shows the fit of the pixel under it; **Save** keeps the points and the
 curve, with the fit's parameters.
 **Segment** separates domains; **Polar plot** combines an angle map with a
 matching radius map; **Angle histogram** counts the pixels of an angle map
-per direction, as a rose that follows the image. Choose angle units and
+per direction, as a rose that follows the image; **Arrow map** draws it as
+arrows on the image, one per block of pixels. Choose angle units and
 periodicity before interpreting the plot. More: :doc:`how_to_xmcd_domains`.
 
 STXM stacks
 -----------
 
-For transmission stacks the **STXM** tab calculates the optical density
+For transmission stacks the **STXM** panel (**Operations > STXM**) calculates the optical density
 OD = −ln(I/I₀), with I₀ from an empty area, a value or a dataset, and element
 maps, OD(on-edge) − OD(pre-edge). **Reference fit…** fits every pixel with
 the known spectra of the materials, for a map of each in nm. Up to three
