@@ -13,6 +13,7 @@ import numpy as np
 import tifffile
 import xarray as xr
 
+from pyathina import file_formats
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.elmitec import (
@@ -23,30 +24,16 @@ from pyathina.elmitec import (
 )
 
 
-_SUPPORTED_STACK_EXTENSIONS = {
-    ".npy",
-    ".h5",
-    ".hdf5",
-    ".hdf",
-    ".ptyr",
-    ".tif",
-    ".tiff",
-    ".dat",
-    ".ibw",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    # STXM_Control scans: the header, whose .xim images are read with it.
-    ".hdr",
-}
+# Every list of extensions comes from pyathina.file_formats.
+_SUPPORTED_STACK_EXTENSIONS = file_formats.LOADABLE_SUFFIXES
 
-# HDF5 file extensions, including PtyPy reconstruction files (``.ptyr``).
-HDF5_FILE_EXTENSIONS = frozenset({".h5", ".hdf5", ".hdf", ".ptyr"})
+# HDF5 file extensions: PtyPy reconstructions (``.ptyr``) and NeXus
+# (``.nxs``) too.
+HDF5_FILE_EXTENSIONS = file_formats.HDF5_SUFFIXES
 
 # Ordinary pictures, read with Pillow. The frames of an animated GIF or PNG
 # become the layers of one stack.
-PICTURE_FILE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif"})
+PICTURE_FILE_EXTENSIONS = file_formats.PICTURE_SUFFIXES
 
 # The real images a complex dataset can be read as, when one is asked for
 # (complex_component); without one, complex datasets stay complex and their
@@ -1135,9 +1122,8 @@ def _natural_path_key(path: Path) -> tuple[Any, ...]:
     return tuple(int(part) if part.isdigit() else part for part in parts)
 
 
-MATCHABLE_IMAGE_SUFFIXES = frozenset(
-    {".dat", ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff", ".hdr"}
-) | PICTURE_FILE_EXTENSIONS
+# Load matching gathers these (not Igor waves, which may be spectra).
+MATCHABLE_IMAGE_SUFFIXES = file_formats.MATCHABLE_SUFFIXES
 _WILDCARD_CHARACTERS = frozenset("*?[")
 
 

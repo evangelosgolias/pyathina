@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import file_formats
 from pyathina import stxm_fit as sf
 from pyathina.dataset_drops import accept_dataset_drops_on
 from pyathina.figure_clipboard import add_corner_copy_button
@@ -66,7 +67,7 @@ KIND_TIPS = {
 # Okabe–Ito: told apart with every kind of color vision.
 COLORS = ("#0072b2", "#e69f00", "#009e73", "#d55e00", "#cc79a7", "#56b4e9", "#8c6d31", "#7f7f7f")
 COLUMNS = ("Reference", "Kind", "Density", "Shift", "Energies")
-FILE_FILTER = "Spectra (*.txt *.dat *.csv *.xas *.xmu *.nor *.asc *.ref);;All files (*)"
+FILE_FILTER = file_formats.spectrum_dialog_filter()
 ENERGY_DECIMALS = 3  # 1 meV in eV (6 in keV: energy_decimals)
 # Energies within this of the end of the range typed count as in it: the
 # boxes round to ENERGY_DECIMALS.

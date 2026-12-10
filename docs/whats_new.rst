@@ -7,6 +7,44 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Supported files at a glance:** the manual's File formats page opens
+  with a table of every kind of file athina reads, what you get from it
+  and how to open it (:doc:`file_formats`). It is made from the list the
+  app itself uses, so the Import window, drag and drop, the file dialogs,
+  Load matching and the manual can no longer disagree.
+* **NeXus files** (``.nxs``) show in the Import window and load as HDF5
+  files; HDF import profiles already took them as samples.
+* **The Import window's note:** under the list, a note says what athina
+  makes of the selected file and how it opens. Pointing at a greyed file
+  says why it is greyed; an STXM scan's ``.xim`` images say to load its
+  ``.hdr``. **All formats** opens the table of supported files.
+
+Changed
+~~~~~~~
+
+* **File > Import**, beside Export, holds every way of bringing data in:
+  **Import Window…** (⇧⌘I, which was Operations > Import), **Browse
+  Experiment…**, **All Datasets of HDF5 Files…** (was Full HDF5 import),
+  **HDF5 Import Profile…** (was Set HDF Import Profile) and **Supported
+  Files…**, the manual's table.
+* **Open Experiment…** opens Igor experiments too, as your experiment:
+  ``.h5xp`` files (which File > Open Igor Pro .h5xp did) and now ``.pxp``
+  files. **Save Experiment As…** takes ⇧⌘S.
+
+Fixed
+~~~~~
+
+* The Import window's **Kind** column names STXM scans (``.hdr``);
+  ``.ptyr`` files are "PtyPy reconstruction". The **Browse…** file dialog
+  lists Igor waves (``.ibw``), which Browse… opens, and the Spectral PCA's
+  I₀ dialog lists the same spectrum files as the STXM reference fit.
+
 1.27.0 — 10 December 2026
 -------------------------
 

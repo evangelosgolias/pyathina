@@ -203,7 +203,7 @@ class ExperimentBrowserWindow(QMainWindow):
 class EmptyBrowserHint(QWidget):
     """What the Data Browser shows under the top folder while the experiment
     is empty: where to drop files and folders, and buttons that do what
-    File > Open Experiment..., Operations > Import... and File > Open Recent
+    File > Open Experiment…, File > Import > Import Window… and File > Open Recent
     do. The frame is drawn only here; the hint goes with the first dataset
     or folder."""
 
@@ -230,7 +230,7 @@ class EmptyBrowserHint(QWidget):
         self.recent_menu = QMenu(self.btn_recent)
         self.btn_recent.setMenu(self.recent_menu)
         self.btn_open.setToolTip("Open an athina experiment (File > Open Experiment...)")
-        self.btn_import.setToolTip("Load files, stacks and folders (Operations > Import...)")
+        self.btn_import.setToolTip("Load files, stacks and folders (File > Import > Import Window…, ⇧⌘I)")
         self.btn_recent.setToolTip("Experiments opened lately (File > Open Recent)")
         # One row, wrapped when the Data Browser is narrow: never wider.
         buttons = QWidget()

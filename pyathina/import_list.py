@@ -11,27 +11,12 @@ from PyQt6.QtCore import QFileInfo, Qt
 from PyQt6.QtGui import QAbstractFileIconProvider, QFileSystemModel
 from PyQt6.QtWidgets import QFileIconProvider
 
+from pyathina import file_formats
 from pyathina.experiment import format_size
 
 
-# Import window "Kind" column, by file extension.
-IMPORT_FILE_KINDS = {
-    ".dat": "Elmitec DAT",
-    ".npy": "NumPy array",
-    ".tif": "TIFF",
-    ".tiff": "TIFF",
-    ".h5": "HDF5",
-    ".hdf5": "HDF5",
-    ".hdf": "HDF5",
-    ".ptyr": "Ptychography (ptyr)",
-    ".h5xp": "Igor experiment",
-    ".pxp": "Igor experiment",
-    ".ibw": "Igor wave",
-    ".png": "PNG",
-    ".jpg": "JPEG",
-    ".jpeg": "JPEG",
-    ".gif": "GIF",
-}
+# Import window "Kind" column, by file extension (pyathina.file_formats).
+IMPORT_FILE_KINDS = dict(file_formats.KIND_NAMES)
 
 
 class NameOnlyIconProvider(QFileIconProvider):

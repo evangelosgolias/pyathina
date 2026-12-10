@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina import file_formats
 from pyathina.region_operations import (
     format_region_statistics,
     partition_stack,
@@ -185,6 +186,7 @@ from pyathina.particle_analysis import (
 from pyathina.igor_io import (
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
+    load_pxp_experiment,
     load_ibw,
     skipped_waves_summary,
 )
@@ -422,8 +424,8 @@ class ImageCalculationDialog(QDialog):
 
 
 
-# Operations > Import... (⇧⌘I): the File menu's New, Open and Save take the
-# standard keys (⌘N, ⌘O, ⌘S).
+# File > Import > Import Window… (⇧⌘I): the File menu's New, Open, Save and
+# Save As take the standard keys (⌘N, ⌘O, ⌘S, ⇧⌘S).
 IMPORT_SHORTCUT = "Ctrl+Shift+I"
 
 
@@ -774,41 +776,61 @@ class MainWindow(
         self.processing.attach_tab(panel_id)
 
     def _create_file_menu(self) -> None:
-        """File: new, open (recent, Igor .h5xp, HDF5), save, revert and
-        export."""
+        """File: new, open (athina or Igor experiments, recent), save and
+        revert; Import and Export, each a menu."""
         file_menu = self.menuBar().addMenu("File")
         self.file_menu = file_menu
         new_project = file_menu.addAction("New Experiment")
         new_project.setShortcut(QKeySequence.StandardKey.New)
-        open_project = file_menu.addAction("Open Experiment...")
+        open_project = file_menu.addAction("Open Experiment…")
         open_project.setShortcut(QKeySequence.StandardKey.Open)
         self.action_new_experiment = new_project
         self.action_open_experiment = open_project
-        self.recent_experiments_menu = file_menu.addMenu(
-            "Open Recent .h5 experiment..."
-        )
+        self.recent_experiments_menu = file_menu.addMenu("Open Recent")
         self.recent_experiments_menu.aboutToShow.connect(
             self._rebuild_recent_experiments_menu
-        )
-        file_menu.addSeparator()
-        open_igor_h5xp = file_menu.addAction("Open Igor Pro .h5xp ...")
-        load_hdf5_folder = file_menu.addAction("Full HDF5 import...")
-        set_hdf_import_profile = file_menu.addAction(
-            "Set HDF Import Profile..."
         )
         file_menu.addSeparator()
         save_project = file_menu.addAction("Save Experiment")
         save_project.setShortcut(QKeySequence.StandardKey.Save)
         self.action_save_experiment = save_project
-        save_project_as = file_menu.addAction("Save Experiment As...")
+        save_project_as = file_menu.addAction("Save Experiment As…")
+        save_project_as.setShortcut(QKeySequence.StandardKey.SaveAs)
+        self.action_save_experiment_as = save_project_as
         self.action_revert_experiment = file_menu.addAction(
-            "Revert Changes..."
+            "Revert Changes…"
         )
         self.action_revert_experiment.setEnabled(False)
         file_menu.addSeparator()
+        # Import, beside Export: every way of bringing data in, in one place
+        # (pyathina.file_formats says what each kind of file gives).
+        self.import_menu = file_menu.addMenu("Import")
+        self.action_show_import = self.import_menu.addAction("Import Window…")
+        self.action_show_import.setShortcut(QKeySequence(IMPORT_SHORTCUT))
+        self.action_show_import.triggered.connect(
+            self.workspace.show_import_window
+        )
+        self.action_browse_experiment = self.import_menu.addAction(
+            "Browse Experiment…"
+        )
+        self.action_browse_experiment.triggered.connect(
+            self.browse_experiment_dialog
+        )
+        self.import_menu.addSeparator()
+        load_hdf5_folder = self.import_menu.addAction(
+            "All Datasets of HDF5 Files…"
+        )
+        set_hdf_import_profile = self.import_menu.addAction(
+            "HDF5 Import Profile…"
+        )
+        self.import_menu.addSeparator()
+        self.action_supported_files = self.import_menu.addAction(
+            "Supported Files…"
+        )
+        self.action_supported_files.triggered.connect(self.open_supported_files)
         self.export_menu = file_menu.addMenu("Export")
         self.action_export_image = self.export_menu.addAction(
-            "Image/stack..."
+            "Image/stack…"
         )
         self.action_export_image_tiff = self.action_export_image
         # Igor's File > Save Graphics: the active image window as a figure.
@@ -817,7 +839,7 @@ class MainWindow(
             lambda _checked=False: self.run_command("export_graphics")
         )
         self.action_export_profile_txt = self.export_menu.addAction(
-            "Profile as TXT..."
+            "Profile as TXT…"
         )
         self.action_export_image.triggered.connect(
             self.export_image_dialog
@@ -828,7 +850,6 @@ class MainWindow(
         self.export_menu.aboutToShow.connect(self._update_export_actions)
         new_project.triggered.connect(self.create_new_experiment)
         open_project.triggered.connect(self.open_experiment_dialog)
-        open_igor_h5xp.triggered.connect(self.open_igor_h5xp_dialog)
         set_hdf_import_profile.triggered.connect(
             self.set_hdf_import_profile_dialog
         )
@@ -851,16 +872,10 @@ class MainWindow(
         self.action_preferences.triggered.connect(self.show_preferences)
 
     def _create_operations_menu(self) -> None:
-        """Operations: Import, the operations panels, each tab as its own
-        panel, the analysis tools and Clean up."""
+        """Operations: the operations panels, each tab as its own panel, the
+        analysis tools and Clean up. (Import is in the File menu.)"""
         operations_menu = self.menuBar().addMenu("Operations")
         self.operations_menu = operations_menu
-        self.action_show_import = operations_menu.addAction("Import...")
-        self.action_show_import.setShortcut(QKeySequence(IMPORT_SHORTCUT))
-        self.action_show_import.triggered.connect(
-            self.workspace.show_import_window
-        )
-        operations_menu.addSeparator()
         show_processing = operations_menu.addAction(
             "Operations window (all tabs)"
         )
@@ -1153,6 +1168,7 @@ class MainWindow(
         self.workspace.files_dropped.connect(self.import_dropped_files)
         # The empty Data Browser's buttons.
         self.workspace.open_experiment_requested.connect(self.open_experiment_dialog)
+        self.workspace.supported_files_requested.connect(self.open_supported_files)
         self.workspace.recent_menu_requested.connect(self._rebuild_recent_experiments_menu)
         self.setAcceptDrops(True)
         self.workspace.load_stack_paths_requested.connect(
@@ -2590,12 +2606,15 @@ class MainWindow(
         )
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open athina experiment",
+            "Open experiment",
             initial,
-            "athina experiment (*.h5 *.hdf5);;All files (*)",
+            file_formats.open_experiment_dialog_filter(),
         )
         if path:
-            self.open_experiment_file(path)
+            if Path(path).suffix.casefold() in file_formats.IGOR_EXPERIMENT_SUFFIXES:
+                self.open_igor_experiment_file(path)
+            else:
+                self.open_experiment_file(path)
 
     def _remember_recent_experiment(self, path: str | Path) -> None:
         resolved = Path(path).expanduser().resolve()
@@ -2706,23 +2725,13 @@ class MainWindow(
         self._recent_experiment_paths.clear()
         self.settings.remove(RECENT_EXPERIMENTS_SETTINGS_KEY)
 
-    def open_igor_h5xp_dialog(self) -> None:
-        initial = str(
-            self.settings.value(
-                "experiment/import_last_directory",
-                self.workspace.root_edit.text() or str(Path.home()),
-            )
-        )
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open Igor Pro H5XP experiment",
-            initial,
-            "Igor Pro experiments (*.h5xp);;All files (*)",
-        )
-        if path:
-            self.open_igor_h5xp_file(path)
-
     def open_igor_h5xp_file(self, path: str | Path) -> bool:
+        return self.open_igor_experiment_file(path)
+
+    def open_igor_experiment_file(self, path: str | Path) -> bool:
+        """An Igor experiment as the experiment (File > Open Experiment):
+        an ``.h5xp`` file's /Packed Data, or a ``.pxp`` file's data
+        folders. It is saved as an athina experiment."""
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
@@ -2735,11 +2744,15 @@ class MainWindow(
         ):
             return False
         source_path = Path(path).expanduser().resolve()
+        is_pxp = source_path.suffix.casefold() == ".pxp"
         try:
-            experiment = load_h5xp_packed_data_experiment(source_path)
+            experiment = (
+                load_pxp_experiment(source_path) if is_pxp
+                else load_h5xp_packed_data_experiment(source_path)
+            )
         except Exception as exc:
-            logger.exception("Open Igor Pro H5XP failed")
-            QMessageBox.critical(self, "Open Igor Pro H5XP error", str(exc))
+            logger.exception("Open Igor Pro experiment failed")
+            QMessageBox.critical(self, "Open Igor Pro experiment", str(exc))
             return False
         self._close_data_windows()
         self.experiment = experiment
@@ -2765,10 +2778,11 @@ class MainWindow(
         self._refresh_browser(select_id=self.experiment.current_folder_id)
         self._saved_experiment_fingerprint = ""
         self._saved_experiment_light_fingerprint = ""
-        self._mark_experiment_dirty("imported_h5xp")
+        self._mark_experiment_dirty("imported_igor")
         self._update_project_title()
         self.statusBar().showMessage(
-            f"Imported /Packed Data from {source_path.name}; save as .h5."
+            f"Imported {source_path.name}; save as .h5." if is_pxp
+            else f"Imported /Packed Data from {source_path.name}; save as .h5."
         )
         return True
 
@@ -2783,11 +2797,7 @@ class MainWindow(
             self,
             "Browse experiments",
             initial,
-            "All files (*);;"
-            "Browsable experiments (*.h5 *.hdf5 *.hdf *.ptyr *.h5xp *.pxp);;"
-            "athina experiments (*.h5 *.hdf5);;"
-            "PtyPy reconstructions (*.ptyr);;"
-            "Igor Pro experiments (*.h5xp *.pxp)",
+            file_formats.browse_dialog_filter(all_files="first"),
         )
         self.browse_experiment_paths(paths)
 
@@ -3204,7 +3214,7 @@ class MainWindow(
             self,
             "Save athina experiment",
             initial,
-            "athina experiment (*.h5 *.hdf5);;All files (*)",
+            file_formats.save_experiment_dialog_filter(),
         )
         if not path:
             return False
@@ -3507,17 +3517,8 @@ class MainWindow(
 
     def _source_data_paths(self) -> set[Path]:
         source_paths: set[Path] = set()
-        source_suffixes = {
-            ".dat",
-            ".h5",
-            ".hdf5",
-            ".hdf",
-            ".ptyr",
-            ".h5xp",
-            ".npy",
-            ".tif",
-            ".tiff",
-        }
+        # Every kind of file a dataset can come from: none is overwritten.
+        source_suffixes = file_formats.IMPORTABLE_SUFFIXES
         for item in self.experiment.items():
             if not item.is_image:
                 metadata = get_analysis_metadata(item) or {}
@@ -3636,9 +3637,7 @@ class MainWindow(
             self,
             "Select image files to load as one stack",
             "",
-            "Image files (*.npy *.h5 *.hdf5 *.hdf *.ptyr *.tif *.tiff *.dat "
-            "*.ibw *.png *.jpg *.jpeg *.gif *.hdr);;"
-            "All files (*)",
+            file_formats.import_dialog_filter(),
         )
         if paths:
             self._load_files(paths)
@@ -3657,7 +3656,7 @@ class MainWindow(
             self,
             "Select HDF5 files for full import",
             "",
-            "All files (*);;HDF5 files (*.h5 *.hdf5 *.hdf *.ptyr)",
+            file_formats.hdf5_dialog_filter(all_files="first"),
         )
         if paths:
             self._full_hdf5_import(paths)
@@ -4275,7 +4274,7 @@ class MainWindow(
             if profile is None and any(self._is_hdf5_path(path) for path in files):
                 raise ValueError(
                     "Loading HDF5 files as one stack requires an active HDF "
-                    "import profile. Use File > Set HDF Import Profile..., "
+                    "import profile. Use File > Import > HDF5 Import Profile…, "
                     "or use Load selected to import the whole HDF5 file."
                 )
             stack = load_stacks_from_files(

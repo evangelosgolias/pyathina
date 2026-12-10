@@ -14,12 +14,16 @@ windows) and stack_display (the image windows).
 
 from __future__ import annotations
 
+import html
+
 from pathlib import Path
 
 from PyQt6.QtCore import (
     QDir,
+    QEvent,
     QItemSelectionModel,
     QModelIndex,
+    QObject,
     QPoint,
     Qt,
     pyqtSignal,
@@ -32,6 +36,7 @@ from PyQt6.QtGui import (
     QIcon,
     QPainter,
     QPixmap,
+    QTextDocument,
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -56,6 +61,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import file_formats
 from pyathina import complex_data
 from pyathina.experiment import (
     ROOT_FOLDER_ID,
@@ -222,6 +228,21 @@ def _circle_icon(color: QColor) -> QIcon:
     return QIcon(_circle_pixmap(color, 14))
 
 
+class _EventWatcher(QObject):
+    """Calls ``callback`` when the watched widget gets one of ``types``
+    (the mouse leaving it, a resize)."""
+
+    def __init__(self, types, callback, parent=None) -> None:
+        super().__init__(parent)
+        self._types = frozenset(types)
+        self._callback = callback
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        if event.type() in self._types:
+            self._callback()
+        return False
+
+
 class WorkspaceDock(QWidget):
     # Datasets whose data or metadata were replaced since the last refresh
     # (processing, edits): one signal for windows that show them.
@@ -235,6 +256,8 @@ class WorkspaceDock(QWidget):
     load_pattern_stack_requested = pyqtSignal(str, bool)
     browse_experiment_requested = pyqtSignal()
     browse_paths_requested = pyqtSignal(object)
+    # The Import window's note: All formats (the manual's table).
+    supported_files_requested = pyqtSignal()
     # The empty Data Browser's buttons: Open Experiment..., Recent (its menu).
     open_experiment_requested = pyqtSignal()
     recent_menu_requested = pyqtSignal(object)
@@ -415,9 +438,10 @@ class WorkspaceDock(QWidget):
         )
         self.btn_browse_experiment = QPushButton("Browse…")
         self.btn_browse_experiment.setToolTip(
-            "Browse the selected experiment file (.h5, .hdf5, .h5xp, .pxp, "
-            ".ptyr, .ibw) in a separate browser. Drag its datasets or folders "
-            "into the Data Browser."
+            "Browse the selected experiment file ("
+            + ", ".join(sorted(BROWSABLE_SUFFIXES))
+            + ") in a separate browser. Drag its datasets or folders into "
+            "the Data Browser."
         )
         for button in (
             self.btn_load_selected,
@@ -481,21 +505,32 @@ class WorkspaceDock(QWidget):
         pattern_layout.addWidget(pattern_hint, 1, 0, 1, 4)
         pattern_layout.setColumnStretch(1, 1)
 
-        self.loader_help_text = QLabel("Hover over Loader or buttons for help.")
+        # The note under the list: what athina makes of the selected file and
+        # how it opens (pyathina.file_formats); pointing at a greyed file says
+        # why it is greyed. Three lines high whatever it says, and as wide
+        # as the window allows, so the window never changes size.
+        self.loader_help_text = QLabel()
         set_label_role(self.loader_help_text, "hint")
         self.loader_help_text.setToolTip(self._loader_help_text())
         self.loader_help_text.setWordWrap(True)
-        self.loader_help_text.setMaximumHeight(
-            self.loader_help_text.sizeHint().height()
+        self.loader_help_text.setTextFormat(Qt.TextFormat.RichText)
+        self.loader_help_text.setFixedHeight(
+            self.loader_help_text.fontMetrics().lineSpacing() * 3 + 6
         )
         self.loader_help_text.setSizePolicy(
-            QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.loader_help_text.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         self.loader_help_text.setTextInteractionFlags(
-            Qt.TextInteractionFlag.NoTextInteraction
+            Qt.TextInteractionFlag.LinksAccessibleByMouse
         )
-        self.loader_help_text.setVisible(False)
+        self.loader_help_text.setOpenExternalLinks(False)
+        self.loader_help_text.linkActivated.connect(
+            lambda _link: self.supported_files_requested.emit()
+        )
         tab.setToolTip(self._loader_help_text())
 
         layout.addLayout(root_row)
@@ -530,6 +565,20 @@ class WorkspaceDock(QWidget):
         self.file_tree.selectionModel().selectionChanged.connect(
             self._update_loader_selection_actions
         )
+        # Pointing at a greyed file: the note says why; off it, the note is
+        # the selection's again.
+        self.file_tree.setMouseTracking(True)
+        self.file_tree.entered.connect(self._on_loader_item_entered)
+        self.file_tree.viewportEntered.connect(self._show_loader_note)
+        self._loader_leave_watcher = _EventWatcher(
+            {QEvent.Type.Leave}, self._show_loader_note, self
+        )
+        self.file_tree.viewport().installEventFilter(self._loader_leave_watcher)
+        # A narrower window: the note takes a shorter wording.
+        self._loader_note_watcher = _EventWatcher(
+            {QEvent.Type.Resize, QEvent.Type.Show}, self._fit_loader_note, self
+        )
+        self.loader_help_text.installEventFilter(self._loader_note_watcher)
         self._update_loader_selection_actions()
         return tab
 
@@ -546,8 +595,9 @@ class WorkspaceDock(QWidget):
             "*-ID-* and combine them as wID.\n"
             "Load matching: combine the image files whose names match the "
             "pattern (* any text, ? one character) into one stack.\n"
-            "Browse: open the selected experiment file (.h5, .hdf5, .h5xp, "
-            ".pxp, .ptyr) in a separate window; drag its "
+            "Browse: open the selected experiment file ("
+            + ", ".join(sorted(BROWSABLE_SUFFIXES))
+            + ") in a separate window; drag its "
             "datasets or folders into the Data Browser.\n"
             "Double-click a single file to load it; double-click folders only "
             "to expand or collapse them.\n"
@@ -831,6 +881,9 @@ class WorkspaceDock(QWidget):
         root_index = self.file_model.setRootPath(resolved)
         self.file_tree.setRootIndex(root_index)
         self._update_loader_navigation()
+        # A new folder: what was selected is gone, and so is its note.
+        if hasattr(self, "loader_help_text"):
+            self._update_loader_selection_actions()
         self.root_changed.emit(resolved)
 
     def _update_loader_navigation(self) -> None:
@@ -916,6 +969,101 @@ class WorkspaceDock(QWidget):
         self.btn_browse_experiment.setEnabled(
             bool(self._selected_browse_paths())
         )
+        self._show_loader_note()
+
+    _LOADER_NOTE_LINK = " <a href='formats'>All&nbsp;formats</a>"
+
+    def _show_loader_note(self, *_args) -> None:
+        """The note under the Import list, for the selection."""
+        self._set_loader_note(self._loader_note_variants())
+
+    def _set_loader_note(self, variants: list[str]) -> None:
+        self._loader_note_texts = variants
+        self._fit_loader_note()
+
+    def _fit_loader_note(self, *_args) -> None:
+        """The fullest wording of the note that fits its three lines (the
+        first of its texts that does; the last, shortest, otherwise)."""
+        label = self.loader_help_text
+        variants = getattr(self, "_loader_note_texts", None) or [""]
+        chosen = variants[0]
+        area = label.contentsRect()
+        if label.isVisible() and area.width() > 40:
+            chosen = variants[-1]
+            for text in variants:
+                if self._note_height(text + self._LOADER_NOTE_LINK, area.width()) <= area.height():
+                    chosen = text
+                    break
+        label.setText(chosen + self._LOADER_NOTE_LINK)
+
+    def _note_height(self, text: str, width: int) -> float:
+        document = QTextDocument()
+        document.setDefaultFont(self.loader_help_text.font())
+        document.setDocumentMargin(0)
+        document.setHtml(text)
+        document.setTextWidth(width)
+        return document.size().height()
+
+    @staticmethod
+    def _short_name(name: str, keep: int = 26) -> str:
+        """A long file name with its middle left out."""
+        if len(name) <= keep:
+            return name
+        return f"{name[: keep - 11]}…{name[-10:]}"
+
+    def _loader_note_variants(self) -> list[str]:
+        """The note for the selection, fullest wording first."""
+        paths = self._selected_paths()
+        if not paths:
+            return ["Select a file to see what athina makes of it."]
+        if len(paths) > 1:
+            return [
+                f"<b>{len(paths)} selected</b> — Load makes a dataset of each; "
+                "Load as stack makes them one stack.",
+                f"<b>{len(paths)} selected</b>",
+            ]
+        path = Path(paths[0])
+        names = [html.escape(path.name), html.escape(self._short_name(path.name))]
+        if path.is_dir():
+            return [
+                f"<b>{name}</b> — a folder: Load and Load as stack read its "
+                "DAT files, or else its STXM scans, as one stack."
+                for name in names
+            ] + [f"<b>{names[1]}</b> — a folder"]
+        file_format = file_formats.format_for(path.suffix)
+        if file_format is None:
+            return [f"<b>{name}</b>" for name in names]
+        kind = html.escape(file_format.name)
+        brief = html.escape(file_formats.brief(file_format))
+        how = html.escape(file_formats.how_opened(file_format, short=True))
+        return [
+            *(f"<b>{name}</b> — {kind}: {brief}.<br>{how}." for name in names),
+            f"<b>{names[1]}</b> — {kind}.<br>{how}.",
+            f"<b>{names[1]}</b> — {kind}.",
+        ]
+
+    def _on_loader_item_entered(self, index: QModelIndex) -> None:
+        """Pointing at a greyed file says why athina does not import it."""
+        index = index.siblingAtColumn(0)
+        if not index.isValid() or self._importable_index(index) or self.file_model.isDir(index):
+            self._show_loader_note()
+            return
+        name = self.file_model.fileName(index)
+        suffix = Path(name).suffix
+        owner = file_formats.companion_of(suffix)
+        if owner is not None:
+            reason = (
+                f"read with its {html.escape(owner.name)}: load the "
+                f"{html.escape(owner.extensions[0])} file."
+            )
+        elif suffix:
+            reason = f"athina does not read {html.escape(suffix)} files."
+        else:
+            reason = "athina does not read files without an extension."
+        self._set_loader_note([
+            f"<b>{html.escape(name)}</b> — {reason}",
+            f"<b>{html.escape(self._short_name(name))}</b> — {reason}",
+        ])
 
     def _selected_browse_paths(self) -> list[str]:
         return [

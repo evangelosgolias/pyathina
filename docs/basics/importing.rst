@@ -8,7 +8,7 @@ Bring files from disk into your experiment.
    :width: 560px
 
    **Import** — open it with the **Import** button in the Data Browser or
-   **Operations > Import...**
+   **File > Import > Import Window…** (⇧⌘I).
 
 1. **Set root** — the disk folder to browse. Select a folder in the list and
    press **Set root** to open it; with no folder selected, it asks for one.
@@ -16,7 +16,11 @@ Bring files from disk into your experiment.
    is not affected.
 2. **Files** — click one; Shift- or ⌘-click several. **Kind** names the
    format, and **Size** matches the Data Browser. Files athina cannot import
-   (documents, JSON…) are greyed: you see them, but they do not load.
+   (documents, JSON…) are greyed: you see them, but they do not load. The
+   **note** under the list says what athina makes of the selected file and
+   how it opens; pointing at a greyed file says why it is greyed (an STXM
+   scan's ``.xim`` images: load its ``.hdr``). **All formats** opens the
+   table of supported files (:doc:`../file_formats`).
 3. **Load files by name** — type a filename pattern and press **Load
    matching** (or Return): the image files in the root folder whose names
    match become one stack, sorted by file name. ``*`` is any text, ``?`` one
@@ -25,9 +29,10 @@ Bring files from disk into your experiment.
    stack is named after the pattern (``*-0042-*`` gives ``w0042``).
 4. **Load** — every selected file becomes its own dataset.
 5. **Load as stack** — compatible files become the layers of one stack.
-6. **Browse…** — select an experiment file (``.h5``, ``.h5xp``, ``.pxp``,
-   ``.ptyr``, ``.ibw``) to open it in a separate browser, then drag datasets
-   or folders into your Data Browser. **Load** or a double-click on an Igor
+6. **Browse…** — select an experiment file (an athina or HDF5 file,
+   NeXus ``.nxs``, PtyPy ``.ptyr``, or Igor's ``.ibw``, ``.h5xp`` and
+   ``.pxp``) to open it in a separate browser, then drag datasets or folders
+   into your Data Browser. **Load** or a double-click on an Igor
    experiment (``.h5xp``, ``.pxp``) browses it too.
 
 Steps
@@ -72,10 +77,15 @@ Good to know
   **Load** and **Load as stack** read your files with it. Without one,
   **Load** imports every image in the file and **Load as stack** asks for a
   profile.
-* **Whole HDF5 hierarchy:** **File > Full HDF5 import...**
-* **Igor experiments:** **File > Open Igor Pro .h5xp...**
+* **Whole HDF5 hierarchy:** **File > Import > All Datasets of HDF5 Files…**
+* **Igor experiments:** **File > Open Experiment…** opens one (``.h5xp`` or
+  ``.pxp``) as your experiment; **Browse…** shows it beside yours, to drag
+  datasets from.
+* **Every way in, in one menu:** **File > Import** (Import Window…, Browse
+  Experiment…, the HDF5 entries and **Supported Files…**, the table of what
+  athina reads: :doc:`../file_formats`).
 * **Already loaded images:** select them and **Actions > Make stack** (⇧⌘M).
-* **Importing ≠ opening.** **File > Open Experiment...** replaces your
+* **Importing ≠ opening.** **File > Open Experiment…** replaces your
   experiment; importing adds to it.
 
 .. _cloud-files:

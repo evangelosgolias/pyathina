@@ -9,7 +9,7 @@ file.
    :alt: The HDF import profile dialog after opening a sample file.
    :width: 100%
 
-   **File > Set HDF Import Profile...**
+   **File > Import > HDF5 Import Profile…**
 
 1. **Open HDF5 file…** — pick one of your files. athina guesses the image
    data, the axes and the metadata.
@@ -22,7 +22,7 @@ file.
 Steps
 -----
 
-1. **File > Set HDF Import Profile...** and **Open HDF5 file…**.
+1. **File > Import > HDF5 Import Profile…** and **Open HDF5 file…**.
 2. Check **Data path** and the **Z / Y / X axis** paths, labels and units.
    The **Preview** updates as you type and reports missing paths.
 3. Give it a **Profile name**, press **Save profile**, then **Set active**.

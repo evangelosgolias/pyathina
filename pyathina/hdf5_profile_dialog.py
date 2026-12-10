@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role
@@ -512,7 +513,7 @@ class HDF5ImportProfileDialog(QDialog):
             self,
             "Open sample HDF5 file",
             start,
-            "HDF5 files (*.h5 *.hdf5 *.hdf *.nxs *.ptyr);;All files (*)",
+            file_formats.hdf5_dialog_filter(),
         )
         if path:
             self.load_sample_file(path)

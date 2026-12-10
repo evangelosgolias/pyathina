@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLabel, QMainWindow, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from pyathina import file_formats
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.preferences import Preferences
@@ -289,7 +290,9 @@ class SpectralPCAWindow(QMainWindow):
         self._update_controls()
 
     def _load_i0(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Load I₀ spectrum", "", "Spectra (*.txt *.csv *.xas);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load I₀ spectrum", "", file_formats.spectrum_dialog_filter()
+        )
         if not path:
             return
         try:

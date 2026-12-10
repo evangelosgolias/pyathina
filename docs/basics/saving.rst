@@ -13,11 +13,11 @@ Saving
 
    * - **File > Save Experiment**
      - Save to the current file (the first time it asks for a name).
-   * - **File > Save Experiment As...**
+   * - **File > Save Experiment As…** (⇧⌘S)
      - Save a copy under a new name; you continue in the copy.
-   * - **File > Revert Changes...**
+   * - **File > Revert Changes…**
      - Go back to the last saved state (after asking).
-   * - **File > Open Recent .h5 experiment...**
+   * - **File > Open Recent**
      - Reopen a recent experiment.
 
 Saving writes a temporary file first and then replaces the old one, so a crash

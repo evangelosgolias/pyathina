@@ -160,9 +160,10 @@ def general_entries() -> list[CheatsheetEntry]:
     keys = [
         ("Ctrl+K", "Search and run any command"),
         ("Ctrl+N", "New experiment (File > New Experiment)"),
-        ("Ctrl+O", "Open an experiment (File > Open Experiment...)"),
+        ("Ctrl+O", "Open an experiment, athina's or Igor's (File > Open Experiment…)"),
         ("Ctrl+S", "Save the experiment (File > Save Experiment)"),
-        ("Ctrl+Shift+I", "Import files, stacks and folders (Operations > Import...)"),
+        ("Ctrl+Shift+S", "Save the experiment under a new name (File > Save Experiment As…)"),
+        ("Ctrl+Shift+I", "Import files, stacks and folders (File > Import > Import Window…)"),
         ("Ctrl+C", "Copy the front graph or image, with axes"),
         (
             "Ctrl+A",

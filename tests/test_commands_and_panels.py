@@ -664,7 +664,6 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertEqual(
             entries,
             [
-                "Import...", "-",
                 "Operations window (all tabs)", "1D data processing",
                 "4D data processing", "-",
                 "Profilers", "Drift correction", "Image processing",
@@ -737,14 +736,12 @@ class CommandsAndPanelsTests(MainWindowTestCase):
             [action.text() for action in file_menu.actions() if action.text()],
             [
                 "New Experiment",
-                "Open Experiment...",
-                "Open Recent .h5 experiment...",
-                "Open Igor Pro .h5xp ...",
-                "Full HDF5 import...",
-                "Set HDF Import Profile...",
+                "Open Experiment…",
+                "Open Recent",
                 "Save Experiment",
-                "Save Experiment As...",
-                "Revert Changes...",
+                "Save Experiment As…",
+                "Revert Changes…",
+                "Import",
                 "Export",
             ],
         )
@@ -753,7 +750,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 action.text()
                 for action in self.window.export_menu.actions()
             ],
-            ["Image/stack...", "Graphics…", "Profile as TXT..."],
+            ["Image/stack…", "Graphics…", "Profile as TXT…"],
         )
 
     def test_1d_operations_panel_has_inline_smoothing_controls(self) -> None:

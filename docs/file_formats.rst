@@ -1,6 +1,15 @@
 File formats
 ============
 
+Every kind of file athina reads, at a glance. Open data files from the
+**Import** window (**File > Import > Import Window…**, ⇧⌘I, or the Data
+Browser's **Import** button) or by dragging them onto the Data Browser
+(:doc:`basics/importing`), and experiments with **File > Open
+Experiment…**. **File > Import > Supported Files…** and **All formats** in
+the Import window open this page. The sections below say more about each.
+
+.. athina-formats::
+
 athina experiment HDF5
 ------------------------
 
@@ -23,6 +32,10 @@ Imported image formats
 ``.dat``
    Elmitec/UView images and stacks with calibrated axes and instrument
    metadata.
+
+``.nxs``
+   NeXus files are HDF5 files and open as such; an HDF import profile
+   (:doc:`basics/hdf5_profiles`) maps a beamline's NeXus layout.
 
 ``.h5``, ``.hdf5``, ``.hdf``
    Numeric two- to four-dimensional HDF5 datasets; a 4D dataset is

@@ -48,3 +48,26 @@ html_theme_options = {
 }
 
 nitpicky = False
+
+
+# ``.. athina-formats::`` the table of supported files, made from
+# pyathina.file_formats, the one list the app reads too.
+from docutils.parsers.rst import Directive  # noqa: E402
+from docutils.statemachine import StringList  # noqa: E402
+
+
+class AthinaFormatsTable(Directive):
+    has_content = False
+
+    def run(self):
+        from pyathina.file_formats import manual_table_lines
+
+        self.state_machine.insert_input(
+            StringList(manual_table_lines(), source="pyathina/file_formats.py"),
+            "pyathina/file_formats.py",
+        )
+        return []
+
+
+def setup(app):
+    app.add_directive("athina-formats", AthinaFormatsTable)

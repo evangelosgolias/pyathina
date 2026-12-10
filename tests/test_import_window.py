@@ -108,6 +108,108 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(loaded, [[str(image_file)]])
             self.assertIn("*.h5xp", workspace.file_model.nameFilters())
 
+    def test_file_import_menu_holds_every_way_in(self) -> None:
+        from PyQt6.QtGui import QKeySequence
+
+        from pyathina.app import IMPORT_SHORTCUT
+        from pyathina.app_window_menus import SUPPORTED_FILES_URL
+        from pyathina.shortcut_cheatsheet import general_entries
+
+        entries = [
+            "-" if action.isSeparator() else action.text()
+            for action in self.window.import_menu.actions()
+        ]
+        self.assertEqual(
+            entries,
+            [
+                "Import Window…", "Browse Experiment…", "-",
+                "All Datasets of HDF5 Files…", "HDF5 Import Profile…", "-",
+                "Supported Files…",
+            ],
+        )
+        self.assertEqual(self.window.action_show_import.shortcut(), QKeySequence(IMPORT_SHORTCUT))
+        self.assertNotIn(
+            "Import...", [action.text() for action in self.window.operations_menu.actions()]
+        )
+        # Save As takes ⇧⌘S, which no command can take.
+        self.assertEqual(
+            self.window.action_save_experiment_as.shortcut(),
+            QKeySequence(QKeySequence.StandardKey.SaveAs),
+        )
+        self.assertIn("Ctrl+Shift+S", [entry.sequence for entry in general_entries()])
+        with patch.object(self.window, "_open_url") as open_url:
+            self.window.action_supported_files.trigger()
+        open_url.assert_called_once_with(SUPPORTED_FILES_URL)
+
+    def test_open_experiment_opens_igor_experiments(self) -> None:
+        igor = Experiment()
+        igor.add_stack(ImageStack(np.zeros((1, 2, 3)), name="from_pxp"))
+        with (
+            patch(
+                "pyathina.app.QFileDialog.getOpenFileName",
+                return_value=("/data/run.pxp", ""),
+            ) as dialog,
+            patch("pyathina.app.load_pxp_experiment", return_value=igor) as load_pxp,
+        ):
+            self.window.action_open_experiment.trigger()
+        self.assertIn("Igor experiment (*.pxp *.h5xp)", dialog.call_args.args[3])
+        load_pxp.assert_called_once()
+        self.assertIs(self.window.experiment, igor)
+        self.assertIsNone(self.window.project_path)  # saved as .h5, never over the .pxp
+        with (
+            patch(
+                "pyathina.app.QFileDialog.getOpenFileName",
+                return_value=("/data/mine.h5", ""),
+            ),
+            patch.object(self.window, "open_experiment_file") as open_file,
+        ):
+            self.window.action_open_experiment.trigger()
+        open_file.assert_called_once_with("/data/mine.h5")
+
+    def test_the_note_explains_the_selected_file(self) -> None:
+        from pyathina.app_window_menus import SUPPORTED_FILES_URL
+
+        workspace = self.window.workspace
+        note = workspace.loader_help_text
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("scan.hdr", "scan_a000.xim", "report.docx", "a.dat", "b.dat"):
+                (root / name).write_bytes(b"\0" * 16)
+            workspace.set_root_path(root)
+            self.app.processEvents()
+            self.assertTrue(note.isVisibleTo(workspace.import_window))
+            self.assertIn("Select a file", note.text())
+
+            def select(*names):
+                selection = workspace.file_tree.selectionModel()
+                selection.clearSelection()
+                for name in names:
+                    selection.select(
+                        workspace.file_model.index(str(root / name)),
+                        QItemSelectionModel.SelectionFlag.Select
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+                self.app.processEvents()
+
+            select("scan.hdr")
+            self.assertIn("<b>scan.hdr</b> — STXM scan", note.text())
+            self.assertIn("a folder of them is one stack", note.text())
+            select("a.dat", "b.dat")
+            self.assertIn("<b>2 selected</b>", note.text())
+            # Pointing at a greyed file says why it is greyed.
+            workspace._on_loader_item_entered(workspace.file_model.index(str(root / "report.docx")))
+            self.assertIn("athina does not read .docx files", note.text())
+            workspace._on_loader_item_entered(workspace.file_model.index(str(root / "scan_a000.xim")))
+            self.assertIn("read with its STXM scan: load the .hdr file", note.text())
+            workspace._show_loader_note()  # off the list: the selection's again
+            self.assertIn("<b>2 selected</b>", note.text())
+            # All formats: the manual's table of supported files.
+            with patch.object(self.window, "_open_url") as open_url:
+                note.linkActivated.emit("formats")
+            open_url.assert_called_once_with(SUPPORTED_FILES_URL)
+            # Three lines high whatever it says: the window never grows.
+            self.assertEqual(note.minimumHeight(), note.maximumHeight())
+
     def test_import_window_opens_from_db_button_and_window_menu(self) -> None:
         workspace = self.window.workspace
         self.assertFalse(workspace.import_window.isVisible())
@@ -1183,19 +1285,12 @@ class ImportWindowTests(MainWindowTestCase):
                 packages = packed.create_group("Packages")
                 packages.create_dataset("ignored_wave", data=outside)
 
+            # File > Open Experiment… takes Igor experiments too.
             with patch(
                 "pyathina.app.QFileDialog.getOpenFileName",
-                return_value=(
-                    str(path),
-                    "Igor Pro experiments (*.h5xp)",
-                ),
+                return_value=(str(path), "Igor experiment (*.pxp *.h5xp)"),
             ):
-                actions = self.window.menuBar().actions()[0].menu().actions()
-                next(
-                    action
-                    for action in actions
-                    if action.text() == "Open Igor Pro .h5xp ..."
-                ).trigger()
+                self.window.action_open_experiment.trigger()
 
             self.assertIsNone(self.window.project_path)
             self.assertTrue(self.window._experiment_has_unsaved_changes())

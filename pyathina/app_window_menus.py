@@ -30,6 +30,8 @@ from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
 MANUAL_URL = "https://evangelosgolias.github.io/pyathina/"
 WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
+# The table of every kind of file athina reads (made from file_formats).
+SUPPORTED_FILES_URL = MANUAL_URL + "file_formats.html"
 REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 
 # (command id, menu text), or None for a line. Entries run their command,
@@ -300,6 +302,11 @@ class WindowMenusMixin:
 
     def open_whats_new(self) -> None:
         self._open_url(WHATS_NEW_URL)
+
+    def open_supported_files(self) -> None:
+        """File > Import > Supported Files…, and the Import window's All
+        formats: the manual's table of what athina reads."""
+        self._open_url(SUPPORTED_FILES_URL)
 
     def report_problem(self) -> None:
         self._open_url(REPORT_PROBLEM_URL)

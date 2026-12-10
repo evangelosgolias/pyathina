@@ -234,7 +234,7 @@ Save, export, and resume
 ------------------------
 
 Use **File > Save Experiment** for the full project, or **Save Experiment
-As...** for a separate copy. Autosave and crash recovery: :doc:`basics/saving`. **Open Recent .h5 experiment...** resumes recent
+As...** for a separate copy. Autosave and crash recovery: :doc:`basics/saving`. **File > Open Recent** resumes recent
 projects. **Revert Changes...** returns to saved experiment state; review its
 confirmation because unsaved work will be discarded.
 

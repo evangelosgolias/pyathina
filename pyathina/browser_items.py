@@ -16,6 +16,7 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QIcon, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QTreeWidgetItem
 
+from pyathina import file_formats
 from pyathina import complex_data
 from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import (
@@ -31,37 +32,13 @@ from pyathina.models import ImageStack
 from pyathina.theme import tokens as theme_tokens
 
 
-SUPPORTED_FILE_PATTERNS = (
-    "*.dat",
-    "*.DAT",
-    "*.npy",
-    "*.h5",
-    "*.hdf5",
-    "*.hdf",
-    "*.ptyr",
-    "*.h5xp",
-    "*.pxp",
-    "*.tif",
-    "*.tiff",
-    "*.ibw",
-    "*.IBW",
-    "*.png",
-    "*.jpg",
-    "*.jpeg",
-    "*.gif",
-    # STXM_Control scans: the header; its .xim images are read with it.
-    "*.hdr",
-    "*.HDR",
-)
-IMPORTABLE_SUFFIXES = frozenset(
-    pattern[1:].casefold() for pattern in SUPPORTED_FILE_PATTERNS
-)
+# The Import window's list and drag and drop (pyathina.file_formats).
+SUPPORTED_FILE_PATTERNS = file_formats.IMPORT_NAME_FILTERS
+IMPORTABLE_SUFFIXES = file_formats.IMPORTABLE_SUFFIXES
 # Files the Import window can open in an experiment browser (Browse…).
-BROWSABLE_SUFFIXES = frozenset(
-    {".h5", ".hdf5", ".hdf", ".ptyr", ".h5xp", ".pxp", ".ibw"}
-)
+BROWSABLE_SUFFIXES = file_formats.BROWSABLE_SUFFIXES
 # Files that can only be browsed, not loaded as an image stack.
-BROWSE_ONLY_SUFFIXES = frozenset({".h5xp", ".pxp"})
+BROWSE_ONLY_SUFFIXES = file_formats.BROWSE_ONLY_SUFFIXES
 
 
 def _natural_sort_key(value: str) -> tuple:
