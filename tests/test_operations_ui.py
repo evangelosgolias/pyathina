@@ -1655,6 +1655,63 @@ class OperationsUITests(MainWindowTestCase):
             ["rotate_image_from_metadata"],
         )
 
+    def test_rotate_from_metadata_keeps_the_angles_of_an_angle_map(self) -> None:
+        # An XMLD phase map: axes at +89° and -89°, units degrees; FoVRot -13°.
+        values = np.where(np.indices((40, 40))[1] < 20, 89.0, -89.0)
+        stack = ImageStack(values[np.newaxis], name="phase").with_linear_axis_ranges(
+            x_range=(0.0, 3.9), y_range=(0.0, 3.9), axis_units={"x": "um", "y": "um"}
+        )
+        stack.data_array.attrs["units"] = "deg"
+        stack.data_array.attrs["FOV Rotation"] = -13.0
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        self.window.processing.btn_rotate_image_from_metadata.click()
+
+        item = self.window.experiment.get(item_id)
+        result = np.asarray(item.stack.data[0])
+        np.testing.assert_array_equal(np.unique(result[np.isfinite(result)]), [-89.0, 89.0])
+        operation = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(operation["interpolation"], "nearest")
+        self.assertIn("map of angles", self.window.statusBar().currentMessage())
+        self.assertEqual(item.stack.data_array.attrs["units"], "deg")
+
+    def test_binning_and_resampling_a_map_of_angles(self) -> None:
+        from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
+        from pyathina.operation_dialogs import BinningDialog, ResamplingDialog
+
+        values = np.where(np.indices((4, 6))[1] < 3, 89.0, -89.0)[np.newaxis]
+        stack = ImageStack(values, name="phase").with_linear_axis_ranges(x_range=(0.0, 5.0), y_range=(0.0, 3.0))
+        stack.data_array.attrs["units"] = "deg"
+        stack.data_array.attrs[HISTORY] = [{"operation": "xmld_map_fit", "fit_id": "f", "output_quantity": "XMLD phase"}]
+        plain = ImageStack(values.copy(), name="contrast")
+        # The dialogs say so.
+        binning = BinningDialog(stack, self.window)
+        self.addCleanup(binning.deleteLater)
+        self.assertIn("circular mean", binning.lbl_angles.text())
+        self.assertIn("180°", binning.lbl_angles.text())
+        self.assertFalse(hasattr(BinningDialog(plain, self.window), "lbl_angles"))
+        resampling = ResamplingDialog(stack, self.window)
+        self.addCleanup(resampling.deleteLater)
+        self.assertEqual(resampling.interpolation_method(), "nearest")
+        self.assertFalse(resampling.cmb_method.isEnabled())
+        self.assertIn("nearest pixel", resampling.lbl_angles.text())
+        # The app bins by circular means and records it.
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        with patch("pyathina.app.BinningDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.factors.return_value = (1, 2, 2)
+            self.window.processing.btn_bin_image.click()
+        binned = next(item for item in self.window.experiment.items() if item.kind == "binned image")
+        np.testing.assert_allclose(binned.stack.data[0], [[89.0, 90.0, -89.0]] * 2, atol=1e-9)
+        operation = binned.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual((operation["mean"], operation["angle_period"]), ("circular", 180.0))
+        self.assertIn("circular means over 180°", self.window.statusBar().currentMessage())
+
     def test_image_binning_dialog_saves_px_dataset(self) -> None:
         stack = ImageStack(
             np.arange(4 * 6 * 8, dtype=np.float64).reshape(4, 6, 8),

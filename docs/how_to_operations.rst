@@ -361,10 +361,19 @@ Processing operations
    Permutes the X, Y, and Z axes while preserving coordinate metadata.
 
 ``Binning``
-   Reduces image size by averaging neighboring pixels or layers.
+   Reduces image size by averaging neighboring pixels or layers. A map of
+   angles (units degrees or radians) takes the circular mean of each bin,
+   not the mean of the numbers: each angle becomes a unit vector, the
+   vectors are added, and the bin gets the sum's direction, so 179° and
+   −179° average to 180°. The period is 180° for an XMLD phase map (axes:
+   +89° and −89° average to 90°) and a whole turn for other angles
+   (directions). A bin whose angles cancel exactly has no mean: NaN. The
+   dialog says when this applies.
 
 ``Resampling``
-   Resizes data to a requested shape using interpolation.
+   Resizes data to a requested shape using interpolation. A map of angles
+   takes the nearest pixel's value whatever interpolation is chosen (the
+   dialog shows it): interpolated angles are wrong across the wrap.
 
 ``Normalise by image``
    Divides an image or stack by a selected image reference.
@@ -457,9 +466,11 @@ Processing operations
    makes ``<name>_rot`` and opens it; **Overwrite** replaces the dataset and
    keeps a backup (``Restore`` undoes it); **Reset** returns to 0°. The
    image grows to hold the rotated corners, pixels outside the source are
-   NaN, and the pixel size and the image centre stay. For 4D data, Save
-   copy rotates the chunk shown (or every chunk with **All chunks**);
-   Overwrite rotates every chunk.
+   NaN, and the pixel size and the image centre stay. A map of angles (units
+   degrees or radians) takes the nearest pixel's angle instead of an
+   interpolated one, as ``Rotate (meta)`` does. For 4D data, Save copy
+   rotates the chunk shown (or every chunk with **All chunks**); Overwrite
+   rotates every chunk.
 
    .. figure:: _static/manual/image-rotation.png
       :alt: The Rotate image window with the angle slider and a preview.
@@ -530,8 +541,17 @@ Explore
    (:doc:`how_to_rgb_composite`).
 
 ``Rotate (meta)`` / ``Undo rotation``
-   Applies rotation metadata to the displayed data, or restores the backup when
-   rotation was already applied.
+   From the camera's image to the lab frame, with the dataset's FoVRot (or
+   FOV Rotation) metadata, as Igor athina's "Rotate and scale from
+   metadata": the rows are reversed (top and bottom swap), then the image
+   turns by FoVRot, counter-clockwise as displayed (−13° turns it 13°
+   clockwise). The image grows to hold the corners, as ``Rotate image…``.
+   A backup is kept; pressed again, the button restores it. A map of angles
+   (units degrees or radians, as an XMLD phase map) takes each pixel's
+   angle from the nearest source pixel: interpolating angles mixes them
+   across the wrap, where +89° and −89° (two axes 2° apart) came out near
+   0°. Its values stay what they were: an XMLD phase fitted with the
+   light's angles in the lab is in the lab frame already.
 
 ``Distance``
    Toggles two image-measurement cursors and reports distance.

@@ -7,6 +7,31 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Color wheel for lab angles on a camera image:** the wheel's dialog
+  has **Directions**: the image frame, as before, or lab angles on the
+  image as the camera took it, mirrored and turned by FoVRot (taken from
+  the dataset's metadata with **From metadata**). A value φ then lies
+  along FoVRot − φ, and the wheel is drawn so. The dialog shows the wheel
+  as it will be drawn, with its values marked. See :ref:`drawing`.
+
+Fixed
+~~~~~
+
+* **Rotating, resampling and binning a map of angles** averaged its
+  angles as numbers, which mixes them across the wrap: axes at +89° and
+  −89°, 2° apart, came out near 0° where they met. A map whose units are
+  degrees or radians, as an XMLD phase map, now keeps its angles:
+  ``Rotate (meta)``, ``Rotate image…`` and ``Resampling`` take each
+  pixel's angle from the nearest source pixel, and ``Binning`` takes the
+  circular mean of each bin (over 180° for an XMLD phase map, a whole turn
+  for other angles).
+
 1.24.1 — 10 December 2026
 -------------------------
 

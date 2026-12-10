@@ -705,7 +705,7 @@ class LayerTests(unittest.TestCase):
         self.layer.select([wheel])
         menu = self.layer.build_context_menu()
         self.assertIn(
-            "Edit first and last value…", [a.text() for a in menu.actions()]
+            "Edit color wheel…", [a.text() for a in menu.actions()]
         )
         dispose(menu)
 

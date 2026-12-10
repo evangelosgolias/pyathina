@@ -497,6 +497,9 @@ class StackDisplayWindow(QMainWindow):
         )
 
         self.viewer = PEEMImageView(self.signals)
+        # Color wheels of lab angles on a camera image take FoVRot from the
+        # image's metadata.
+        self.viewer.drawing_layer.fov_rotation_source = self._metadata_fov_rotation
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -808,6 +811,15 @@ class StackDisplayWindow(QMainWindow):
                 self._pending_restored_levels = None  # the class levels
         finally:
             defer_call(self, self._finish_display_restore, 0)
+
+    def _metadata_fov_rotation(self) -> float | None:
+        """The FoVRot of the image's metadata (degrees), or None."""
+        from pyathina.image_operations import fov_rotation_from_metadata
+
+        try:
+            return fov_rotation_from_metadata(self.stack)
+        except ValueError:  # none, or different ones in the stack
+            return None
 
     # ------------------------------------------------------------ arrow map
     def show_arrow_map(self, arrows, settings: dict, grid=None) -> None:

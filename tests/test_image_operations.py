@@ -28,8 +28,14 @@ from pyathina.image_operations import (
     resample_stack,
     reverse_stack,
     rotate_axes,
+    IMAGE_OPERATIONS_METADATA_KEY,
+    angle_period,
+    circular_block_mean,
+    is_angle_map,
+    period_text,
     rotate_image_from_metadata,
     rotate_stack,
+    interpolation_for,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
@@ -284,6 +290,102 @@ class ImageOperationTests(unittest.TestCase):
             result.y_coords[-1] - result.y_coords[0],
             9.0,
         )
+
+    def test_rotating_a_map_of_angles_interpolates_no_angles(self) -> None:
+        # Axes at +89° and -89° are 2° apart; linear interpolation put the
+        # pixels between them near 0°, an axis 90° off.
+        values = np.where(np.indices((60, 60))[1] < 30, 89.0, -89.0)
+        for units, scale in (("deg", 1.0), ("rad", np.pi / 180.0)):
+            stack = ImageStack((values * scale)[np.newaxis], name="phase").with_linear_axis_ranges(
+                x_range=(0.0, 5.9), y_range=(0.0, 5.9)
+            )
+            stack.data_array.attrs["units"] = units
+            self.assertTrue(is_angle_map(stack))
+            self.assertEqual(interpolation_for(stack, "cubic"), "nearest")
+            for interpolation in ("linear", "cubic"):
+                rotated = rotate_stack(stack, -13.0, flip_y=True, interpolation=interpolation)
+                result = np.asarray(rotated.data[0])
+                inside = result[np.isfinite(result)]
+                self.assertGreater(inside.size, 3000)
+                np.testing.assert_allclose(np.unique(inside), np.array([-89.0, 89.0]) * scale)
+                # The same as rotating with the nearest pixel asked for.
+                nearest = np.asarray(
+                    rotate_stack(stack, -13.0, flip_y=True, interpolation="nearest").data[0]
+                )
+                np.testing.assert_array_equal(result, nearest)
+        # Other data is interpolated as asked.
+        plain = ImageStack(values[np.newaxis], name="contrast").with_linear_axis_ranges(
+            x_range=(0.0, 5.9), y_range=(0.0, 5.9)
+        )
+        self.assertFalse(is_angle_map(plain))
+        result = np.asarray(rotate_stack(plain, -13.0, flip_y=True).data[0])
+        inside = result[np.isfinite(result)]
+        self.assertGreater(np.count_nonzero(np.abs(inside) < 80.0), 0)
+
+    @staticmethod
+    def _angles(values, units="deg", *, xmld=False) -> ImageStack:
+        values = np.asarray(values, dtype=np.float64)
+        if values.ndim == 2:
+            values = values[np.newaxis]
+        stack = ImageStack(values, name="phase").with_linear_axis_ranges(
+            x_range=(0.0, values.shape[2] - 1.0), y_range=(0.0, values.shape[1] - 1.0)
+        )
+        stack.data_array.attrs["units"] = units
+        if xmld:
+            stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                {"operation": "xmld_map_fit", "fit_id": "f", "output_quantity": "XMLD phase"}
+            ]
+        return stack
+
+    def test_binning_a_map_of_angles_takes_circular_means(self) -> None:
+        wall = np.where(np.indices((4, 6))[1] < 3, 89.0, -89.0)  # bins at x 2…3 straddle it
+        # An XMLD phase (axes, 180°): +89° and -89° are 2° apart, their mean 90°.
+        phase = self._angles(wall, xmld=True)
+        self.assertEqual((angle_period(phase), period_text(phase)), (180.0, "180°"))
+        binned = np.asarray(bin_stack(phase, (1, 2, 2), source_name="p").data[0])
+        np.testing.assert_allclose(binned, [[89.0, 90.0, -89.0]] * 2, atol=1e-9)
+        # Other angles are directions (360°): 89° and -89° average to 0°.
+        directions = self._angles(wall)
+        self.assertEqual(angle_period(directions), 360.0)
+        binned = np.asarray(bin_stack(directions, (1, 2, 2), source_name="d").data[0])
+        np.testing.assert_allclose(binned, [[89.0, 0.0, -89.0]] * 2, atol=1e-9)
+        # 179° and -179°: 180°, not 0°; 350° and 10° on 0…360: 0°, not 180°.
+        values = np.array([[179.0, -179.0], [179.0, -179.0]])
+        np.testing.assert_allclose(bin_stack(self._angles(values), (1, 2, 2), source_name="a").data, [[[180.0]]])
+        values = np.array([[350.0, 10.0], [350.0, 10.0]])
+        np.testing.assert_allclose(bin_stack(self._angles(values), (1, 2, 2), source_name="a").data, [[[0.0]]], atol=1e-9)
+        # A value that is not finite makes its bin NaN, as for other data;
+        # so do angles that cancel exactly (no mean axis).
+        values = np.array([[10.0, np.nan, 0.0, 90.0], [10.0, 10.0, 0.0, 90.0]])
+        binned = np.asarray(bin_stack(self._angles(values, xmld=True), (1, 2, 2), source_name="a").data[0])
+        self.assertTrue(np.isnan(binned).all())
+        # Radians, and bins across layers.
+        layers = np.stack([np.full((2, 2), 3.1), np.full((2, 2), -3.1)])
+        binned = bin_stack(self._angles(layers, "rad"), (2, 1, 1), source_name="r")
+        np.testing.assert_allclose(binned.data, np.pi, atol=1e-9)
+        self.assertEqual(period_text(self._angles(layers, "rad")), "2π rad")
+        # Other data: the mean of the numbers, as before.
+        plain = ImageStack(wall[np.newaxis], name="contrast")
+        self.assertIsNone(angle_period(plain))
+        np.testing.assert_allclose(bin_stack(plain, (1, 2, 2), source_name="c").data[0], [[89.0, 0.0, -89.0]] * 2)
+
+    def test_circular_block_mean(self) -> None:
+        values = np.array([[[0.0, 120.0, 30.0, 30.0]]])
+        np.testing.assert_allclose(circular_block_mean(values, (1, 1, 2), 360.0), [[[60.0, 30.0]]], atol=1e-9)
+
+    def test_resampling_a_map_of_angles_takes_the_nearest_pixel(self) -> None:
+        wall = np.where(np.indices((30, 32))[1] < 16, 89.0, -89.0)
+        phase = self._angles(wall, xmld=True)
+        for method in ("linear", "cubic"):
+            result = np.asarray(resample_stack(phase, (1, 21, 23), method=method, source_name="p").data)
+            np.testing.assert_array_equal(np.unique(result), [-89.0, 89.0])
+            nearest = np.asarray(resample_stack(phase, (1, 21, 23), method="nearest", source_name="p").data)
+            np.testing.assert_array_equal(result, nearest)
+        plain = ImageStack(wall[np.newaxis], name="contrast").with_linear_axis_ranges(
+            x_range=(0.0, 31.0), y_range=(0.0, 29.0)
+        )
+        result = np.asarray(resample_stack(plain, (1, 21, 23), method="linear", source_name="c").data)
+        self.assertGreater(np.unique(result).size, 2)
 
     def test_rotate_needs_little_memory_besides_its_result(self) -> None:
         # Finding the pixels outside the image took four arrays of the

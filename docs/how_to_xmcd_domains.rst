@@ -244,7 +244,11 @@ wall or in noise.
    values of the map: for an XMLD phase map that is the fit's phase K2. The
    default model ``K0 + K1*sin(2*(x + K2))`` peaks at x = 45° − K2; with
    ``Anticlockwise`` unticked and an offset of 45°, the arrows show that
-   angle.
+   angle. Lab angles on the image as the camera took it (mirrored and turned
+   by FoVRot against the lab) lie along FoVRot − φ: untick
+   ``Anticlockwise`` and set the offset to FoVRot. A color wheel on such an
+   image needs its **Directions** set to the camera frame
+   (:ref:`drawing`).
 
 The arrows of a stack follow its layer when the angle map is the window's
 own stack or has as many layers. They follow new values of the maps; they

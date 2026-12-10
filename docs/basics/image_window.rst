@@ -238,7 +238,19 @@ anticlockwise from the right, has the color of that angle in the image. For
 appears twice, on opposite sides; for ``0`` to ``360`` it appears once. Use
 a cyclic colormap such as ``twilight_shifted``. The wheel follows the
 colormap and the histogram levels and keeps its size when you zoom. Drag a
-corner to resize it (it stays round); double-click it to change the values.
+corner to resize it (it stays round); double-click it, or **Edit color
+wheel…** in its menu, to change it.
+
+**Directions** says how the wheel reads the angles. **Image frame**: each
+value is the direction on the image. **Lab angles on a camera image**: the
+map holds angles of the lab frame (an XMLD phase fitted with the light's
+angles in the lab, say), but the image is as the camera took it, mirrored
+and turned by FoVRot against the lab. A value φ then lies along FoVRot − φ
+on the image, and the wheel is mirrored and turned to match. **From
+metadata** takes FoVRot from the dataset (and chooses this frame). The
+picture in the dialog shows the wheel as it will be drawn, its values
+marked. For arrows on such an image, the arrow map needs the same:
+``Anticlockwise`` off and the offset FoVRot (:ref:`arrow-map`).
 
 Drawings belong to the dataset: they show on every layer (marks on their
 own), are saved with the experiment, and are copied and exported with the

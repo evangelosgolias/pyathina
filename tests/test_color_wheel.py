@@ -15,16 +15,25 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QMessageBox
+from PyQt6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+)
 
 from pyathina.color_wheel import (
     WHEEL_RADIUS,
     check_wheel_range,
+    direction_values,
     lut_colors,
     render_wheel,
+    value_directions,
     wheel_values,
 )
-from pyathina.drawing import DRAWING_METADATA_KEY
+from pyathina.drawing import DRAWING_METADATA_KEY, WheelPreview, ask_wheel_range, normalize_record
 from pyathina.models import ImageStack
 from tests.main_window_case import MainWindowTestCase
 
@@ -58,15 +67,99 @@ def _answer(first: str, last: str):
     """Stand-in for QDialog.exec: type the values and press OK."""
 
     def run(dialog):
-        first_edit, last_edit = dialog.findChildren(QLineEdit)
-        first_edit.setText(first)
-        last_edit.setText(last)
+        dialog.findChild(QLineEdit, "wheel_first").setText(first)
+        dialog.findChild(QLineEdit, "wheel_last").setText(last)
         dialog.findChild(QDialogButtonBox).button(
             QDialogButtonBox.StandardButton.Ok
         ).click()
         return dialog.result()
 
     return run
+
+
+class CameraFrameTests(unittest.TestCase):
+    """Lab angles on an image as the camera took it: mirrored, then turned
+    by FoVRot, so a value φ lies along FoVRot − φ."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_values_and_directions(self) -> None:
+        directions = np.array([-13.0, -58.0, 32.0, 167.0, 77.0])
+        np.testing.assert_allclose(
+            direction_values(directions, -90.0, 90.0, "camera", -13.0),
+            [0.0, 45.0, -45.0, 0.0, -90.0],
+        )
+        np.testing.assert_allclose(
+            direction_values(directions, -90.0, 90.0), wheel_values(directions, -90.0, 90.0)
+        )
+        for value in (0.0, 45.0, -45.0, 30.0):
+            direction = value_directions(value, "camera", -13.0)
+            self.assertAlmostEqual(
+                float(direction_values(np.array([direction]), -90.0, 90.0, "camera", -13.0)[0]), value
+            )
+        self.assertEqual(value_directions(30.0), 30.0)
+
+    def test_the_picture_is_mirrored_and_turned(self) -> None:
+        def colors(values):  # red: the value, from -90 (0) to 90 (180)
+            values = np.asarray(values)
+            return np.stack(
+                [np.round(values + 90.0), np.zeros_like(values), np.zeros_like(values)],
+                axis=-1,
+            ).astype(np.uint8)
+
+        image = render_wheel(10.0, -90.0, 90.0, colors, "camera", -13.0)
+        n = image.width()
+        for direction in (-13.0, 32.0, -58.0, 120.0):
+            angle = np.radians(direction)
+            x = int(n / 2 + 0.8 * n / 2 * np.cos(angle))
+            y = int(n / 2 - 0.8 * n / 2 * np.sin(angle))
+            value = float(direction_values(np.array([direction]), -90.0, 90.0, "camera", -13.0)[0])
+            self.assertAlmostEqual(image.pixelColor(x, y).red(), value + 90.0, delta=3, msg=direction)
+
+    def test_records_keep_the_frame(self) -> None:
+        wheel = {"kind": "colorwheel", "points": [[0.0, 0.0]], "first": -90, "last": 90}
+        record = normalize_record(dict(wheel, frame="camera", fov_rotation=-13))
+        self.assertEqual((record["frame"], record["fov_rotation"]), ("camera", -13.0))
+        record = normalize_record(dict(wheel, frame="sideways", fov_rotation="x"))
+        self.assertEqual((record["frame"], record["fov_rotation"]), ("image", 0.0))
+        self.assertEqual(normalize_record(wheel)["frame"], "image")  # saved before 1.25
+
+    def test_dialog_from_metadata(self) -> None:
+        seen = {}
+
+        def run(dialog):
+            preview = dialog.findChild(WheelPreview)
+            seen["before"] = preview.wheel()
+            [metadata] = [b for b in dialog.findChildren(QPushButton) if b.text() == "From metadata"]
+            seen["enabled"] = metadata.isEnabled()
+            metadata.click()
+            seen["after"] = preview.wheel()
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", new=run):
+            answer = ask_wheel_range(None, -90.0, 90.0, "image", 0.0, {"metadata_fov": -13.0})
+        self.assertEqual(answer, (-90.0, 90.0, "camera", -13.0))
+        self.assertEqual(seen["before"], (-90.0, 90.0, "image", 0.0))
+        self.assertTrue(seen["enabled"])
+        self.assertEqual(seen["after"], (-90.0, 90.0, "camera", -13.0))
+
+        def no_metadata(dialog):
+            [metadata] = [b for b in dialog.findChildren(QPushButton) if b.text() == "From metadata"]
+            seen["no metadata"] = metadata.isEnabled()
+            radios = {r.text().split(":")[0]: r for r in dialog.findChildren(QRadioButton)}
+            radios["Image frame"].setChecked(True)
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", new=no_metadata):
+            answer = ask_wheel_range(None, 0.0, 360.0, "camera", 5.0, {})
+        self.assertFalse(seen["no metadata"])
+        self.assertEqual(answer, (0.0, 360.0, "image", 5.0))
 
 
 class RenderTests(unittest.TestCase):
@@ -120,6 +213,36 @@ class ColorWheelWindowTests(MainWindowTestCase):
 
     def wheels(self) -> list[dict]:
         return [r for r in self.layer.records() if r["kind"] == "colorwheel"]
+
+    def test_camera_frame_with_fov_rotation_from_the_metadata(self) -> None:
+        self.assertIsNone(self.layer.metadata_fov_rotation())  # none in this dataset
+        item = self.window.experiment.get(self.item_id)
+        item.stack.data_array.attrs["FOV Rotation"] = -13.0
+        self.assertEqual(self.layer.metadata_fov_rotation(), -13.0)
+        if not self.layer.is_active():
+            self.window.run_command("drawing_tools")
+        asked = {}
+
+        def run(dialog):
+            preview = dialog.findChild(WheelPreview)
+            asked["start"] = preview.wheel()  # FoVRot ready, image frame still
+            [metadata] = [b for b in dialog.findChildren(QPushButton) if b.text() == "From metadata"]
+            metadata.click()
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", new=run):
+            self.window.drawing_palette.btn_add_color_wheel.click()
+        self.assertEqual(asked["start"], (-90.0, 90.0, "image", -13.0))
+        [wheel] = self.wheels()
+        self.assertEqual((wheel["frame"], wheel["fov_rotation"]), ("camera", -13.0))
+        saved = item.stack.data_array.attrs[DRAWING_METADATA_KEY]
+        self.assertEqual((saved[0]["frame"], saved[0]["fov_rotation"]), ("camera", -13.0))
+        # The picture in the window: the color of 0° at -13°, not at 0°.
+        image = self.layer.wheel_image(wheel)
+        plain = self.layer.wheel_image(dict(wheel, frame="image"))
+        self.assertNotEqual(image.pixelColor(image.width() - 3, image.height() // 2),
+                            plain.pixelColor(plain.width() - 3, plain.height() // 2))
 
     def test_add_saves_and_delete_removes_the_wheel(self) -> None:
         self._add("-90", "90")

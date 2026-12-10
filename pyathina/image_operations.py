@@ -55,6 +55,13 @@ AXIS_PERMUTATIONS = (
     "ZYX",
 )
 FOV_ROTATION_METADATA_KEYS = frozenset({"fovrot", "fovrotation"})
+# Units that make a map's values angles. Rotating or resampling such a map
+# interpolates no values, and binning takes the circular mean: an ordinary
+# mean or interpolation mixes angles across the wrap (179° and -179°, or
+# the axes 89° and -89° of an XMLD phase map, came out near 0°).
+DEGREE_UNITS = frozenset({"deg", "degree", "degrees", "°"})
+RADIAN_UNITS = frozenset({"rad", "radian", "radians"})
+ANGLE_UNITS = DEGREE_UNITS | RADIAN_UNITS
 
 
 def parse_layer_selection(text: str, n_images: int) -> list[int]:
@@ -532,6 +539,91 @@ def fov_rotation_from_metadata(stack: ImageStack) -> float:
     return reference
 
 
+def _units(stack: ImageStack) -> str:
+    return str(stack.data_array.attrs.get("units", "") or "").strip().casefold()
+
+
+def is_angle_map(stack: ImageStack) -> bool:
+    """Whether a dataset's values are angles: its units are degrees or
+    radians (an XMLD phase map's are degrees)."""
+    return _units(stack) in ANGLE_UNITS
+
+
+def is_xmld_phase(stack: ImageStack) -> bool:
+    """Whether a dataset is an XMLD phase map: the fit's record (kept by
+    the maps made from it) or its quantity says so."""
+    if str(stack.data_array.name or "") == "XMLD phase":
+        return True
+    history = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    if isinstance(history, dict):
+        history = [history]
+    return isinstance(history, (list, tuple)) and any(
+        isinstance(entry, dict)
+        and entry.get("operation") == "xmld_map_fit"
+        and entry.get("output_quantity") == "XMLD phase"
+        for entry in history
+    )
+
+
+def angle_period(stack: ImageStack) -> float | None:
+    """The period of a map of angles in its own units: half a turn for an
+    XMLD phase map (axes: θ and θ + 180° are one), a whole turn for other
+    angles (directions); None when the values are not angles."""
+    units = _units(stack)
+    if units in DEGREE_UNITS:
+        turn = 360.0
+    elif units in RADIAN_UNITS:
+        turn = 2.0 * np.pi
+    else:
+        return None
+    return turn / 2.0 if is_xmld_phase(stack) else turn
+
+
+def period_text(stack: ImageStack) -> str:
+    """A map of angles' period as text ("180°", "2π rad"); "" for other
+    data."""
+    period = angle_period(stack)
+    if period is None:
+        return ""
+    if _units(stack) in DEGREE_UNITS:
+        return f"{period:g}°"
+    return f"{period / np.pi:g}π rad".replace("1π", "π")
+
+
+def interpolation_for(stack: ImageStack, interpolation: str = "linear") -> str:
+    """The interpolation a rotation or resampling of ``stack`` uses: for a
+    map of angles the nearest pixel, so that every value is one of the
+    map's own angles (whatever their period), else ``interpolation``."""
+    return "nearest" if is_angle_map(stack) else str(interpolation)
+
+
+def circular_block_mean(values: np.ndarray, factors: tuple[int, ...], period: float) -> np.ndarray:
+    """The circular mean of the angles of each block of ``values``
+    (``factors`` along each axis; the array is a whole number of blocks).
+    A block's angles become unit vectors at 360°·θ/period, are added, and
+    its mean is the sum's direction scaled back: 179° and -179° average to
+    180°. A block with a value that is not finite is NaN, as an ordinary
+    mean; so is one whose angles cancel exactly (no mean angle). Results
+    fall in (-period/2, period/2], or in [0, period) when every value is."""
+    values = np.asarray(values, dtype=np.float64)
+    shape = []
+    for size, factor in zip(values.shape, factors):
+        shape += [size // factor, factor]
+    axes = tuple(range(1, 2 * values.ndim, 2))
+    k = 2.0 * np.pi / float(period)
+    c = np.cos(k * values).reshape(shape).mean(axis=axes)
+    s = np.sin(k * values).reshape(shape).mean(axis=axes)
+    mean = np.arctan2(s, c) / k
+    mean = np.where(mean <= -period / 2.0, mean + period, mean)
+    mean = np.where(np.hypot(c, s) < 1e-9, np.nan, mean)
+    finite = values[np.isfinite(values)]
+    if finite.size and float(finite.min()) >= 0.0:
+        mean = np.mod(mean, period)
+        # np.mod(-1e-15, 360) is 360.0 in floating point: that is 0.
+        mean = np.where(mean >= period, mean - period, mean)
+    return mean
+
+
 def rotate_image_from_metadata(
     stack: ImageStack,
     *,
@@ -564,7 +656,9 @@ def rotate_stack(
     The result grows to hold the whole rotated image; pixels outside the
     source are NaN. Physical pixel spacing and the image centre are kept.
     Complex values: their real and imaginary parts are rotated (never the
-    magnitude and phase, as the phase wraps around).
+    magnitude and phase, as the phase wraps around). A map of angles (units
+    degrees or radians) takes the nearest pixel whatever ``interpolation``
+    says: interpolated angles are wrong across the wrap.
     """
     if complex_data.is_complex(stack):
         return complex_data.by_parts(
@@ -578,6 +672,7 @@ def rotate_stack(
         raise ValueError(
             "Interpolation method must be nearest, linear, or cubic."
         )
+    method = interpolation_for(stack, method)
     angle = float(angle)
     if not np.isfinite(angle):
         raise ValueError("The rotation angle must be a finite number.")
@@ -922,7 +1017,8 @@ def bin_stack(
     *,
     source_name: str,
 ) -> ImageStack:
-    """Bin a stack by integer ``(z, y, x)`` factors."""
+    """Bin a stack by integer ``(z, y, x)`` factors: the mean of each bin;
+    for a map of angles the circular mean (see angle_period)."""
     z_factor, y_factor, x_factor = _validated_axis_values(
         factors,
         stack.data.shape,
@@ -937,14 +1033,19 @@ def bin_stack(
         nx - nx % x_factor,
     )
     trimmed_data = data[: trimmed[0], : trimmed[1], : trimmed[2]]
-    binned = trimmed_data.reshape(
-        trimmed[0] // z_factor,
-        z_factor,
-        trimmed[1] // y_factor,
-        y_factor,
-        trimmed[2] // x_factor,
-        x_factor,
-    ).mean(axis=(1, 3, 5))
+    period = angle_period(stack)
+    if period is not None:
+        # Angles: the circular mean of each bin, not the mean of the numbers.
+        binned = circular_block_mean(trimmed_data, (z_factor, y_factor, x_factor), period)
+    else:
+        binned = trimmed_data.reshape(
+            trimmed[0] // z_factor,
+            z_factor,
+            trimmed[1] // y_factor,
+            y_factor,
+            trimmed[2] // x_factor,
+            x_factor,
+        ).mean(axis=(1, 3, 5))
 
     da = stack.data_array
     assert da is not None
@@ -1853,7 +1954,8 @@ def resample_stack(
     method: str = "linear",
     source_name: str,
 ) -> ImageStack:
-    """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints."""
+    """Resample to a target ``(z, y, x)`` shape and preserve axis endpoints.
+    A map of angles takes the nearest pixel whatever ``method`` says."""
     if complex_data.is_complex(stack):
         # Interpolation is linear in the values: the real and imaginary
         # parts are resampled (never the magnitude and phase).
@@ -1876,6 +1978,9 @@ def resample_stack(
         raise ValueError(
             "Interpolation method must be nearest, linear, or cubic."
         )
+    # A map of angles: the nearest pixel (interpolated angles are wrong
+    # across the wrap).
+    method_key = interpolation_for(stack, method_key)
     if stack.n_images == 1 and target[0] != 1:
         raise ValueError("A single image cannot be resampled along z.")
 

@@ -128,6 +128,10 @@ from pyathina.image_operations import (
     reverse_stack,
     rgb_stack_to_grayscale,
     rotate_axes,
+    angle_period,
+    interpolation_for,
+    is_angle_map,
+    period_text,
     rotate_image_from_metadata,
     rotate_stack,
     remove_stack_layers,
@@ -5754,7 +5758,7 @@ class MainWindow(
             metadata_rotation_degrees=metadata_rotation,
             applied_rotation_degrees=applied_rotation,
             vertical_flip=True,
-            interpolation="linear",
+            interpolation=interpolation_for(item.stack),
             source_shape=list(item.stack.data.shape),
             result_shape=list(result.data.shape),
             source_axis_steps={
@@ -5785,9 +5789,10 @@ class MainWindow(
         if not self._ensure_processing_backup(item, display):
             return
         self._replace_active_processed_stack(item, display, result)
+        angles = " (a map of angles: each pixel its nearest pixel's angle)" if is_angle_map(item.stack) else ""
         self.statusBar().showMessage(
             f"Flipped Y and rotated {item.name} by "
-            f"{applied_rotation:g} degrees from FoVRot metadata."
+            f"{applied_rotation:g} degrees from FoVRot metadata{angles}."
         )
 
     def _active_measurement_window(self) -> StackDisplayWindow | None:
@@ -6027,6 +6032,7 @@ class MainWindow(
             return
         source_shape = tuple(int(value) for value in item.stack.data.shape)
         target_shape = tuple(int(value) for value in result.data.shape)
+        period = angle_period(item.stack)  # a map of angles: circular means
         self._record_image_operation(
             result,
             item,
@@ -6043,14 +6049,20 @@ class MainWindow(
                 target_shape[index] * factors[index]
                 for index in range(3)
             ),
+            **({"mean": "circular", "angle_period": period} if period is not None else {}),
         )
         saved = self._save_derived_image(
             result,
             name=f"{item.name}_px",
             kind="binned image",
         )
+        angles = (
+            f"; a map of angles: circular means over {period_text(item.stack)}"
+            if period is not None
+            else ""
+        )
         self.statusBar().showMessage(
-            f"Binned {item.name} as {saved.name} ({target_shape})."
+            f"Binned {item.name} as {saved.name} ({target_shape}{angles})."
         )
 
     def resample_active_image(self) -> None:
@@ -6082,7 +6094,7 @@ class MainWindow(
             item,
             "image_resampling",
             function_name="resample_stack",
-            interpolation=method,
+            interpolation=interpolation_for(item.stack, method),
             source_shape=tuple(
                 int(value) for value in item.stack.data.shape
             ),
@@ -6093,8 +6105,9 @@ class MainWindow(
             name=f"{item.name}_resampled",
             kind="resampled image",
         )
+        angles = "; a map of angles: nearest pixels" if is_angle_map(item.stack) else ""
         self.statusBar().showMessage(
-            f"Resampled {item.name} as {saved.name} ({target_shape})."
+            f"Resampled {item.name} as {saved.name} ({target_shape}{angles})."
         )
 
     def _selected_single_reference_item(
@@ -7111,7 +7124,7 @@ class MainWindow(
             function_name="rotate_stack",
             angle_degrees_counterclockwise=float(angle),
             vertical_flip=bool(flip_y),
-            interpolation="linear",
+            interpolation=interpolation_for(item.stack),
             outside_value="NaN",
             source_shape=list(item.stack.data.shape),
             result_shape=list(result.data.shape),

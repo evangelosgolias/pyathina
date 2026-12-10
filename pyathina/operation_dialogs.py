@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
+from pyathina.image_operations import angle_period, is_angle_map, is_xmld_phase, period_text
 from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
@@ -265,11 +266,12 @@ class BinningDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Image Binning - {stack.name}")
         layout = QVBoxLayout(self)
+        # Lines of their own, not wrapped: Qt counts too little height for
+        # wrapping text, and a narrowed dialog squeezed its spin boxes.
         intro = QLabel(
-            "Choose integer block-averaging factors. Incomplete trailing "
-            "blocks are trimmed."
+            "Choose integer block-averaging factors.\n"
+            "Incomplete trailing blocks are trimmed."
         )
-        intro.setWordWrap(True)
         layout.addWidget(intro)
 
         form = QFormLayout()
@@ -288,6 +290,15 @@ class BinningDialog(QDialog):
                 spin.setToolTip("Z binning is unavailable for a single image.")
             self._spins[axis] = spin
             form.addRow(f"{axis.upper()} factor", spin)
+        if angle_period(stack) is not None:
+            kind = " (an XMLD phase: axes)" if is_xmld_phase(stack) else ""
+            self.lbl_angles = QLabel(
+                f"A map of angles{kind}: each bin takes\n"
+                f"the circular mean of its angles, over {period_text(stack)},\n"
+                "not the mean of the numbers."
+            )
+            set_label_role(self.lbl_angles, "hint")
+            form.addRow(self.lbl_angles)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(
@@ -309,11 +320,11 @@ class ResamplingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Image Resampling - {stack.name}")
         layout = QVBoxLayout(self)
+        # Lines of their own, not wrapped (see BinningDialog).
         intro = QLabel(
-            "Choose the target dimensions and interpolation method. Axis "
-            "start/end coordinates are preserved."
+            "Choose the target dimensions and interpolation method.\n"
+            "Axis start/end coordinates are preserved."
         )
-        intro.setWordWrap(True)
         layout.addWidget(intro)
 
         form = QFormLayout()
@@ -343,6 +354,17 @@ class ResamplingDialog(QDialog):
             self.cmb_method.findData(Preferences.load().interpolation)
         )
         form.addRow("Interpolation", self.cmb_method)
+        if is_angle_map(stack):
+            # Interpolated angles are wrong across the wrap.
+            self.cmb_method.setCurrentIndex(self.cmb_method.findData("nearest"))
+            self.cmb_method.setEnabled(False)
+            self.cmb_method.setToolTip("A map of angles takes the nearest pixel")
+            self.lbl_angles = QLabel(
+                "A map of angles: values from the nearest pixel,\n"
+                "as interpolated angles are wrong across the wrap."
+            )
+            set_label_role(self.lbl_angles, "hint")
+            form.addRow(self.lbl_angles)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(
