@@ -26,6 +26,7 @@ from pyathina.analysis import (
     analysis_metadata,
     ANALYSIS_METADATA_KEY,
     area_mask,
+    area_statistic,
     get_analysis_metadata,
     line_profile_data_array,
     line_roi_metadata,
@@ -1194,10 +1195,9 @@ class LiveProfilesMixin:
             geometry = {"type": "rectangle", "bounds": tuple(float(v) for v in roi)}
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         try:
-            # The same pixels as the profile itself: those whose centres lie
-            # in the area (every pixel the rectangle touched was taken here,
-            # so the comparison summed up to half as many pixels again).
-            # Complex data: the part its window shows.
+            # The same pixels as the profile itself (analysis.area_mask: a
+            # rectangle's every touched pixel, an ellipse's or polygon's
+            # centres inside). Complex data: the part its window shows.
             stack = self._values_stack(comparison)
             mask = area_mask(geometry, stack.x_coords, stack.y_coords)
             if not np.any(mask):
@@ -1205,10 +1205,10 @@ class LiveProfilesMixin:
                 return
             selected = np.asarray(stack.data)[:, mask]
             if mode == "mean":
-                profile = np.mean(selected, axis=1)
+                profile = area_statistic(selected, "mean")
                 label = "Comparison mean"
             else:
-                profile = np.sum(selected, axis=1)
+                profile = area_statistic(selected, "sum")
                 label = "Comparison sum"
         except (IndexError, KeyError, TypeError, ValueError):
             window.clear_comparison_profile()
@@ -1760,13 +1760,13 @@ class LiveProfilesMixin:
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             )
             if mode == "mean":
-                profile = np.mean(selected, axis=1)
+                profile = area_statistic(selected, "mean")
                 y_label = "Mean value"
                 title = "Mean value vs z"
                 statistic = "mean value"
                 export_name = "mean_value"
             else:
-                profile = np.sum(selected, axis=1)
+                profile = area_statistic(selected, "sum")
                 y_label = "Summed ROI intensity"
                 title = "Summed ROI intensity vs z"
                 statistic = "summed intensity"

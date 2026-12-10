@@ -301,7 +301,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.setSuffix(" px")
         self.spin_profile_width.setToolTip(
-            "Number of pixels averaged perpendicular to the profile line"
+            "The strip's full width: this many lines, 1 px apart across the\n"
+            "profile line, are averaged (1: the line alone).\n"
+            "Igor athina's line profile Sampling w is Width 2w + 1 here."
         )
         self.btn_reverse_line = ToolButton(
             "Reverse", "reverse",

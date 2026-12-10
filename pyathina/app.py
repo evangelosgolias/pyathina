@@ -1239,6 +1239,9 @@ class MainWindow(
         self.workspace.make_copy_requested.connect(
             self.make_experiment_copy
         )
+        self.workspace.make_copies_requested.connect(
+            self.make_experiment_copies
+        )
         self.workspace.combine_4d_requested.connect(self.combine_stacks_to_4d)
         self.workspace.rgb_composite_requested.connect(self.show_rgb_composite)
         self.workspace.combine_complex_requested.connect(
@@ -5312,21 +5315,43 @@ class MainWindow(
         )
 
     def make_experiment_copy(self, item_id: str) -> None:
-        try:
-            copied = self.experiment.make_copy(item_id)
-        except (KeyError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot make copy", str(exc))
+        self.make_experiment_copies([item_id])
+
+    def make_experiment_copies(self, item_ids: list[str]) -> None:
+        """Data Browser > Duplicate (⌘D) or Make a copy: an independent copy
+        of each dataset, beside it; the copies are selected after. Backups
+        are left out (a backup can only restore its source)."""
+        copies: list[ExperimentItem] = []
+        refused: list[str] = []
+        for item_id in item_ids:
+            try:
+                copied = self.experiment.make_copy(str(item_id))
+            except (KeyError, ValueError) as exc:
+                refused.append(str(exc))
+                continue
+            # A copy of a saved profile does not mark the image a second
+            # time over the original's mark: its On image starts off.
+            resolved = self._analysis_annotation(copied)
+            if resolved is not None and resolved[1].get("shown", False):
+                metadata, annotation = resolved
+                annotation["shown"] = False
+                self._store_analysis_metadata(copied, metadata)
+            copies.append(copied)
+        if not copies:
+            if refused:
+                QMessageBox.warning(self, "Cannot make copy", refused[0])
             return
-        # A copy of a saved profile does not mark the image a second time
-        # over the original's mark: its On image starts off.
-        resolved = self._analysis_annotation(copied)
-        if resolved is not None and resolved[1].get("shown", False):
-            metadata, annotation = resolved
-            annotation["shown"] = False
-            self._store_analysis_metadata(copied, metadata)
         self._mark_experiment_dirty("make_copy")
-        self._refresh_browser(select_id=copied.item_id)
-        self.statusBar().showMessage(f"Created independent copy {copied.name}.")
+        self._refresh_browser(select_id=copies[-1].item_id)
+        self.workspace.select_datasets([copied.item_id for copied in copies])
+        message = (
+            f"Created independent copy {copies[0].name}."
+            if len(copies) == 1
+            else f"Created {len(copies)} independent copies."
+        )
+        if refused:
+            message = message[:-1] + f"; {len(refused)} left out: {refused[0]}"
+        self.statusBar().showMessage(message)
 
     def make_stack_from_selected(self, item_ids: list[str]) -> None:
         stacked = self._make_stack_from_selected(
@@ -7387,7 +7412,10 @@ class MainWindow(
         )
 
     def unpack_active_stack_to_sources(self) -> None:
-        context = self._active_context()
+        # Complex stacks too: each source takes its layers as they are, and a
+        # real source given complex layers becomes complex (Igor athina's
+        # UnpackLayersToSources duplicates the layer over the source).
+        context = self._active_context(complex_ok=True)
         if context is None:
             return
         stack_item, _ = context
@@ -7397,6 +7425,19 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot unpack to source", str(exc))
             return
+        turning_complex = [
+            target.name
+            for target_id in assignments
+            if (target := self.experiment.get(target_id)) is not None
+            and complex_data.is_complex(stack_item.stack.data)
+            and not complex_data.is_complex(target.stack.data)
+        ]
+        complex_note = (
+            f"\n\n{len(turning_complex)} source(s) hold real values and become "
+            "complex, as the stack's layers are."
+            if turning_complex
+            else ""
+        )
         answer = QMessageBox.question(
             self,
             "Unpack to source",
@@ -7406,6 +7447,7 @@ class MainWindow(
                 f"'{stack_item.name}'?\n\n"
                 "Each source keeps its own x and y axes. "
                 "This operation does not create backups and cannot be undone."
+                f"{complex_note}"
             ),
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.Cancel,
@@ -7423,8 +7465,13 @@ class MainWindow(
             data = np.asarray(target.stack.data, dtype=dtype).copy()
             for source_layer, target_layer in layer_assignments:
                 data[target_layer] = stack_item.stack.data[source_layer]
-            result = target.stack.copy(deep=True)
-            result.data[...] = data
+            # A new array of that type (complex layers into a real source):
+            # the source's axes and metadata stay.
+            result = ImageStack.from_xarray(
+                target.stack.data_array.copy(deep=True, data=data),
+                name=target.stack.name,
+                source_path=target.stack.source_path,
+            )
             self._record_image_operation(
                 result,
                 stack_item,
@@ -9765,14 +9812,28 @@ class MainWindow(
             item_id in self._transient_auto_delete_pending
         )
         self._transient_auto_delete_pending.discard(item_id)
+        # A transient stack goes with its last window, as long as it keeps
+        # its generated name (renamed, it is kept), processed or not: drift
+        # correction made it "processed" and it, and its backup, stayed. A
+        # copy of it (Duplicate) is not transient and stays. One that drift
+        # correction is still working on stays too.
         remove_transient = (
             auto_delete_pending
             and item is not None
-            and item.kind == "transient stack"
             and self._is_transient_generated_name(item.name)
+            and not (
+                getattr(self, "_alignment_running", False)
+                and getattr(self, "_alignment_target_id", None) == item_id
+            )
         )
         if remove_transient:
+            backup = self.experiment.backup_for(item_id)
             removed = self.experiment.remove(item_id)
+            if backup is not None:
+                self._transient_auto_delete_pending.discard(backup.item_id)
+                for backup_window in self._stack_displays_for_item(backup.item_id):
+                    backup_window.close()
+                self.experiment.remove(backup.item_id)
             if self.active_window_id == item_id:
                 self.active_window_id = None
                 self.processing.set_active_target(None, None)
@@ -9780,8 +9841,9 @@ class MainWindow(
                 self._sync_processing_target()
             self._refresh_browser()
             if removed is not None:
+                with_backup = " and its backup" if backup is not None else ""
                 self.statusBar().showMessage(
-                    f"Deleted transient stack {removed.name}."
+                    f"Deleted transient stack {removed.name}{with_backup}."
                 )
             return
         if self.active_window_id == item_id:

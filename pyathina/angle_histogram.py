@@ -450,7 +450,7 @@ def area_record(item, geometry: dict) -> dict:
     stack = item.stack
     if geometry.get("type") == "rectangle":
         bounds = tuple(float(value) for value in geometry["bounds"])
-        # The pixels counted: those whose centres lie in the rectangle.
+        # The pixels counted: every pixel the rectangle touches (area_mask).
         pixels = mask_pixel_bounds(area_mask(geometry, stack.x_coords, stack.y_coords))
         return rectangular_roi_metadata(
             item, bounds, pixels or stack.physical_roi_to_pixel(bounds)

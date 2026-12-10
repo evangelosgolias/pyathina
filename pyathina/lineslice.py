@@ -145,6 +145,11 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.spin_profile_width.setRange(1, 200)
         self.spin_profile_width.setValue(self._profile_width)
         self.spin_profile_width.setSuffix(" px")
+        self.spin_profile_width.setToolTip(
+            "The strip's full width: this many lines, 1 px apart across the\n"
+            "line, are averaged in every layer (1: the line alone),\n"
+            "as Igor athina's plane profile Width (px)."
+        )
         self.btn_reverse_line = ToolButton(
             "Reverse", "reverse",
             tooltip="Swap Start and End for the current plane profile",

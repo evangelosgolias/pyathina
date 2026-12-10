@@ -7,6 +7,59 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **athina's icon** is an owl, Athena's bird. The Mac, Windows and Linux
+  apps have it, and so do athina's windows, the Dock and the taskbar when
+  athina is started with ``pyathina`` (Python's icon showed there).
+
+Changed
+~~~~~~~
+
+* **Duplicate** (⌘D, or **Make a copy**) copies every dataset selected in
+  the Data Browser, not only the current one; the copies are selected
+  after, and backups are left out. The menu says how many: **Make 3
+  copies**.
+* **Unpack to source** works with complex stacks. A real source given
+  complex layers becomes complex, as in Igor athina; the question says
+  which sources do.
+* **Rectangular areas** take every pixel the rectangle touches, as **ROI
+  stats**, **Crop**, **Partition** and Igor athina's Z profile do. They
+  took only the pixels whose centres lie inside, about a row and a column
+  fewer, so a Z profile's sum did not match ROI stats. This holds wherever
+  a rectangle drawn on the image is an area: the Z profile and its
+  comparison, the t profile and t–z map, Sum rules and spectrum-set areas,
+  the angle histogram, Spectral PCA, and STXM's I₀ and reference fit. A
+  rectangle drawn on pixel edges takes the same pixels as before; circles,
+  ellipses and polygons still take the pixels whose centres lie inside.
+* **t–z map, Sum:** a layer and chunk with no value in the region is NaN,
+  as with Mean; it was 0, which looked like no signal.
+* **Profile Width** (line, XPS and plane profiles): the tooltips and the
+  manual give Igor athina's widths. Its line profile's Sampling w and its
+  iXPS Width w average 2w + 1 lines, so they are Width 2w + 1 here; its
+  plane profile's Width is the same.
+
+Fixed
+~~~~~
+
+* **Z-profile with NaN pixels:** a pixel without a value in the area (an
+  empty corner of a rotated image, say) made the profile NaN on every
+  layer. The mean and the sum now leave such pixels out; a layer with no
+  value in the area shows NaN. The t profile already did.
+
+* **Export graphics:** a color wheel kept its size in points, so in a
+  figure smaller than the window (8 cm wide, say) it covered half the
+  image; it now keeps its share of the image, as the window shows it. A
+  scale bar's label, wider than its bar near the edge, was cut off by the
+  edge; it now moves inside.
+* **Transient stacks:** one that was processed, drift corrected say,
+  stayed when its window closed, and so did its backup. Both now go;
+  renamed, or copied with Duplicate, it stays.
+
 1.25.0 — 10 December 2026
 -------------------------
 

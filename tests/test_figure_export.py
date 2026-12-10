@@ -314,6 +314,34 @@ class ExportGraphicsTests(MainWindowTestCase):
             self.assertFalse(display.is_exporting_figure)
             self.assertFalse(display._suspend_contrast_updates)
 
+    def test_a_color_wheel_keeps_its_share_of_the_image(self) -> None:
+        # A wheel's radius is in screen pixels: an 8 cm figure of a larger
+        # window drew it at the same size in points over a smaller image,
+        # so it covered nearly half of it.
+        from pyathina.figure_export import laid_out
+
+        display = self._display(self._checkerboard(), size=(700, 600))
+        layer = display.viewer.drawing_layer
+        wheel_id = layer.add_color_wheel(-90.0, 90.0)
+        bar = layer.item(layer.add_scale_bar(2.0))
+        self.app.processEvents()
+        item = layer.item(wheel_id)
+        on_screen = item.outline_rect().width() / display.viewer.plot.vb.sceneBoundingRect().width()
+        settings = FigureSettings(width_pt=8 * CM, font_pt=8.0, square_pixels=True)
+        with laid_out(display.viewer, settings) as layout:
+            in_figure = item.outline_rect().width() / layout.plot.width()
+            self.assertLess(layout.plot.width(), display.viewer.plot.vb.sceneBoundingRect().width() + 1)
+            # The scale bar's label (text in points, wider than its bar
+            # here) stays inside the image.
+            area = layer.view_box.boundingRect()
+            self.assertGreaterEqual(bar._text_rect.left(), area.left() - 1e-6)
+            self.assertLessEqual(bar._text_rect.right(), area.right() + 1e-6)
+        self.assertAlmostEqual(in_figure, on_screen, delta=0.01)
+        self.assertEqual(layer.key_scale, 1.0)  # back as it was
+        self.assertAlmostEqual(
+            item.outline_rect().width() / display.viewer.plot.vb.sceneBoundingRect().width(), on_screen, delta=1e-6
+        )
+
     def test_text_size_in_points(self) -> None:
         display = self._display(self._checkerboard())
         sizes = {}

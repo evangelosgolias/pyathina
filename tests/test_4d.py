@@ -471,7 +471,9 @@ class ChunkOperationTests(unittest.TestCase):
         np.testing.assert_allclose(profile[:2], [100.5, 1101.0])  # y 0, x 0-1, layer 1
         self.assertTrue(np.isnan(profile[2]))
         np.testing.assert_allclose(image.data[0, :2], np.nansum(values[:2][:, :, mask], axis=2))
-        np.testing.assert_array_equal(image.data[0, 2], 0.0)  # nansum of nothing
+        # A sum of nothing is NaN, as the mean (it was 0: a chunk with no
+        # value in the region looked like one without signal).
+        self.assertTrue(np.isnan(image.data[0, 2]).all())
 
     def test_t_profile_and_tz_map(self) -> None:
         profile = chunks.t_profile(self.stack, self.mask, layer=2)

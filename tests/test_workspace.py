@@ -1024,6 +1024,61 @@ class WorkspaceTests(MainWindowTestCase):
             self.window.stack_display_windows,
         )
 
+    def test_processed_transient_stack_goes_with_its_backup_copies_stay(self) -> None:
+        # Drift correction made the stack "processed" and kept an _undo
+        # backup: neither went when the window closed.
+        first_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 3, 4)), name="first"))
+        second_id = self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), 2.0), name="second"))
+        self.window.make_transient_stack_from_selected([first_id, second_id])
+        transient = next(i for i in self.window.experiment.items() if i.kind == "transient stack")
+        display = self.window.stack_display_windows[transient.item_id]
+        self.assertTrue(self.window._ensure_processing_backup(transient, display))
+        transient.kind = "processed"
+        backup = self.window.experiment.backup_for(transient.item_id)
+        self.assertIsNotNone(backup)
+        # A copy (Duplicate) is no transient stack: it stays.
+        self.window.make_experiment_copies([transient.item_id])
+        copy = next(i for i in self.window.experiment.items() if i.kind == "copy")
+        display.close()
+        self.app.processEvents()
+        self.assertIsNone(self.window.experiment.get(transient.item_id))
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertIn("and its backup", self.window.statusBar().currentMessage())
+        self.assertIsNotNone(self.window.experiment.get(copy.item_id))
+        self.window.display_experiment_item(copy.item_id)
+        self.window.stack_display_windows[copy.item_id].close()
+        self.app.processEvents()
+        self.assertIsNotNone(self.window.experiment.get(copy.item_id))
+
+    def test_duplicate_copies_every_selected_dataset(self) -> None:
+        ids = [
+            self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), float(n)), name=f"scan_{n}"))
+            for n in range(3)
+        ]
+        display_id = ids[0]
+        self.window.display_experiment_item(display_id)
+        display = self.window.stack_display_windows[display_id]
+        self.window._ensure_processing_backup(self.window.experiment.get(display_id), display)
+        backup = self.window.experiment.backup_for(display_id)
+        self.window._refresh_browser()
+        workspace = self.window.workspace
+        workspace.select_datasets([*ids, backup.item_id])
+        self.assertEqual(set(workspace.selected_item_ids()), {*ids, backup.item_id})
+        # The menu says how many.
+        tree = workspace.data_tree
+        captured: list[str] = []
+        with patch.object(QMenu, "exec", new=lambda menu, *_a, **_k: captured.extend(a.text() for a in menu.actions())):
+            workspace._show_data_context_menu(tree.visualItemRect(workspace._browser_items[ids[0]]).center())
+        self.assertIn("Make 3 copies", captured)
+        workspace.duplicate_selected()  # ⌘D
+        copies = [i for i in self.window.experiment.items() if i.kind == "copy"]
+        self.assertEqual(len(copies), 3)
+        self.assertEqual(sorted(float(c.stack.data[0, 0, 0]) for c in copies), [0.0, 1.0, 2.0])
+        self.assertEqual(set(workspace.selected_item_ids()), {c.item_id for c in copies})
+        message = self.window.statusBar().currentMessage()
+        self.assertIn("Created 3 independent copies", message)
+        self.assertIn("1 left out", message)  # the backup
+
     def test_renamed_transient_stack_survives_display_close(self) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((1, 3, 4)), name="first")

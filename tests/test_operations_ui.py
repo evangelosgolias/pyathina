@@ -2511,6 +2511,37 @@ class OperationsUITests(MainWindowTestCase):
             "unpack_to_source",
         )
 
+    def test_unpack_a_complex_stack_to_its_sources(self) -> None:
+        complex_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 1.0 + 1.0j), name="wave one")
+        )
+        real_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 3, 4), 2.0, dtype=np.float32), name="real two")
+        )
+        stacked = self.window.experiment.stack_items([complex_id, real_id], name="complex stack")
+        self.assertTrue(np.iscomplexobj(stacked.stack.data))
+        stacked.stack.data[:] = np.stack([np.full((3, 4), 10.0 - 2.0j), np.full((3, 4), 3.0 + 4.0j)])
+        self.window._refresh_browser(select_id=stacked.item_id)
+        self.window.display_experiment_item(stacked.item_id)
+        self.window._set_active_window(stacked.item_id)
+        self.window.display_experiment_item(real_id)  # its window shows the change
+        self.window._set_active_window(stacked.item_id)
+        asked = []
+
+        def answer(_parent, _title, text, *_args):
+            asked.append(text)
+            return QMessageBox.StandardButton.Yes
+
+        with patch("pyathina.app.QMessageBox.question", side_effect=answer):
+            self.window.processing.btn_unpack_to_source.click()
+
+        self.assertIn("1 source(s) hold real values and become complex", asked[0])
+        np.testing.assert_allclose(self.window.experiment.get(complex_id).stack.data, 10.0 - 2.0j)
+        unpacked = self.window.experiment.get(real_id).stack
+        self.assertTrue(np.iscomplexobj(unpacked.data))
+        np.testing.assert_allclose(unpacked.data, 3.0 + 4.0j)
+        self.assertTrue(self.window.stack_display_windows[real_id].is_complex)
+
     def test_unpack_to_sources_whose_axes_differ(self) -> None:
         # Ptychography scans at other positions: a stack takes the first
         # image's axes, and the others refused to unpack ("Source 'w34'

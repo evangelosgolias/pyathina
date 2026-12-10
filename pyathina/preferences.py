@@ -370,7 +370,9 @@ class PreferencesDialog(QDialog):
         self.line_profile_width.setSuffix(" px")
         self.line_profile_width.setToolTip(
             "The width new line, XPS and plane profiles sample across their "
-            "line (Width in each window)"
+            "line (Width in each window): this many lines, 1 px apart.\n"
+            "Igor athina's line profile Sampling w and iXPS Width w are "
+            "2w + 1 here; its plane profile Width is the same."
         )
         form.addRow(self.point_trace)
         form.addRow("Z-profile statistic", self.zprofile_statistic)

@@ -336,8 +336,8 @@ class ComplexToolWindowTests(MainWindowTestCase):
         self.display.viewer.set_roi(2.3, 3.6, 5.0, 4.0)
         self.window.plot_z_profile()
         profile = self.window.z_profile_window
-        # The pixels whose centres lie in the rectangle, their phase here.
-        expected = np.angle(self.values[:, 4:8, 3:8]).astype(np.float64).mean(axis=(1, 2))
+        # Every pixel the rectangle touches (2.3..7.3, 3.6..7.6), their phase.
+        expected = np.angle(self.values[:, 4:9, 2:8]).astype(np.float64).mean(axis=(1, 2))
         np.testing.assert_allclose(profile._y, expected, rtol=1e-6)
         record = profile._analysis_metadata["parameters"]["complex_part"]
         self.assertEqual(record["part"], "phase")

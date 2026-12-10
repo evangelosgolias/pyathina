@@ -73,7 +73,10 @@ shows pixels when you expect micrometres.
 
 **Width** is the width of the sampling strip in **pixels**, perpendicular
 to the line. Width 1 samples the centre line; larger widths average parallel
-samples across the strip. This can reduce noise but also mix adjacent features.
+samples across the strip, 1 px apart. This can reduce noise but also mix
+adjacent features. Igor athina's line profile **Sampling** w and its iXPS
+**Width** w average 2w + 1 lines: they are Width 2w + 1 here. Its plane
+profile's **Width (px)** is the same as here.
 It does not change the drawn curve's thickness. **Reverse** changes the direction
 of an ordinary spatial line profile.
 
@@ -95,6 +98,12 @@ The same area is sampled in each layer. **Mean value** reports average intensity
 inside it; **Summed ROI intensity** reports its total. Increasing area can improve
 averaging, but can also mix different structures. Sums increase with the number
 of selected pixels, so keep area consistent when comparing total signals.
+
+A rectangle takes every pixel it touches, as **ROI stats**, **Crop** and Igor
+athina's Z profile do; a circle, an ellipse or a polygon takes the pixels whose
+centres lie inside. Pixels without a value (NaN, as in the empty corners of a
+rotated image) are left out of the mean and the sum; a layer with no value in
+the area shows NaN.
 
 The horizontal axis uses actual Z coordinates: energy, time, angle, or layer
 index according to the dataset. Moving through layers changes the current-layer

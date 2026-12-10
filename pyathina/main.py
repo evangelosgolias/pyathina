@@ -16,7 +16,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
-from pyathina import complex_data, qt_gc, updates
+from pyathina import app_icon, complex_data, qt_gc, updates
 from pyathina.diagnostics import configure_logging, install_exception_hooks
 from pyathina.preferences import Preferences
 from pyathina.settings import app_settings, migrate_legacy_names
@@ -99,6 +99,7 @@ def main() -> None:
     install_exception_hooks()
     configure_plot_theme()
     app = QApplication(sys.argv)
+    app_icon.install(app)  # the owl on athina's windows, Dock and taskbar
     qt_gc.install()  # garbage collection in the GUI thread only
     complex_data.install_cast_guard()  # no imaginary part dropped quietly
     preferences = Preferences.load()

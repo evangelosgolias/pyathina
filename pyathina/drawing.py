@@ -1026,13 +1026,19 @@ class DrawingItem(pg.GraphicsObject):
             point.y() - float(self.style["line_width"]) / 2.0
             - _BAR_OUTLINE - _LABEL_GAP
         )
-        self._text_rect = QRectF(
-            left + length / 2.0 - width / 2.0, bottom - height, width, height
-        )
+        # Centred over the bar, but inside the view: a label wider than its
+        # bar near the edge (text keeps its size in points, so in a figure
+        # smaller than the window, say) was cut off by the edge.
+        x = left + length / 2.0 - width / 2.0
+        area = QRectF(self.layer.view_box.boundingRect())
+        if area.width() > width:
+            x = min(max(x, area.left()), area.right() - width)
+        self._text_rect = QRectF(x, bottom - height, width, height)
 
     def _layout_color_wheel(self) -> None:
         point = self._points[0]
-        side = 2.0 * float(self.record["radius"])
+        # key_scale: an exported figure keeps the wheel's share of the image.
+        side = 2.0 * float(self.record["radius"]) * float(self.layer.key_scale)
         anchor_x, anchor_y = self.record["anchor"]
         self._wheel_rect = QRectF(
             point.x() - anchor_x * side, point.y() - anchor_y * side, side, side
@@ -1918,6 +1924,11 @@ class DrawingLayer(QObject):
         # bars and wheels go in the corners of its visible part.
         self.image_rect: Callable[[], QRectF | None] | None = None
         self._color_source = None  # the image's HistogramLUTItem
+        # Color wheels are drawn this many times their radius: 1 on screen;
+        # an exported figure sets it so that a wheel keeps its share of the
+        # image (its radius is in screen pixels, and the figure's image is
+        # smaller or larger than the window's). See figure_export.laid_out.
+        self.key_scale = 1.0
         # () -> the FoVRot of the image's metadata (degrees) or None: for
         # color wheels of lab angles on a camera image.
         self.fov_rotation_source: Callable[[], float | None] | None = None

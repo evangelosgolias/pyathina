@@ -262,6 +262,8 @@ class WorkspaceDock(QWidget):
     backup_item_requested = pyqtSignal(str)
     restore_backup_requested = pyqtSignal(str)
     make_copy_requested = pyqtSignal(str)
+    # Duplicate (⌘D) and Make a copy: every dataset selected, in tree order.
+    make_copies_requested = pyqtSignal(list)
     make_stack_requested = pyqtSignal(list)
     combine_4d_requested = pyqtSignal(list)
     rgb_composite_requested = pyqtSignal(list)
@@ -1925,7 +1927,32 @@ class WorkspaceDock(QWidget):
         self._emit_for_selected_item(self.restore_backup_requested)
 
     def _emit_make_copy_selected(self) -> None:
-        self._emit_for_selected_item(self.make_copy_requested)
+        item_ids = self.selected_item_ids()
+        if not item_ids and self.selected_item_id():
+            item_ids = [self.selected_item_id()]
+        if item_ids:
+            self.make_copies_requested.emit(item_ids)
+
+    def select_datasets(self, item_ids) -> None:
+        """Select these datasets (and only these), the last one current, the
+        folders on the way to them expanded."""
+        rows = [self._browser_items.get(str(item_id)) for item_id in item_ids]
+        rows = [row for row in rows if row is not None]
+        if not rows:
+            return
+        self.reveal_item(rows[-1])
+        self.data_tree.setCurrentItem(
+            rows[-1],
+            0,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        for row in rows[:-1]:
+            parent = row.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            row.setSelected(True)
 
     def _emit_make_stack_selected(self) -> None:
         item_ids = self.selected_item_ids()
@@ -2115,6 +2142,15 @@ class WorkspaceDock(QWidget):
                 and selected_item is not None
                 and self._experiment.backup_for(node_id) is not None
             )
+            # Make a copy: of every dataset selected, backups left out.
+            copyable = [
+                copied for copied in (
+                    self._experiment.get(item_id) for item_id in self.selected_item_ids()
+                )
+                if copied is not None and copied.kind != "backup"
+            ] if self._experiment is not None else []
+            copies_label = f"Make {len(copyable)} copies" if len(copyable) > 1 else "Make a copy"
+            copies_enabled = bool(copyable) or (selected_item is not None and not is_backup)
             analysis_metadata = (
                 get_analysis_metadata(selected_item)
                 if selected_item is not None
@@ -2227,9 +2263,9 @@ class WorkspaceDock(QWidget):
                         enabled=restore_enabled,
                     ),
                     DataBrowserMenuAction(
-                        "Make a copy",
+                        copies_label,
                         self._emit_make_copy_selected,
-                        enabled=selected_item is not None and not is_backup,
+                        enabled=copies_enabled,
                     ),
                     DataBrowserMenuAction(
                         "Make stack",

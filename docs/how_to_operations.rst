@@ -167,8 +167,10 @@ Profile graph windows
    profile settings are kept with the experiment.
 
 ``Width``
-   Sets the sampling width for line, plane, and XPS profiles. This is a data
-   sampling width, not a plotted-line style.
+   Sets the sampling width for line, plane, and XPS profiles: this many lines,
+   1 px apart, are averaged. This is a data sampling width, not a plotted-line
+   style. Igor athina's line profile Sampling w and iXPS Width w are Width
+   2w + 1 here (:doc:`profilers`).
 
 ``Reverse``
    Reverses ordinary spatial line profiles. XPS profiles keep their calibrated
@@ -346,7 +348,9 @@ Processing operations
    Writes each layer of a stack back into the image it came from, after
    drift correction for instance. The source needs the stack's size in
    pixels and keeps its own x and y axes, as in Igor athina. It overwrites
-   the sources without a backup (it asks first).
+   the sources without a backup (it asks first). Complex stacks unpack as
+   well; a real source given complex layers becomes complex, as in Igor
+   athina (the question says which).
 
 ``Restore``
    Restores the selected processed dataset from its backup.

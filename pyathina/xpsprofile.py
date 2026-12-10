@@ -208,6 +208,11 @@ class XPSProfileWindow(LineProfileWindow):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("XPS profile")
+        self.spin_profile_width.setToolTip(
+            "The strip's full width: this many lines, 1 px apart across the\n"
+            "XPS line, are averaged (1: the line alone).\n"
+            "Igor athina's iXPS Width w is Width 2w + 1 here."
+        )
         self.btn_reverse_line.hide()
         # The XPS energy axis has its own scale tool.
         self.btn_scale_line.hide()

@@ -10,7 +10,6 @@ All functions return new stacks and leave their input unchanged.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Sequence
 from copy import deepcopy
 
@@ -274,13 +273,12 @@ def _region_mask(stack: ImageStack, mask: np.ndarray) -> np.ndarray:
 
 
 def _region_statistic(values: np.ndarray, statistic: str) -> np.ndarray:
-    """Mean (or sum) over the last axis, the region's pixels; NaN ignored
-    (an all-NaN mean is NaN)."""
-    if str(statistic).casefold() == "sum":
-        return np.nansum(values, axis=-1)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN: NaN
-        return np.nanmean(values, axis=-1)
+    """Mean (or sum) over the last axis, the region's pixels, NaN pixels
+    skipped; NaN where none has a value (a sum of none was 0). The same
+    rule as the Z-profile (analysis.area_statistic)."""
+    from pyathina.analysis import area_statistic
+
+    return area_statistic(values, statistic)
 
 
 def _region_by_chunk(

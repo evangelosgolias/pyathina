@@ -74,3 +74,4 @@ include = ["pyathina*"]
 
 [tool.setuptools.package-data]
 "pyathina.xps_sources" = ["*.ibw"]
+"pyathina.app_icon" = ["*.png"]

@@ -100,11 +100,14 @@ chunks**.
 **t profile**
    The mean (or sum) of the selected region on the layer shown, for every
    chunk (below). **Plot > t profile (4D)** and **Plot > t–z map (4D)** do
-   the same.
+   the same. The region takes its pixels as a Z profile does; pixels
+   without a value (NaN) are left out, and a chunk with none in the region
+   gives NaN.
 
 **t–z map**
    The mean (or sum) of the selected region for every layer and chunk, as one
-   image: x is z (energy), y is t (``<name>_tz``).
+   image: x is z (energy), y is t (``<name>_tz``). NaN pixels are left out as
+   in the t profile.
 
 **Combine stacks → 4D**
    Joins the stacks selected in the Data Browser, as **Combine into 4D…**

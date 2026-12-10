@@ -13,6 +13,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import ExperimentItem
+from pyathina.models import _coord_edges
 from pyathina.models import ImageStack
 
 
@@ -180,10 +181,52 @@ def mask_pixel_bounds(mask) -> tuple[int, int, int, int] | None:
     )
 
 
+def area_statistic(values, statistic: str = "mean") -> np.ndarray:
+    """Mean (or ``"sum"``) over the last axis, an area's pixels, for the
+    Z-profile and the 4D t-profile. NaN pixels are skipped (the empty
+    corners of a rotated image, say: they made the Z-profile NaN on every
+    layer); where none has a value the result is NaN. Real values are
+    summed in float64; complex values stay complex."""
+    values = np.asarray(values)
+    if not np.iscomplexobj(values):
+        values = values.astype(np.float64, copy=False)
+    valid = ~np.isnan(values)
+    count = valid.sum(axis=-1)
+    total = np.where(valid, values, 0.0).sum(axis=-1)
+    if str(statistic).casefold() != "sum":
+        total = total / np.where(count > 0, count, 1)
+    return np.where(count > 0, total, np.nan)
+
+
+def _overlaps(coords: np.ndarray, low: float, high: float) -> bool:
+    """Whether a span overlaps the image along one axis at all."""
+    edges = _coord_edges(coords)
+    return bool(max(edges[0], edges[-1]) > low and min(edges[0], edges[-1]) < high)
+
+
+def _touched(coords: np.ndarray, low: float, high: float) -> np.ndarray:
+    """The pixels along one axis whose cells (between the pixel edges) a
+    span from ``low`` to ``high`` overlaps; one pixel at least."""
+    edges = _coord_edges(coords)
+    lower = np.minimum(edges[:-1], edges[1:])
+    upper = np.maximum(edges[:-1], edges[1:])
+    touched = (upper > low) & (lower < high)
+    if not touched.any() and coords.size:
+        # Narrower than a pixel, on a boundary: the pixel nearest the middle.
+        touched[int(np.argmin(np.abs(coords - 0.5 * (low + high))))] = True
+    return touched
+
+
 def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
     """The pixels (rows = y, columns = x) inside an area: a saved Z
     profile's geometry or an image window's selection, on the image's x
-    and y coordinates. ValueError for a geometry that is not an area."""
+    and y coordinates. ValueError for a geometry that is not an area.
+
+    A rectangle takes every pixel it touches (strictly: not a pixel whose
+    edge it only meets), as athina's ROI stats, Crop and Partition do and as Igor athina's Z-profile does (it rounds the edges to the
+    nearest pixel centres); the Z-profile here once took only the pixels
+    whose centres lie inside, about a row and a column fewer. Ellipses and
+    polygons take the pixels whose centres lie inside."""
     x_coords = np.asarray(x_coords, dtype=np.float64)
     y_coords = np.asarray(y_coords, dtype=np.float64)
     shape = (y_coords.size, x_coords.size)
@@ -201,7 +244,14 @@ def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
         x0, x1 = sorted((x, x + width))
         y0, y1 = sorted((y, y + height))
         if kind in {"rectangle", "rectangular_roi"}:
-            return (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
+            if not (x_coords.size and y_coords.size):
+                return np.zeros(shape, dtype=bool)
+            rows = _touched(y_coords, y0, y1)
+            columns = _touched(x_coords, x0, x1)
+            # Only where the rectangle overlaps the image at all.
+            if not (_overlaps(x_coords, x0, x1) and _overlaps(y_coords, y0, y1)):
+                return np.zeros(shape, dtype=bool)
+            return rows[:, np.newaxis] & columns[np.newaxis, :]
         rx = max((x1 - x0) / 2.0, np.finfo(float).eps)
         ry = max((y1 - y0) / 2.0, np.finfo(float).eps)
         cx = (x0 + x1) / 2.0

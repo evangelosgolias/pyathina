@@ -130,7 +130,8 @@ resolution you choose, whatever the size of the window on screen. The
 figure shows the image as the window does (the area zoomed to, contrast,
 colormap, drawings and annotations, :ref:`drawing`) with its axes. The
 window is laid out again at the export size, so text keeps its size in
-points.
+points; a color wheel keeps its share of the image, as in the window, and a
+scale bar's label stays inside the image.
 
 .. figure:: _static/manual/export-graphics.png
    :alt: The Export graphics dialog for a close-up of an image.

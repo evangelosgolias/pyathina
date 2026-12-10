@@ -189,6 +189,14 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
     axes = [_axis_state(axis) for axis in _axis_items(viewer)]
     auto_button = viewer.plot.autoBtn
     auto_button_shown = auto_button is not None and auto_button.isVisible()
+    drawing = getattr(viewer, "drawing_layer", None)
+    # Screen pixels per data unit in the window: color wheels keep their
+    # share of the image in the figure.
+    window_plot, window_view = vb.sceneBoundingRect(), vb.viewRect()
+    window_scale = (
+        window_plot.width() / window_view.width() if window_view.width() else 0.0,
+        window_plot.height() / window_view.height() if window_view.height() else 0.0,
+    )
     try:
         if auto_button is not None:
             auto_button.hide()
@@ -223,6 +231,14 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
                     break
                 height = max(1.0, wanted)
                 _lay_out(viewer, width, height)
+        if drawing is not None and all(window_scale):
+            # The image's size in the figure over its size in the window.
+            plot = vb.sceneBoundingRect()
+            scale_x = plot.width() / (area.width() * window_scale[0])
+            scale_y = plot.height() / (area.height() * window_scale[1])
+            if scale_x > 0.0 and scale_y > 0.0:
+                drawing.key_scale = math.sqrt(scale_x * scale_y)
+                drawing.relayout()
         yield FigureLayout(
             width=width,
             height=height,
@@ -231,6 +247,8 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
             screen_dpi=dpi,
         )
     finally:
+        if drawing is not None:
+            drawing.key_scale = 1.0
         for state in axes:
             _restore_axis(state)
         viewer.hist.setVisible(histogram_shown)
@@ -249,6 +267,8 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
             vb.enableAutoRange(x=auto_range[0], y=auto_range[1])
         if auto_button is not None:
             auto_button.setVisible(auto_button_shown)
+        if drawing is not None:
+            drawing.relayout()
 
 
 def _lay_out(viewer, width: float, height: float) -> None:

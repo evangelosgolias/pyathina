@@ -737,7 +737,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "browser_duplicate",
-                "Duplicate selected dataset",
+                "Duplicate selected datasets",
                 self.workspace.duplicate_selected,
                 "Data Browser",
                 browser_focus,

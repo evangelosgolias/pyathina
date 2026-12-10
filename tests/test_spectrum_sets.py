@@ -13,6 +13,7 @@ import math
 import os
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,6 +34,7 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     PROFILE_OPERATION_METADATA_KEY,
     area_mask,
+    area_statistic,
     get_analysis_metadata,
     z_profile_data_array,
 )
@@ -192,6 +194,54 @@ class SetModelTests(unittest.TestCase):
         self.assertTrue(triangle[1, 1] and not triangle[5, 7])
         with self.assertRaises(ValueError):
             area_mask({"type": "line_roi"}, x, y)
+
+    def test_a_rectangle_takes_every_pixel_it_touches(self) -> None:
+        # The pixels of ROI stats, Crop and Partition (ImageStack.
+        # physical_roi_to_pixel, its own code): a pixel counts when the
+        # rectangle overlaps it, not when it only meets its edge.
+        rng = np.random.default_rng(11)
+        for y_range in ((0.0, 2.75), (2.75, 0.0)):  # y up and y down
+            stack = ImageStack(np.zeros((1, 12, 16)), name="grid").with_linear_axis_ranges(
+                x_range=(0.0, 3.75), y_range=y_range
+            )
+            x, y = stack.x_coords, stack.y_coords
+            rectangles = [
+                tuple(rng.uniform(-0.6, 4.0, 4) * (1.0, 0.75, 0.5, 0.5)) for _ in range(300)
+            ] + [
+                (0.125, 0.375, 0.5, 0.25),  # on pixel edges
+                (0.375, 0.125, 0.0, 0.0),  # a point on an edge
+                (1.0, 1.0, 0.05, 0.05),  # inside one pixel
+                (-2.0, -2.0, 1.0, 1.0),  # outside
+                (-1.0, -1.0, 9.0, 9.0),  # around the image
+            ]
+            for rect in rectangles:
+                with self.subTest(y_range=y_range, rect=rect):
+                    mask = area_mask({"type": "rectangle", "bounds": list(rect)}, x, y)
+                    x0, y0, width, height = stack.physical_roi_to_pixel(rect)
+                    expected = np.zeros_like(mask)
+                    expected[y0:y0 + height, x0:x0 + width] = True
+                    np.testing.assert_array_equal(mask, expected)
+
+    def test_area_statistic_skips_nan_pixels(self) -> None:
+        rng = np.random.default_rng(4)
+        values = rng.normal(size=(6, 9))
+        values[1, 2] = values[1, 7] = np.nan  # two pixels without a value
+        values[3] = np.nan  # a layer with none
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no 'mean of empty slice'
+            mean = area_statistic(values, "mean")
+            total = area_statistic(values, "sum")
+            complex_mean = area_statistic(values * (1.0 + 2.0j), "mean")
+        kept = [0, 1, 2, 4, 5]
+        np.testing.assert_allclose(mean[kept], [np.mean(row[~np.isnan(row)]) for row in values[kept]])
+        np.testing.assert_allclose(total[kept], [np.sum(row[~np.isnan(row)]) for row in values[kept]])
+        self.assertTrue(np.isnan(mean[3]) and np.isnan(total[3]))
+        self.assertTrue(np.iscomplexobj(complex_mean))
+        np.testing.assert_allclose(complex_mean[kept], mean[kept] * (1.0 + 2.0j))
+        self.assertTrue(np.isnan(complex_mean[3]))
+        # Integers: summed in float64, no overflow.
+        big = np.full((1, 4), 2**62, dtype=np.int64)
+        self.assertEqual(area_statistic(big, "sum")[0], 4.0 * 2**62)
 
 
 class RepeatTests(unittest.TestCase):

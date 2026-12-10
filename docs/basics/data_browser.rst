@@ -62,11 +62,18 @@ Everyday actions
        fill light up while you drag
      -
    * - Duplicate
-     - Select a dataset
+     - Select one dataset or several (right-click > **Make a copy**, or
+       **Make 3 copies**); the copies are selected after. Backups are left
+       out
      - ⌘D
    * - Combine images into a stack
      - **Actions > Make stack**
      - ⇧⌘M
+   * - Combine images into a stack for a look
+     - Right-click > **Make transient stack**: ``ath_tr_stack``, which goes,
+       with its backup, when its last window closes, also after processing
+       such as drift correction. Rename it, or make a copy, to keep it
+     -
    * - Combine stacks into 4D data
      - Right-click > **Combine into 4D…** (:doc:`four_d`)
      -
