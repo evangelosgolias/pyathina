@@ -7,6 +7,26 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Arrow map:** zoomed in, a change such as ``Show grid`` or a new grid
+  offset left the old arrows on the screen, shifted, so that they seemed
+  to move and turn, and the grid did not show. The blocks were averaged
+  again each time; the screen now shows the new arrows.
+* **Arrow map** on the Mac: the dialog squeezed its rows (spin boxes at
+  half their height, flat buttons, the colour as an empty box), and
+  ``Show grid`` and ``Anticlockwise`` lost their last letter. The status
+  now has room for its lines, in short ones; its tooltip has it all.
+* **Arrow map:** ``Centre`` locked the grid's offsets. It now sets them
+  once, and they stay yours to change.
+* **Arrow map:** a saved graph or the experiment's layout, recreated in a
+  window whose arrow map dialog was open, left the dialog showing its
+  previous settings; its next change brought those back.
+
 1.24.0 — 10 December 2026
 -------------------------
 

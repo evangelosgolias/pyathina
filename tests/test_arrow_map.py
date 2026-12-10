@@ -293,7 +293,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(blocks.uniformity[:, 2], 1.0 / 3.0, atol=1e-6)
         np.testing.assert_allclose(blocks.angle[:, 2], 60.0, atol=1e-4)
         self.assertEqual(self.display.arrow_count, 4 * 4)
-        self.assertIn("4 hidden", dialog.lbl_status.text())
+        self.assertIn("4 blocks hidden", dialog.lbl_status.text())
         # 16 px: 2 × 2 blocks, the last 8 px at the right left out; the
         # right blocks hold 4 columns at 60° (weight 2) and 12 at −30°
         # (weight 1): 8·e^(i120°) + 12·e^(−i60°) = 4·e^(−i60°) → −30°, 4/20.
@@ -303,7 +303,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(blocks.angle[:, 0], 60.0, atol=1e-4)
         np.testing.assert_allclose(blocks.angle[:, 1], -30.0, atol=1e-4)
         np.testing.assert_allclose(blocks.uniformity[:, 1], 0.2, atol=1e-6)
-        self.assertIn("No arrows on 8 px at the right.", dialog.lbl_status.text())
+        self.assertIn("Off the grid: right 8 px.", dialog.lbl_status.text())
 
     def test_a_renamed_xmld_phase_finds_its_amplitude_by_the_fit(self) -> None:
         self.window.rename_experiment_item(self.phase_id, "domains")
@@ -326,10 +326,9 @@ class ArrowMapWindowTests(MainWindowTestCase):
         # From the corner, the blocks at x 16…31 px straddle the wall at 20.
         blocks = self.window._arrow_map_field(self.display, dialog.settings())
         self.assertAlmostEqual(float(blocks.uniformity[0, 1]), 0.2, places=6)
-        # Centred: 8 px left over, 4 at each side: the blocks (x 4…19 and
+        # Centre: 8 px left over, 4 at each side: the blocks (x 4…19 and
         # 20…35 px) lie in one domain each.
         dialog.btn_grid_centre.click()
-        self.assertFalse(dialog.spin_grid_x.isEnabled())
         self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (4, 0))
         blocks = self.window._arrow_map_field(self.display, dialog.settings())
         self.assertEqual(blocks.offset, (4, 0))
@@ -337,17 +336,19 @@ class ArrowMapWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(blocks.angle[:, 0], 60.0, atol=1e-4)
         np.testing.assert_allclose(blocks.angle[:, 1], -30.0, atol=1e-4)
         self.assertEqual(self.display.arrow_count, 4)
-        self.assertIn("No arrows on 4 px at the left and 4 px at the right.", dialog.lbl_status.text())
-        # Centre keeps up with the block: 8 px blocks leave nothing over.
-        dialog.spin_block.setValue(8)
-        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (0, 0))
-        # Off again: the offset stays, to change by hand, less than a block.
-        dialog.spin_block.setValue(16)
-        dialog.btn_grid_centre.click()
-        self.assertTrue(dialog.spin_grid_x.isEnabled())
-        self.assertEqual(dialog.settings().grid_x, 4)
+        self.assertIn("Off the grid: left 4, right 4 px.", dialog.lbl_status.text())
+        # The offsets Centre set stay editable.
+        self.assertTrue(dialog.spin_grid_x.isEnabled() and dialog.spin_grid_y.isEnabled())
         dialog.spin_grid_x.setValue(6)
         self.assertEqual(self.window._arrow_map_field(self.display, dialog.settings()).offset, (6, 0))
+        self.assertIn("Off the grid: left 6, right 2 px.", dialog.lbl_status.text())
+        # A smaller block keeps the offset under a block; Centre again
+        # centres for it (8 px blocks leave nothing over).
+        dialog.spin_block.setValue(8)
+        self.assertEqual(dialog.spin_grid_x.value(), 6)
+        dialog.btn_grid_centre.click()
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (0, 0))
+        dialog.spin_grid_x.setValue(6)
         dialog.spin_block.setValue(4)
         self.assertEqual(dialog.spin_grid_x.value(), 3)
         # Show grid: the block borders, columns + 1 and rows + 1 lines, the
@@ -375,6 +376,122 @@ class ArrowMapWindowTests(MainWindowTestCase):
         # Settings saved before the grid existed start at the corner.
         old = ArrowMapSettings.from_dict({"angle_item_id": self.phase_id, "block": 8})
         self.assertEqual((old.grid_x, old.grid_y, old.grid_centred, old.show_grid), (0, 0, False, False))
+        # Kept centred by 1.24.0: drawn centred, then plain offsets.
+        centred = dict(state["arrow_map"], block=16, grid_x=0, grid_y=0, grid_centred=True)
+        self.window._restore_image_window_state(self.display, dict(state, arrow_map=centred))
+        self.assertEqual(self.display.arrow_map_settings["grid_centred"], False)
+        self.assertEqual((self.display.arrow_map_settings["grid_x"], self.display.arrow_map_settings["grid_y"]), (4, 0))
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (4, 0))
+
+    def _picture(self) -> np.ndarray:
+        """The plot of the image window as painted now (RGB)."""
+        self.app.processEvents()
+        image = self.display.viewer.grab().toImage()
+        image = image.convertToFormat(image.Format.Format_RGB32)
+        bits = image.constBits()
+        bits.setsize(image.sizeInBytes())
+        rows = np.frombuffer(bits, np.uint8).reshape(image.height(), image.bytesPerLine() // 4, 4)
+        return rows[..., :3].astype(np.int64).copy()
+
+    def test_a_zoomed_in_view_shows_the_arrows_of_now(self) -> None:
+        # Qt kept the arrows as pixels; with only part of them in view it
+        # showed the old picture after a change, shifted: Show grid made the
+        # arrows move and turn, and drew no grid.
+        from PyQt6.QtWidgets import QGraphicsItem
+
+        dialog = self.open()
+        dialog.spin_block.setValue(4)
+        view = self.display.viewer.plot.vb
+        view.setRange(xRange=(0.1, 0.2), yRange=(0.1, 0.2), padding=0)
+        self._picture()  # painted, and kept
+        item = self.display.arrow_map_item
+        for change in (
+            lambda: dialog.chk_show_grid.setChecked(True),
+            lambda: dialog.spin_grid_x.setValue(2),
+            lambda: view.translateBy(x=0.013, y=-0.007),
+            lambda: view.translateBy(x=-0.031, y=0.022),
+        ):
+            change()
+            kept = self._picture()
+            item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+            item.update()
+            fresh = self._picture()
+            item.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+            item.update()
+            self._picture()
+            self.assertLess(float(np.abs(kept - fresh).mean()), 0.5)
+        self.assertGreater(item.grid_lines(), 0)
+
+    def test_rows_keep_their_height_whatever_the_status(self) -> None:
+        # Qt counted too little height for the wrapping status in its padded
+        # box and squeezed the rows above (on the Mac: spin boxes 11 px of
+        # 21, flat buttons). The status has fixed room now.
+        from PyQt6.QtWidgets import QFormLayout
+
+        dialog = self.open()
+        form = dialog.layout().itemAt(0).layout()
+        height = dialog.lbl_status.height()
+        dialog.set_status(
+            "11002 arrows · 4874 blocks hidden (uniformity < 0.50 or few pixels).\n"
+            "Off the grid: left 1, right 1, top 1, bottom 1 px.\n"
+            "No units: read as radians (values within ±2π). " * 2
+        )
+        dialog.resize(dialog.minimumSizeHint())
+        self.app.processEvents()
+        self.assertEqual(dialog.lbl_status.height(), height)  # the window does not grow
+        for row in range(form.rowCount()):
+            field = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
+            self.assertGreaterEqual(field.geometry().height(), field.minimumSize().height(), row)
+        self.assertIn("read as radians", dialog.lbl_status.toolTip())  # the full text
+
+    def test_presets_keyboard_offsets_and_colour(self) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QColor
+        from PyQt6.QtTest import QTest
+
+        dialog = self.open()
+        # A preset button sets the block and draws again.
+        next(b for b in dialog.block_buttons.buttons() if b.text() == "8").click()
+        self.assertEqual(dialog.spin_block.value(), 8)
+        self.assertEqual(self.display.arrow_count, 4 * 4)  # the straddling column hidden
+        self.assertEqual([b.text() for b in dialog.block_buttons.buttons() if b.isChecked()], ["8"])
+        # An offset typed and entered averages the moved grid.
+        line = dialog.spin_grid_x.lineEdit()
+        dialog.spin_grid_x.setFocus()
+        line.selectAll()
+        QTest.keyClicks(line, "4")
+        QTest.keyClick(line, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(self.display.arrow_map_settings["grid_x"], 4)
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertEqual(blocks.offset, (4, 0))
+        np.testing.assert_allclose(blocks.uniformity, 1.0, atol=1e-6)  # 4…11, …, 20…27: one domain each
+        # One colour: the chip shows the colour chosen, and so do the arrows.
+        index = dialog.cmb_colour.findData("single")
+        dialog.cmb_colour.setCurrentIndex(index)
+        before = dialog.btn_colour.icon().pixmap(dialog.btn_colour.iconSize()).toImage().pixelColor(13, 7)
+        with patch("pyathina.arrow_map.QColorDialog.getColor", return_value=QColor("#ff8000")):
+            dialog.btn_colour.click()
+        after = dialog.btn_colour.icon().pixmap(dialog.btn_colour.iconSize()).toImage().pixelColor(13, 7)
+        self.assertNotEqual(before.name(), after.name())
+        self.assertEqual(after.name(), "#ff8000")
+        self.assertEqual(self.display.arrow_map_settings["colour"], "#ff8000")
+        # By angle: no colour to choose.
+        dialog.cmb_colour.setCurrentIndex(dialog.cmb_colour.findData("angle"))
+        self.assertFalse(dialog.btn_colour.isEnabled())
+
+    def test_rows_fill_the_dialog(self) -> None:
+        # On the Mac a form keeps rows at their size hint, and a check box at
+        # the end of a row was cut there ("Show gric", "Anticlockwis").
+        from PyQt6.QtWidgets import QFormLayout
+
+        dialog = self.open()
+        form = dialog.layout().itemAt(0).layout()
+        self.assertEqual(form.fieldGrowthPolicy(), QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for check in (dialog.chk_show_grid, dialog.chk_anticlockwise):
+            row = check.parentWidget()
+            self.assertLessEqual(check.geometry().right(), row.width())
+            self.assertGreater(row.width(), row.sizeHint().width())
 
     def test_save_export_copy_and_remove(self) -> None:
         dialog = self.open()

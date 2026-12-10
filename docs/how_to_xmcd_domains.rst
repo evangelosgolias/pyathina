@@ -171,8 +171,9 @@ Arrow map
 
 Which way the domains point, as arrows on the image. **Operations >
 Magnetism > Domains > Arrow map** (or **⌘K**, "arrow") opens the arrow map
-of the front image window, beside it. Every change draws at once. The
-arrows stay when the dialog closes; the button opens it again.
+of the front image window, beside it. Every change, the grid's offset too,
+averages the blocks again and draws at once. The arrows stay when the
+dialog closes; the button opens it again.
 
 .. figure:: _static/manual/arrow-map.png
    :alt: An amplitude map with the arrows of its XMLD phase map, and the Arrow map dialog.
@@ -212,11 +213,11 @@ wall or in noise.
    Where the blocks start: ``Offset x`` and ``y``, in pixels from the
    top-left corner, less than a block. The pixels outside the grid, fewer
    than a block at each side, get no arrow; the status says how many.
-   ``Centre`` splits the pixels left over evenly between the sides, and
-   keeps doing so when the block changes; turn it off to adjust the offset
-   from there. Moving the grid by half a block shows whether a short or
-   hidden arrow marks a wall or a block that straddles one. ``Show grid``
-   draws the block borders on the image.
+   ``Centre`` sets the offsets that split the pixels left over evenly
+   between the sides; change them from there as you like (after a new
+   block size, press it again). Moving the grid by half a block shows
+   whether a short or hidden arrow marks a wall or a block that straddles
+   one. ``Show grid`` draws the block borders on the image.
 
 ``Weight``
    Pixels count by the value of this map, the XMLD amplitude say, so weak,

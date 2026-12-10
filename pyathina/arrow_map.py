@@ -29,8 +29,8 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QGraphicsItem,
@@ -73,6 +73,8 @@ COLOUR_BINS = 64
 PATH_ARROWS = 1024
 # Heads smaller than this on the screen (px) are filled without smoothing.
 SMOOTH_HEAD_PX = 5.0
+# Lines the dialog's status always has room for.
+STATUS_LINES = 4
 
 
 @dataclass
@@ -449,9 +451,17 @@ class ArrowMapItem(pg.GraphicsObject):
         self._bounds = QRectF()
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setZValue(12)
-        # Painted once per zoom and kept as pixels in between: panning,
-        # cursors and ROIs moving over many arrows do not paint them again.
+        # Kept as pixels while the view stands still: cursors and ROIs moving
+        # over many arrows do not paint them again. (A pan or zoom starts a
+        # fresh picture: viewTransformChanged.)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+    def viewTransformChanged(self) -> None:  # noqa: N802 (pyqtgraph API)
+        """The view moved or zoomed: a fresh picture. Qt scrolls the cached
+        one when only part of the item is in view, and that scrolled picture
+        came out wrong after a few pans."""
+        super().viewTransformChanged()
+        self._fresh_cache()
 
     def setExportMode(self, export, opts=None) -> None:  # noqa: N802 (pyqtgraph API)
         """Exported figures (PDF, SVG, bitmaps) paint the arrows anew, as
@@ -461,10 +471,20 @@ class ArrowMapItem(pg.GraphicsObject):
             QGraphicsItem.CacheMode.NoCache if export else QGraphicsItem.CacheMode.DeviceCoordinateCache
         )
 
+    def _fresh_cache(self) -> None:
+        """Qt's device-coordinate cache, when only part of the item is in
+        view, kept its old picture, shifted, once the item's bounds changed
+        (new arrows, Show grid): arrows moved and turned and the grid did
+        not show. A new picture starts a new cache."""
+        if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
+            self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+            self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
     def set_arrows(self, arrows: Arrows, *, line_width: float, outline: bool, grid=None) -> None:
         """Draw ``arrows``; ``grid``: the block borders (x and y, axis
         units) to show under them, or None."""
         self.prepareGeometryChange()
+        self._fresh_cache()
         chunks = []
         low_x = low_y = np.inf
         high_x = high_y = -np.inf
@@ -532,6 +552,7 @@ class ArrowMapItem(pg.GraphicsObject):
 
     def clear(self) -> None:
         self.prepareGeometryChange()
+        self._fresh_cache()
         self._chunks = []
         self._grid = None
         self.arrow_count = 0
@@ -651,6 +672,19 @@ def csv_text(blocks: BlockField, settings: ArrowMapSettings, *, x_units: str, y_
 
 
 # ------------------------------------------------------------------ dialog
+def colour_chip(colour: QColor, size: QSize) -> QIcon:
+    """A swatch of ``colour`` with a thin edge, as a button's icon."""
+    pixmap = QPixmap(size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(QPen(QColor(0, 0, 0, 110), 1.0))
+    painter.setBrush(QBrush(colour))
+    painter.drawRoundedRect(QRectF(0.5, 0.5, size.width() - 1.0, size.height() - 1.0), 3.0, 3.0)
+    painter.end()
+    return QIcon(pixmap)
+
+
 class ArrowMapDialog(QDialog):
     """The arrow map of one image window: every change redraws at once
     (layout A, opened from Operations > Magnetism > Arrow map)."""
@@ -673,8 +707,13 @@ class ArrowMapDialog(QDialog):
         self.setModal(False)
         self.setWindowTitle(f"Arrow map — {target_name}")
         self._updating = False
+        self._image_shape: tuple[int, int] | None = None  # (rows, columns), for Centre
         outer = QVBoxLayout(self)
         form = QFormLayout()
+        # Rows as wide as the dialog. (On the Mac a form keeps each row at
+        # its size hint, and a check box at the end of a row draws a few
+        # pixels past its layout size there: "Show grid" lost its "d".)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
         self.cmb_angles = QComboBox()
         self.cmb_angles.setToolTip(
@@ -709,11 +748,15 @@ class ArrowMapDialog(QDialog):
         for size in BLOCK_PRESETS:
             button = QPushButton(str(size))
             button.setCheckable(True)
-            button.setFixedWidth(44)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked=False, size=size: self.spin_block.setValue(size))
             self.block_buttons.addButton(button, size)
             layout.addWidget(button)
+        # One width for all, the widest any needs (a fixed 44 px was too
+        # narrow for the Mac's buttons).
+        widest = max(button.sizeHint().width() for button in self.block_buttons.buttons())
+        for button in self.block_buttons.buttons():
+            button.setFixedWidth(widest)
         layout.addStretch()
         form.addRow("Block", block_row)
 
@@ -731,11 +774,12 @@ class ArrowMapDialog(QDialog):
                 "(less than a block)"
             )
         self.btn_grid_centre = QPushButton("Centre")
-        self.btn_grid_centre.setCheckable(True)
         self.btn_grid_centre.setToolTip(
-            "Keep the grid centred: the pixels left over, fewer than a block, "
-            "split evenly between the sides, whatever the block"
+            "Set the offsets that centre the grid: the pixels left over, fewer "
+            "than a block, split evenly between the sides (the offsets stay "
+            "editable)"
         )
+        self.btn_grid_centre.clicked.connect(self._centre_grid)
         self.chk_show_grid = QCheckBox("Show grid")
         self.chk_show_grid.setToolTip("Faint lines at the block borders on the image")
         layout.addWidget(QLabel("Offset x"))
@@ -783,8 +827,10 @@ class ArrowMapDialog(QDialog):
         self.cmb_colour = QComboBox()
         for mode in COLOUR_MODES:
             self.cmb_colour.addItem(COLOUR_TEXT[mode], mode)
+        # A colour chip on an ordinary button (a style sheet background
+        # showed as an empty box on the Mac).
         self.btn_colour = QPushButton()
-        self.btn_colour.setFixedWidth(40)
+        self.btn_colour.setIconSize(QSize(26, 14))
         self.btn_colour.setToolTip("The colour of the arrows (One colour)")
         self.btn_colour.clicked.connect(self._choose_colour)
         layout.addWidget(self.cmb_colour)
@@ -833,17 +879,27 @@ class ArrowMapDialog(QDialog):
         form.addRow("Angle", angle_row)
         outer.addLayout(form)
 
+        # The status and the hint wrap. Qt counts too little height for
+        # wrapping text in a padded box, and the controls above were
+        # squeezed for it (small spin boxes, flat buttons on the Mac). So
+        # they get fixed room: the status STATUS_LINES short lines (its full
+        # text is also its tooltip), the hint what it takes at a width
+        # narrower than the dialog's least.
         self.lbl_status = QLabel()
         self.lbl_status.setWordWrap(True)
+        self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         set_label_role(self.lbl_status, "panel")
+        self.lbl_status.setFixedHeight(
+            STATUS_LINES * self.lbl_status.fontMetrics().lineSpacing() + 2 * (8 + 1) + 4
+        )
         outer.addWidget(self.lbl_status)
         hint = QLabel(
-            "Each arrow is the circular mean of its block (weighted, if a "
-            "weight is chosen); its uniformity is 1 inside a domain and near 0 "
-            "on a wall."
+            "An arrow is the circular mean of its block (weighted, if a weight "
+            "is chosen). Uniformity: 1 inside a domain, near 0 on a wall."
         )
         hint.setWordWrap(True)
         set_label_role(hint, "hint")
+        hint.setMinimumHeight(hint.heightForWidth(360))
         outer.addWidget(hint)
         buttons = QGridLayout()
         self.btn_save = QPushButton("Save as datasets…")
@@ -866,6 +922,14 @@ class ArrowMapDialog(QDialog):
         self.btn_close.setToolTip("Close this window; the arrows stay")
         close_row.addWidget(self.btn_close)
         outer.addLayout(close_row)
+        # Text is never cut. On the Mac, layouts place check boxes and radio
+        # buttons by a rectangle narrower than the one they draw their text
+        # in, so a row's least width left the end of "Show grid" out: they
+        # are laid out by their whole rectangle, and keep their text's width.
+        for widget in [*self.findChildren(QCheckBox), *self.findChildren(QRadioButton)]:
+            widget.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            widget.setMinimumWidth(widget.sizeHint().width())
+        self.btn_grid_centre.setMinimumWidth(self.btn_grid_centre.sizeHint().width())
         # Enter in a field only sets its value: no button is the default.
         # (Qt made the colour swatch, the first button in the focus chain,
         # the default, so Enter opened the colour dialog.)
@@ -889,7 +953,7 @@ class ArrowMapDialog(QDialog):
             self.spin_offset,
         ):
             spin.valueChanged.connect(self._emit_changed)
-        for check in (self.chk_hide, self.chk_anticlockwise, self.chk_show_grid, self.btn_grid_centre):
+        for check in (self.chk_hide, self.chk_anticlockwise, self.chk_show_grid):
             check.toggled.connect(self._emit_changed)
         self.btn_save.clicked.connect(self.save_requested)
         self.btn_csv.clicked.connect(self.csv_requested)
@@ -946,11 +1010,10 @@ class ArrowMapDialog(QDialog):
             ):
                 with signals_blocked(spin):
                     spin.setValue(value)
-            with signals_blocked(self.chk_hide, self.chk_anticlockwise, self.chk_show_grid, self.btn_grid_centre):
+            with signals_blocked(self.chk_hide, self.chk_anticlockwise, self.chk_show_grid):
                 self.chk_hide.setChecked(settings.hide)
                 self.chk_anticlockwise.setChecked(settings.anticlockwise)
                 self.chk_show_grid.setChecked(settings.show_grid)
-                self.btn_grid_centre.setChecked(settings.grid_centred)
             self._colour = QColor(settings.colour)
             self._sync_controls()
         finally:
@@ -973,12 +1036,27 @@ class ArrowMapDialog(QDialog):
             anticlockwise=self.chk_anticlockwise.isChecked(),
             grid_x=int(self.spin_grid_x.value()),
             grid_y=int(self.spin_grid_y.value()),
-            grid_centred=self.btn_grid_centre.isChecked(),
             show_grid=self.chk_show_grid.isChecked(),
         )
 
     def set_status(self, text: str) -> None:
         self.lbl_status.setText(text)
+        self.lbl_status.setToolTip(text)
+
+    def set_image_shape(self, rows: int, columns: int) -> None:
+        """The image's size in pixels, for Centre."""
+        self._image_shape = (int(rows), int(columns))
+
+    def _centre_grid(self) -> None:
+        """Offsets that split the pixels left over between the sides."""
+        if self._image_shape is None:
+            return
+        x, y = grid_origin(
+            ArrowMapSettings(block=int(self.spin_block.value()), grid_centred=True),
+            self._image_shape,
+        )
+        self.show_grid_origin(x, y)
+        self._emit_changed()
 
     def show_grid_origin(self, x: int, y: int) -> None:
         """The offset the grid takes (centred: worked out for the image)."""
@@ -990,15 +1068,13 @@ class ArrowMapDialog(QDialog):
         size = int(self.spin_block.value())
         for button in self.block_buttons.buttons():
             button.setChecked(self.block_buttons.id(button) == size)
-        single = self.cmb_colour.currentData() == "single"
-        self.btn_colour.setEnabled(single)
-        self.btn_colour.setStyleSheet(f"background: {self._colour.name()};" if single else "")
+        self.btn_colour.setEnabled(self.cmb_colour.currentData() == "single")
+        self.btn_colour.setIcon(colour_chip(self._colour, self.btn_colour.iconSize()))
         self.spin_threshold.setEnabled(self.chk_hide.isChecked())
         # An offset of a block or more is the same grid: less than a block.
         for spin in (self.spin_grid_x, self.spin_grid_y):
             with signals_blocked(spin):
                 spin.setMaximum(max(0, size - 1))
-            spin.setEnabled(not self.btn_grid_centre.isChecked())
 
     def _period_toggled(self, checked: bool) -> None:
         if checked:

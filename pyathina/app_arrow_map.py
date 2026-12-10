@@ -3,6 +3,8 @@ image window, and the arrows it draws there (see pyathina.arrow_map)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import xarray as xr
 from PyQt6.QtWidgets import QMessageBox
@@ -100,6 +102,7 @@ class ArrowMapMixin:
         dialog.remove_requested.connect(lambda window=window: self._remove_arrow_map(window))
         window.closed.connect(lambda *_args, key=key: self._close_arrow_map_dialog(key))
         self._arrow_map_dialogs[key] = dialog
+        dialog.set_image_shape(*window.stack.shape2d)
         place_beside(dialog, window)
         dialog.show()
         self._apply_arrow_map(window, settings)
@@ -150,8 +153,8 @@ class ArrowMapMixin:
         if _units_of(item):
             return ""
         if self._arrow_map_unit(item) == "radians":
-            return f"'{item.name}' has no units; read as radians (its values lie within ±2π)."
-        return f"'{item.name}' has no units; read as degrees."
+            return "No units: read as radians (values within ±2π)."
+        return "No units: read as degrees."
 
     def _default_arrow_map_settings(self, item, window, angle_choices, weight_choices) -> ArrowMapSettings:
         """The window's own dataset when it holds angles, else the first
@@ -253,6 +256,13 @@ class ArrowMapMixin:
     def _apply_arrow_map(self, window, settings: ArrowMapSettings) -> None:
         """Draw the arrows of ``settings`` on ``window`` and say how many."""
         dialog = self._arrow_map_dialog_for(window)
+        if dialog is not None:
+            dialog.set_image_shape(*window.stack.shape2d)
+            if dialog.settings() != settings:
+                # Drawn from elsewhere (a saved graph, the layout): the
+                # dialog shows these, or its next change would put back its
+                # own.
+                dialog.set_settings(settings)
         try:
             blocks = self._arrow_map_field(window, settings)
         except ValueError as exc:
@@ -261,6 +271,14 @@ class ArrowMapMixin:
             if dialog is not None:
                 dialog.set_status(str(exc))
             return
+        if settings.grid_centred:
+            # Kept centred in 1.24.0: now the offsets that centre it, which
+            # Centre sets and leaves to change.
+            settings = replace(
+                settings, grid_x=blocks.offset[0], grid_y=blocks.offset[1], grid_centred=False
+            )
+            if dialog is not None:
+                dialog.set_settings(settings)
         arrows = self._arrow_map_arrows(window, settings, blocks)
         if arrows.count > MAX_ARROWS:
             window.clear_arrow_map(keep_settings=True)
@@ -277,30 +295,29 @@ class ArrowMapMixin:
         )
         self._watch_arrow_map_window(window)
         if dialog is not None:
-            if settings.grid_centred:  # the offset Centre works out
-                dialog.show_grid_origin(*blocks.offset)
-            status = self._arrow_map_status(arrows, blocks, settings)
+            lines = self._arrow_map_status(arrows, blocks, settings)
             note = self._arrow_map_unit_note(self.experiment.get(settings.angle_item_id))
-            dialog.set_status(f"{status} {note}" if note else status)
+            dialog.set_status("\n".join(lines + ([note] if note else [])))
 
     @staticmethod
-    def _arrow_map_status(arrows, blocks, settings: ArrowMapSettings) -> str:
-        size = f"{blocks.block}×{blocks.block} px blocks"
-        text = f"{arrows.count} arrows · {size} · {arrows.hidden} hidden"
-        if settings.hide:
-            text += f" (uniformity < {settings.threshold:.2f}, or too few pixels)"
+    def _arrow_map_status(arrows, blocks, settings: ArrowMapSettings) -> list[str]:
+        """Short lines (the dialog has room for four): arrows drawn and
+        blocks hidden, and the pixels off the grid at each side."""
+        first = f"{arrows.count} arrows"
+        if arrows.hidden:
+            why = f"uniformity < {settings.threshold:.2f} or few pixels" if settings.hide else "too few pixels"
+            first += f" · {arrows.hidden} blocks hidden ({why})"
+        lines = [first + "."]
         left, top = blocks.offset
         right, bottom = blocks.left_out
         sides = [
-            f"{count} px at the {side}"
+            f"{side} {count}"
             for count, side in ((left, "left"), (right, "right"), (top, "top"), (bottom, "bottom"))
             if count
         ]
         if sides:
-            text += ". No arrows on " + (
-                sides[0] if len(sides) == 1 else ", ".join(sides[:-1]) + " and " + sides[-1]
-            )
-        return text + "."
+            lines.append("Off the grid: " + ", ".join(sides) + " px.")
+        return lines
 
     def _watch_arrow_map_window(self, window) -> None:
         """Arrows of a stack follow its layer."""
@@ -346,7 +363,7 @@ class ArrowMapMixin:
                 self._apply_arrow_map(window, values)
                 if dialog is not None:
                     dialog.set_settings(values)
-                    dialog.set_status(dialog.lbl_status.text() + " The weight map is gone: no weight.")
+                    dialog.set_status("The weight map is gone: no weight.\n" + dialog.lbl_status.text())
         for key, dialog in list(self._arrow_map_dialogs.items()):
             window = self._stack_display_for_key(key)
             if window is None or not dialog.isVisible():
