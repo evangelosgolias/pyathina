@@ -841,7 +841,11 @@ amplitude_display.show()
 window._set_active_window(amplitude_id, amplitude_display)
 window.processing.btn_arrow_map.click()
 arrow_dialog = window._arrow_map_dialog_for(amplitude_display)
-arrow_dialog.resize(470, 470)
+# 16 px blocks on a centred grid, with its borders shown.
+arrow_dialog.spin_block.setValue(16)
+arrow_dialog.btn_grid_centre.setChecked(True)
+arrow_dialog.chk_show_grid.setChecked(True)
+arrow_dialog.resize(470, 500)
 capture_beside(
     "arrow-map",
     (amplitude_display, arrow_dialog),
@@ -849,9 +853,15 @@ capture_beside(
     [
         (1, arrow_dialog.cmb_angles, "Angles", "The angle map and its period: 180° double arrows, 360° arrows."),
         (1, arrow_dialog.spin_block, "Block", "One arrow per block: the circular mean of its N × N pixels."),
+        (1, arrow_dialog.btn_grid_centre, "Grid", "Where the blocks start, or centred; Show grid draws their borders."),
         (1, arrow_dialog.cmb_weight, "Weight and length", "Weak pixels count less; mixed blocks get short arrows, or none."),
         (0, (amplitude_display.viewer, QPoint(150, 60)), "Arrows", "On the image, in the colour of their angle."),
-        (1, arrow_dialog.lbl_status, "Status", "Arrows drawn and hidden, and the pixels left out."),
+        (
+            1,
+            (arrow_dialog.lbl_status, QPoint(arrow_dialog.lbl_status.width() - 16, arrow_dialog.lbl_status.height() - 12)),
+            "Status",
+            "Arrows drawn and hidden, and the pixels left out.",
+        ),
     ],
 )
 arrow_dialog.close()

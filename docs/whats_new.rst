@@ -7,6 +7,28 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Arrow map grid:** the grid of blocks can start where you choose
+  (``Offset x`` and ``y``, in pixels) or be centred, the pixels left over
+  split evenly between the sides; ``Show grid`` draws the block borders on
+  the image. See :ref:`arrow-map`.
+
+Fixed
+~~~~~
+
+* **Arrow map:** small blocks of a large image drew nothing: at most 40 000
+  arrows were drawn, fewer than 4 px blocks of a 1024 × 1024 image make
+  (65 536). Now up to 300 000 are, and many arrows draw much faster.
+* **Arrow map:** with ``One colour`` chosen, Enter in a field opened the
+  colour dialog. Enter now only sets the value.
+* **Arrow map:** View All (the view's auto range) took in a margin around
+  the arrows, beyond the image.
+
 1.23.0 — 10 December 2026
 -------------------------
 

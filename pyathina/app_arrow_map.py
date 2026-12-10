@@ -19,6 +19,7 @@ from pyathina.arrow_map import (
     block_field,
     csv_text,
     drawing_records,
+    grid_origin,
     pixel_size,
     to_degrees,
 )
@@ -236,6 +237,7 @@ class ArrowMapMixin:
             weight=weight,
             x_coords=window.stack.x_coords,
             y_coords=window.stack.y_coords,
+            offset=grid_origin(settings, degrees.shape),
         )
 
     def _arrow_map_arrows(self, window, settings: ArrowMapSettings, blocks):
@@ -268,9 +270,15 @@ class ArrowMapMixin:
                     f"{arrows.count} arrows are too many to draw: take larger blocks."
                 )
             return
-        window.show_arrow_map(arrows, settings.to_dict())
+        window.show_arrow_map(
+            arrows,
+            settings.to_dict(),
+            grid=(blocks.x_edges, blocks.y_edges) if settings.show_grid else None,
+        )
         self._watch_arrow_map_window(window)
         if dialog is not None:
+            if settings.grid_centred:  # the offset Centre works out
+                dialog.show_grid_origin(*blocks.offset)
             status = self._arrow_map_status(arrows, blocks, settings)
             note = self._arrow_map_unit_note(self.experiment.get(settings.angle_item_id))
             dialog.set_status(f"{status} {note}" if note else status)
@@ -281,14 +289,17 @@ class ArrowMapMixin:
         text = f"{arrows.count} arrows · {size} · {arrows.hidden} hidden"
         if settings.hide:
             text += f" (uniformity < {settings.threshold:.2f}, or too few pixels)"
+        left, top = blocks.offset
         right, bottom = blocks.left_out
         sides = [
             f"{count} px at the {side}"
-            for count, side in ((right, "right"), (bottom, "bottom"))
+            for count, side in ((left, "left"), (right, "right"), (top, "top"), (bottom, "bottom"))
             if count
         ]
         if sides:
-            text += ". No arrows on the last " + " and ".join(sides)
+            text += ". No arrows on " + (
+                sides[0] if len(sides) == 1 else ", ".join(sides[:-1]) + " and " + sides[-1]
+            )
         return text + "."
 
     def _watch_arrow_map_window(self, window) -> None:
@@ -384,6 +395,7 @@ class ArrowMapMixin:
             "angle_source": angle.name,
             "block": blocks.block,
             "period": blocks.period,
+            "grid_offset_px": [int(value) for value in blocks.offset],
         }
         saved = []
         for suffix, values, units in (

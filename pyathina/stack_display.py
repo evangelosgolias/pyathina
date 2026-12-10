@@ -810,18 +810,21 @@ class StackDisplayWindow(QMainWindow):
             defer_call(self, self._finish_display_restore, 0)
 
     # ------------------------------------------------------------ arrow map
-    def show_arrow_map(self, arrows, settings: dict) -> None:
+    def show_arrow_map(self, arrows, settings: dict, grid=None) -> None:
         """Draw the arrows of an arrow map (pyathina.arrow_map) over the
-        image; ``settings`` are kept with saved graphs and the layout."""
+        image; ``settings`` are kept with saved graphs and the layout;
+        ``grid``: the block borders to show (x and y, axis units), or None."""
         from pyathina.arrow_map import ArrowMapItem
 
         if self.arrow_map_item is None:
             self.arrow_map_item = ArrowMapItem()
-            self.viewer.plot.addItem(self.arrow_map_item)
+            # Not counted in the view's range (Auto range, fitting the image).
+            self.viewer.plot.addItem(self.arrow_map_item, ignoreBounds=True)
         self.arrow_map_item.set_arrows(
             arrows,
             line_width=float(settings.get("line_width", 2.0)),
             outline=settings.get("colour_mode") == "single",
+            grid=grid,
         )
         self.arrow_map_settings = dict(settings)
 

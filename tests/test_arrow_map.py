@@ -29,6 +29,7 @@ from pyathina.arrow_map import (
     block_field,
     csv_text,
     drawing_records,
+    grid_origin,
     pixel_size,
     to_degrees,
 )
@@ -101,6 +102,31 @@ class BlockFieldTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             block_field(values, period=360, block=9)
 
+    def test_grid_offset(self) -> None:
+        rng = np.random.default_rng(5)
+        theta = rng.uniform(-180.0, 180.0, (37, 45))
+        weight = rng.uniform(0.0, 2.0, (37, 45))
+        x = 3.0 + 0.25 * np.arange(45)
+        y = -1.0 + 0.5 * np.arange(37)
+        shifted = block_field(theta, period=360, block=8, weight=weight, x_coords=x, y_coords=y, offset=(3, 2))
+        # The same as the map without its first 3 columns and 2 rows.
+        cropped = block_field(
+            theta[2:, 3:], period=360, block=8, weight=weight[2:, 3:], x_coords=x[3:], y_coords=y[2:]
+        )
+        for name in ("angle", "uniformity", "weight", "x", "y"):
+            np.testing.assert_allclose(getattr(shifted, name), getattr(cropped, name), err_msg=name)
+        self.assertEqual((shifted.offset, shifted.left_out), ((3, 2), (2, 3)))
+        # Borders at pixel edges: half a pixel before pixels 3, 11, … (x)
+        # and 2, 10, … (y).
+        np.testing.assert_allclose(shifted.x_edges, 3.0 + 0.25 * (np.arange(6) * 8 + 2.5))
+        np.testing.assert_allclose(shifted.y_edges, -1.0 + 0.5 * (np.arange(5) * 8 + 1.5))
+        with self.assertRaises(ValueError):
+            block_field(theta, period=360, block=8, offset=(40, 0))
+        # Centred: 45 = 5·8 + 5 px → 2 at the left, 3 at the right; 37 alike.
+        self.assertEqual(grid_origin(ArrowMapSettings(block=8, grid_centred=True), (37, 45)), (2, 2))
+        # Set by hand: less than a block.
+        self.assertEqual(grid_origin(ArrowMapSettings(block=4, grid_x=9, grid_y=2), (37, 45)), (3, 2))
+
     def test_radians_and_pixel_size(self) -> None:
         np.testing.assert_allclose(to_degrees([np.pi / 2], "radians"), [90.0])
         np.testing.assert_allclose(to_degrees([45.0], "degrees"), [45.0])
@@ -170,6 +196,34 @@ class ArrowTests(unittest.TestCase):
         self.assertEqual(len(text), 5)
         self.assertEqual(text[1], "1.5,1.5,0,1,1,16,1")
 
+    def test_enter_in_a_field_only_sets_its_value(self) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QColor
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QPushButton
+
+        from pyathina.arrow_map import ArrowMapDialog
+
+        dialog = ArrowMapDialog(
+            "image", [("a", "phase (deg)")], [], ArrowMapSettings(angle_item_id="a", colour_mode="single")
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        self.app.processEvents()
+        self.assertEqual([b for b in dialog.findChildren(QPushButton) if b.isDefault()], [])
+        emitted = []
+        dialog.changed.connect(emitted.append)
+        with patch("pyathina.arrow_map.QColorDialog.getColor", return_value=QColor()) as picker:
+            dialog.spin_threshold.setFocus()
+            line = dialog.spin_threshold.lineEdit()
+            line.selectAll()
+            QTest.keyClicks(line, "0.7")
+            QTest.keyClick(line, Qt.Key.Key_Return)
+            self.app.processEvents()
+        picker.assert_not_called()
+        self.assertTrue(dialog.isVisible())
+        self.assertAlmostEqual(emitted[-1].threshold, 0.7)
+
     def test_settings_round_trip(self) -> None:
         settings = ArrowMapSettings(angle_item_id="a", period=180, block=8, colour_mode="single")
         self.assertEqual(ArrowMapSettings.from_dict(settings.to_dict()), settings)
@@ -223,6 +277,13 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertIn("80 arrows", dialog.lbl_status.text())
         # Pressing again brings the same dialog back.
         self.assertIs(self.open(), dialog)
+        # The arrows do not count in the view's range: View All shows the
+        # image (x −0.005 … 0.395 µm), not the arrows' margin.
+        view = self.display.viewer.plot.vb
+        view.autoRange(padding=0)
+        (x_low, x_high), (y_low, y_high) = view.viewRange()
+        self.assertGreaterEqual(x_low, -0.0051)
+        self.assertLessEqual(x_high, 0.3951)
         # 8 px: 4 × 5 blocks; the middle column (x 16…23 px) straddles the
         # wall: 60° (amplitude 2) and −30° (amplitude 1) are perpendicular
         # axes, opposite once doubled, so its uniformity is (2 − 1)/3 and
@@ -242,7 +303,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(blocks.angle[:, 0], 60.0, atol=1e-4)
         np.testing.assert_allclose(blocks.angle[:, 1], -30.0, atol=1e-4)
         np.testing.assert_allclose(blocks.uniformity[:, 1], 0.2, atol=1e-6)
-        self.assertIn("No arrows on the last 8 px at the right.", dialog.lbl_status.text())
+        self.assertIn("No arrows on 8 px at the right.", dialog.lbl_status.text())
 
     def test_a_renamed_xmld_phase_finds_its_amplitude_by_the_fit(self) -> None:
         self.window.rename_experiment_item(self.phase_id, "domains")
@@ -258,6 +319,62 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual(settings.angle_item_id, self.phase_id)
         self.assertEqual(settings.period, 180)
         self.assertEqual(settings.weight_item_id, self.amplitude_id)
+
+    def test_grid_offset_centre_and_show_grid(self) -> None:
+        dialog = self.open()
+        dialog.spin_block.setValue(16)
+        # From the corner, the blocks at x 16…31 px straddle the wall at 20.
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertAlmostEqual(float(blocks.uniformity[0, 1]), 0.2, places=6)
+        # Centred: 8 px left over, 4 at each side: the blocks (x 4…19 and
+        # 20…35 px) lie in one domain each.
+        dialog.btn_grid_centre.click()
+        self.assertFalse(dialog.spin_grid_x.isEnabled())
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (4, 0))
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertEqual(blocks.offset, (4, 0))
+        np.testing.assert_allclose(blocks.uniformity, 1.0, atol=1e-6)
+        np.testing.assert_allclose(blocks.angle[:, 0], 60.0, atol=1e-4)
+        np.testing.assert_allclose(blocks.angle[:, 1], -30.0, atol=1e-4)
+        self.assertEqual(self.display.arrow_count, 4)
+        self.assertIn("No arrows on 4 px at the left and 4 px at the right.", dialog.lbl_status.text())
+        # Centre keeps up with the block: 8 px blocks leave nothing over.
+        dialog.spin_block.setValue(8)
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (0, 0))
+        # Off again: the offset stays, to change by hand, less than a block.
+        dialog.spin_block.setValue(16)
+        dialog.btn_grid_centre.click()
+        self.assertTrue(dialog.spin_grid_x.isEnabled())
+        self.assertEqual(dialog.settings().grid_x, 4)
+        dialog.spin_grid_x.setValue(6)
+        self.assertEqual(self.window._arrow_map_field(self.display, dialog.settings()).offset, (6, 0))
+        dialog.spin_block.setValue(4)
+        self.assertEqual(dialog.spin_grid_x.value(), 3)
+        # Show grid: the block borders, columns + 1 and rows + 1 lines, the
+        # first half a pixel before the grid's first pixel.
+        dialog.chk_show_grid.setChecked(True)
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        self.assertEqual((blocks.columns, blocks.rows), (9, 8))
+        self.assertEqual(self.display.arrow_map_item.grid_lines(), 10 + 9)
+        x = self.display.stack.x_coords
+        self.assertAlmostEqual(float(blocks.x_edges[0]), float(x[3] - 0.5 * (x[1] - x[0])))
+        # Saved datasets: block centres on the shifted grid, offset recorded.
+        count = len(self.window.experiment.items())
+        dialog.btn_save.click()
+        saved = self.window.experiment.items()[count]
+        np.testing.assert_allclose(saved.stack.x_coords, 0.01 * (3 + np.arange(9) * 4 + 1.5), atol=1e-9)
+        self.assertEqual(saved.stack.data_array.attrs["pyathina_arrow_map"]["grid_offset_px"], [3, 0])
+        # Saved graphs keep the grid.
+        state = self.window._image_window_state(self.display)
+        self.assertEqual(state["arrow_map"]["grid_x"], 3)
+        self.assertTrue(state["arrow_map"]["show_grid"])
+        dialog.btn_remove.click()
+        self.assertEqual(self.display.arrow_map_item.grid_lines(), 0)
+        self.window._restore_image_window_state(self.display, state)
+        self.assertEqual(self.display.arrow_map_item.grid_lines(), 19)
+        # Settings saved before the grid existed start at the corner.
+        old = ArrowMapSettings.from_dict({"angle_item_id": self.phase_id, "block": 8})
+        self.assertEqual((old.grid_x, old.grid_y, old.grid_centred, old.show_grid), (0, 0, False, False))
 
     def test_save_export_copy_and_remove(self) -> None:
         dialog = self.open()
@@ -385,6 +502,27 @@ class ArrowMapWindowTests(MainWindowTestCase):
         field = self.window._arrow_map_field(display, settings)
         self.assertAlmostEqual(float(field.angle[0, 0]), 70.0, places=4)
         self.assertEqual(display.arrow_count, field.rows * field.columns)
+
+    def test_small_blocks_of_a_large_image_are_drawn(self) -> None:
+        # 600 × 600 px in 2 px blocks: 90 000 arrows (40 000 were the most
+        # drawn before, so 4 px blocks of a 1024 px image drew nothing).
+        rows, columns = np.indices((600, 600))
+        values = np.where(columns < 300, 30.0, -60.0) + 0.0 * rows
+        stack = ImageStack(values[np.newaxis].astype(np.float32), name="big_angle")
+        stack.data_array.attrs["units"] = "deg"
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.processing.btn_arrow_map.click()
+        dialog = self.window._arrow_map_dialog_for(display)
+        dialog.spin_block.setValue(2)
+        self.assertEqual(display.arrow_count, 300 * 300)
+        self.assertIn("90000 arrows", dialog.lbl_status.text())
+        # 1 px blocks: 360 000, more than are drawn; the status says so.
+        dialog.spin_block.setValue(1)
+        self.assertEqual(display.arrow_count, 0)
+        self.assertIn("too many to draw", dialog.lbl_status.text())
 
     def test_any_real_image_of_the_window_size_is_offered(self) -> None:
         item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 5, 6)), name="other"))

@@ -178,8 +178,8 @@ arrows stay when the dialog closes; the button opens it again.
    :alt: An amplitude map with the arrows of its XMLD phase map, and the Arrow map dialog.
    :width: 720px
 
-   (1) the angle map, (2) the block, (3) weight and length, (4) the arrows,
-   (5) what was drawn.
+   (1) the angle map, (2) the block, (3) the grid, (4) weight and length,
+   (5) the arrows on the grid's block borders, (6) what was drawn.
 
 One arrow per pixel cannot be read, so the angle map is cut into blocks of
 N × N pixels and each block gets one arrow at its centre: the *circular
@@ -205,10 +205,18 @@ wall or in noise.
    at 180°, weighted by the amplitude map of its fit.
 
 ``Block``
-   N pixels square: 4, 8, 16, 32 or any size. The blocks start at the
-   top-left corner; the last pixels at the right and bottom, fewer than a
-   block, get no arrow, and the status says how many. A block needs half
-   its pixels with an angle.
+   N pixels square: 4, 8, 16, 32 or any size. A block needs half its pixels
+   with an angle.
+
+``Grid``
+   Where the blocks start: ``Offset x`` and ``y``, in pixels from the
+   top-left corner, less than a block. The pixels outside the grid, fewer
+   than a block at each side, get no arrow; the status says how many.
+   ``Centre`` splits the pixels left over evenly between the sides, and
+   keeps doing so when the block changes; turn it off to adjust the offset
+   from there. Moving the grid by half a block shows whether a short or
+   hidden arrow marks a wall or a block that straddles one. ``Show grid``
+   draws the block borders on the image.
 
 ``Weight``
    Pixels count by the value of this map, the XMLD amplitude say, so weak,
@@ -245,7 +253,8 @@ and the experiment's layout keep them.
 ``Save as datasets…``
    Two small images on the grid of the block centres,
    ``<angles>_block<N>_angle`` (degrees) and
-   ``<angles>_block<N>_uniformity``, with the settings recorded.
+   ``<angles>_block<N>_uniformity``, with the settings and the grid's
+   offset recorded.
 
 ``Export CSV…``
    One line per block: x, y, angle (degrees), uniformity, mean weight,
