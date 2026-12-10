@@ -1116,6 +1116,8 @@ FLATTENING_METHODS = {
     "average",
     "median",
 }
+# Igor athina's kinds: subtract the background, or divide by it.
+FLATTENING_KINDS = ("additive", "multiplicative")
 IMAGE_FILTER_METHODS = {
     "average",
     "gaussian",
@@ -1267,15 +1269,22 @@ def remove_background_by_flattening(
     method: str,
     apply_all_layers: bool = True,
     current_index: int = 0,
+    kind: str = "additive",
 ) -> ImageStack:
     """Flatten slowly varying image background using a local filter.
 
-    Subtracts from each selected layer a background smoothed ``passes``
+    The background of each selected layer is the layer smoothed ``passes``
     times by a size x size filter, as Igor athina's Flatten: ``gaussian`` is
-    Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`)."""
+    Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`). ``kind``
+    ``"additive"`` subtracts it; ``"multiplicative"`` divides the layer by
+    it scaled to mean 1 (:func:`_divide_by_background`), for illumination
+    that varies across the image."""
     kernel_size = int(size)
     pass_count = int(passes)
     method_key = str(method).strip().casefold()
+    kind_key = str(kind).strip().casefold()
+    if kind_key not in FLATTENING_KINDS:
+        raise ValueError("Flattening must be additive or multiplicative.")
     if kernel_size < 1:
         raise ValueError("Flattening array size must be at least 1.")
     if kernel_size % 2 == 0:
@@ -1296,6 +1305,8 @@ def remove_background_by_flattening(
     for index in indices:
         image = data[index]
         finite = np.isfinite(image)
+        if not finite.any():
+            continue  # no value to flatten: the layer stays as it is
         background = _fill_nonfinite(image)
         for _ in range(pass_count):
             if method_key == "gaussian":
@@ -1312,11 +1323,36 @@ def remove_background_by_flattening(
                     size=kernel_size,
                     mode="nearest",
                 )
-        flattened = image - background
+        if kind_key == "multiplicative":
+            flattened = _divide_by_background(image, background, finite, index)
+        else:
+            flattened = image - background
         flattened[~finite] = np.nan
         data[index] = flattened
 
     return _stack_with_replaced_data(stack, data)
+
+
+def _divide_by_background(
+    image: np.ndarray,
+    background: np.ndarray,
+    finite: np.ndarray,
+    index: int,
+) -> np.ndarray:
+    """``image`` over its ``background`` scaled to mean 1, as Igor athina's
+    multiplicative Flatten: the mean is taken where the layer has values,
+    and pixels where the background is 0 or less become NaN. ValueError
+    when the background's mean is not positive (Igor athina refuses it
+    too)."""
+    mean = float(np.mean(background[finite]))
+    if not (np.isfinite(mean) and mean > 0.0):
+        raise ValueError(
+            f"Divide needs a background with a positive mean; that of layer "
+            f"{index} is {mean:.4g}. Use Subtract instead."
+        )
+    scaled = np.where(background > 0.0, background / mean, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return image / scaled
 
 
 def apply_image_filter(

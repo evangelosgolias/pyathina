@@ -7,6 +7,27 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Whole pixels** in drift correction: one tick above Automatic and Manual
+  drift correction moves layers by whole pixels, as Igor athina's drift
+  without sub-pixel shifts. The shifts found are rounded to the nearest
+  pixel and the values are copied, never interpolated, so every layer
+  keeps its noise and sharpness. It applies to automatic and manual
+  corrections and to **Apply saved**; rotation, scale and skew are off
+  while it is ticked. It takes the place of manual drift's **Subpixel
+  correction** (unticked, that becomes a ticked Whole pixels).
+* **Flatten, Divide:** Flatten's new **Background** choice divides each
+  layer by its background scaled to mean 1, as Igor athina's
+  multiplicative flatten, for illumination that varies across the image.
+  Pixels where the background is 0 or less become NaN, and a layer whose
+  background has a mean of 0 or less is refused. **Subtract** works as
+  before.
+
 1.26.0 — 10 December 2026
 -------------------------
 

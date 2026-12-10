@@ -94,6 +94,11 @@ class OperationsUITests(MainWindowTestCase):
             self.assertEqual(background.polynomial_order(), 1)
             self.assertEqual(flatten.array_size(), 15)
             self.assertEqual(flatten.pass_count(), 1)
+            # Subtract unless Divide is chosen.
+            self.assertEqual(flatten.flattening_kind(), "additive")
+            flatten.radio_divide.setChecked(True)
+            self.assertEqual(flatten.flattening_kind(), "multiplicative")
+            self.assertFalse(flatten.radio_subtract.isChecked())
         finally:
             background.close()
             background_with_roi.close()
@@ -1905,6 +1910,7 @@ class OperationsUITests(MainWindowTestCase):
             dialog.array_size.return_value = 3
             dialog.pass_count.return_value = 2
             dialog.flattening_method.return_value = "median"
+            dialog.flattening_kind.return_value = "additive"
             dialog.apply_all_layers.return_value = False
             self.window.processing.btn_flatten_background.click()
 
@@ -1919,6 +1925,7 @@ class OperationsUITests(MainWindowTestCase):
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
         self.assertEqual(operation["method"], "median")
+        self.assertEqual(operation["kind"], "additive")
         self.assertEqual(operation["array_size"], 3)
         self.assertEqual(operation["passes"], 2)
         self.assertEqual(operation["apply_to"], "current_layer")

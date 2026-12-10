@@ -780,6 +780,56 @@ class ImageOperationTests(unittest.TestCase):
                 method="median",
             )
 
+    def test_flatten_divide_uses_the_background_scaled_to_mean_one(self) -> None:
+        # Igor athina's multiplicative flatten: layer / (background / mean),
+        # checked against NumPy with the background Subtract takes away.
+        rng = np.random.default_rng(6)
+        yy, xx = np.mgrid[0:40, 0:50]
+        light = 1.0 + 0.6 * np.exp(-((xx - 32.0) ** 2 + (yy - 14.0) ** 2) / 300.0)
+        signal = 100.0 + rng.normal(scale=2.0, size=(40, 50))
+        data = np.stack([signal * light, 3.0 * signal * light])
+        data[0, 5, 7] = np.nan
+        stack = ImageStack(data, name="lit")
+        options = dict(size=9, passes=2, method="gaussian")
+        subtracted = remove_background_by_flattening(stack, **options)
+        divided = remove_background_by_flattening(stack, kind="multiplicative", **options)
+        for index in range(2):
+            image = data[index]
+            finite = np.isfinite(image)
+            background = image - subtracted.data[index]
+            expected = image / (background / background[finite].mean())
+            np.testing.assert_allclose(divided.data[index][finite], expected[finite], rtol=1e-12)
+        self.assertTrue(np.isnan(divided.data[0, 5, 7]))
+        # The uneven light is gone: what is left is about the signal's noise.
+        flat = divided.data[1][8:-8, 8:-8]
+        self.assertLess(flat.std() / flat.mean(), 0.05)
+        self.assertGreater(data[1][8:-8, 8:-8].std() / data[1][8:-8, 8:-8].mean(), 0.1)
+
+    def test_flatten_divide_where_the_background_is_not_positive(self) -> None:
+        image = np.full((30, 30), 10.0)
+        image[:, :4] = -40.0  # negative on the left; the mean is 3.3
+        stack = ImageStack(image[np.newaxis], name="mixed")
+        options = dict(size=3, passes=1, method="average")
+        divided = remove_background_by_flattening(stack, kind="multiplicative", **options)
+        background = image - remove_background_by_flattening(stack, **options).data[0]
+        self.assertTrue((background <= 0.0).any() and (background > 0.0).any())
+        np.testing.assert_array_equal(np.isnan(divided.data[0]), background <= 0.0)
+        # A background whose mean is not positive: refused, as in Igor athina.
+        with self.assertRaisesRegex(ValueError, "positive mean"):
+            remove_background_by_flattening(
+                ImageStack(-image[np.newaxis] - 50.0, name="negative"),
+                kind="multiplicative",
+                **options,
+            )
+        # A layer without values stays so.
+        empty = np.stack([image, np.full((30, 30), np.nan)])
+        result = remove_background_by_flattening(
+            ImageStack(empty, name="empty"), kind="multiplicative", **options
+        )
+        self.assertTrue(np.isnan(result.data[1]).all())
+        with self.assertRaisesRegex(ValueError, "additive or multiplicative"):
+            remove_background_by_flattening(stack, kind="ratio", **options)
+
     def test_filter_edges_and_insert_preserve_stack_shape_and_order(
         self,
     ) -> None:

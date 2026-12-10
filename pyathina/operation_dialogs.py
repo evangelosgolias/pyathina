@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -20,6 +22,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QRadioButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -466,14 +469,17 @@ class FlattenBackgroundDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Flatten Background - {stack.name}")
         layout = QVBoxLayout(self)
+        # Fixed line breaks: the Mac under-counts a wrapped label's height.
         intro = QLabel(
-            "Estimate the background by repeated spatial filtering, then "
-            "subtract that background from each selected layer."
+            "Estimate the background by repeated spatial filtering, then\n"
+            "subtract it from each selected layer, or divide the layer by it."
         )
-        intro.setWordWrap(True)
         layout.addWidget(intro)
 
         form = QFormLayout()
+        form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
         self.spin_size = QSpinBox()
         self.spin_size.setRange(1, 9999)
         self.spin_size.setSingleStep(2)
@@ -485,6 +491,35 @@ class FlattenBackgroundDialog(QDialog):
         self.cmb_method.addItem("Gaussian", "gaussian")
         self.cmb_method.addItem("Average", "average")
         self.cmb_method.addItem("Median", "median")
+        # Igor athina's kinds: additive (subtract) and multiplicative.
+        self.radio_subtract = QRadioButton("Subtract")
+        self.radio_subtract.setToolTip(
+            "Subtract the background (Igor athina's additive flatten)"
+        )
+        self.radio_divide = QRadioButton("Divide")
+        self.radio_divide.setToolTip(
+            "Divide by the background scaled to mean 1 (Igor athina's\n"
+            "multiplicative flatten), for illumination that varies\n"
+            "across the image"
+        )
+        self.radio_subtract.setChecked(True)
+        self.kind_group = QButtonGroup(self)
+        kind_row = QWidget()
+        kind_layout = QHBoxLayout(kind_row)
+        kind_layout.setContentsMargins(0, 0, 0, 0)
+        for radio in (self.radio_subtract, self.radio_divide):
+            self.kind_group.addButton(radio)
+            # On the Mac a radio button draws its text past its layout
+            # rectangle: lay it out by its whole rectangle.
+            radio.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            radio.setMinimumWidth(radio.sizeHint().width())
+            kind_layout.addWidget(radio)
+        kind_layout.addStretch(1)
+        kind_note = QLabel(
+            "Divide: by the background scaled to mean 1;\n"
+            "NaN where it is 0 or less."
+        )
+        set_label_role(kind_note, "hint")
         self.cmb_scope = QComboBox()
         self.cmb_scope.addItem("All stack layers", True)
         self.cmb_scope.addItem("Current displayed layer only", False)
@@ -493,6 +528,8 @@ class FlattenBackgroundDialog(QDialog):
         form.addRow("Array size (odd)", self.spin_size)
         form.addRow("Number of passes", self.spin_passes)
         form.addRow("Method", self.cmb_method)
+        form.addRow("Background", kind_row)
+        form.addRow("", kind_note)
         form.addRow("Apply to", self.cmb_scope)
         layout.addLayout(form)
 
@@ -512,6 +549,11 @@ class FlattenBackgroundDialog(QDialog):
 
     def flattening_method(self) -> str:
         return str(self.cmb_method.currentData())
+
+    def flattening_kind(self) -> str:
+        """Igor athina's kind: ``additive`` (Subtract) or
+        ``multiplicative`` (Divide)."""
+        return "multiplicative" if self.radio_divide.isChecked() else "additive"
 
     def apply_all_layers(self) -> bool:
         return bool(self.cmb_scope.currentData())

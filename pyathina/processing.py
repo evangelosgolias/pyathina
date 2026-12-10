@@ -1561,6 +1561,62 @@ def _shift_from_transform(transform: np.ndarray) -> np.ndarray:
     return np.array([-matrix[1, 2], -matrix[0, 2]], dtype=np.float64)
 
 
+# ------------------------------------------------------------ whole pixels
+def round_to_whole_pixels(shifts_yx) -> np.ndarray:
+    """Shifts rounded to the nearest whole pixel, halves away from zero (as
+    manual drift rounds): what drift correction's Whole pixels moves layers
+    by."""
+    values = np.asarray(shifts_yx, dtype=np.float64)
+    return np.copysign(np.floor(np.abs(values) + 0.5), values) + 0.0
+
+
+def whole_pixel_alignment(
+    stack: np.ndarray,
+    shifts_yx,
+    *,
+    mode: str = "nearest",
+    cval: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """``stack`` with each layer moved by its shift (dy, dx) rounded to
+    whole pixels: values are copied, never interpolated, so every layer
+    keeps its noise and sharpness (Igor athina's drift correction without
+    sub-pixel shifts). Pixels without a value move with the rest.
+
+    Returns what :func:`align_stack_to_reference` returns: the aligned
+    stack, the shifts (rounded), their matrices and their models, so that
+    Apply saved drift corrections moves layers by the same whole pixels."""
+    values = np.asarray(stack)
+    shifts = round_to_whole_pixels(shifts_yx).reshape(values.shape[0], 2)
+    aligned = np.empty_like(values)
+    for index in range(values.shape[0]):
+        aligned[index] = apply_shift(
+            values[index], tuple(shifts[index]), order=0, mode=mode, cval=cval
+        )
+    transforms = np.stack(
+        [translation_transform_from_shift(shift) for shift in shifts]
+    ) if len(shifts) else np.zeros((0, 3, 3), dtype=np.float32)
+    return aligned, shifts, transforms, [WARP_MODEL_TRANSLATION] * len(shifts)
+
+
+def whole_pixel_shifts_from_transforms(transforms) -> np.ndarray:
+    """The shifts of saved drift corrections rounded to whole pixels, for
+    Apply saved with Whole pixels. ValueError when one turns, scales or
+    skews its layer: that needs interpolation."""
+    matrices = np.asarray(transforms, dtype=np.float64).reshape(-1, 3, 3)
+    for index, matrix in enumerate(matrices):
+        if not (
+            np.allclose(matrix[:2, :2], np.eye(2), atol=1e-6)
+            and np.allclose(matrix[2], (0.0, 0.0, 1.0), atol=1e-9)
+        ):
+            raise ValueError(
+                f"The saved correction of layer {index} turns, scales or "
+                "skews it, which needs interpolation. Untick Whole pixels "
+                "to apply these corrections."
+            )
+    shifts = [_shift_from_transform(matrix) for matrix in matrices]
+    return round_to_whole_pixels(np.reshape(shifts, (-1, 2)))
+
+
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     values = np.asarray(values, dtype=np.float64)
     weights = np.asarray(weights, dtype=np.float64)

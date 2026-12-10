@@ -227,6 +227,19 @@ rest.
 Drift correction
 ----------------
 
+``Whole pixels (automatic and manual)``
+   Above both groups. Moves layers by whole pixels, as Igor athina's drift
+   correction without sub-pixel shifts: the shifts found are rounded to the
+   nearest pixel and the values are copied, never interpolated, so every
+   layer keeps its noise and sharpness. Unticked (the default), layers move
+   by the shifts found, interpolated (linearly for manual drift, as
+   **Preferences > Interpolation** sets for automatic drift): a half-pixel
+   shift averages neighbouring pixels, which smooths that layer's noise.
+   It applies to automatic and manual corrections and to **Apply saved**,
+   which then refuses corrections that turn, scale or skew a layer;
+   rotation, scale and skew are off while it is ticked. It took the place
+   of manual drift's **Subpixel correction**.
+
 ``Image``
    Uses image-registration alignment on the active stack. Optional rotation,
    scale, and skew controls make the transform more flexible.
@@ -302,9 +315,6 @@ Manual drift correction
 
 ``Cascade``
    Applies manual shifts cumulatively through neighboring layers.
-
-``Subpixel correction``
-   Allows fractional-pixel manual shifts. Untick it to round to whole pixels.
 
 ``Click + advance``
    Click a feature to drift the current layer to the anchor, then automatically
@@ -418,12 +428,17 @@ Processing operations
 
 ``Flatten``
    Corrects smooth background variation to flatten the image, as Igor
-   athina's Flatten: subtracts from each layer a background smoothed by an
-   n×n filter (**Array size**, odd) applied **Number of passes** times.
+   athina's Flatten: the background of each layer is the layer smoothed by
+   an n×n filter (**Array size**, odd) applied **Number of passes** times.
    **Gaussian** is Igor's ``MatrixFilter gauss``, whose weights fall to
    0.254 of the centre at the edges of the matrix: a Gaussian whose sigma
    is 0.302 (n − 1) pixels. Beyond the edges of the image the edge pixels
-   repeat.
+   repeat. **Background** says what is done with it, as Igor athina's two
+   kinds: **Subtract** (additive) takes it away; **Divide**
+   (multiplicative) divides the layer by the background scaled to mean 1,
+   for illumination that varies across the image, so the layer keeps its
+   level. Where the background is 0 or less the result is NaN, and a
+   layer whose background has a mean of 0 or less is refused.
 
 ``Filter``
    Applies spatial filters such as smoothing or denoising, with an n×n

@@ -6589,6 +6589,7 @@ class MainWindow(
         size = dialog.array_size()
         passes = dialog.pass_count()
         method = dialog.flattening_method()
+        kind = dialog.flattening_kind()
         apply_all = dialog.apply_all_layers()
 
         def run(stack: ImageStack) -> ImageStack:
@@ -6599,6 +6600,7 @@ class MainWindow(
                 method=method,
                 apply_all_layers=apply_all,
                 current_index=display.current_index,
+                kind=kind,
             )
 
         if self._shown_part(item, display) is not None:
@@ -6609,6 +6611,7 @@ class MainWindow(
                 details={
                     "function_name": "remove_background_by_flattening",
                     "method": method,
+                    "kind": kind,
                     "array_size": size,
                     "passes": passes,
                     "apply_to": "all_layers" if apply_all else "current_layer",
@@ -6633,6 +6636,7 @@ class MainWindow(
             "remove_background_by_flattening",
             function_name="remove_background_by_flattening",
             method=method,
+            kind=kind,
             array_size=size,
             passes=passes,
             apply_to=(
@@ -6642,7 +6646,8 @@ class MainWindow(
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Flattened background in {item.name}; backup retained."
+            f"Flattened background in {item.name}"
+            f"{' (divided by it)' if kind == 'multiplicative' else ''}; backup retained."
         )
 
     def _analysis_tool_item(self) -> ExperimentItem | None:

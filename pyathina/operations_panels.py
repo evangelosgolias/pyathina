@@ -722,11 +722,24 @@ class ProcessingPanel(QWidget):
             tooltip="Cascade drift",
             expand=True,
         )
-        self.chk_manual_subpixel = QCheckBox("Subpixel correction")
-        self.chk_manual_subpixel.setChecked(True)
-        self.chk_manual_subpixel.setToolTip(
-            "Apply fractional-pixel shifts. Untick to round manual drift "
-            "corrections to the nearest whole pixel."
+        # One choice for every drift correction (it replaced manual drift's
+        # Subpixel correction): sub-pixel shifts, interpolated, or whole
+        # pixels, copied, as Igor athina's drift without sub-pixel shifts.
+        self.chk_whole_pixels = QCheckBox("Whole pixels (automatic and manual)")
+        self.chk_whole_pixels.setToolTip(
+            "Move layers by whole pixels: values are copied, never\n"
+            "interpolated, so every layer keeps its noise and sharpness\n"
+            "(Igor athina's drift without sub-pixel shifts). Automatic and\n"
+            "manual corrections and Apply saved round their shifts to the\n"
+            "nearest pixel. Rotation, scale and skew need interpolation:\n"
+            "off while this is ticked."
+        )
+        # On the Mac a check box draws its text past its layout rectangle.
+        self.chk_whole_pixels.setAttribute(
+            Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True
+        )
+        self.chk_whole_pixels.setMinimumWidth(
+            self.chk_whole_pixels.sizeHint().width()
         )
         self.chk_click_drift = QCheckBox("Click + advance")
         self.chk_click_drift.setToolTip("Click to drift and advance")
@@ -785,7 +798,6 @@ class ProcessingPanel(QWidget):
         manual_mode_row.addWidget(self.btn_manual_drift)
         manual_mode_row.addWidget(self.btn_set_manual_anchor)
         manual_layout.addLayout(manual_mode_row)
-        manual_layout.addWidget(self.chk_manual_subpixel)
         self.lbl_manual_hint = QLabel(self.MANUAL_HINT)
         self.lbl_manual_hint.setWordWrap(True)
         set_label_role(self.lbl_manual_hint, "hint")
@@ -825,6 +837,7 @@ class ProcessingPanel(QWidget):
 
         layout.addWidget(self.lbl_drift_target)
         layout.addSpacing(8)
+        layout.addWidget(self.chk_whole_pixels)
         layout.addWidget(automatic_group)
         layout.addWidget(manual_group)
         layout.addWidget(recovery_group)
@@ -834,6 +847,9 @@ class ProcessingPanel(QWidget):
             self._update_registration_controls
         )
         self.radio_feature_registration.toggled.connect(
+            self._update_registration_controls
+        )
+        self.chk_whole_pixels.toggled.connect(
             self._update_registration_controls
         )
         self.chk_alignment_roi.toggled.connect(
@@ -2234,7 +2250,7 @@ class ProcessingPanel(QWidget):
             self.btn_set_manual_anchor,
             self.btn_drift_image,
             self.btn_cascade_drift,
-            self.chk_manual_subpixel,
+            self.chk_whole_pixels,
             self.chk_click_drift,
             self.btn_linear_drift,
             self.btn_save_global_reference,
@@ -2376,7 +2392,7 @@ class ProcessingPanel(QWidget):
                 self.btn_set_manual_anchor,
                 self.btn_drift_image,
                 self.btn_cascade_drift,
-                self.chk_manual_subpixel,
+                self.chk_whole_pixels,
                 self.chk_click_drift,
                 self.btn_linear_drift,
                 self.btn_save_global_reference,
@@ -2426,7 +2442,7 @@ class ProcessingPanel(QWidget):
             enabled and self._backup_available
         )
         self.btn_manual_drift.setEnabled(enabled)
-        self.chk_manual_subpixel.setEnabled(enabled)
+        self.chk_whole_pixels.setEnabled(enabled)
         if running:
             self.set_manual_drift_state(
                 enabled=False,
@@ -2655,8 +2671,12 @@ class ProcessingPanel(QWidget):
     def global_drift_scope(self) -> str:
         return str(self.cmb_global_drift_scope.currentData())
 
+    def whole_pixels_enabled(self) -> bool:
+        """Drift corrections move layers by whole pixels."""
+        return self.chk_whole_pixels.isChecked()
+
     def manual_subpixel_enabled(self) -> bool:
-        return self.chk_manual_subpixel.isChecked()
+        return not self.whole_pixels_enabled()
 
     def _update_registration_controls(self) -> None:
         enabled = (
@@ -2668,6 +2688,8 @@ class ProcessingPanel(QWidget):
                 self.radio_registration.isEnabled()
                 or self.radio_feature_registration.isEnabled()
             )
+            # Rotation, scale and skew need interpolation.
+            and not self.chk_whole_pixels.isChecked()
         )
         for checkbox in (
             self.chk_allow_rotation,

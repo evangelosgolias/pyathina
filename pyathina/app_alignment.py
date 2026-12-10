@@ -38,6 +38,7 @@ from pyathina.processing import (
     normalize_alignment_roi,
     suggest_alignment_rois,
     translation_transform_from_shift,
+    whole_pixel_shifts_from_transforms,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.workers import AlignmentWorker, create_alignment_thread
@@ -188,9 +189,7 @@ class AlignmentMixin:
             "save_metadata": (
                 self.processing.chk_save_drift_metadata.isChecked()
             ),
-            "manual_subpixel": (
-                self.processing.chk_manual_subpixel.isChecked()
-            ),
+            "whole_pixels": self.processing.whole_pixels_enabled(),
             "global_drift_scope": self.processing.global_drift_scope(),
         }
 
@@ -239,10 +238,19 @@ class AlignmentMixin:
             ("allow_scale", self.processing.chk_allow_scale),
             ("allow_skew", self.processing.chk_allow_skew),
             ("save_metadata", self.processing.chk_save_drift_metadata),
-            ("manual_subpixel", self.processing.chk_manual_subpixel),
         ):
             if key in settings:
                 widget.setChecked(bool(settings[key]))
+        if "whole_pixels" in settings:
+            self.processing.chk_whole_pixels.setChecked(
+                bool(settings["whole_pixels"])
+            )
+        elif "manual_subpixel" in settings:
+            # athina 1.26 and older: manual drift's Subpixel correction,
+            # unticked for whole pixels; Whole pixels took its place.
+            self.processing.chk_whole_pixels.setChecked(
+                not bool(settings["manual_subpixel"])
+            )
         scope = str(settings.get("global_drift_scope", ""))
         index = self.processing.cmb_global_drift_scope.findData(scope)
         if index >= 0:
@@ -264,7 +272,7 @@ class AlignmentMixin:
             self.processing.chk_allow_scale,
             self.processing.chk_allow_skew,
             self.processing.chk_save_drift_metadata,
-            self.processing.chk_manual_subpixel,
+            self.processing.chk_whole_pixels,
         ):
             checkbox.toggled.connect(self._save_alignment_settings)
         self.processing.cmb_global_drift_scope.currentIndexChanged.connect(
@@ -838,6 +846,10 @@ class AlignmentMixin:
         crosshair_target: tuple[float, float],
     ) -> bool:
         assert item.stack is not None
+        whole_pixels = self.processing.whole_pixels_enabled()
+        # Whole pixels: the shifts are whole (_manual_shift_yx), and values
+        # are copied (order 0), never interpolated.
+        order = 0 if whole_pixels else 1
         result = item.stack.copy(deep=True)
         for layer, shift_yx in shifts.items():
             if layer < 0 or layer >= result.n_images:
@@ -845,7 +857,7 @@ class AlignmentMixin:
             result.data[layer] = apply_shift(
                 result.data[layer],
                 shift_yx,
-                order=1,
+                order=order,
                 mode="nearest",
             )
         if not self._ensure_processing_backup(item, display):
@@ -858,16 +870,15 @@ class AlignmentMixin:
             for layer, shift_yx in sorted(shifts.items())
         ]
         details = dict(details)
-        details["subpixel_correction"] = (
-            self.processing.manual_subpixel_enabled()
-        )
+        details["subpixel_correction"] = not whole_pixels
+        details["whole_pixels"] = whole_pixels
         self._record_image_operation(
             result,
             item,
             operation,
             function_name=operation,
             shifts=serialized_shifts,
-            interpolation_order=1,
+            interpolation_order=order,
             boundary_mode="nearest",
             **details,
         )
@@ -1034,19 +1045,43 @@ class AlignmentMixin:
                 "and image dimensions as the active target.",
             )
             return
+        # Whole pixels: each saved shift rounded, values copied (order 0);
+        # corrections that turn, scale or skew a layer cannot be applied so.
+        whole_pixels = self.processing.whole_pixels_enabled()
+        if whole_pixels:
+            try:
+                whole_shifts = whole_pixel_shifts_from_transforms(transforms)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Apply saved drift corrections", str(exc))
+                return
         if not self._ensure_processing_backup(target, display):
             return
         result = target.stack.copy(deep=True)
-        for layer, transform in enumerate(transforms):
-            result.data[layer] = apply_warp(
-                target.stack.data[layer],
-                transform,
+        if whole_pixels:
+            for layer, shift_yx in enumerate(whole_shifts):
+                result.data[layer] = apply_shift(
+                    target.stack.data[layer],
+                    tuple(shift_yx),
+                    order=0,
+                    mode="nearest",
+                )
+            applied_shifts = whole_shifts
+            applied_transforms = np.stack(
+                [translation_transform_from_shift(shift) for shift in whole_shifts]
             )
+        else:
+            for layer, transform in enumerate(transforms):
+                result.data[layer] = apply_warp(
+                    target.stack.data[layer],
+                    transform,
+                )
+            applied_shifts = shifts
+            applied_transforms = transforms
         self._record_image_operation(
             result,
             target,
             "apply_saved_drift_corrections",
-            function_name="apply_warp",
+            function_name="apply_shift" if whole_pixels else "apply_warp",
             correction_source=source_metadata(
                 source,
                 data_browser_path=self.experiment.item_path(
@@ -1054,9 +1089,12 @@ class AlignmentMixin:
                 ),
             ),
             saved_method=str(metadata.get("method", "")),
-            shifts_yx=shifts.tolist(),
-            transforms=transforms.tolist(),
-            transform_models=models,
+            shifts_yx=np.asarray(applied_shifts).tolist(),
+            transforms=np.asarray(applied_transforms).tolist(),
+            transform_models=(
+                ["translation"] * len(whole_shifts) if whole_pixels else models
+            ),
+            whole_pixels=whole_pixels,
         )
         self._replace_active_processed_stack(target, display, result)
         self.notify(
@@ -1172,6 +1210,15 @@ class AlignmentMixin:
             )
         roi = normalize_alignment_roi(roi, item.stack.data.shape[1:])
 
+        # Whole pixels: shifts only (rotation, scale and skew need
+        # interpolation), rounded, and values copied (order 0).
+        whole_pixels = self.processing.whole_pixels_enabled()
+        allow_rotation = self.processing.chk_allow_rotation.isChecked() and not whole_pixels
+        allow_scale = self.processing.chk_allow_scale.isChecked() and not whole_pixels
+        allow_skew = self.processing.chk_allow_skew.isChecked() and not whole_pixels
+        interpolation_order = (
+            0 if whole_pixels else Preferences.load(self.settings).interpolation_order
+        )
         self._alignment_running = True
         self._alignment_target_id = item.item_id
         self._alignment_operation_details = {
@@ -1190,12 +1237,13 @@ class AlignmentMixin:
             ),
             "auto_roi_details": auto_roi_details,
             "upsample_factor": int(self.processing.spin_upsample.value()),
-            "allow_rotation": self.processing.chk_allow_rotation.isChecked(),
-            "allow_scale": self.processing.chk_allow_scale.isChecked(),
-            "allow_skew": self.processing.chk_allow_skew.isChecked(),
+            "allow_rotation": allow_rotation,
+            "allow_scale": allow_scale,
+            "allow_skew": allow_skew,
             "num_workers": num_workers,
             "requested_workers": requested_workers,
-            "interpolation_order": Preferences.load(self.settings).interpolation_order,
+            "interpolation_order": interpolation_order,
+            "whole_pixels": whole_pixels,
         }
         self.processing.set_alignment_running(True)
         # The result is only applied if the dataset is still this exact stack.
@@ -1210,12 +1258,13 @@ class AlignmentMixin:
             method=alignment_method,
             upsample_factor=int(self.processing.spin_upsample.value()),
             rois=auto_rois,
-            allow_rotation=self.processing.chk_allow_rotation.isChecked(),
-            allow_scale=self.processing.chk_allow_scale.isChecked(),
-            allow_skew=self.processing.chk_allow_skew.isChecked(),
+            allow_rotation=allow_rotation,
+            allow_scale=allow_scale,
+            allow_skew=allow_skew,
             num_workers=num_workers,
             interpolation_order=Preferences.load(self.settings).interpolation_order,
             reference_mode=self._current_alignment_reference_mode(),
+            whole_pixels=whole_pixels,
         )
         if item.is_4d and item.all_chunks:
             current = item.current_chunk

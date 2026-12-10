@@ -32,6 +32,10 @@ from pyathina.processing import (
     align_stack_to_reference,
     apply_shift,
     apply_warp,
+    round_to_whole_pixels,
+    translation_transform_from_shift,
+    whole_pixel_alignment,
+    whole_pixel_shifts_from_transforms,
 )
 from pyathina.settings import app_settings
 from pyathina.theme import widget_role
@@ -498,9 +502,8 @@ class DriftCorrectionTests(MainWindowTestCase):
             self.window.processing.btn_linear_drift.text(),
             "Linear drift",
         )
-        self.assertTrue(
-            self.window.processing.chk_manual_subpixel.isChecked()
-        )
+        # Sub-pixel shifts unless Whole pixels is ticked.
+        self.assertFalse(self.window.processing.chk_whole_pixels.isChecked())
         drift_page, _title = self.window.processing.tab_pages["drift"]
         drift_tab_index = self.window.processing.tabs.indexOf(drift_page)
         self.assertIn(
@@ -593,9 +596,8 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.assertFalse(
             self.window.processing.chk_save_drift_metadata.isChecked()
         )
-        self.assertFalse(
-            self.window.processing.chk_manual_subpixel.isChecked()
-        )
+        # athina 1.26's unticked Subpixel correction is a ticked Whole pixels.
+        self.assertTrue(self.window.processing.chk_whole_pixels.isChecked())
         self.assertEqual(self.window.processing.global_drift_scope(), "image")
 
     def test_alignment_options_are_saved_to_experiment_metadata(self) -> None:
@@ -609,7 +611,7 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.assertEqual(payload["method"], "phase_correlation")
         self.assertEqual(payload["upsample_factor"], 17)
 
-    def test_manual_subpixel_mode_controls_shift_rounding(self) -> None:
+    def test_whole_pixels_rounds_manual_shifts(self) -> None:
         self.assertTrue(
             self.window.processing.manual_subpixel_enabled()
         )
@@ -621,7 +623,7 @@ class DriftCorrectionTests(MainWindowTestCase):
             (-1.5, -1.25),
         )
 
-        self.window.processing.chk_manual_subpixel.setChecked(False)
+        self.window.processing.chk_whole_pixels.setChecked(True)
         self.assertFalse(
             self.window.processing.manual_subpixel_enabled()
         )
@@ -1169,6 +1171,95 @@ class DriftCorrectionTests(MainWindowTestCase):
             0.2 * np.abs(other[2] - other[0])[inner[1:]].mean(),
         )
 
+    def test_whole_pixels_reaches_every_drift_correction(self) -> None:
+        processing = self.window.processing
+        data, moved = self._drifting_stack()
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="drift"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        # Registration with rotation: ticking Whole pixels turns it off.
+        processing.radio_registration.setChecked(True)
+        processing.chk_allow_rotation.setChecked(True)
+        self.assertTrue(processing.chk_allow_rotation.isEnabled())
+        processing.chk_whole_pixels.setChecked(True)
+        self.assertFalse(processing.chk_allow_rotation.isEnabled())
+        self.assertFalse(processing.chk_allow_scale.isEnabled())
+        # Automatic: the worker is told to move by whole pixels, shifts only.
+        processing.radio_correlation.setChecked(True)
+        worker_type = MagicMock(return_value=MagicMock())
+        with (
+            patch("pyathina.app_alignment.AlignmentWorker", worker_type),
+            patch("pyathina.app_alignment.create_alignment_thread", return_value=MagicMock()),
+        ):
+            self.window.run_alignment()
+        options = worker_type.call_args.kwargs
+        self.assertTrue(options["whole_pixels"])
+        self.assertFalse(options["allow_rotation"])
+        self.window._on_alignment_finished(
+            *whole_pixel_alignment(data, -moved + 0.3)
+        )
+        record = self.window.experiment.get(item_id).stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertTrue(record["whole_pixels"])
+        self.assertEqual(record["interpolation_order"], 0)
+        # Saved with the settings, and back from them.
+        self.assertTrue(self.window._alignment_settings_payload()["whole_pixels"])
+
+    def test_apply_saved_with_whole_pixels_rounds_and_refuses_turns(self) -> None:
+        data, moved = self._drifting_stack()
+        shifts = -moved + np.array([[0.0, 0.0], [0.4, -0.3], [-0.45, 0.2]])
+        source = ImageStack(np.zeros((3, 48, 56)), name="corrections")
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 2,
+            "method": "correlation",
+            "reference_mode": "global_reference",
+            "reference_index": 0,
+            "source_shape": [3, 48, 56],
+            "shifts_yx": shifts.tolist(),
+            "transforms": [translation_transform_from_shift(s).tolist() for s in shifts],
+            "models": ["translation"] * 3,
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_id = self.window.add_stack_to_experiment(ImageStack(data, name="target"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.processing.chk_whole_pixels.setChecked(True)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+
+        result = self.window.experiment.get(target_id).stack.data
+        whole = round_to_whole_pixels(shifts)
+        np.testing.assert_array_equal(whole, -moved)
+        expected = np.stack(
+            [apply_shift(layer, shift, order=0) for layer, shift in zip(data, whole)]
+        )
+        np.testing.assert_array_equal(result, expected)  # values copied
+        record = self.window.experiment.get(target_id).stack.data_array.attrs[
+            IMAGE_OPERATIONS_METADATA_KEY
+        ][-1]
+        self.assertTrue(record["whole_pixels"])
+        np.testing.assert_array_equal(record["shifts_yx"], whole)
+
+        # A correction that turns a layer needs interpolation: refused.
+        turned = np.eye(3)
+        turned[:2, :2] = [[0.99, -0.14], [0.14, 0.99]]
+        saved = self.window.experiment.get(source_id).stack.data_array.attrs[
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY
+        ]
+        saved["transforms"][1] = turned.tolist()
+        saved["models"][1] = "euclidean"
+        before = self.window.experiment.get(target_id).stack.data.copy()
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.assertTrue(self.window.processing.btn_apply_saved_drift.isEnabled())
+        with patch("pyathina.app_alignment.QMessageBox.warning") as warning:
+            self.window.processing.btn_apply_saved_drift.click()
+        warning.assert_called_once()
+        self.assertIn("Untick Whole pixels", warning.call_args.args[2])
+        np.testing.assert_array_equal(self.window.experiment.get(target_id).stack.data, before)
+
     def test_saved_drift_from_before_version_2_is_applied_the_right_way(self) -> None:
         """Corrections saved by athina 1.12 and earlier with Correlation or
         Phase hold the matrices of translations with the opposite sign; their
@@ -1385,3 +1476,64 @@ class DriftCorrectionTests(MainWindowTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WholePixelTests(unittest.TestCase):
+    """Whole pixels: shifts rounded, values copied, never interpolated."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_rounding_takes_halves_away_from_zero(self) -> None:
+        rounded = round_to_whole_pixels([0.5, -0.5, 1.49, -1.5, 2.5, -0.2])
+        np.testing.assert_array_equal(rounded, [1.0, -1.0, 1.0, -2.0, 3.0, 0.0])
+        self.assertFalse(np.signbit(rounded[-1]))  # 0, not -0
+
+    def test_layers_are_copied_and_gaps_move_with_them(self) -> None:
+        rng = np.random.default_rng(2)
+        base = rng.normal(size=(40, 50))
+        drift = [(0, 0), (3, -2), (-4, 5)]
+        stack = np.stack([np.roll(base, step, axis=(0, 1)) for step in drift])
+        stack[1, 20, 25] = np.nan
+        measured = [(-dy + 0.3, -dx - 0.4) for dy, dx in drift]  # a sub-pixel error
+        aligned, shifts, transforms, models = whole_pixel_alignment(stack, measured)
+        np.testing.assert_array_equal(shifts, [(-dy, -dx) for dy, dx in drift])
+        inner = (slice(6, -6), slice(6, -6))
+        for index in (0, 2):
+            np.testing.assert_array_equal(aligned[index][inner], base[inner])
+        # The gap moved by (-3, 2) and spread nowhere.
+        self.assertEqual(int(np.isnan(aligned[1]).sum()), 1)
+        self.assertTrue(np.isnan(aligned[1, 17, 27]))
+        np.testing.assert_array_equal(transforms[1], translation_transform_from_shift(shifts[1]))
+        self.assertEqual(models, ["translation"] * 3)
+        np.testing.assert_array_equal(whole_pixel_shifts_from_transforms(transforms), shifts)
+
+    def test_the_worker_moves_layers_by_whole_pixels(self) -> None:
+        from scipy.ndimage import gaussian_filter
+
+        from pyathina.workers import AlignmentWorker
+
+        rng = np.random.default_rng(5)
+        base = gaussian_filter(rng.normal(size=(64, 72)), 2.0)
+        drift = [(0, 0), (2, -3), (-3, 4)]
+        stack = np.stack([np.roll(base, step, axis=(0, 1)) for step in drift])
+        results = []
+        worker = AlignmentWorker(
+            stack,
+            reference_index=0,
+            roi=None,
+            method=ALIGNMENT_METHOD_CORRELATION,
+            upsample_factor=10,
+            whole_pixels=True,
+        )
+        worker.finished.connect(lambda *args: results.append(args))
+        worker.failed.connect(self.fail)
+        worker.run()
+        aligned, shifts, transforms, models = results[0]
+        np.testing.assert_array_equal(shifts, [(-dy, -dx) for dy, dx in drift])
+        inner = (slice(8, -8), slice(8, -8))
+        for layer in aligned:
+            np.testing.assert_array_equal(layer[inner], base[inner])
