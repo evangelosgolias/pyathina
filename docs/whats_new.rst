@@ -7,6 +7,16 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* Opening **Spaces** no longer opens the Operations panel as well: a panel
+  you closed stays closed until you open it again (**Window > Operations
+  Panel**).
+
 1.31.0 — 11 December 2026
 -------------------------
 

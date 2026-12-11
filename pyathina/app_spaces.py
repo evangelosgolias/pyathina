@@ -421,7 +421,9 @@ class SpacesMixin:
         self.show_workplace_spaces()
 
     def show_workplace_spaces(self) -> None:
-        """Launch the independent Spaces panel."""
+        """Launch the independent Spaces panel. Windows the user closed stay
+        closed, the Operations panel too (it was shown here since the days
+        it was athina's main window; the user reported it, 2026-12-11)."""
         state = self._workplace_spaces_state()
         self._mark_space_windows_known()
         if state["mode"] == "space":
@@ -430,7 +432,6 @@ class SpacesMixin:
             self._adopt_visible_orphans()
         self._refresh_spaces_panel()
         show_remembered(self.spaces_panel, "spaces", self, activate=True)
-        self.processing_window.show()
         if state["mode"] != "all":
             self._apply_workplace_space_visibility()
 

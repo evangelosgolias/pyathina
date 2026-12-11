@@ -100,6 +100,29 @@ class WorkplaceSpacesTests(MainWindowTestCase):
             ],
         )
 
+    def test_opening_spaces_leaves_a_closed_operations_panel_closed(self) -> None:
+        # The user's report: opening Spaces opened the Operations panel too.
+        self.app.processEvents()  # the start's own Show Operations
+        self.window.processing_window.close()
+        for open_spaces in (
+            self.window.action_workplace_spaces.trigger,  # Window > Spaces
+            self.window.workspace.btn_spaces.click,  # the Data Browser's button
+            lambda: self.window.run_command("workplace_spaces"),  # its key
+        ):
+            open_spaces()
+            self.app.processEvents()
+            self.assertTrue(self.window.spaces_panel.isVisible())
+            self.assertFalse(self.window.processing_window.isVisible())
+            self.window.spaces_panel.close()
+        # Choosing a space (and showing its windows) does not open it either.
+        self.window.show_workplace_spaces()
+        self.window._workplace_space_row_clicked(0, Qt.KeyboardModifier.NoModifier)
+        self.app.processEvents()
+        self.assertFalse(self.window.processing_window.isVisible())
+        # Window > Operations Panel still opens it.
+        self.window.run_command("processing")
+        self.assertTrue(self.window.processing_window.isVisible())
+
     def test_workplace_spaces_do_not_show_utility_panels(self) -> None:
         self.window.one_d_operations_window.hide()
         self.window.task_center.hide()
