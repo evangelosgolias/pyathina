@@ -46,7 +46,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import numpy as np
-from scipy.optimize import least_squares
 from scipy.special import erf, voigt_profile
 
 from pyathina import xas_edges as xe
@@ -576,6 +575,7 @@ def fit_model(
     """Fit ``model`` to the data in its fit range; returns a fitted copy of
     the model with the errors of its free parameters, and the statistics.
     ``position_window``: free positions stay within ± this of their start."""
+    from scipy.optimize import least_squares  # here: loading scipy takes ~0.5 s
     work = model.copy()
     xs, ys = in_range(work, x, y)
     if xs.size < 3:

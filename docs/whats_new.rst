@@ -22,6 +22,13 @@ Added
   are shown greyed, with why. Each new dataset's history records the steps
   as made on it (its sizes, layers, FoVRot).
 
+Changed
+~~~~~~~
+
+* athina starts about a third faster: the fitting libraries (scipy's
+  optimisation and peak finding) load when a fit or a calibration first
+  needs them, not at every start.
+
 Fixed
 ~~~~~
 

@@ -24,8 +24,6 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import least_squares
-from scipy.signal import find_peaks, peak_widths
 from scipy.special import erfc
 
 from pyathina import peak_fit as pf
@@ -100,6 +98,7 @@ def _step(x, position: float, sigma: float, *, binding_energy: bool) -> np.ndarr
 
 def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdge:
     """Fit the Fermi edge of a metal in the data (within ``fit_range``)."""
+    from scipy.optimize import least_squares  # here: loading scipy takes ~0.5 s
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     keep = np.isfinite(x) & np.isfinite(y)
@@ -183,6 +182,7 @@ def find_line(
     energy when ``binding_energy`` is False) or, when ``binding_energy`` is
     None (XAS), on a sloping line. ValueError when there is no peak
     there."""
+    from scipy.signal import find_peaks, peak_widths  # here: loading scipy takes ~0.5 s
     xs, ys = _sorted_curve(x, y)
     if xs.size < 5:
         raise ValueError("The curve needs at least five points to find a peak.")

@@ -27,7 +27,6 @@ import math
 from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.signal import find_peaks
 from scipy.special import erf
 
 STEP_SHAPES = ("arctan", "erf")
@@ -301,6 +300,7 @@ def find_edge_points(
     pair ``splitting`` apart when it is known, from the element). Each edge
     point is the inflection point of the rise before its white line.
     """
+    from scipy.signal import find_peaks  # here: loading scipy takes ~0.5 s
     xs, ys = _sorted(x, y)
     if xs.size < 8:
         raise ValueError("The spectrum needs at least eight points to find its edges.")
