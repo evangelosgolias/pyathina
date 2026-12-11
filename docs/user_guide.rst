@@ -166,6 +166,17 @@ Process images and stacks
 Select the dataset, choose an operation, set its scope/parameters, and inspect
 the output before the next step. Check **History** to confirm what was applied.
 
+**Image > Repeat Processing…** makes the steps a dataset's history records
+again on other datasets, such as a series of stacks. Choose the dataset under
+**From** and tick its steps: binning, resampling, Flip Stack, Rotate, Rotate by
+FoVRot (each dataset's own), filters, Flatten background, Threshold and Edges.
+Steps that depend on more than their settings, such as a drift correction or
+a fit, are greyed, with why. Tick the datasets under **Repeat them on** (the
+Data Browser's selection is ticked). Each gets a new dataset beside it, named
+with **New names end with** (``_proc``), with the steps made in order and on
+every chunk of 4D data; the datasets themselves do not change. A step made on
+one layer acts on the same layer number; complex datasets are left out.
+
 .. list-table:: Choose the operation for your task
    :header-rows: 1
    :widths: 28 72

@@ -196,6 +196,13 @@ class CommandsMixin:
                 has_selection,
             ),
             UserCommand(
+                "repeat_processing",
+                "Repeat processing on other datasets",
+                self.repeat_processing,
+                "Image processing",
+                self.can_repeat_processing,
+            ),
+            UserCommand(
                 "equal_lateral_dimensions",
                 "Set equal lateral dimensions",
                 self.set_equal_lateral_dimensions,

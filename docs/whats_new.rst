@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Added
+~~~~~
+
+* **Repeat Processing…** (Image menu): the steps a dataset's history records
+  (binning, resampling, Flip Stack, Rotate, Rotate by FoVRot, filters,
+  Flatten background, Threshold, Edges) made again on other datasets, each
+  into a new dataset beside it, so that the datasets chosen do not change.
+  Each step calls what its menu command calls, with the recorded settings;
+  steps that depend on more than their settings (a drift correction, fits)
+  are shown greyed, with why.
+
 1.32.2 — 11 December 2026
 -------------------------
 

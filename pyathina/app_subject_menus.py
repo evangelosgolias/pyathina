@@ -155,6 +155,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Cmd("complex_combine", "Combine as Complex…"),
         )),
         None,
+        Cmd("repeat_processing", "Repeat Processing…"),
         Button(_P + "btn_operations_restore", "Restore from Backup"),
     )),
     ("Drift", (
