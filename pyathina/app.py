@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.app_subject_menus import SubjectMenusMixin
+from pyathina.app_menu_arrangement import MenuArrangementMixin
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.region_operations import (
@@ -390,6 +391,7 @@ IMPORT_SHORTCUT = "Ctrl+Shift+I"
 
 class MainWindow(
     SubjectMenusMixin,
+    MenuArrangementMixin,
     ArrowMapMixin,
     PeakFitMixin,
     STXMFitMixin,
@@ -453,6 +455,8 @@ class MainWindow(
         self._build_command_registry()
         self._install_command_shortcuts()
         self._create_window_and_help_menus()
+        # Windows, Linux: the menus as the user arranged them.
+        self._init_menu_arrangement()
         self._rebuild_command_menus()
         self._refresh_browser()
         self.statusBar().showMessage(

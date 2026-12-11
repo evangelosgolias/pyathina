@@ -46,6 +46,19 @@ entries need a 4D stack, Domain Polar Plot two images, Saved Profiles a saved
 profile of the front image, XMCD Sum Rules two spectra of eight energies or
 more).
 
+On Windows and Linux you can arrange the menus. Right-click a menu's title
+to move it left or right, to the other row, or to hide it (**Show Hidden
+Menus** brings it back). **Arrange Menus…** lets you drag the menus along
+the rows, from one row to the other and onto the **Hidden** shelf, which
+shows under them while you arrange; menus do not open meanwhile, and a gap
+shows where a menu will land. **Done** or Esc ends it; **Reset** (or **Reset
+Menus** in the right-click menu) brings back the menus as athina comes.
+File, Edit, Window and Help stay where they are. Your arrangement is kept:
+when the second row is empty it goes away, and a top row too wide for the
+Browser hands its last menus to the second row until the Browser is wider.
+A hidden menu's commands keep their keys and stay in the command palette
+and the panels.
+
 The panels hold the same commands as buttons, with their settings.
 **Window > Operations Panel** opens the Operations panel, with the image
 tools in tabs (Profilers, Drift, Processing, Explore, Magnetism, Make/Edit

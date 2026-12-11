@@ -7,6 +7,21 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Added
+~~~~~
+
+* **Arrange the menus (Windows, Linux):** right-click a menu's title to
+  move it left or right, to the other row, or to hide it; **Arrange Menus…**
+  drags them along the rows, between them and onto a **Hidden** shelf for
+  the menus you don't use; **Reset Menus** brings back the menus as athina
+  comes. The arrangement is kept, and when the second row is empty it goes
+  away, so the Data Browser can show a single row of menus. File, Edit,
+  Window and Help stay where they are; a hidden menu's commands keep their
+  keys and stay in the command palette and the panels.
+
 1.30.1 — 11 December 2026
 -------------------------
 

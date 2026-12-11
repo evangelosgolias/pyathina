@@ -364,17 +364,23 @@ class SubjectMenusMixin:
         return row
 
     def menu_bar_menus(self) -> list[QMenu]:
-        """The menus in menu bar order (File, Edit, the subject menus,
-        Utilities, Window, Help), wherever the subject menus show."""
-        menus = [
-            action.menu()
-            for action in self.menuBar().actions()
-            if action.menu() is not None
-        ]
-        if self.subject_menu_bar is None:
-            return menus
-        after_edit = menus.index(self.edit_menu) + 1
-        return menus[:after_edit] + list(self.subject_menus.values()) + menus[after_edit:]
+        """Every menu of the menu bar in athina's own order (File, Edit,
+        the subject menus, Utilities, Window, Help), wherever it shows:
+        on the subject menus' row, where the user moved it, or hidden
+        (app_menu_arrangement)."""
+        by_title = getattr(self, "_menus_by_title", None)
+        if self.subject_menu_bar is None or by_title is None:
+            menus = [
+                action.menu()
+                for action in self.menuBar().actions()
+                if action.menu() is not None
+            ]
+            if self.subject_menu_bar is None:
+                return menus
+            after_edit = menus.index(self.edit_menu) + 1
+            return menus[:after_edit] + list(self.subject_menus.values()) + menus[after_edit:]
+        order = ["File", "Edit", *self.subject_menus, "Utilities", "Window", "Help"]
+        return [by_title[title] for title in order if title in by_title]
 
     def _add_subject_entries(self, menu: QMenu, entries) -> None:
         for entry in entries:
