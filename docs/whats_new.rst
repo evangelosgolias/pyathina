@@ -7,6 +7,19 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Menus on Windows and Linux:** the subject menus (Data, Image, Drift,
+  View, Profiles, Magnetism, STXM, Analysis) have a row of their own at the
+  top of the Data Browser, below File, Edit, Utilities, Window and Help. In
+  one row the thirteen menus needed about 865 px with the Windows 11 style,
+  so a Browser at its usual width hid the last ones behind ». Alt still
+  goes to File. The Mac's menu bar is unchanged.
+
 1.30.0 — 11 December 2026
 -------------------------
 

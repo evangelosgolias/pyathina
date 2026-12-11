@@ -17,6 +17,13 @@ Operations Panel with its tabs, and Window > Panels each on its own;
 Drift Correction Panel… and STXM Panel… open the two that hold settings.
 Entries are made with :func:`ui_features.add_menu_entry`, so that on the Mac
 none moves to the application menu (an entry starting with "Setting", say).
+
+Where the menu bar is part of the Data Browser window (Windows, Linux), the
+subject menus have a row of their own below it, at the top of the Browser
+(the user's pick A of the Windows mockups, 2026-12-11): the Windows 11 style
+pads each title by about 34 px, so the thirteen menus needed about 865 px in
+one row while the Browser opens 580 px wide. Where the menu bar is the
+system's (the Mac's, a Linux desktop's global menu) they stay in it.
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QMenu
+from PyQt6.QtWidgets import QMenu, QMenuBar
 
 from pyathina.ui_features import add_menu_entry, menu_text
 
@@ -311,6 +318,12 @@ def _walk(items):
             yield entry
 
 
+# The subject menus' own row leaves the Alt key to the window's menu bar, so
+# that Alt goes to File, as on Windows (a style hint: no Python event filter,
+# which PyQt's clean-up at exit could call; see qt_exit).
+SUBJECT_ROW_STYLE = "QMenuBar { menubar-altkey-navigation: 0; }"
+
+
 class SubjectMenusMixin:
     """The subject menus and Window > Panels for the main window."""
 
@@ -319,8 +332,13 @@ class SubjectMenusMixin:
         # (action, entry) of every entry; command id or button path → action.
         self._subject_entries: list[tuple[QAction, object]] = []
         self.subject_actions: dict[str, QAction] = {}
+        self.subject_menu_bar = self._subject_menu_row()
+        bar = self.subject_menu_bar or self.menuBar()
         for title, entries in SUBJECT_MENUS:
-            menu = self.menuBar().addMenu(title)
+            # The window's, not the row's: the row's style sheet stays off
+            # the menus.
+            menu = QMenu(title, self)
+            bar.addMenu(menu)
             self.subject_menus[title] = menu
             self._add_subject_entries(menu, entries)
             menu.aboutToShow.connect(self._refresh_subject_menus)
@@ -330,6 +348,33 @@ class SubjectMenusMixin:
             self.subject_actions[command_id]
             for command_id in ("spectral_pca", "pca_background", "particle_analysis")
         ]
+
+    def _subject_menu_row(self) -> QMenuBar | None:
+        """The subject menus' own row, at the top of the Data Browser,
+        where the menu bar is part of the window; None where the menu bar is
+        the system's, which holds them between Edit and Utilities."""
+        if self.menuBar().isNativeMenuBar():
+            return None
+        row = QMenuBar(self.workspace)
+        row.setObjectName("subject_menu_row")
+        row.setNativeMenuBar(False)
+        row.setStyleSheet(SUBJECT_ROW_STYLE)
+        # Above the Browser's contents, outside their margins, full width.
+        self.workspace.layout().setMenuBar(row)
+        return row
+
+    def menu_bar_menus(self) -> list[QMenu]:
+        """The menus in menu bar order (File, Edit, the subject menus,
+        Utilities, Window, Help), wherever the subject menus show."""
+        menus = [
+            action.menu()
+            for action in self.menuBar().actions()
+            if action.menu() is not None
+        ]
+        if self.subject_menu_bar is None:
+            return menus
+        after_edit = menus.index(self.edit_menu) + 1
+        return menus[:after_edit] + list(self.subject_menus.values()) + menus[after_edit:]
 
     def _add_subject_entries(self, menu: QMenu, entries) -> None:
         for entry in entries:

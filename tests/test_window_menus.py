@@ -79,7 +79,7 @@ def menu_bar_entries(window) -> list[QAction]:
     """Every entry of the menu bar, submenus included, each menu filled as
     when it opens."""
     entries = []
-    menus = [action.menu() for action in window.menuBar().actions()]
+    menus = list(window.menu_bar_menus())
     while menus:
         menu = menus.pop(0)
         menu.aboutToShow.emit()
@@ -165,7 +165,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         raise AssertionError(f"{text!r} is not in {menu.title()}")
 
     def test_window_and_help_come_last_in_the_menu_bar(self) -> None:
-        titles = [action.text() for action in self.window.menuBar().actions()]
+        titles = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
             titles,
             ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",

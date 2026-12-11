@@ -12,7 +12,10 @@ Menus and panels
 ----------------
 
 The menu bar holds the commands by subject, between **Edit** and
-**Utilities**:
+**Utilities**. On Windows and Linux, where the menu bar is part of the Data
+Browser, they have a row of their own below **File**, **Edit**,
+**Utilities**, **Window** and **Help**, so that every menu shows at the
+width the Browser opens at:
 
 * **Data**: Igor Pro's Data menu (Make, Duplicate, Concatenate, Split,
   Redimension, Insert and Delete Points, Compose Expression, Unwrap, Change

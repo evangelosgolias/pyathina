@@ -17,8 +17,8 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QInputDialog
+from PyQt6.QtCore import QPoint, QRectF
+from PyQt6.QtWidgets import QInputDialog, QStyle
 
 from pyathina.app_subject_menus import Button, Cmd, SUBJECT_MENUS, subject_entries
 from pyathina.models import ImageStack
@@ -62,8 +62,43 @@ class SubjectMenuTests(MainWindowTestCase):
     def action(self, key: str):
         return self.window.subject_actions[key]
 
+    def test_a_row_of_their_own_where_the_menu_bar_is_in_the_window(self) -> None:
+        bar = self.window.menuBar()
+        row = self.window.subject_menu_bar
+        if bar.isNativeMenuBar():  # the Mac: all of them in the menu bar
+            self.assertIsNone(row)
+            return
+        # Windows and Linux (and offscreen): the menu bar holds File, Edit,
+        # Utilities, Window and Help; the subject menus have a row of their
+        # own at the top of the Data Browser.
+        self.assertEqual(
+            [action.text() for action in bar.actions()],
+            ["File", "Edit", "Utilities", "Window", "Help"],
+        )
+        self.assertEqual(
+            [action.text() for action in row.actions()],
+            ["Data", "Image", "Drift", "View", "Profiles", "Magnetism", "STXM", "Analysis"],
+        )
+        self.assertIs(self.window.workspace.layout().menuBar(), row)
+        self.assertFalse(row.isNativeMenuBar())
+        # Alt goes to the window's menu bar (File), not to the row.
+        hint = QStyle.StyleHint.SH_MenuBar_AltKeyNavigation
+        self.assertEqual(row.style().styleHint(hint, None, row), 0)
+        # The menus are the window's: the row's style sheet stays off them.
+        for menu in self.window.subject_menus.values():
+            self.assertIs(menu.parent(), self.window)
+            self.assertEqual(menu.styleSheet(), "")
+        # The Browser keeps its size; the row sits right under the menu
+        # bar, as wide as the window.
+        self.window.show()
+        self.app.processEvents()
+        self.assertEqual((self.window.width(), self.window.height()), (580, 820))
+        top = row.mapTo(self.window, QPoint(0, 0))
+        self.assertEqual((top.x(), top.y()), (0, bar.geometry().bottom() + 1))
+        self.assertEqual(row.width(), self.window.width())
+
     def test_the_menus_sit_between_edit_and_utilities(self) -> None:
-        titles = [action.text() for action in self.window.menuBar().actions()]
+        titles = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
             titles,
             ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",

@@ -443,7 +443,8 @@ class MainWindow(
         self._connect_spaces_panel()
         self._connect_workspace()
         # Menu bar order: File, Edit, the subject menus (app_subject_menus),
-        # Utilities, Window, Help.
+        # Utilities, Window, Help. Where the menu bar is part of the window
+        # (Windows, Linux) the subject menus have a row of their own below it.
         self._create_file_menu()
         self._create_edit_menu()
         # Data, Image, Drift, View, Profiles, Magnetism, STXM, Analysis.

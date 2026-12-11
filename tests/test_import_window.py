@@ -129,7 +129,7 @@ class ImportWindowTests(MainWindowTestCase):
         )
         self.assertEqual(self.window.action_show_import.shortcut(), QKeySequence(IMPORT_SHORTCUT))
         self.assertNotIn(
-            "Operations", [action.text() for action in self.window.menuBar().actions()]
+            "Operations", [menu.title() for menu in self.window.menu_bar_menus()]
         )
         # Save As takes ⇧⌘S, which no command can take.
         self.assertEqual(

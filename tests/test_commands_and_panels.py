@@ -650,7 +650,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertTrue(self.window.task_center.isVisible())
 
     def test_window_panels_lists_every_panel(self) -> None:
-        titles = [action.text() for action in self.window.menuBar().actions()]
+        titles = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertNotIn("Operations", titles)  # its commands are in the subject menus
         self.assertNotIn("Plot", titles)
         entries = [
@@ -715,11 +715,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         root_item = self.window.workspace.data_tree.topLevelItem(0)
         self.assertEqual(root_item.text(0), "root")
         self.assertTrue(root_item.font(0).bold())
-        menu_names = [
-            action.text()
-            for action in self.window.menuBar().actions()
-            if action.menu() is not None
-        ]
+        menu_names = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
             menu_names[:5], ["File", "Edit", "Data", "Image", "Drift"]
         )
