@@ -172,14 +172,11 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
              "Magnetism", "STXM", "Analysis", "Utilities", "Window", "Help"],
         )
 
-    def test_window_panels_opens_the_operations_panel(self) -> None:
+    def test_window_opens_the_operations_panel(self) -> None:
         entries = texts(self.window.panels_menu)
-        self.assertIn("Operations Panel (All Tabs)", entries)
         self.assertNotIn("Spaces", entries)
         self.assertNotIn("Background Tasks", entries)
-        self.entry(
-            self.window.panels_menu, "Operations Panel (All Tabs)"
-        ).trigger()
+        self.entry(self.window.window_menu, "Operations Panel").trigger()
         self.app.processEvents()
         self.assertTrue(self.window.processing_window.isVisible())
 
@@ -194,6 +191,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "Spaces",
                 "Background Tasks",
                 "-",
+                "Operations Panel",
                 "Panels",
                 "-",
                 "Bring All to Front",

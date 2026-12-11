@@ -43,6 +43,9 @@ WINDOW_MENU = (
     ("workplace_spaces", "Spaces"),
     ("tasks", "Background Tasks"),
     None,
+    # The Operations panel with its tabs; Window > Panels (app_subject_menus)
+    # follows it, with each panel on its own.
+    ("processing", "Operations Panel"),
     ("bring_all_to_front", "Bring All to Front"),
 )
 HELP_MENU = (

@@ -660,7 +660,6 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertEqual(
             entries,
             [
-                "Operations Panel (All Tabs)", "-",
                 "Profilers", "Drift Correction", "Image Processing",
                 "Explore", "Magnetism", "STXM", "Make/Edit Data", "-",
                 "1D Data Processing", "4D Data Processing",

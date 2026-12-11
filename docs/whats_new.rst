@@ -19,11 +19,11 @@ Changed
   the place of the Operations and Plot menus. A command that had only a
   button in a panel now has its entry too, with its key, greyed out when it
   does not apply. The panels stay, with their buttons and settings:
-  **Window > Panels** opens each of them (Operations Panel (All Tabs),
-  Profilers, Drift Correction, Image Processing, Explore, Magnetism, STXM,
-  Make/Edit Data, 1D and 4D Data Processing), and **Drift > Drift
-  Correction Panel…** and **STXM > STXM Panel…** open the two whose settings
-  matter most. **Clean Up Experiment…** moved to the File menu.
+  **Window > Operations Panel** opens the Operations panel with its tabs,
+  **Window > Panels** each panel on its own (Profilers, Drift Correction,
+  Image Processing, Explore, Magnetism, STXM, Make/Edit Data, 1D and 4D Data
+  Processing), and **Drift > Drift Correction Panel…** and **STXM > STXM
+  Panel…** open the two whose settings matter most. **Clean Up Experiment…** moved to the File menu.
 
 1.29.0 — 11 December 2026
 -------------------------

@@ -129,7 +129,7 @@ class SubjectMenuTests(MainWindowTestCase):
         self.app.processEvents()  # the Operations panel opens at start
         self.assertEqual(
             [action.text() for action in self.window.panels_menu.actions() if action.text()],
-            ["Operations Panel (All Tabs)", "Profilers", "Drift Correction",
+            ["Profilers", "Drift Correction",
              "Image Processing", "Explore", "Magnetism", "STXM", "Make/Edit Data",
              "1D Data Processing", "4D Data Processing"],
         )

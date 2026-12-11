@@ -42,7 +42,7 @@ PLOT_FIELDS = (
 _DATA_COMBOS = frozenset({"contrast_mode", "appearance", "zprofile_statistic"})
 TEXT_COLOR = "Text color"
 # Preferences > Workspace > Tabs in the Operations window: the panels that
-# Window > Panels > Operations Panel (All Tabs) can show, in their order there,
+# Window > Operations Panel can show, in their order there,
 # as (panel id, check box, shown unless changed). A panel left out still
 # opens on its own from Window > Panels.
 OPERATIONS_WINDOW_PANELS = (

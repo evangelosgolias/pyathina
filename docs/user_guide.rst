@@ -44,24 +44,25 @@ profile of the front image, XMCD Sum Rules two spectra of eight energies or
 more).
 
 The panels hold the same commands as buttons, with their settings.
-**Window > Panels** opens them: **Operations Panel (All Tabs)**, with the
-image tools in tabs (Profilers, Drift, Processing, Explore, Magnetism,
-Make/Edit data); each tool on its own (Profilers, Drift Correction, Image
-Processing, Explore, Magnetism, STXM, Make/Edit Data); and the **1D** and
-**4D Data Processing** panels. **Drift > Drift Correction Panel…** and
+**Window > Operations Panel** opens the Operations panel, with the image
+tools in tabs (Profilers, Drift, Processing, Explore, Magnetism, Make/Edit
+data). **Window > Panels** opens each tool on its own (Profilers, Drift
+Correction, Image Processing, Explore, Magnetism, STXM, Make/Edit Data) and
+the **1D** and **4D Data Processing** panels. **Drift > Drift Correction Panel…** and
 **STXM > STXM Panel…** open the two whose settings matter most.
 **Preferences > Workspace > Tabs in the Operations window** chooses the
 Operations panel's tabs: STXM, 1D and 4D data processing can join them, and
 any tab can be left out; a tab left out still opens on its own from Window >
 Panels. A panel opened on its own goes back into the Operations panel when
-its window is closed, if it is one of its tabs; **Operations Panel (All
-Tabs)** brings them all back. Tools act on the front image window or the
+its window is closed, if it is one of its tabs; **Window > Operations
+Panel** brings them all back. Tools act on the front image window or the
 Data Browser selection: check the **Target** line at the top of a panel.
 
 Every window stays a window of its own; the **Window** menu moves between
 them. **Minimize** (⌘M) and **Zoom** act on the front window, **Spaces** and
-**Background Tasks** open their panels, and **Bring All to Front** puts every
-athina window in front of other programs. Below them every open window is
+**Background Tasks** open their panels, **Operations Panel** and **Panels**
+open the panels of buttons and settings described above, and **Bring All to
+Front** puts every athina window in front of other programs. Below them every open window is
 listed by its title — the Data Browser, the image windows, the graphs, then
 the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens

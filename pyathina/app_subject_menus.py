@@ -12,7 +12,8 @@ Every entry is one of three kinds, so a menu and a panel always do the same:
   the button is;
 * :class:`Panel`, a panel to open.
 
-The panels themselves (buttons and settings) open from Window > Panels;
+The panels themselves (buttons and settings) open from the Window menu:
+Operations Panel with its tabs, and Window > Panels each on its own;
 Drift Correction Panel… and STXM Panel… open the two that hold settings.
 Entries are made with :func:`ui_features.add_menu_entry`, so that on the Mac
 none moves to the application menu (an entry starting with "Setting", say).
@@ -280,10 +281,10 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
     )),
 )
 
-# Window > Panels: (panel, text). The panels hold the same commands as
+# Window > Panels: (panel, text), each panel on its own (Window > Operations
+# Panel opens the panel with its tabs). The panels hold the same commands as
 # buttons, and the settings (Drift, STXM, Profilers).
 PANELS_MENU: tuple[tuple[str, str], ...] = (
-    ("processing", "Operations Panel (All Tabs)"),
     ("profilers", "Profilers"),
     ("drift", "Drift Correction"),
     ("image_processing", "Image Processing"),
@@ -425,8 +426,8 @@ class SubjectMenusMixin:
         self.panels_menu = QMenu("Panels", window_menu)
         self.panels_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
         self.panel_actions: dict[str, QAction] = {}
-        for index, (panel, text) in enumerate(PANELS_MENU):
-            if index in (1, 8):
+        for panel, text in PANELS_MENU:
+            if panel == "one_d":
                 self.panels_menu.addSeparator()
             action = add_menu_entry(self.panels_menu, text)
             action.triggered.connect(

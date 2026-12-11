@@ -2055,7 +2055,7 @@ class MainWindow(
             self._stop_manual_drift_session()
 
     def _reattach_all_processing_tabs(self) -> None:
-        """Window > Panels > Operations Panel (All Tabs): each of its tabs that
+        """Window > Operations Panel: each of its tabs that
         is open on its own comes back; a panel that is not one of its tabs
         (Preferences > Workspace) stays where it is."""
         for panel_id in self.processing.panel_order():
