@@ -6006,8 +6006,10 @@ class MainWindow(
             },
             source_shape=source_shape,
             target_shape=target_shape,
+            # Layers, rows and columns binned (of each chunk: a 4D result
+            # has the chunks first).
             trimmed_shape=tuple(
-                target_shape[index] * factors[index]
+                target_shape[-3:][index] * factors[index]
                 for index in range(3)
             ),
             **({"mean": "circular", "angle_period": period} if period is not None else {}),
@@ -6056,6 +6058,9 @@ class MainWindow(
             "image_resampling",
             function_name="resample_stack",
             interpolation=interpolation_for(item.stack, method),
+            # The method chosen (a map of angles gets nearest pixels):
+            # Repeat Processing repeats it on other datasets.
+            requested_interpolation=method,
             source_shape=tuple(
                 int(value) for value in item.stack.data.shape
             ),

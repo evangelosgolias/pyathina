@@ -115,13 +115,23 @@ class RepeatProcessingDialog(QDialog):
         self.list_steps.blockSignals(True)
         self.list_steps.clear()
         steps = self.sources[self.cmb_source.currentIndex()][2] if self.sources else []
+        skipped = False  # a step before was not repeated
         for step in steps:
             entry = QListWidgetItem(f"{step.index + 1}. {step.title}")
             entry.setData(Qt.ItemDataRole.UserRole, step.index)
             if step.repeatable:
                 entry.setFlags(entry.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                entry.setCheckState(Qt.CheckState.Checked)
+                # After a step that is not repeated (layers removed, a
+                # crop…), a step may not fit: ticked only by choice.
+                entry.setCheckState(Qt.CheckState.Unchecked if skipped else Qt.CheckState.Checked)
+                if skipped:
+                    entry.setText(f"{entry.text()} (after a step not repeated)")
+                    entry.setToolTip(
+                        "It was made on the data after the step not repeated: "
+                        "check that it fits before ticking it."
+                    )
             else:
+                skipped = True
                 entry.setFlags(entry.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 entry.setText(f"{entry.text()}: not repeated")
                 entry.setToolTip(step.reason[:1].upper() + step.reason[1:] + ".")

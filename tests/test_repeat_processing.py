@@ -87,26 +87,33 @@ class RepeatStepTests(unittest.TestCase):
         }
         for key, record in RECORDS.items():
             with self.subTest(key):
-                same(self, run_step(s, record), expected[key])
+                same(self, run_step(s, record)[0], expected[key])
 
     def test_resampling_keeps_the_factor_on_another_size(self) -> None:
         other = stack((2, 6, 10))
-        result = run_step(other, RECORDS["resampling"])  # ×2 in x and y, layers kept
+        result, details = run_step(other, RECORDS["resampling"])  # ×2 in x and y, layers kept
         self.assertEqual(result.data.shape, (2, 12, 20))
+        # Its record is its own: its sizes, the method chosen.
+        self.assertEqual(details["source_shape"], [2, 6, 10])
+        self.assertEqual(details["target_shape"], [2, 12, 20])
+        self.assertEqual(details["requested_interpolation"], "linear")
 
     def test_a_step_on_one_layer_acts_on_the_same_layer_number(self) -> None:
         s = stack()
         record = dict(RECORDS["filter"], apply_to="current_layer", current_layer=2)
         expected = ops.apply_image_filter(s, method="median", size=3, passes=2,
                                           apply_all_layers=False, current_index=2)
-        same(self, run_step(s, record), expected)
+        same(self, run_step(s, record)[0], expected)
         with self.assertRaises(ValueError):
             run_step(stack((2, 12, 16)), record)  # it has no layer 2
 
     def test_4d_data_every_chunk(self) -> None:
         s = stack((2, 3, 12, 16))
-        result = run_step(s, RECORDS["binning"])
+        result, details = run_step(s, RECORDS["binning"])
         self.assertTrue(result.is_4d)
+        self.assertEqual(details["source_shape"], [2, 3, 12, 16])
+        self.assertEqual(details["target_shape"], [2, 3, 4, 8])
+        self.assertEqual(details["trimmed_shape"], [3, 12, 16])  # layers, rows, columns of a chunk
         for chunk in range(2):
             same(self, result.chunk(chunk), ops.bin_stack(s.chunk(chunk), (1, 3, 2), source_name=s.name))
 
@@ -129,11 +136,67 @@ class RepeatStepTests(unittest.TestCase):
         steps = steps_of(s)
         self.assertEqual([step.repeatable for step in steps], [True, False, True, False])
         self.assertEqual(steps[0].title, "Binning ×2 (x), ×3 (y)")
+        self.assertEqual(steps_of(stack())[0:0], [])
         self.assertIn("reference", steps[1].reason)
         self.assertEqual(steps[2].title, "Median filter, 3 px, 2 passes, layer 1 only")
         self.assertEqual(steps[3].reason, "this step cannot be repeated yet")
         self.assertEqual(len(history(s)), 4)
         self.assertNotIn("operation", settings_of(RECORDS["binning"]))
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """What the review of Repeat Processing found (2026-12-11)."""
+
+    def test_records_are_worked_out_on_the_dataset_repeated_on(self) -> None:
+        five = stack((5, 8, 10))
+        five.data_array.attrs["FoVRot"] = -30.0
+        rotated, details = run_step(five, {"operation": "rotate_image_from_metadata"})
+        self.assertEqual(details["applied_rotation_degrees"], 30.0)
+        self.assertEqual(details["metadata_rotation_degrees"], -30.0)
+        self.assertEqual(details["source_shape"], [5, 8, 10])
+        self.assertEqual(details["result_shape"], list(rotated.data.shape))
+        _flipped, details = run_step(five, RECORDS["flip"])
+        self.assertEqual(details["source_layers"], [0, 1, 2, 3, 4])
+        self.assertEqual(details["result_layers"], [4, 3, 2, 1, 0])
+        # Circular means are recorded only for a map of angles.
+        _binned, details = run_step(five, dict(RECORDS["binning"], mean="circular", angle_period=180.0))
+        self.assertNotIn("mean", details)
+        angles = stack((2, 12, 16))
+        angles.data_array.attrs["units"] = "deg"
+        _binned, details = run_step(angles, RECORDS["binning"])
+        self.assertEqual(details.get("mean"), "circular")
+
+    def test_resampling_repeats_the_method_chosen(self) -> None:
+        record = dict(RECORDS["resampling"], interpolation="nearest", requested_interpolation="cubic")
+        s = stack()
+        expected = ops.resample_stack(s, (3, 24, 32), method="cubic", source_name=s.name)
+        same(self, run_step(s, record)[0], expected)
+        self.assertEqual(steps_of(s)[0:0], [])
+        # Recorded before the method chosen was, on a map of angles: not repeated.
+        angles = stack()
+        angles.data_array.attrs["units"] = "deg"
+        angles.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [dict(RECORDS["resampling"], interpolation="nearest")]
+        self.assertIn("method chosen was not recorded", steps_of(angles)[0].reason)
+        self.assertEqual(steps_of(angles)[0].title, "Resampling ×2 (nearest)")
+
+    def test_no_second_fovrot_rotation_and_no_one_layer_flip(self) -> None:
+        once = stack((2, 8, 10))
+        once.data_array.attrs["FoVRot"] = 10.0
+        rotated, details = run_step(once, {"operation": "rotate_image_from_metadata"})
+        rotated.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            {"operation": "rotate_image_from_metadata", **details}
+        ]
+        with self.assertRaisesRegex(ValueError, "rotated by its FoVRot already"):
+            run_step(rotated, {"operation": "rotate_image_from_metadata"})
+        with self.assertRaisesRegex(ValueError, "one layer"):
+            run_step(stack((1, 8, 10)), RECORDS["flip"])
+
+    def test_partition_steps_say_why(self) -> None:
+        s = stack()
+        s.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            {"operation": name} for name in ("partition_layer", "partition_wave", "partition_region")
+        ]
+        self.assertEqual({step.reason for step in steps_of(s)}, {"a region of that dataset's pixels"})
 
 
 class RepeatProcessingWindowTests(MainWindowTestCase):
@@ -181,6 +244,39 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertEqual([r["operation"] for r in records[-2:]], ["flip_stack", "image_binning"])
         self.assertEqual(records[-1]["repeated_from"], {"dataset": "source_px", "step": 2})
 
+    def test_binning_a_4d_dataset_records_what_it_binned(self) -> None:
+        # Not Repeat Processing's: the binning command recorded the chunks
+        # as layers when it binned every chunk of 4D data.
+        four_d = self.window.add_stack_to_experiment(stack((2, 3, 12, 16), name="series"))
+        self.make_active(four_d)
+        self.window.experiment.get(four_d).all_chunks = True
+        from pyathina.operation_dialogs import BinningDialog
+
+        with patch.object(BinningDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(BinningDialog, "factors", return_value=(1, 2, 2)):
+            self.window.bin_active_image()
+        binned = next(item for item in self.window.experiment.items() if item.name == "series_px")
+        record = history(binned.full_stack)[-1]
+        self.assertEqual(list(record["trimmed_shape"]), [3, 12, 16])
+
+    def test_a_failure_on_one_dataset_does_not_stop_the_others(self) -> None:
+        source, first, second = self.add("source"), self.add("first", 2), self.add("second", 3)
+        self.window.experiment.get(source).full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            RECORDS["flip"]
+        ]
+        real = run_step
+
+        def flaky(target, record):
+            if target.name == "first":
+                raise MemoryError("out of memory")
+            return real(target, record)
+
+        with patch("pyathina.app_repeat_processing.run_step", flaky), \
+                patch.object(QMessageBox, "warning") as warning:
+            made = self.window.repeat_steps(source, [0], [first, second])
+        self.assertEqual([self.window.experiment.get(i).name for i in made], ["second_proc"])
+        self.assertIn("first: MemoryError: out of memory", warning.call_args[0][2])
+
     def test_datasets_it_cannot_be_repeated_on_are_named(self) -> None:
         source = self.add("source")
         complex_id = self.window.add_stack_to_experiment(
@@ -204,6 +300,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertTrue(command.is_enabled())
         image_menu = [a.text().split("\t")[0] for a in self.window.subject_menus["Image"].actions()]
         self.assertEqual(image_menu[image_menu.index("Restore from Backup") - 1], "Repeat Processing…")
+        self.window.add_stack_to_experiment(ImageStack((np.arange(48.0) + 1j).reshape(1, 6, 8), name="waves"))
         self.window.workspace.select_datasets([other])
         seen = {}
 
@@ -213,6 +310,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
             seen["targets"] = dialog.target_ids()
             seen["button"] = dialog.btn_repeat.text()
             seen["greyed"] = dialog.list_steps.item(1).text()
+            seen["offered"] = [dialog.list_targets.item(row).text() for row in range(dialog.list_targets.count())]
             return QDialog.DialogCode.Accepted
 
         with patch.object(RepeatProcessingDialog, "exec", accept):
@@ -222,6 +320,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertEqual(seen["targets"], [other])
         self.assertEqual(seen["button"], "Repeat on 1 Dataset")
         self.assertIn("not repeated", seen["greyed"])
+        self.assertNotIn("waves", seen["offered"])  # complex: not repeated on
         names = [item.name for item in self.window.experiment.items()]
         self.assertIn("other_proc", names)
 
@@ -230,6 +329,18 @@ class RepeatDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_steps_after_one_not_repeated_are_not_ticked(self) -> None:
+        s = stack()
+        s.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            RECORDS["flip"], {"operation": "remove_images"}, RECORDS["filter"],
+        ]
+        dialog = RepeatProcessingDialog([("a", "A", steps_of(s))], [("a", "A"), ("b", "B")], source_id="a")
+        self.assertEqual(dialog.step_indexes(), [0])
+        self.assertIn("after a step not repeated", dialog.list_steps.item(2).text())
+        dialog.list_steps.item(2).setCheckState(Qt.CheckState.Checked)  # by choice
+        self.assertEqual(dialog.step_indexes(), [0, 2])
+        dialog.deleteLater()
 
     def test_the_source_is_not_among_the_targets(self) -> None:
         s = stack()

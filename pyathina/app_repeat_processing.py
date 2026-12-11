@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
+from pyathina import complex_data
 from pyathina.cursors import wait_cursor
 
 from pyathina.experiment import ExperimentItem
-from pyathina.repeat_processing import history, run_step, settings_of, steps_of
+from pyathina.repeat_processing import history, run_step, steps_of
 from pyathina.repeat_processing_dialog import DEFAULT_SUFFIX, TITLE, RepeatProcessingDialog
 
 SETTINGS_SUFFIX = "repeat_processing/suffix"
@@ -27,6 +28,12 @@ class RepeatProcessingMixin:
             item
             for item in self.experiment.items()
             if item.is_image and item.full_stack is not None and item.kind != "backup"
+        ]
+
+    def _repeat_targets(self) -> list[ExperimentItem]:
+        """Datasets steps can be repeated on: not complex ones."""
+        return [
+            item for item in self._repeat_images() if not complex_data.is_complex(item.full_stack.data)
         ]
 
     def _repeat_sources(self) -> list[ExperimentItem]:
@@ -59,7 +66,7 @@ class RepeatProcessingMixin:
         )
         dialog = RepeatProcessingDialog(
             [(item.item_id, item.name, steps_of(item.full_stack)) for item in sources],
-            [(item.item_id, item.name) for item in self._repeat_images()],
+            [(item.item_id, item.name) for item in self._repeat_targets()],
             source_id=source_id,
             selected_ids=[item_id for item_id in selected if item_id != source_id],
             suffix=str(self.settings.value(SETTINGS_SUFFIX, DEFAULT_SUFFIX)) or DEFAULT_SUFFIX,
@@ -97,17 +104,22 @@ class RepeatProcessingMixin:
                     stack = target.full_stack
                     try:
                         for step in chosen:
-                            stack = run_step(stack, step.record)
+                            # The record is the step's there (its sizes,
+                            # layers, FoVRot), not the source's.
+                            stack, details = run_step(stack, step.record)
                             self._record_image_operation(
                                 stack,
                                 target,
                                 str(step.record.get("operation", "")),
                                 function_name=str(step.record.get("function", "")),
-                                **settings_of(step.record),
+                                **details,
                                 repeated_from={"dataset": source.name, "step": step.index + 1},
                             )
                     except ValueError as exc:
                         failed.append(f"{target.name}: {exc}")
+                        continue
+                    except Exception as exc:  # noqa: BLE001 (memory, …): the others go on
+                        failed.append(f"{target.name}: {type(exc).__name__}: {exc}")
                         continue
                     name = f"{target.name}{suffix}"
                     stack.name = name

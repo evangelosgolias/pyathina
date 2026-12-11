@@ -19,7 +19,14 @@ Added
   into a new dataset beside it, so that the datasets chosen do not change.
   Each step calls what its menu command calls, with the recorded settings;
   steps that depend on more than their settings (a drift correction, fits)
-  are shown greyed, with why.
+  are shown greyed, with why. Each new dataset's history records the steps
+  as made on it (its sizes, layers, FoVRot).
+
+Fixed
+~~~~~
+
+* Binning every chunk of 4D data recorded the layers, rows and columns
+  binned in the wrong order in the dataset's history.
 
 1.32.2 — 11 December 2026
 -------------------------

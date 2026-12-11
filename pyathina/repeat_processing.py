@@ -11,7 +11,9 @@ one part of complex values) are listed with why, and not repeated.
 
 On 4D data each step runs on every chunk; a step made on the current layer
 only acts on the same layer number. Complex datasets are not repeated on.
-This module has no Qt: the main window adds the results as new datasets
+The record a repeat leaves is worked out on the dataset repeated on (its
+sizes, layers, FoVRot), as its command would record it there. This module
+has no Qt: the main window adds the results as new datasets
 (app_repeat_processing), so the datasets chosen never change.
 """
 
@@ -19,6 +21,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+
+import numpy as np
 
 from pyathina import complex_data
 from pyathina import image_operations as ops
@@ -35,7 +39,10 @@ NOT_REPEATED = {
     "set_dataset_scaling": "each dataset keeps its own scaling",
     "edit_data": "edits values of that dataset only",
     "equal_lateral_dimensions": "crops to the sizes of the datasets chosen then",
-    "partition": "a region of that dataset's pixels",
+    "partition_region": "a region of that dataset's pixels",
+    "partition_layer": "a region of that dataset's pixels",
+    "partition_wave": "a region of that dataset's pixels",
+    "save_current_view": "a region of that dataset's pixels",
     "robust_pca_background_extraction": "a fit: run it on each dataset",
     "particle_analysis": "an analysis: run it on each dataset",
     "xmld_map_fit": "a fit: run it on each dataset",
@@ -90,14 +97,35 @@ def _layer_settings(record: dict) -> dict:
     }
 
 
+def _shape(stack: ImageStack) -> list[int]:
+    return [int(value) for value in stack.data.shape]
+
+
+def _step_size(values) -> float:
+    values = np.asarray(values, dtype=np.float64)
+    return float(np.mean(np.diff(values))) if values.size > 1 else 1.0
+
+
 # --------------------------------------------------------- one per command
-def _binning(stack: ImageStack, record: dict) -> ImageStack:
+# The steps whose record depends on the data return the new stack and the
+# settings their record keeps there, as the command records them; the
+# others (filters, Flatten, Threshold, Edges) return the stack and keep the
+# recorded settings.
+def _binning(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     factors = record["factors"]
-    return ops.bin_stack(
-        stack,
-        (int(factors.get("z", 1)), int(factors["y"]), int(factors["x"])),
-        source_name=stack.name,
-    )
+    z, y, x = int(factors.get("z", 1)), int(factors["y"]), int(factors["x"])
+    result = ops.bin_stack(stack, (z, y, x), source_name=stack.name)
+    details = {
+        "factors": {"x": x, "y": y, "z": z},
+        "source_shape": _shape(stack),
+        "target_shape": _shape(result),
+        # The layers, rows and columns binned (of each chunk).
+        "trimmed_shape": [n * f for n, f in zip(_shape(result)[-3:], (z, y, x))],
+    }
+    period = ops.angle_period(stack)
+    if period is not None:  # a map of angles: circular means
+        details.update({"mean": "circular", "angle_period": period})
+    return result, details
 
 
 def _binning_title(record: dict) -> str:
@@ -106,7 +134,12 @@ def _binning_title(record: dict) -> str:
     return f"Binning ×{int(factors['x'])} (x), ×{int(factors['y'])} (y){layers}"
 
 
-def _resampling(stack: ImageStack, record: dict) -> ImageStack:
+def _resampling_method(record: dict) -> str:
+    """The method chosen (a map of angles records nearest, what it got)."""
+    return str(record.get("requested_interpolation", record.get("interpolation", "linear")))
+
+
+def _resampling(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     # The same factor on each axis: the recorded size on a dataset of the
     # recorded size, in proportion on another.
     source = [int(value) for value in record["source_shape"]][-3:]
@@ -116,27 +149,48 @@ def _resampling(stack: ImageStack, record: dict) -> ImageStack:
         max(1, int(round(now * wanted / was))) if was else now
         for now, was, wanted in zip(shape, source, target)
     )
-    return ops.resample_stack(
-        stack, size, method=str(record.get("interpolation", "linear")), source_name=stack.name
-    )
+    method = _resampling_method(record)
+    result = ops.resample_stack(stack, size, method=method, source_name=stack.name)
+    return result, {
+        "interpolation": ops.interpolation_for(stack, method),
+        "requested_interpolation": method,
+        "source_shape": _shape(stack),
+        "target_shape": _shape(result),
+    }
 
 
 def _resampling_title(record: dict) -> str:
-    _z, ny, nx = (int(value) for value in record["target_shape"][-3:])
-    return f"Resampling to {nx} × {ny} px ({record.get('interpolation', 'linear')})"
+    source = [int(value) for value in record["source_shape"]][-2:]
+    target = [int(value) for value in record["target_shape"]][-2:]
+    y, x = (f"{wanted / was:g}" if was else "1" for was, wanted in zip(source, target))
+    scale = f"×{x}" if x == y else f"×{x} (x), ×{y} (y)"
+    return f"Resampling {scale} ({_resampling_method(record)})"
 
 
-def _flip(stack: ImageStack, record: dict) -> ImageStack:
-    return ops.reverse_stack(stack, source_name=stack.name)
+def _flip(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    count = stack.n_images
+    if count < 2:  # as the command, which refuses it
+        raise ValueError("it has one layer: nothing to flip")
+    result = ops.reverse_stack(stack, source_name=stack.name)
+    return result, {
+        "source_layers": list(range(count)),
+        "result_layers": list(range(count - 1, -1, -1)),
+    }
 
 
-def _rotate(stack: ImageStack, record: dict) -> ImageStack:
+def _rotate(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     # As the command: Rotate image… takes the default interpolation.
-    return ops.rotate_stack(
-        stack,
-        float(record["angle_degrees_counterclockwise"]),
-        flip_y=bool(record.get("vertical_flip", False)),
-    )
+    angle = float(record["angle_degrees_counterclockwise"])
+    flip_y = bool(record.get("vertical_flip", False))
+    result = ops.rotate_stack(stack, angle, flip_y=flip_y)
+    return result, {
+        "angle_degrees_counterclockwise": angle,
+        "vertical_flip": flip_y,
+        "interpolation": ops.interpolation_for(stack),
+        "outside_value": "NaN",
+        "source_shape": _shape(stack),
+        "result_shape": _shape(result),
+    }
 
 
 def _rotate_title(record: dict) -> str:
@@ -144,9 +198,21 @@ def _rotate_title(record: dict) -> str:
     return f"Rotate {float(record['angle_degrees_counterclockwise']):g}°{flip}"
 
 
-def _rotate_by_fovrot(stack: ImageStack, record: dict) -> ImageStack:
-    rotated, _angle = ops.rotate_image_from_metadata(stack)
-    return rotated
+def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    if any(step.get("operation") == "rotate_image_from_metadata" for step in history(stack)):
+        raise ValueError("it is rotated by its FoVRot already")
+    rotated, applied = ops.rotate_image_from_metadata(stack)
+    return rotated, {
+        "metadata_key": "FoVRot / FOV Rotation",
+        "metadata_rotation_degrees": -applied,
+        "applied_rotation_degrees": applied,
+        "vertical_flip": True,
+        "interpolation": ops.interpolation_for(stack),
+        "source_shape": _shape(stack),
+        "result_shape": _shape(rotated),
+        "source_axis_steps": {"x": _step_size(stack.x_coords), "y": _step_size(stack.y_coords)},
+        "result_axis_steps": {"x": _step_size(rotated.x_coords), "y": _step_size(rotated.y_coords)},
+    }
 
 
 def _filter(stack: ImageStack, record: dict) -> ImageStack:
@@ -214,18 +280,19 @@ def _edges(stack: ImageStack, record: dict) -> ImageStack:
 
 @dataclass(frozen=True)
 class _Repeat:
-    run: Callable[[ImageStack, dict], ImageStack]
+    run: Callable[[ImageStack, dict], object]
     title: Callable[[dict], str]
     layered: bool = False  # may act on one layer only
+    records: bool = False  # run returns (stack, its record's settings)
 
 
 REPEATS: dict[str, _Repeat] = {
-    "image_binning": _Repeat(_binning, _binning_title),
-    "image_resampling": _Repeat(_resampling, _resampling_title),
-    "flip_stack": _Repeat(_flip, lambda record: "Flip stack (reverse the layer order)"),
-    "rotate_image": _Repeat(_rotate, _rotate_title),
+    "image_binning": _Repeat(_binning, _binning_title, records=True),
+    "image_resampling": _Repeat(_resampling, _resampling_title, records=True),
+    "flip_stack": _Repeat(_flip, lambda record: "Flip stack (reverse the layer order)", records=True),
+    "rotate_image": _Repeat(_rotate, _rotate_title, records=True),
     "rotate_image_from_metadata": _Repeat(
-        _rotate_by_fovrot, lambda record: "Rotate by FoVRot (each dataset's own)"
+        _rotate_by_fovrot, lambda record: "Rotate by FoVRot (each dataset's own)", records=True
     ),
     "apply_image_filter": _Repeat(_filter, _filter_title, layered=True),
     "remove_background_by_flattening": _Repeat(_flatten, _flatten_title, layered=True),
@@ -252,6 +319,14 @@ def steps_of(stack: ImageStack) -> list[Step]:
             reason = "made on one part of complex values"
         elif repeat is None:
             reason = NOT_REPEATED.get(operation, DEFAULT_REASON)
+        elif (
+            operation == "image_resampling"
+            and "requested_interpolation" not in record
+            and ops.is_angle_map(stack)
+        ):
+            # Recorded before the method chosen was: a map of angles gets
+            # nearest pixels, whatever was chosen.
+            reason = "made on a map of angles; the method chosen was not recorded"
         try:
             title = repeat.title(record) if repeat is not None else _plain_title(record)
         except (KeyError, TypeError, ValueError):
@@ -260,9 +335,10 @@ def steps_of(stack: ImageStack) -> list[Step]:
     return steps
 
 
-def run_step(stack: ImageStack, record: dict) -> ImageStack:
-    """``stack`` with one recorded step made again (every chunk of 4D data);
-    ValueError says why it cannot be."""
+def run_step(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    """``stack`` with one recorded step made again (every chunk of 4D data),
+    and the settings its record keeps there; ValueError says why it cannot
+    be."""
     repeat = REPEATS.get(str(record.get("operation", "")))
     if repeat is None or "complex_part" in record:
         raise ValueError("This step cannot be repeated.")
@@ -273,10 +349,21 @@ def run_step(stack: ImageStack, record: dict) -> ImageStack:
         if not 0 <= layer < stack.n_images:
             raise ValueError(f"it has no layer {layer} (the step acts on that layer only)")
 
+    details: list[dict] = []
+
     def one(chunk: ImageStack) -> ImageStack:
         try:
-            return repeat.run(chunk, record)
+            made = repeat.run(chunk, record)
         except (KeyError, TypeError) as exc:
             raise ValueError(f"the step's record is incomplete ({exc})") from None
+        result, settings = made if repeat.records else (made, settings_of(record))
+        if not details:  # the first chunk's (4D: the sizes are put right below)
+            details.append(dict(settings))
+        return result
 
-    return stack.map_chunks(one) if stack.is_4d else one(stack)
+    result = stack.map_chunks(one) if stack.is_4d else one(stack)
+    settings = details[0]
+    for key, value in (("source_shape", stack), ("target_shape", result), ("result_shape", result)):
+        if key in settings:
+            settings[key] = _shape(value)
+    return result, settings
