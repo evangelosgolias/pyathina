@@ -196,6 +196,13 @@ class CommandsMixin:
                 has_selection,
             ),
             UserCommand(
+                "equal_lateral_dimensions",
+                "Set equal lateral dimensions",
+                self.set_equal_lateral_dimensions,
+                "Data",
+                self.can_set_equal_lateral_dimensions,
+            ),
+            UserCommand(
                 "metadata",
                 "Show selected metadata",
                 lambda: self.workspace._emit_metadata_selected(),

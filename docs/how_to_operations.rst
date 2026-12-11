@@ -753,6 +753,17 @@ stays open.
    **Type** (Complex adds a zero imaginary part; Real drops the imaginary
    part, as Igor does); **Reshape** keeps the values in their order in the
    new shape (/E=1). Only what changed goes into the command.
+   **Set Equal Lateral Dimensions…**: select two or more images, stacks or
+   4D datasets in the Data Browser; each is cropped in place to the fewest
+   rows (x) and the fewest columns (y) among them, so that they line up
+   pixel for pixel. Choose where the pixels go from: **Start** (the first
+   rows and columns), **End**, or **Both ends** (half at each end, an odd
+   one at the end); the table shows what each dataset loses before
+   anything changes. Layers and chunks are kept, and the pixels that stay
+   keep their x and y (Delete points keeps the start instead). It is not an
+   Igor command, so it makes no console line: **Keep a backup of each
+   dataset** (off unless you ticked it last time) keeps ``<name>_undo`` for
+   **Restore from Backup**.
    **Rotate…**: shift the values by a number of points, wrapping around.
    **Insert points…** and **Delete points…**: rows, columns, layers or
    chunks, with the value of inserted points.

@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Added
+~~~~~
+
+* **Set Equal Lateral Dimensions…** (Data menu): two or more images,
+  stacks or 4D datasets selected in the Data Browser are cropped in place
+  to the fewest rows (x) and columns (y) among them, from the start, the
+  end or both ends. A table shows what each loses before anything changes;
+  layers and chunks are kept, and the pixels that stay keep their x and y.
+  A backup of each is kept only when ticked (the box remembers your
+  choice).
+
 1.31.1 — 11 December 2026
 -------------------------
 

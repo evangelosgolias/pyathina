@@ -85,6 +85,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Button(_WAVES + "split", "Split…"),
         None,
         Button(_WAVES + "redimension", "Redimension…"),
+        Cmd("equal_lateral_dimensions", "Set Equal Lateral Dimensions…"),
         Button(_WAVES + "rotate", "Rotate…"),
         Button(_WAVES + "insert_points", "Insert Points…"),
         Button(_WAVES + "delete_points", "Delete Points…"),
