@@ -264,6 +264,82 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.app.processEvents()
         return self.window._arrow_map_dialog_for(self.display)
 
+    # ------------------------------------------------------ the color wheel
+    def square_pixels(self) -> None:
+        """As the user's windows: pixels square on the screen, so that a
+        direction in the data is the same on the screen."""
+        self.display.resize(800, 640)
+        self.display.show()
+        self.window.run_command("square_image")
+        self.app.processEvents()
+        self.assertTrue(self.display.viewer.plot.vb.state["aspectLocked"])
+
+    def disagreement(self, settings: ArrowMapSettings) -> float:
+        """The worst angle between an arrow, as the view shows it, and the
+        direction where the window's color wheel shows its value."""
+        from PyQt6.QtCore import QPointF
+
+        from pyathina.color_wheel import direction_values
+
+        blocks = self.window._arrow_map_field(self.display, settings)
+        arrows = self.window._arrow_map_arrows(self.display, settings, blocks)
+        frame, fov_rotation = self.window._window_wheel_directions(self.display)
+        shown = np.isfinite(blocks.angle) & np.isfinite(blocks.uniformity)
+        if settings.hide:
+            shown &= blocks.uniformity >= settings.threshold
+        rows, columns = np.nonzero(shown)
+        view = self.display.viewer.plot.vb
+        worst = 0.0
+        for k in range(arrows.count):
+            start = view.mapViewToScene(QPointF(arrows.x[k], arrows.y[k]))
+            end = view.mapViewToScene(QPointF(arrows.x[k] + 1e-4 * arrows.ux[k], arrows.y[k] + 1e-4 * arrows.uy[k]))
+            seen = math.degrees(math.atan2(-(end.y() - start.y()), end.x() - start.x()))
+            on_wheel = direction_values(np.array([seen]), -90.0, 90.0, frame, fov_rotation)[0]
+            value = blocks.angle[rows[k], columns[k]]
+            worst = max(worst, abs(((on_wheel - value + 90.0) % 180.0) - 90.0))
+        self.assertGreater(arrows.count, 0)
+        return worst
+
+    def test_new_arrows_take_the_directions_of_the_color_wheel(self) -> None:
+        # Lab angles on a camera image: a value φ lies along FoVRot − φ.
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        dialog = self.open()
+        settings = dialog.settings()
+        self.assertEqual((settings.anticlockwise, settings.offset), (False, -13.0))
+        self.assertEqual(dialog.status_link, "")
+        self.square_pixels()
+        self.assertLess(self.disagreement(settings), 1e-6)
+
+    def test_an_image_frame_wheel_keeps_the_usual_directions(self) -> None:
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0)
+        dialog = self.open()
+        settings = dialog.settings()
+        self.assertEqual((settings.anticlockwise, settings.offset), (True, 0.0))
+        self.square_pixels()
+        self.assertLess(self.disagreement(settings), 1e-6)
+
+    def test_the_status_says_when_the_arrows_do_not_follow_the_wheel(self) -> None:
+        # The user's figure: arrows drawn, then a wheel of lab angles.
+        dialog = self.open()
+        self.assertEqual(dialog.status_link, "")
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.app.processEvents()
+        self.assertIn(
+            "The color wheel shows lab angles on a camera image (FoVRot\u00a0\u221213°); the arrows do not.",
+            dialog.lbl_status.toolTip(),
+        )
+        self.assertEqual(dialog.status_link, "Match the wheel")
+        self.square_pixels()
+        self.assertGreater(self.disagreement(dialog.settings()), 40.0)  # 60° and −30° mirrored and turned
+        dialog.lbl_status.linkActivated.emit("match-wheel")  # the link
+        self.app.processEvents()
+        settings = dialog.settings()
+        self.assertEqual((settings.anticlockwise, settings.offset), (False, -13.0))
+        self.assertEqual(dialog.status_link, "")
+        self.assertNotIn("color wheel", dialog.lbl_status.toolTip())
+        self.assertLess(self.disagreement(settings), 1e-6)
+        self.assertEqual(self.display.arrow_map_settings["offset"], -13.0)  # drawn so
+
     def test_the_magnetism_button_opens_the_dialog_of_the_front_window(self) -> None:
         dialog = self.open()
         self.assertIsNotNone(dialog)

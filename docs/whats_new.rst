@@ -7,6 +7,21 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Arrow maps follow the color wheel:** on a window whose color wheel
+  shows lab angles on a camera image (mirrored and turned by FoVRot), new
+  arrows take the same directions (Anticlockwise off, offset FoVRot); they
+  kept the image frame before and disagreed with the wheel on the
+  diagonals. The Arrow Map dialog says when the arrows and the wheel
+  disagree, with **Match the wheel**. The angles and their block means
+  were right; checked end to end, the arrows lie along the wheel's color
+  of their value.
+
 1.32.0 — 11 December 2026
 -------------------------
 

@@ -248,7 +248,13 @@ wall or in noise.
    by FoVRot against the lab) lie along FoVRot − φ: untick
    ``Anticlockwise`` and set the offset to FoVRot. A color wheel on such an
    image needs its **Directions** set to the camera frame
-   (:ref:`drawing`).
+   (:ref:`drawing`). Arrows and wheel then agree: each arrow lies along the
+   wheel's color of its value. New arrows on a window with a color wheel
+   take its directions, and the status says when the arrows and the wheel
+   disagree, with **Match the wheel** to set ``Anticlockwise`` and the
+   offset as the wheel reads the angles. Pixels that are not square on the
+   screen bend directions: the arrows follow the image, a wheel cannot
+   (**View > Square Image**).
 
 The arrows of a stack follow its layer when the angle map is the window's
 own stack or has as many layers. They follow new values of the maps; they

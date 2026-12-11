@@ -24,6 +24,7 @@ screen pixels.
 
 from __future__ import annotations
 
+import html
 import math
 from dataclasses import asdict, dataclass, field
 
@@ -690,6 +691,8 @@ class ArrowMapDialog(QDialog):
     (layout A, opened from Magnetism > Arrow Map…)."""
 
     changed = pyqtSignal(object)  # ArrowMapSettings
+    # The status's link: give the arrows the window's color wheel's directions.
+    match_wheel_requested = pyqtSignal()
     save_requested = pyqtSignal()
     csv_requested = pyqtSignal()
     copy_requested = pyqtSignal()
@@ -886,9 +889,13 @@ class ArrowMapDialog(QDialog):
         # text is also its tooltip), the hint what it takes at a width
         # narrower than the dialog's least.
         self.lbl_status = QLabel()
+        self.status_lines: list[str] = []  # the status, before a note on the color wheel
+        self.status_link = ""
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         set_label_role(self.lbl_status, "panel")
+        self.lbl_status.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.lbl_status.linkActivated.connect(lambda _link: self.match_wheel_requested.emit())
         self.lbl_status.setFixedHeight(
             STATUS_LINES * self.lbl_status.fontMetrics().lineSpacing() + 2 * (8 + 1) + 4
         )
@@ -1039,9 +1046,20 @@ class ArrowMapDialog(QDialog):
             show_grid=self.chk_show_grid.isChecked(),
         )
 
-    def set_status(self, text: str) -> None:
-        self.lbl_status.setText(text)
+    def set_status(self, text: str, link: str = "") -> None:
+        """``text`` (plain lines), ending with the words of the link that
+        matches the arrows to the color wheel when ``link`` is given."""
+        if link:
+            self.lbl_status.setTextFormat(Qt.TextFormat.RichText)
+            self.lbl_status.setText(
+                html.escape(text).replace("\n", "<br>")
+                + f' <a href="match-wheel">{html.escape(link)}</a>'
+            )
+        else:
+            self.lbl_status.setTextFormat(Qt.TextFormat.PlainText)
+            self.lbl_status.setText(text)
         self.lbl_status.setToolTip(text)
+        self.status_link = link
 
     def set_image_shape(self, rows: int, columns: int) -> None:
         """The image's size in pixels, for Centre."""

@@ -78,6 +78,8 @@ class ArrowMapMixin:
             dialog.activateWindow()
             if not window.arrow_map_settings:  # removed or copied: draw again
                 self._apply_arrow_map(window, dialog.settings())
+            else:  # the color wheel may have changed meanwhile
+                self._show_arrow_map_status(window, dialog, dialog.settings())
             return
         if not angle_choices:
             QMessageBox.information(
@@ -96,6 +98,9 @@ class ArrowMapMixin:
             item.name, angle_choices, weight_choices, settings, parent=self
         )
         dialog.changed.connect(lambda value, window=window: self._apply_arrow_map(window, value))
+        dialog.match_wheel_requested.connect(
+            lambda window=window: self._match_arrow_map_to_wheel(window)
+        )
         dialog.save_requested.connect(lambda window=window: self._save_arrow_map_datasets(window))
         dialog.csv_requested.connect(lambda window=window: self._export_arrow_map_csv(window))
         dialog.copy_requested.connect(lambda window=window: self._copy_arrow_map_to_drawing(window))
@@ -173,7 +178,76 @@ class ArrowMapMixin:
         ny, nx = window.stack.shape2d
         wanted = max(1.0, min(nx, ny) / 24.0)
         settings.block = min(BLOCK_PRESETS, key=lambda size: abs(np.log(size / wanted)))
+        # The directions of the window's color wheel: lab angles on a
+        # camera image lie along FoVRot − φ (the user's arrows once
+        # disagreed with the wheel, 2026-12-11).
+        directions = self._window_wheel_directions(window)
+        if directions is not None and directions[0] == "camera":
+            settings.anticlockwise = False
+            settings.offset = directions[1]
         return settings
+
+    @staticmethod
+    def _window_wheel_directions(window) -> tuple[str, float] | None:
+        """How the window's color wheel (the last one added) reads the
+        angles: ("image", 0) or ("camera", FoVRot); None without one."""
+        layer = getattr(getattr(window, "viewer", None), "drawing_layer", None)
+        if layer is None:
+            return None
+        wheels = [record for record in layer.records() if record.get("kind") == "colorwheel"]
+        if not wheels:
+            return None
+        if wheels[-1].get("frame", "image") == "camera":
+            return "camera", float(wheels[-1].get("fov_rotation", 0.0))
+        return "image", 0.0
+
+    @staticmethod
+    def _arrows_follow_wheel(settings: ArrowMapSettings, directions: tuple[str, float]) -> bool:
+        """Do arrows of ``settings`` lie along the wheel's color of their
+        value? The wheel shows φ along φ (image frame) or FoVRot − φ (lab
+        angles on a camera image); the arrows along ±φ + offset."""
+        frame, fov_rotation = directions
+        anticlockwise, offset = (False, fov_rotation) if frame == "camera" else (True, 0.0)
+        if bool(settings.anticlockwise) != anticlockwise:
+            return False
+        period = float(settings.period)
+        apart = (float(settings.offset) - offset) % period
+        return min(apart, period - apart) < 1e-6
+
+    def _match_arrow_map_to_wheel(self, window) -> None:
+        """The status's link: the arrows take the wheel's directions."""
+        dialog = self._arrow_map_dialog_for(window)
+        directions = self._window_wheel_directions(window)
+        if dialog is None or directions is None:
+            return
+        frame, fov_rotation = directions
+        settings = replace(
+            dialog.settings(),
+            anticlockwise=frame != "camera",
+            offset=fov_rotation if frame == "camera" else 0.0,
+        )
+        dialog.set_settings(settings)
+        self._apply_arrow_map(window, settings)
+
+    def _show_arrow_map_status(self, window, dialog, settings: ArrowMapSettings, lines=None) -> None:
+        """The dialog's status: ``lines`` (or the last ones), and a note
+        with a link when the arrows do not follow the window's color wheel."""
+        if lines is not None:
+            dialog.status_lines = list(lines)
+        lines = list(getattr(dialog, "status_lines", []))
+        directions = self._window_wheel_directions(window)
+        if directions is None or self._arrows_follow_wheel(settings, directions):
+            dialog.set_status("\n".join(lines))
+            return
+        frame, fov_rotation = directions
+        degrees = f"{fov_rotation:g}".replace("-", "\u2212")
+        reads = (
+            f"lab angles on a camera image (FoVRot\u00a0{degrees}°)"
+            if frame == "camera"
+            else "angles in the image frame"
+        )
+        lines.append(f"⚠ The color wheel shows {reads}; the arrows do not.")
+        dialog.set_status("\n".join(lines), link="Match the wheel")
 
     def _xmld_amplitude_for(self, phase, operation, weight_choices) -> str:
         """The amplitude map of the XMLD fit a phase map comes from: by the
@@ -297,7 +371,7 @@ class ArrowMapMixin:
         if dialog is not None:
             lines = self._arrow_map_status(arrows, blocks, settings)
             note = self._arrow_map_unit_note(self.experiment.get(settings.angle_item_id))
-            dialog.set_status("\n".join(lines + ([note] if note else [])))
+            self._show_arrow_map_status(window, dialog, settings, lines + ([note] if note else []))
 
     @staticmethod
     def _arrow_map_status(arrows, blocks, settings: ArrowMapSettings) -> list[str]:
@@ -325,6 +399,16 @@ class ArrowMapMixin:
             return
         window._arrow_map_followed = True
         window.frame_changed.connect(lambda *_args, window=window: self._refresh_arrow_map(window))
+        layer = getattr(getattr(window, "viewer", None), "drawing_layer", None)
+        if layer is not None:
+            # A color wheel added or changed: the status says whether the
+            # arrows still follow it.
+            layer.changed.connect(lambda *_args, window=window: self._arrow_map_wheel_changed(window))
+
+    def _arrow_map_wheel_changed(self, window) -> None:
+        dialog = self._arrow_map_dialog_for(window)
+        if dialog is not None and window.arrow_map_settings:
+            self._show_arrow_map_status(window, dialog, dialog.settings())
 
     def _refresh_arrow_map(self, window) -> None:
         try:
