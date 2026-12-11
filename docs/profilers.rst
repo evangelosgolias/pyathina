@@ -3,7 +3,7 @@ Profilers: from an image to a measurement
 
 Profilers turn selected image regions into curves or slices. They sample the
 **numerical image values**, not the displayed colours: changing contrast does
-not change a profile. Open **Operations > Profilers**, activate
+not change a profile. Open the **Profilers** panel (**Window > Panels > Profilers**), activate
 your source image, and check the target name at the top.
 
 Choose what you want to measure
@@ -38,10 +38,11 @@ Choose what you want to measure
    :alt: The Profilers panel.
    :width: 560px
 
-   **Operations > Profilers**: (1) target image, (2) drawing tools,
+   The **Profilers** panel: (1) target image, (2) drawing tools,
    (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
-   profile**. The **Plot** menu has the same plots (**Plot > Z-profile**,
-   **Line profile**, **Plane profile**, **XPS profile**).
+   profile**. The **Profiles** menu has the same plots (**Profiles >
+   Z-profile**, **Line Profile**, **Plane Profile**, **XPS Profile**) and
+   the drawing tools (**Draw ROI**).
 
 Place and adjust the selection
 ------------------------------
@@ -144,7 +145,7 @@ a compatible saved curve. For peak fitting (:doc:`how_to_peak_fitting`),
 baseline or background subtraction, smoothing, normalisation or energy
 calibration (:ref:`calibrate-profile`), open the curve window's
 **Process ▾** menu; it works on that window's curve.
-**Operations > 1D data processing** holds the same tools for the active
+**Window > Panels > 1D Data Processing** (and **Analysis > Spectra**) holds the same tools for the active
 curve.
 
 Press **Save** in a curve window to keep its values and sampling geometry.

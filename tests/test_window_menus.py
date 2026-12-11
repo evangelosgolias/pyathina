@@ -168,17 +168,17 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         titles = [action.text() for action in self.window.menuBar().actions()]
         self.assertEqual(
             titles,
-            ["File", "Edit", "Operations", "Plot", "Utilities", "Window", "Help"],
+            ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",
+             "Magnetism", "STXM", "Analysis", "Utilities", "Window", "Help"],
         )
 
-    def test_operations_names_its_window_and_hands_over_two_entries(self) -> None:
-        entries = texts(self.window.operations_menu)
-        self.assertIn("Operations window (all tabs)", entries)
-        self.assertNotIn("Operations", entries)
+    def test_window_panels_opens_the_operations_panel(self) -> None:
+        entries = texts(self.window.panels_menu)
+        self.assertIn("Operations Panel (All Tabs)", entries)
         self.assertNotIn("Spaces", entries)
         self.assertNotIn("Background Tasks", entries)
         self.entry(
-            self.window.operations_menu, "Operations window (all tabs)"
+            self.window.panels_menu, "Operations Panel (All Tabs)"
         ).trigger()
         self.app.processEvents()
         self.assertTrue(self.window.processing_window.isVisible())
@@ -193,6 +193,8 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "-",
                 "Spaces",
                 "Background Tasks",
+                "-",
+                "Panels",
                 "-",
                 "Bring All to Front",
             ],

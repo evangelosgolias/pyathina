@@ -436,14 +436,14 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertTrue(self.window.processing.chk_line_roi.isChecked())
         self.assertTrue(display.viewer._line_draw_mode)
 
-    def test_analysis_tools_are_direct_operations_menu_entries(self) -> None:
+    def test_analysis_tools_are_analysis_menu_entries(self) -> None:
         self.assertFalse(hasattr(self.window, "experimental_window"))
         texts = [action.text() for action in self.window.analysis_tool_actions]
         self.assertEqual(
             texts,
-            ["Spectral PCA / clusters", "Robust PCA background", "Particle analysis"],
+            ["Spectral PCA / Clusters…", "Robust PCA Background…", "Particle Analysis…"],
         )
-        menu = self.window.operations_menu.actions()
+        menu = self.window.subject_menus["Analysis"].actions()
         first = menu.index(self.window.analysis_tool_actions[0])
         last = menu.index(self.window.analysis_tool_actions[-1])
         self.assertTrue(menu[first - 1].isSeparator())
@@ -649,28 +649,21 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertEqual(self.window._recent_commands[0], "tasks")
         self.assertTrue(self.window.task_center.isVisible())
 
-    def test_operations_menu_lists_every_window_without_panel(self) -> None:
+    def test_window_panels_lists_every_panel(self) -> None:
         titles = [action.text() for action in self.window.menuBar().actions()]
-        self.assertIn("Operations", titles)
-        menu = next(
-            action.menu()
-            for action in self.window.menuBar().actions()
-            if action.text() == "Operations"
-        )
+        self.assertNotIn("Operations", titles)  # its commands are in the subject menus
+        self.assertNotIn("Plot", titles)
         entries = [
             "-" if action.isSeparator() else action.text()
-            for action in menu.actions()
+            for action in self.window.panels_menu.actions()
         ]
         self.assertEqual(
             entries,
             [
-                "Operations window (all tabs)", "1D data processing",
-                "4D data processing", "-",
-                "Profilers", "Drift correction", "Image processing",
-                "Explore datasets", "Magnetism", "STXM", "Make/Edit data", "-",
-                "Spectral PCA / clusters", "Robust PCA background",
-                "Particle analysis", "-",
-                "Cleanup experiment...",
+                "Operations Panel (All Tabs)", "-",
+                "Profilers", "Drift Correction", "Image Processing",
+                "Explore", "Magnetism", "STXM", "Make/Edit Data", "-",
+                "1D Data Processing", "4D Data Processing",
             ],
         )
 
@@ -729,7 +722,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
             if action.menu() is not None
         ]
         self.assertEqual(
-            menu_names[:5], ["File", "Edit", "Operations", "Plot", "Utilities"]
+            menu_names[:5], ["File", "Edit", "Data", "Image", "Drift"]
         )
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(
@@ -741,6 +734,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Save Experiment",
                 "Save Experiment As…",
                 "Revert Changes…",
+                "Clean Up Experiment…",
                 "Import",
                 "Export",
             ],

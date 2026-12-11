@@ -1,4 +1,4 @@
-"""Arrow map (Operations > Magnetism > Arrow map): the dialog of the front
+"""Arrow map (Magnetism > Arrow Map…): the dialog of the front
 image window, and the arrows it draws there (see pyathina.arrow_map)."""
 
 from __future__ import annotations

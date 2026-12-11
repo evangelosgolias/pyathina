@@ -1,5 +1,5 @@
-"""Saved graphs: Plot > Save graph… and the save button of image windows
-keep a window under a name; Plot > Saved graphs recreates it as it was, as
+"""Saved graphs: Profiles > Save Graph… and the save button of image windows
+keep a window under a name; Profiles > Saved Graphs recreates it as it was, as
 Igor's window recreation macros do; Delete forgets one. The list lives in
 the experiment's metadata (:mod:`pyathina.saved_graphs`), so it is saved
 with the experiment. Also the state of an image window as an experiment's
@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from PyQt6 import sip
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
@@ -92,11 +93,15 @@ class SavedGraphsMixin:
             window.clear_arrow_map()
 
     # ------------------------------------------------------------ the menu
-    def _create_saved_graphs_menu(self) -> None:
-        """Plot > Saved graphs: the saved graphs by name, each with its
+    def _create_saved_graphs_menu(self, parent_menu) -> None:
+        """Profiles > Saved Graphs: the saved graphs by name, each with its
         dataset, then Delete ▸ (or None)."""
-        self.saved_graphs_menu = self.plot_menu.addMenu("Saved graphs")
+        # No role: on the Mac nothing here moves to the application menu.
+        self.saved_graphs_menu = QMenu("Saved Graphs", parent_menu)
+        self.saved_graphs_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
+        parent_menu.addMenu(self.saved_graphs_menu)
         self.saved_graphs_delete_menu = QMenu("Delete", self.saved_graphs_menu)
+        self.saved_graphs_delete_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
         self.saved_graphs_menu.aboutToShow.connect(self._refresh_saved_graphs_menu)
         self._refresh_saved_graphs_menu()
 
@@ -109,7 +114,7 @@ class SavedGraphsMixin:
         delete_menu.clear()
         records = graphs.graph_records(self.experiment.metadata)
         if not records:
-            menu.addAction("None").setEnabled(False)
+            add_menu_entry(menu, "None").setEnabled(False)
             return
         for record in records:
             name = graphs.clean_name(record["name"])
@@ -130,7 +135,7 @@ class SavedGraphsMixin:
 
     # ---------------------------------------------------------------- save
     def _graph_target(self) -> StackDisplayWindow | None:
-        """The image window Plot > Save graph… saves: the active one."""
+        """The image window Profiles > Save Graph… saves: the active one."""
         window = self._active_stack_display_window
         if window is None or sip.isdeleted(window):
             return None
@@ -181,7 +186,7 @@ class SavedGraphsMixin:
             return None
         # (The menus list it when they open next.)
         self._mark_experiment_dirty("saved_graphs")
-        self.notify(f"Saved graph {record['name']}: Plot > Saved graphs recreates it.")
+        self.notify(f"Saved graph {record['name']}: Profiles > Saved Graphs recreates it.")
         return record
 
     # ------------------------------------------------------------ recreate
@@ -250,8 +255,8 @@ class SavedGraphsMixin:
         answer = QMessageBox.question(
             self,
             "Delete saved graph",
-            f"Delete the saved graph {name}? Its windows stay open; Plot > "
-            "Saved graphs no longer lists it.",
+            f"Delete the saved graph {name}? Its windows stay open; Profiles > "
+            "Saved Graphs no longer lists it.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )

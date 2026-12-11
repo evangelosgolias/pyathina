@@ -71,7 +71,7 @@ used.
 
    The 4D data processing panel, for chunk 3 (t = 1.5 s) of a 4D dataset.
 
-**Operations > 4D data processing** opens the panel with the operations on
+**Window > Panels > 4D Data Processing** opens the panel with the operations on
 the chunk axis. They act on the 4D dataset in the front image window; the
 **Target** line shows it and the chunk shown. Other operations live in the
 usual panels and work on the chunk shown, or on every chunk with **All
@@ -99,7 +99,7 @@ chunks**.
 
 **t profile**
    The mean (or sum) of the selected region on the layer shown, for every
-   chunk (below). **Plot > t profile (4D)** and **Plot > t–z map (4D)** do
+   chunk (below). **Analysis > 4D Data > t Profile** and **t–z Map** do
    the same. The region takes its pixels as a Z profile does; pixels
    without a value (NaN) are left out, and a chunk with none in the region
    gives NaN.
@@ -129,7 +129,7 @@ The z profile's counterpart along t. Draw a region as for a
 processing panel. The curve follows when
 you move the region or change the layer; the dashed line marks the chunk
 shown, and dragging it changes the chunk. **Mean** or **sum** is the z
-profile's choice in **Operations > Profilers**. **Save** keeps the curve in
+profile's choice in the **Profilers** panel. **Save** keeps the curve in
 the Data Browser (``<name>_tprof``).
 
 Saving and large files

@@ -1,4 +1,4 @@
-"""STXM: the Reference fit window (Operations > STXM > Reference fit…).
+"""STXM: the Reference fit window (STXM > Reference Fit…).
 
 Every pixel of an OD stack fitted with known spectra
 (:mod:`pyathina.stxm_fit`). The window lists the references (text files,

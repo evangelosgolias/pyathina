@@ -71,8 +71,8 @@ positions. To start over from scratch, turn ``Warp`` off and on again.
 Domain polar plots
 ------------------
 
-Use ``Magnetism/Domains > Make domain polar plot`` (or **Plot > Domain
-polar plot…**) when you have two same-shaped maps:
+Use **Magnetism > Domain Polar Plot…** (or the Magnetism panel's **Polar
+plot**) when you have two same-shaped maps:
 
 ``Polar-angle dataset``
    A map where each pixel stores an angle.
@@ -106,8 +106,8 @@ The plotted polar data can be exported as CSV.
 Angle histogram
 ---------------
 
-How many pixels point each way. **Operations > Magnetism > Domains > Angle
-histogram** (or **Plot > Angle histogram**, or **⌘K**, "angle") opens a
+How many pixels point each way. **Magnetism > Angle
+Histogram** (or the Magnetism panel's **Angle histogram**, or **⌘K**, "angle") opens a
 rose plot of the active image window, an angle map such as an XMLD phase
 map. Each wedge is one angular
 bin, as long as its share of the pixels, in the color its direction has on
@@ -133,7 +133,7 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    at least the value given: the angle of a weak pixel is mostly noise. A map
    with one layer serves every layer; a map with as many layers as the image
    goes layer by layer. A 4D dataset is not listed: extract the chunk you
-   want first (**Operations > 4D data processing**).
+   want first (**Analysis > 4D Data**).
 
 ``Angles in``
    Degrees or radians: from the map's units, else guessed from its values.
@@ -169,8 +169,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 Arrow map
 ---------
 
-Which way the domains point, as arrows on the image. **Operations >
-Magnetism > Domains > Arrow map** (or **⌘K**, "arrow") opens the arrow map
+Which way the domains point, as arrows on the image. **Magnetism >
+Arrow Map…** (or **⌘K**, "arrow") opens the arrow map
 of the front image window, beside it. Every change, the grid's offset too,
 averages the blocks again and draws at once. The arrows stay when the
 dialog closes; the button opens it again.

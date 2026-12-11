@@ -223,8 +223,8 @@ class ProcessingPanel(QWidget):
             panel_id: (self._scrollable_page(content), title)
             for panel_id, (content, title, _tooltip) in content_pages.items()
         }
-        # The 4D data processing panel has its own window (Operations > 4D
-        # data processing; FourDProcessingWindow), not a tab. It is built here
+        # The 4D data processing panel has its own window (Window > Panels >
+        # 4D Data Processing; FourDProcessingWindow), not a tab. It is built here
         # so that it follows the same active target as the tabs.
         self.four_d_page = self._scrollable_page(self._build_four_d_panel())
         self.four_d_page.setToolTip(
@@ -242,7 +242,7 @@ class ProcessingPanel(QWidget):
         self.extra_pages: dict[str, tuple[QWidget, str]] = {}
         # The panels shown as tabs here (Preferences > Workspace > Tabs in
         # the Operations window; set_included_panels). The others open on
-        # their own from the Operations menu.
+        # their own from Window > Panels.
         self.included_panels: set[str] = set(self.tab_pages)
         for panel_id, (page, title) in self.tab_pages.items():
             index = self.tabs.addTab(page, title)

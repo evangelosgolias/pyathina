@@ -154,7 +154,7 @@ Find and delete the datasets that take the most memory and disk space.
    :alt: The Cleanup experiment list with two of three datasets ticked.
    :width: 560px
 
-   **Operations > Cleanup experiment...**
+   **File > Clean Up Experiment…**
 
 1. **The list** — every dataset using more memory than you entered, largest
    first, **all ticked**. Untick the ones to keep. **Displayed** marks
@@ -163,7 +163,7 @@ Find and delete the datasets that take the most memory and disk space.
    are skipped and kept. Tick it to close their windows and delete them too.
 3. **Proceed** — asks once more (“Are you sure…”) before deleting.
 
-Steps: **Operations > Cleanup experiment...**, type a size in MB (for example
+Steps: **File > Clean Up Experiment…**, type a size in MB (for example
 ``100``), untick what you want to keep, **Proceed**, confirm. The status bar
 reports what was deleted, how much was freed and which displayed datasets
 were kept.

@@ -25,7 +25,7 @@ Steps
 -----
 
 1. Open the image (:doc:`image_window`).
-2. **Operations > Profilers > ROI Draw > Line**, and draw the line on the image.
+2. **Profiles > Draw ROI > Line** (or **ROI Draw > Line** in the Profilers panel), and draw the line on the image.
 3. Press **L**, or **Plot line profile**.
 4. Drag the line's ends to change it, or its body to move it.
 5. Set **Width**, then **Save**.

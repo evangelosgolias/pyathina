@@ -886,9 +886,9 @@ class AppTests(MainWindowTestCase):
         self.assertTrue(window.has_spectra())
         self.assertEqual(window.lbl_region.text(), "Whole images: 192 and 160 px")
 
-    def test_the_plot_menu_entry(self) -> None:
-        action = self.window.plot_actions["sum_rules"]
-        self.window.plot_menu.aboutToShow.emit()
+    def test_the_magnetism_menu_entry(self) -> None:
+        action = self.window.subject_actions["sum_rules"]
+        self.window.subject_menus["Magnetism"].aboutToShow.emit()
         self.assertTrue(action.isEnabled())
         action.trigger()
         self.assertIsNotNone(self.window.sum_rules_window)

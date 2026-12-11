@@ -260,7 +260,7 @@ class StackDisplayWindow(QMainWindow):
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
     # The save button: keep this window as a saved graph (the app asks for
-    # its name; Plot > Saved graphs recreates it).
+    # its name; Profiles > Saved Graphs recreates it).
     save_graph_requested = pyqtSignal(str)
     # Show as ▸ Extract to dataset… of a complex image (the app asks which
     # parts).
@@ -282,7 +282,7 @@ class StackDisplayWindow(QMainWindow):
         self.item_id = str(item_id)
         self.stack = stack
         self.current_index = 0
-        # Arrow map (Operations > Magnetism): its overlay and settings.
+        # Arrow map (Magnetism > Arrow Map…): its overlay and settings.
         self.arrow_map_item = None
         self.arrow_map_settings: dict | None = None
         # The marks of the dataset's saved profiles, from the main window:
@@ -381,7 +381,7 @@ class StackDisplayWindow(QMainWindow):
         self.btn_save_graph = QPushButton()
         self.btn_save_graph.setToolTip(
             "Save graph…: keep this window's colours, zoom and pan, display "
-            "range, layer and drawing under a name. Plot > Saved graphs "
+            "range, layer and drawing under a name. Profiles > Saved Graphs "
             "recreates it."
         )
         self.btn_save_graph.setAccessibleName("Save graph")
@@ -457,7 +457,7 @@ class StackDisplayWindow(QMainWindow):
             QSizePolicy.Policy.Preferred,
         )
         # The badge: "Active" on the window operations act on, "Active/L"
-        # when its view is also linked to another window's (Plot > Linked
+        # when its view is also linked to another window's (View > Linked
         # view), "L" on a linked window that is not the active one.
         self.lbl_active = QLabel("Active")
         self.lbl_active.setToolTip(ACTIVE_BADGE_TIP)
@@ -1586,7 +1586,7 @@ class StackDisplayWindow(QMainWindow):
         self._update_badge()
 
     def set_linked_indicator(self, partner: str | None) -> None:
-        """Show that the window's view is linked (Plot > Linked view) to
+        """Show that the window's view is linked (View > Linked View) to
         that of the window showing ``partner``, or not (None)."""
         self._badge_partner = None if partner is None else str(partner)
         self._update_badge()
@@ -1603,7 +1603,7 @@ class StackDisplayWindow(QMainWindow):
         if partner is not None:
             tips.append(
                 f"Linked view with {partner}: zoom and pan follow each other "
-                "(Plot > Linked view)."
+                "(View > Linked View)."
             )
         if text:
             self.lbl_active.setText(text)

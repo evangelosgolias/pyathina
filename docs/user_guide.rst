@@ -8,38 +8,55 @@ processing, magnetism, export and troubleshooting. The Basics pages cover
 :doc:`profiles <basics/z_profile>`, :doc:`XMCD <basics/xmcd>`,
 :doc:`Spaces <basics/spaces>` and :doc:`shortcuts <basics/shortcuts>`.
 
-Panels
-------
+Menus and panels
+----------------
 
-**Operations > Operations window (all tabs)** holds the image tools in tabs
-(Profilers, Drift, Processing, Explore, Magnetism, Make/Edit data); each
-tool also opens on its own from the **Operations** menu (**Profilers**,
-**Drift correction**, **Image processing**, **Explore datasets**,
-**Magnetism**, **STXM**, **Make/Edit data**). **Make/Edit data** is Igor
-Pro's Data menu (Make, Redimension, Compose expression…; :ref:`waves-tab`).
-**Operations > 1D data processing** holds the curve tools, and **Operations >
-4D data processing** the tools for 4D data.
-**Preferences > Workspace > Tabs in the Operations window** chooses its tabs:
-STXM, 1D data processing and 4D data processing can join them, and any tab
-can be left out. A tab left out still opens on its own from the
-**Operations** menu. A tool opened on its own goes back into the Operations
-window when its window is closed, if it is one of its tabs; **Operations
-window (all tabs)** brings them all back.
-Tools act on the front image window or the Data Browser selection: check the
-**Target** line at the top of the panel.
+The menu bar holds the commands by subject, between **Edit** and
+**Utilities**:
 
-The **Plot** menu lists every plot in one place, in sections: **Profiles**
-(Z-profile, Line profile, Plane profile, XPS profile, Saved profiles of this
-image), **Time series** (t profile (4D), t–z map (4D)), **Spectra** (OD spectrum
-(STXM), XMCD sum rules…), **Angles** (Angle histogram, Domain polar plot…), **Images** (RGB
-composite…, Linked view, checked while the front image is linked) and
-**Graphs** (Save graph…, and Saved graphs, which opens a saved graph again
-as it was: :ref:`saved-graphs`). Entries
-show their key and act on the front image window; an entry that does not
-apply is greyed out (the 4D entries need a 4D stack, Domain polar plot two
-images, Saved profiles a saved profile of the front image, XMCD sum rules two
-spectra of eight energies or more). The panels keep
-their buttons.
+* **Data**: Igor Pro's Data menu (Make, Duplicate, Concatenate, Split,
+  Redimension, Insert and Delete Points, Compose Expression, Unwrap, Change
+  Scaling, Rename, Kill; :ref:`waves-tab`).
+* **Image**: layers (insert, append, extract, save, remove, unpack), Make
+  Copy, average, flip and rotate, binning and resampling, partition,
+  normalise, Centre Histogram, Calculate, background, flatten, filter,
+  threshold, edges, FFT, colour and complex conversions, Restore from Backup.
+* **Drift**: the drift correction panel (D), Drift, Auto Drift, Apply Saved
+  Drift, Manual Drift (⇧D) and its tools, Restore from Backup.
+* **View**: views and display settings, the contrast panel, Square Image,
+  Info Cursor, Drawing Tools, Linked View (checked while the front image is
+  linked), RGB Composite and measuring.
+* **Profiles**: Z, line, plane and XPS profiles, saved profiles, Draw ROI,
+  and Save Graph and Saved Graphs, which opens a saved graph again as it was
+  (:ref:`saved-graphs`).
+* **Magnetism**: XMC(L)D and its variants, XMCD Sum Rules, domains
+  (segmentation, polar plot, angle histogram, arrow map) and the XMLD fit.
+* **STXM**: the STXM panel, OD, element maps, the reference fit, the OD
+  spectrum and an RGB composite.
+* **Analysis**: spectra (expression, normalise, smooth, baseline,
+  background), Peak Fitting, Quantify, Spectral PCA, Robust PCA Background,
+  Particle Analysis, and 4D data.
+
+Entries show their key and act on the front image window (Analysis > Spectra
+on the front graph); an entry that does not apply is greyed out (the 4D
+entries need a 4D stack, Domain Polar Plot two images, Saved Profiles a saved
+profile of the front image, XMCD Sum Rules two spectra of eight energies or
+more).
+
+The panels hold the same commands as buttons, with their settings.
+**Window > Panels** opens them: **Operations Panel (All Tabs)**, with the
+image tools in tabs (Profilers, Drift, Processing, Explore, Magnetism,
+Make/Edit data); each tool on its own (Profilers, Drift Correction, Image
+Processing, Explore, Magnetism, STXM, Make/Edit Data); and the **1D** and
+**4D Data Processing** panels. **Drift > Drift Correction Panel…** and
+**STXM > STXM Panel…** open the two whose settings matter most.
+**Preferences > Workspace > Tabs in the Operations window** chooses the
+Operations panel's tabs: STXM, 1D and 4D data processing can join them, and
+any tab can be left out; a tab left out still opens on its own from Window >
+Panels. A panel opened on its own goes back into the Operations panel when
+its window is closed, if it is one of its tabs; **Operations Panel (All
+Tabs)** brings them all back. Tools act on the front image window or the
+Data Browser selection: check the **Target** line at the top of a panel.
 
 Every window stays a window of its own; the **Window** menu moves between
 them. **Minimize** (⌘M) and **Zoom** act on the front window, **Spaces** and
@@ -84,8 +101,9 @@ settings** to profile them all the same way. See :doc:`profilers`.
 Process a curve
 ----------------
 
-Activate a line, Z, XPS, or saved profile window, then open **Operations > 1D
-data processing** and check its target. Use **Expression** for arithmetic,
+Activate a line, Z, XPS, or saved profile window, then open **Window >
+Panels > 1D Data Processing** (its commands are also in **Analysis >
+Spectra**) and check its target. Use **Expression** for arithmetic,
 **Mean = 1 / Mean = 0** for offsets and normalisation, or the region controls
 for normalisation over a chosen range. Review the curve and press **Apply**
 in the operation controls.
@@ -199,7 +217,7 @@ periodicity before interpreting the plot. More: :doc:`how_to_xmcd_domains`.
 STXM stacks
 -----------
 
-For transmission stacks the **STXM** panel (**Operations > STXM**) calculates the optical density
+For transmission stacks the **STXM** panel (**STXM > STXM Panel…**) calculates the optical density
 OD = −ln(I/I₀), with I₀ from an empty area, a value or a dataset, and element
 maps, OD(on-edge) − OD(pre-edge). **Reference fit…** fits every pixel with
 the known spectra of the materials, for a map of each in nm. Up to three
@@ -209,7 +227,7 @@ maps then go into an **RGB composite** with their overlap classes. More:
 Experimental analysis
 ----------------------
 
-Each tool is its own entry in the **Operations** menu; they are still
+Each tool is its own entry in the **Analysis** menu; they are still
 under development. They open on the front image window's dataset, or on the
 Data Browser selection when the Data Browser is in front.
 

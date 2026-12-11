@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import file_formats
+from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.region_operations import (
@@ -317,51 +318,6 @@ IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
 GRABBED_DISPLAY_SETTINGS_KEY = "display/grabbed_image_settings"
 RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
 CURRENT_WORKSPACE_LAYOUT_METADATA_KEY = "pyathina_current_workspace_layout"
-# Operations menu names of the tabs that open as their own windows.
-OPERATIONS_MENU_TITLES = {
-    "profilers": "Profilers",
-    "drift": "Drift correction",
-    "image_processing": "Image processing",
-    "explore_images": "Explore datasets",
-    "xmcd": "Magnetism",
-    "stxm": "STXM",
-    "waves": "Make/Edit data",
-}
-# The Plot menu: (section title, ((command id, menu text), ...)). Each entry
-# runs that command, shows its current shortcut and greys out when the
-# command does not apply. The native macOS menu bar draws sections as plain
-# lines without their titles, so each entry must make sense on its own.
-PLOT_MENU = (
-    ("Profiles", (
-        ("z_profile", "Z-profile"),
-        ("line_profile", "Line profile"),
-        ("line_slice", "Plane profile"),
-        ("xps_profile", "XPS profile"),
-        ("saved_profiles_overview", "Saved profiles of this image"),
-    )),
-    ("Time series", (
-        ("chunks_t_profile", "t profile (4D)"),
-        ("chunks_tz_map", "t–z map (4D)"),
-    )),
-    ("Spectra", (
-        ("stxm_spectrum", "OD spectrum (STXM)"),
-        ("sum_rules", "XMCD sum rules…"),
-    )),
-    ("Angles", (
-        ("angle_histogram", "Angle histogram"),
-        ("domain_polar", "Domain polar plot…"),
-    )),
-    ("Images", (
-        ("rgb_composite", "RGB composite…"),
-        ("linked_view", "Linked view"),
-    )),
-    # Followed by the Saved graphs submenu (app_saved_graphs).
-    ("Graphs", (
-        ("save_graph", "Save graph…"),
-    )),
-)
-# Plot menu entries that are on or off rather than run once.
-PLOT_MENU_CHECKABLE = frozenset({"linked_view"})
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
 # Saves slower than this show a progress window.
@@ -433,6 +389,7 @@ IMPORT_SHORTCUT = "Ctrl+Shift+I"
 
 
 class MainWindow(
+    SubjectMenusMixin,
     ArrowMapMixin,
     PeakFitMixin,
     STXMFitMixin,
@@ -485,12 +442,12 @@ class MainWindow(
         complex_data.install_cast_guard()
         self._connect_spaces_panel()
         self._connect_workspace()
-        # Menu bar order: File, Edit, Operations, Plot, Utilities, Window,
-        # Help.
+        # Menu bar order: File, Edit, the subject menus (app_subject_menus),
+        # Utilities, Window, Help.
         self._create_file_menu()
         self._create_edit_menu()
-        self._create_operations_menu()
-        self._create_plot_menu()
+        # Data, Image, Drift, View, Profiles, Magnetism, STXM, Analysis.
+        self._create_subject_menus()
         self._create_utilities_menu()
         self._build_command_registry()
         self._install_command_shortcuts()
@@ -731,8 +688,8 @@ class MainWindow(
     def _apply_operations_window_panels(self, panel_ids) -> None:
         """Preferences > Workspace > Tabs in the Operations window: the
         panels chosen are its tabs (one open on its own comes back when its
-        window closes); the others leave it, and open on their own from the
-        Operations menu."""
+        window closes); the others leave it, and open on their own from
+        Window > Panels."""
         processing = self.processing
         processing.set_included_panels(panel_ids)
         for panel_id in processing.panel_order():
@@ -750,7 +707,7 @@ class MainWindow(
                 window.set_panel_widget(page)
 
     def _panel_in_its_own_window(self, panel_id: str) -> None:
-        """Operations > 1D (4D) data processing: the panel in its own
+        """Window > Panels > 1D (4D) Data Processing: the panel in its own
         window, out of the Operations window if it is a tab there."""
         window = self._operations_panel_window(panel_id)
         page = self.processing.detach_tab(panel_id)
@@ -803,6 +760,10 @@ class MainWindow(
             "Revert Changes…"
         )
         self.action_revert_experiment.setEnabled(False)
+        self.action_cleanup_experiment = file_menu.addAction(
+            "Clean Up Experiment…"
+        )
+        self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
         file_menu.addSeparator()
         # Import, beside Export: every way of bringing data in, in one place
         # (pyathina.file_formats says what each kind of file gives).
@@ -872,64 +833,6 @@ class MainWindow(
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
         self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
         self.action_preferences.triggered.connect(self.show_preferences)
-
-    def _create_operations_menu(self) -> None:
-        """Operations: the operations panels, each tab as its own panel, the
-        analysis tools and Clean up. (Import is in the File menu.)"""
-        operations_menu = self.menuBar().addMenu("Operations")
-        self.operations_menu = operations_menu
-        show_processing = operations_menu.addAction(
-            "Operations window (all tabs)"
-        )
-        show_processing.triggered.connect(self._show_processing_window)
-        show_1d_operations = operations_menu.addAction("1D data processing")
-        show_1d_operations.triggered.connect(self._show_1d_operations_window)
-        self.action_show_4d_processing = operations_menu.addAction(
-            "4D data processing"
-        )
-        self.action_show_4d_processing.triggered.connect(
-            self._show_4d_processing_window
-        )
-        operations_menu.addSeparator()
-        # Each operations tab can open as its own panel, listed directly.
-        self.individual_panel_actions = []
-        for panel_id, (_page, title) in self.processing.tab_pages.items():
-            action = operations_menu.addAction(
-                OPERATIONS_MENU_TITLES.get(panel_id, title)
-            )
-            action.triggered.connect(
-                lambda _checked=False, value=panel_id: (
-                    self._show_individual_processing_window(value)
-                )
-            )
-            self.individual_panel_actions.append(action)
-        self.individual_panels_menu = operations_menu
-        operations_menu.addSeparator()
-        # Analysis tools still under development, each opened directly.
-        self.analysis_tool_actions = []
-        for text, slot, tooltip in (
-            ("Spectral PCA / clusters", self.open_spectral_pca,
-             "Eigenimages, eigenspectra and scree; reconstruct spectra and "
-             "classify pixels. Uses the front image window, or the Data "
-             "Browser selection."),
-            ("Robust PCA background", self.open_pca_background,
-             "Separate a low-rank background from a sparse foreground. Uses "
-             "the front image window, or the Data Browser selection."),
-            ("Particle analysis", self.open_particle_analysis,
-             "Thresholding, watershed separation and calibrated particle "
-             "measurements. Uses the front image window, or the Data "
-             "Browser selection."),
-        ):
-            action = operations_menu.addAction(text)
-            action.setToolTip(tooltip)
-            action.triggered.connect(lambda _checked=False, run=slot: run())
-            self.analysis_tool_actions.append(action)
-        # Spaces and Background Tasks: in the Window menu.
-        operations_menu.addSeparator()
-        self.action_cleanup_experiment = operations_menu.addAction(
-            "Cleanup experiment..."
-        )
-        self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
 
     def _create_utilities_menu(self) -> None:
         """Utilities: the Photoemission database first, then Notebooks,
@@ -1709,7 +1612,7 @@ class MainWindow(
         )
 
     def _show_4d_processing_window(self, _checked: bool = False) -> None:
-        """Operations > 4D data processing."""
+        """Window > Panels > 4D Data Processing."""
         self._panel_in_its_own_window("four_d")
         show_remembered(
             self.four_d_processing_window,
@@ -2152,7 +2055,7 @@ class MainWindow(
             self._stop_manual_drift_session()
 
     def _reattach_all_processing_tabs(self) -> None:
-        """Operations > Operations window (all tabs): each of its tabs that
+        """Window > Panels > Operations Panel (All Tabs): each of its tabs that
         is open on its own comes back; a panel that is not one of its tabs
         (Preferences > Workspace) stays where it is."""
         for panel_id in self.processing.panel_order():
@@ -2274,42 +2177,6 @@ class MainWindow(
             if focus is None or not sip.isdeleted(focus):
                 return focus
         return QApplication.focusWidget()
-
-    def _create_plot_menu(self) -> None:
-        """The Plot menu, between Operations and Utilities: every plot in
-        one list, in sections. Entries run their command, so the palette,
-        the keys and the menu do the same thing."""
-        self.plot_menu = self.menuBar().addMenu("Plot")
-        self.plot_actions: dict[str, QAction] = {}
-        self._plot_menu_texts: dict[str, str] = {}
-        for title, entries in PLOT_MENU:
-            self.plot_menu.addSection(title)
-            for command_id, text in entries:
-                action = self.plot_menu.addAction(text)
-                action.setCheckable(command_id in PLOT_MENU_CHECKABLE)
-                action.triggered.connect(
-                    lambda _checked=False, value=command_id: self.run_command(value)
-                )
-                self.plot_actions[command_id] = action
-                self._plot_menu_texts[command_id] = text
-        self._create_saved_graphs_menu()
-        self.plot_menu.aboutToShow.connect(self._refresh_plot_menu)
-
-    def _refresh_plot_menu(self) -> None:
-        """Shortcuts as they are now, entries that do not apply greyed out,
-        and Linked view checked while the active image is linked."""
-        actions = getattr(self, "plot_actions", None)
-        if not actions:
-            return
-        shortcuts = self._effective_command_shortcuts()
-        for command_id, action in actions.items():
-            command = self._commands.get(command_id)
-            text = self._plot_menu_texts[command_id]
-            shortcut = shortcuts.get(command_id, "")
-            action.setText(f"{text}\t{shortcut}" if shortcut else text)
-            action.setEnabled(command is not None and command.is_enabled())
-        actions["linked_view"].setChecked(self._active_view_is_linked())
-        self._refresh_saved_graphs_menu()
 
     def _active_view_is_linked(self) -> bool:
         if self._active_stack_display_window is None:
@@ -9651,7 +9518,7 @@ class MainWindow(
         )
 
     def cleanup_experiment(self) -> None:
-        """Operations > Cleanup experiment: list large datasets and delete the
+        """File > Clean Up Experiment…: list large datasets and delete the
         ticked ones; displayed ones are kept unless forced."""
         last = self.settings.value("cleanup/threshold_mb", 100.0)
         try:

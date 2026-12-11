@@ -424,7 +424,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "save_graph",
-                "Save graph of the active image (Plot > Saved graphs recreates it)",
+                "Save graph of the active image (Profiles > Saved Graphs recreates it)",
                 self.save_graph,
                 "Plot",
                 lambda: self._graph_target() is not None,
@@ -1012,7 +1012,7 @@ class CommandsMixin:
         self._rebuild_command_menus()
 
     def _rebuild_command_menus(self) -> None:
-        self._refresh_plot_menu()
+        self._refresh_subject_menus()
         self._refresh_window_and_help_menus()
         shortcuts = self._effective_command_shortcuts()
         for menu, ids in (

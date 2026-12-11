@@ -6,9 +6,8 @@ Peak fitting: XPS core levels and XAS edges
 **Peak fitting** fits a spectrum with peaks, edge steps and a background:
 chemical states in an XPS core level, or the white lines and the edge step
 of an absorption spectrum. In a Z, line, XPS or saved profile window,
-choose **Process ▾ > Peak fitting…**; or activate the window and press
-**Peak fitting...** in **Operations > 1D data processing** (or ⌘K,
-"peak"). The window fits that curve; the curve itself is not changed.
+choose **Process ▾ > Peak fitting…**; or activate the window and choose
+**Analysis > Peak Fitting…** (or ⌘K, "peak"). The window fits that curve; the curve itself is not changed.
 
 .. figure:: _static/manual/peak-fit.png
    :alt: The peak fitting window with an Au 4f doublet and a second state.

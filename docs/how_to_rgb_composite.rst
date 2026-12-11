@@ -12,7 +12,7 @@ Open it
 * Select one to three maps in the Data Browser, right-click and choose
   **RGB composite…**;
 * or press **RGB composite** in the Explore tab (Compare / transform), or
-  choose **Plot > RGB composite…**; both start from the Data Browser
+  choose **View > RGB Composite…**; both start from the Data Browser
   selection;
 * or press **⌘K** and type "rgb".
 

@@ -6,8 +6,8 @@ XMCD sum rules: orbital and spin moments
 **XMCD sum rules** gives the orbital and spin magnetic moments of an element
 from two absorption spectra taken with opposite helicity (or opposite
 magnetization): an L₂,₃ edge (2p → 3d: Fe, Co, Ni, Mn…) or an M₄,₅ edge
-(3d → 4f: Gd, Tb, Dy…). Open it from **Operations > Magnetism > Sum rules**,
-**Plot > XMCD sum rules…** or ⌘K, "sum rules".
+(3d → 4f: Gd, Tb, Dy…). Open it from **Magnetism > XMCD Sum Rules…**, the
+Magnetism panel's **Sum rules** or ⌘K, "sum rules".
 
 .. figure:: _static/manual/sum-rules.png
    :alt: The XMCD sum rules window with Fe L₂,₃ spectra of one domain.

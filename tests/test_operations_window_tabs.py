@@ -124,8 +124,9 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         dialog.apply()
 
     def menu_action(self, text: str):
+        """Window > Panels > text."""
         return next(
-            action for action in self.window.operations_menu.actions()
+            action for action in self.window.panels_menu.actions()
             if action.text() == text
         )
 
@@ -186,7 +187,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertIsNone(four_d_window.centralWidget())
         self.assertFalse(one_d_window.isVisible())
         # Operations > 1D data processing: on its own, out of the tabs.
-        self.menu_action("1D data processing").trigger()
+        self.menu_action("1D Data Processing").trigger()
         self.assertTrue(one_d_window.isVisible())
         self.assertIs(one_d_window.centralWidget(), one_d_panel)
         self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "4D data"])
@@ -228,7 +229,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
 
         window = self.window
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "one_d", "four_d")
-        self.menu_action("1D data processing").trigger()
+        self.menu_action("1D Data Processing").trigger()
         window.action_show_4d_processing.trigger()
         self.assertFalse(window.processing.is_tab("one_d"))
         self.assertFalse(window.processing.is_tab("four_d"))
@@ -245,7 +246,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         self.assertEqual(self.tab_texts(), [*DEFAULT_TABS, "1D data", "4D data"])
         # Not tabs: they stay in their own (hidden) windows.
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS)
-        self.menu_action("1D data processing").trigger()
+        self.menu_action("1D Data Processing").trigger()
         window._restore_current_workspace_layout()
         self.assertFalse(window.one_d_operations_window.isVisible())
         self.assertIs(window.one_d_operations_window.centralWidget(), window.one_d_operations)

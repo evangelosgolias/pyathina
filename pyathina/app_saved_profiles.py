@@ -276,7 +276,7 @@ class SavedProfilesMixin:
     ) -> list[ExperimentItem]:
         result = []
         for item in self.experiment.items():
-            # Read only, so no copy (the Plot menu asks after every command).
+            # Read only, so no copy (the menus ask after every command).
             metadata = stored_analysis_metadata(item)
             if not isinstance(metadata, dict):
                 continue

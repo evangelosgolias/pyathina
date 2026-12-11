@@ -42,9 +42,9 @@ PLOT_FIELDS = (
 _DATA_COMBOS = frozenset({"contrast_mode", "appearance", "zprofile_statistic"})
 TEXT_COLOR = "Text color"
 # Preferences > Workspace > Tabs in the Operations window: the panels that
-# Operations > Operations window (all tabs) can show, in their order there,
+# Window > Panels > Operations Panel (All Tabs) can show, in their order there,
 # as (panel id, check box, shown unless changed). A panel left out still
-# opens on its own from the Operations menu.
+# opens on its own from Window > Panels.
 OPERATIONS_WINDOW_PANELS = (
     ("profilers", "Profilers", True),
     ("drift", "Drift", True),
@@ -160,7 +160,7 @@ class OperationsWindowPanels(QGroupBox):
             self.checks[panel_id] = check
         hint = QLabel(
             "Applies at once. A tab left out still opens on its own from "
-            "the Operations menu."
+            "Window > Panels."
         )
         hint.setWordWrap(True)
         set_label_role(hint, "hint")
@@ -363,7 +363,7 @@ class PreferencesDialog(QDialog):
         self.zprofile_statistic.addItem("Summed ROI intensity", "sum")
         self.zprofile_statistic.setToolTip(
             "What a z-profile adds up in its ROI, layer by layer (also in "
-            "Operations > Profilers)"
+            "the Profilers panel)"
         )
         self.line_profile_width = QSpinBox()
         self.line_profile_width.setRange(1, 200)

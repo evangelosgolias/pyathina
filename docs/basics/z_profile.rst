@@ -26,7 +26,7 @@ Steps
 
    * drag a marquee and choose **Z-profile** from its menu (done — skip step 3);
    * **Shift-drag** a rectangle;
-   * **Operations > Profilers > ROI Draw**: rectangle, circle, ellipse or polygon.
+   * **Profiles > Draw ROI** (or the Profilers panel's **ROI Draw**): rectangle, circle, ellipse or polygon.
 
 3. Press **Z**, or **Plot z-profile** in the Profilers panel.
 4. Move or resize the ROI; the curve follows. Press **Save** to keep it.
@@ -35,7 +35,7 @@ Steps
    :alt: The Profilers panel.
    :width: 560px
 
-   **Operations > Profilers**: (1) target image, (2) drawing tools,
+   The **Profilers** panel: (1) target image, (2) drawing tools,
    (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
    profile**.
 
@@ -56,6 +56,6 @@ Good to know
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
 * Fitting, baselines, smoothing and normalization: **Process ▾**, or
-  **Operations > 1D data processing** for the active curve.
+  **Analysis > Spectra** (or the 1D Data Processing panel) for the active curve.
 
 See also: :doc:`line_profile` · :doc:`plane_profile` · :doc:`../profilers`

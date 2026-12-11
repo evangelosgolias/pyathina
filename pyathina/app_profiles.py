@@ -77,8 +77,8 @@ class LiveProfilesMixin:
     window)."""
 
     def _set_zprofile_statistic(self, statistic: str) -> None:
-        """What the next z-profile adds up in its ROI (Operations >
-        Profilers), as Preferences > Plots says."""
+        """What the next z-profile adds up in its ROI (the Profilers
+        panel), as Preferences > Plots says."""
         combo = self.processing.cmb_zprofile_stat
         index = combo.findData(str(statistic))
         if index >= 0:

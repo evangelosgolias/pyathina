@@ -45,7 +45,7 @@ appear under the toolbar while ``Hist`` is on):
 
 Save graph (the disk icon before the ``Active`` badge)
    Keep the window as it is under a name: colour table, zoom and pan,
-   display range, layer, drawing, size and place. **Plot > Saved graphs**
+   display range, layer, drawing, size and place. **Profiles > Saved Graphs**
    opens it again as it was (:ref:`saved-graphs`).
 
 A new image window opens with square pixels and fitted to its image (when X
@@ -68,7 +68,7 @@ The pane groups persistent defaults into five tabs:
 * **Workspace:** show the Operations Panel on startup, restore saved
   experiment windows when opening a project, the tabs of the Operations
   window (STXM and the 1D and 4D data processing panels are out unless
-  chosen; a tab left out opens on its own from the **Operations** menu), and
+  chosen; a tab left out opens on its own from **Window > Panels**), and
   check for updates when athina starts (:doc:`standalone_app`).
 * **Saving:** autosave (:doc:`basics/saving`).
 
@@ -112,7 +112,7 @@ Plot defaults
    (:ref:`point-trace`); the **Point trace** button in each window still turns
    it on and off. **On by default.**
 6. **Z-profile statistic** — what a z-profile takes of its ROI, layer by layer,
-   as in **Operations > Profilers**. **Mean value by default.**
+   as in the **Profilers** panel. **Mean value by default.**
 7. **Line profile width** — the width new line, XPS and plane profiles sample
    across their line. **1 px by default.**
 8. **Restore plot defaults** — this tab back to athina's defaults

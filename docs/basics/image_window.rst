@@ -25,7 +25,7 @@ menu.
 5. **Marquee** — drag to draw. Click inside for its menu.
 6. **ROI** — the region used by profiles and ROI-based operations.
 7. **Save graph** — the disk icon before the **Active** badge: keeps the
-   window as it is, to open it again later from **Plot > Saved graphs**
+   window as it is, to open it again later from **Profiles > Saved Graphs**
    (:ref:`below <saved-graphs>`).
 
 The mouse
@@ -281,7 +281,7 @@ Saved graphs
 Like Igor's window recreation macros, a saved graph keeps an image window
 under a name, so you can open it again as it is now. Click the disk icon at
 the right end of the window's toolbar, before the **Active** badge, or
-choose **Plot > Save graph…** for the front image window, and give it a
+choose **Profiles > Save Graph…** for the front image window, and give it a
 name. athina offers **Graph**, then **Graph0**, **Graph1**, …, the first
 one not in use, and you can type any other name. A name in use replaces
 that saved graph, after asking (case does not count, as in Igor: ``graph``
@@ -295,11 +295,11 @@ is the same name as ``Graph``). A saved graph keeps:
 * the drawing, measurement marks included;
 * the window's size and place.
 
-**Plot > Saved graphs** lists them by name, each with its dataset in
+**Profiles > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;
 windows already open stay as they are. The graph follows its dataset when
 the dataset is renamed. A graph whose dataset was removed stays in the
-list, greyed out, until you delete it with **Plot > Saved graphs > Delete**,
+list, greyed out, until you delete it with **Profiles > Saved Graphs > Delete**,
 which asks first.
 
 A saved graph keeps the drawing of its window. Opened beside a window that
@@ -459,7 +459,7 @@ Good to know
   where it is), **Tight** to keep the window fitted to the image (zoomed
   in, to the area shown).
 * To give other windows the look of this one, press **Grab default** in
-  **Operations > Explore datasets**: it keeps the display range
+  the **Explore** panel (**Window > Panels > Explore**): it keeps the display range
   (H\ :sub:`low`, H\ :sub:`high`) with its **Lock** tick, the colormap,
   **1:1** and **Tight**. **Apply settings** (**⇧C**) gives them to the window
   in front, whatever image it shows.
@@ -468,7 +468,7 @@ Good to know
   JPEG, PDF or SVG, for publications (:ref:`export-graphics`).
 * The badge at the right end of the toolbar says **Active** on the window
   operations act on. When the window's view is linked to another's
-  (**Plot > Linked view**) it says **Active/L**, and the linked window shows
+  (**View > Linked View**) it says **Active/L**, and the linked window shows
   **L**; their tooltips name the other window's image.
 * The disk icon and the badge never make the window wider: in a very narrow
   window they move to a line of their own under the toolbar.

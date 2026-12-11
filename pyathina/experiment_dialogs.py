@@ -1,5 +1,5 @@
 """Dialogs about the whole experiment: the progress of a slow save, and
-Operations > Cleanup experiment.
+File > Clean Up Experiment….
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ class SaveProgressDialog(QDialog):
 
 
 class CleanupExperimentDialog(QDialog):
-    """Operations > Cleanup experiment: the large datasets, ticked for deletion."""
+    """File > Clean Up Experiment…: the large datasets, ticked for deletion."""
 
     # Memory: the data plus its separate original copy (what deleting frees).
     COLUMNS = ("Dataset", "Folder", "Memory (MB)", "Shape", "Displayed")

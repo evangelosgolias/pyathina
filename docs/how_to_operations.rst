@@ -193,7 +193,7 @@ Profile graph windows
 1D data processing
 ------------------
 
-Opened with **Operations > 1D data processing**; it acts on the active line,
+Opened with **Window > Panels > 1D Data Processing** (its commands are also in **Analysis > Spectra**); it acts on the active line,
 Z, XPS or saved profile (its **Target** line). **Process ▾** in a profile
 window opens Peak fitting, Baseline, Background (XPS curves) or Calibrate
 energy (energy axes, :ref:`calibrate-profile`) on that window's curve
@@ -502,7 +502,7 @@ Processing operations
 4D data processing
 ------------------
 
-Opened with **Operations > 4D data processing**. It acts on the 4D dataset in
+Opened with **Window > Panels > 4D Data Processing**; its commands are also in **Analysis > 4D Data**. It acts on the 4D dataset in
 the front image window (:doc:`basics/four_d`); the processing operations above
 work on the chunk shown, or on every chunk with **All chunks** in the image
 window, which the experiment file keeps.

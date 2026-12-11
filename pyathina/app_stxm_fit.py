@@ -1,4 +1,4 @@
-"""STXM reference fit in the main window (Operations > STXM > Reference
+"""STXM reference fit in the main window (STXM > Reference
 fit…): the Reference fit window (:mod:`pyathina.stxm_fit_window`) on the OD
 stack in front, the ROI's spectrum and the saved spectra it asks for, and
 Fit all, which fits every pixel in the background

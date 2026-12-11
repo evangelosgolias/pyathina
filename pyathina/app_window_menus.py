@@ -124,6 +124,11 @@ class WindowMenusMixin:
             self.window_menu, WINDOW_MENU
         )
         self.action_workplace_spaces = self._window_menu_entries["workplace_spaces"][0]
+        # Window > Panels: the panels of buttons and settings
+        # (app_subject_menus), above Bring All to Front.
+        self._add_panels_menu(
+            self.window_menu, self._window_menu_entries["bring_all_to_front"][0]
+        )
         self._window_list_separator = self.window_menu.addSeparator()
         self._window_list_actions: list[QAction] = []
         self.window_menu.aboutToShow.connect(self._refresh_window_menu)

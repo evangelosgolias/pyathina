@@ -326,7 +326,7 @@ class WorkspaceDock(QWidget):
         self.xps_saved_settings_provider = None
 
         # The Data Browser fills this panel; file loading lives in a
-        # separate "Import" window opened from the browser or Operations menu.
+        # separate "Import" window opened from the browser or File > Import.
         self.import_window = QWidget(self, Qt.WindowType.Window)
         self.import_window.setObjectName("import_window")
         self.import_window.setWindowTitle("Import")

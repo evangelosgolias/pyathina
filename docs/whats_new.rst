@@ -7,6 +7,24 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **Menus by subject:** the menu bar holds the commands by subject, between
+  Edit and Utilities: **Data** (Make/Edit data), **Image**, **Drift**,
+  **View**, **Profiles**, **Magnetism**, **STXM** and **Analysis**. They take
+  the place of the Operations and Plot menus. A command that had only a
+  button in a panel now has its entry too, with its key, greyed out when it
+  does not apply. The panels stay, with their buttons and settings:
+  **Window > Panels** opens each of them (Operations Panel (All Tabs),
+  Profilers, Drift Correction, Image Processing, Explore, Magnetism, STXM,
+  Make/Edit Data, 1D and 4D Data Processing), and **Drift > Drift
+  Correction Panel…** and **STXM > STXM Panel…** open the two whose settings
+  matter most. **Clean Up Experiment…** moved to the File menu.
+
 1.29.0 — 11 December 2026
 -------------------------
 

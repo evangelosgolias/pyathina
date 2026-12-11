@@ -825,8 +825,8 @@ class AppUITests(MainWindowTestCase):
     def test_four_d_panel_is_its_own_window(self) -> None:
         window = self.window
         processing = window.processing
-        texts = [action.text() for action in window.operations_menu.actions()]
-        self.assertEqual(texts[texts.index("1D data processing") + 1], "4D data processing")
+        texts = [action.text() for action in window.panels_menu.actions()]
+        self.assertEqual(texts[texts.index("1D Data Processing") + 1], "4D Data Processing")
         self.assertNotIn("4D data processing", processing.tab_pages)
         self.assertNotIn("four_d", processing.tab_pages)
         page = processing.four_d_page
