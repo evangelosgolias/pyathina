@@ -193,7 +193,13 @@ class WindowTests(MainWindowTestCase):
         self.app.processEvents()
 
     def settle(self) -> None:
+        """Let windows settle, then wait for the histogram's pending refresh
+        (a 30 ms timer that each change restarts): a fixed wait alone missed
+        it on a busy machine."""
         QTest.qWait(60)
+        histogram = self.window.angle_histogram_window
+        if histogram is not None:
+            self.assertTrue(self._wait_until(lambda: not histogram._timer.isActive()))
         self.app.processEvents()
 
     def open_histogram(self) -> AngleHistogramWindow:

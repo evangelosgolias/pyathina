@@ -501,7 +501,12 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (4, 0))
 
     def _picture(self) -> np.ndarray:
-        """The plot of the image window as painted now (RGB)."""
+        """The plot of the image window as painted now (RGB), once the
+        contrast that follows the view (30 ms after it changes) has been
+        set: on a busy machine it changed between two pictures."""
+        self.assertTrue(self._wait_until(
+            lambda: not self.display._contrast_update_timer.isActive()
+        ))
         self.app.processEvents()
         image = self.display.viewer.grab().toImage()
         image = image.convertToFormat(image.Format.Format_RGB32)
