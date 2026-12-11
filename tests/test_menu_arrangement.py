@@ -188,6 +188,56 @@ class MenuArrangementTests(MainWindowTestCase):
         self.settle()
         self.assertEqual(self.rows()[0], wide_top)
 
+    def wide_top_row(self) -> list[str]:
+        """Six menus moved up at 1400 px: the top row then."""
+        def move_up(arrangement) -> None:
+            for title in ("Image", "Drift", "Magnetism", "View", "Profiles", "Analysis"):
+                arrangement.move(title, TOP)
+
+        self.window.resize(1400, 820)
+        self.settle()
+        self.window._change_menu_arrangement(move_up)
+        return self.rows()[0]
+
+    def test_menus_shown_lower_for_room_go_back_up_after_a_change(self) -> None:
+        wide_top = self.wide_top_row()
+        self.window.resize(480, 820)
+        self.settle()
+        self.assertLess(len(self.rows()[0]), len(wide_top))  # some went down
+        entry(self.context("STXM"), "Hide STXM").trigger()
+        self.assertEqual(self.saved().top, wide_top[2:-2])  # still the top row's
+        self.window.resize(1400, 820)
+        self.settle()
+        self.assertEqual(self.rows()[0], wide_top)
+        self.assertNotIn("STXM", self.rows()[1])
+
+    def test_arranging_keeps_them_in_the_top_row_too(self) -> None:
+        wide_top = self.wide_top_row()
+        self.window.resize(480, 820)
+        self.settle()
+        self.window.arrange_menus()
+        arranger = self.window.menu_arranger
+        self.assertTrue(arranger.handed_on)
+        QTest.mouseClick(arranger.shelf.done_button, Qt.MouseButton.LeftButton)
+        self.settle()
+        self.assertEqual(self.saved().top, wide_top[2:-2])
+        self.window.resize(1400, 820)
+        self.settle()
+        self.assertEqual(self.rows()[0], wide_top)
+
+    def test_the_menu_bars_take_no_keys_while_arranging(self) -> None:
+        self.window.arrange_menus()
+        arranger = self.window.menu_arranger
+        self.settle()
+        for row in (arranger.top_row, arranger.second_row):
+            self.assertFalse(row.bar.isEnabled())  # no menu opens by Alt or F10
+            self.assertTrue(row.isEnabled())
+            self.assertTrue(row.isVisible())
+            self.assertEqual(row.geometry(), row.bar.geometry())
+        QTest.mouseClick(arranger.shelf.done_button, Qt.MouseButton.LeftButton)
+        self.assertTrue(self.window.menuBar().isEnabled())
+        self.assertTrue(self.window.subject_menu_bar.isEnabled())
+
     def test_a_saved_arrangement_comes_back_in_a_new_window(self) -> None:
         self.window._change_menu_arrangement(
             lambda arrangement: (

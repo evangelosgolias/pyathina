@@ -148,10 +148,35 @@ class MenuArrangementMixin:
             list(self.menu_arrangement.hidden),
         )
 
-    def _change_menu_arrangement(self, change: Callable[[MenuArrangement], None]) -> None:
+    def _handed_on_menus(self, shown: MenuArrangement) -> list[str]:
+        """Menus of the top row that ``shown`` has on the second row, for
+        lack of room only."""
+        return [title for title in self.menu_arrangement.top if title in shown.second]
+
+    @staticmethod
+    def _put_back_handed_on(
+        arrangement: MenuArrangement, handed_on: list[str], keep: str | None = None
+    ) -> MenuArrangement:
+        """The menus shown on the second row only for lack of room go back
+        to the end of the top row, where they were (``keep``, moved by the
+        user, stays where it went): the Browser shows them there again
+        when it is wide enough."""
+        for title in handed_on:
+            if title != keep and title in arrangement.second:
+                arrangement.second.remove(title)
+                arrangement.top.append(title)
+        return arrangement
+
+    def _change_menu_arrangement(
+        self, change: Callable[[MenuArrangement], None], acted_on: str | None = None
+    ) -> None:
+        """Change the menus as the bar shows them (``acted_on``: the menu
+        the user moved), and keep the ones shown lower for lack of room in
+        the top row."""
         arrangement = self._shown_menu_arrangement()
+        handed_on = self._handed_on_menus(arrangement)
         change(arrangement)
-        self._set_menu_arrangement(arrangement)
+        self._set_menu_arrangement(self._put_back_handed_on(arrangement, handed_on, acted_on))
 
     def _set_menu_arrangement(self, arrangement: MenuArrangement) -> None:
         self.menu_arrangement = arrangement
@@ -182,7 +207,10 @@ class MenuArrangementMixin:
         place = shown.where(title)
         if place is not None:
             row, index = place
-            move = self._change_menu_arrangement
+
+            def move(change) -> None:
+                self._change_menu_arrangement(change, acted_on=title)
+
             left = add_menu_entry(menu, "Move Left")
             left.setEnabled(index > 0)
             left.triggered.connect(lambda: move(lambda a: a.move(title, row, index - 1)))
@@ -207,7 +235,7 @@ class MenuArrangementMixin:
             entry = add_menu_entry(hidden, hidden_title)
             entry.triggered.connect(
                 lambda _checked=False, value=hidden_title: self._change_menu_arrangement(
-                    lambda a: a.move(value, SECOND)
+                    lambda a: a.move(value, SECOND), acted_on=value
                 )
             )
         menu.addMenu(hidden).setEnabled(bool(shown.hidden))
@@ -225,8 +253,9 @@ class MenuArrangementMixin:
         onto the Hidden shelf; Done or Esc ends it."""
         if self.menu_arrangement is None or self.menu_arranger is not None:
             return
+        shown = self._shown_menu_arrangement()
         self.menu_arranger = MenuArranger(
-            self, self._shown_menu_arrangement(), self._menu_arrangement_default
+            self, shown, self._menu_arrangement_default, handed_on=self._handed_on_menus(shown)
         )
         self.menu_arranger.finished.connect(self._finish_arranging_menus)
         self.menu_arranger.start()
@@ -241,6 +270,6 @@ class MenuArrangementMixin:
         arranger, self.menu_arranger = self.menu_arranger, None
         if arranger is None:
             return
-        arrangement = arranger.arrangement.copy()
+        arrangement = self._put_back_handed_on(arranger.arrangement.copy(), arranger.handed_on)
         arranger.close()
         self._set_menu_arrangement(arrangement)

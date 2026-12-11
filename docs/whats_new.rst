@@ -7,6 +7,25 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Menus on Windows and Linux:** menus the Data Browser shows on the
+  second row only for lack of room go back to the top row when it is wide
+  enough, also after you change or arrange the menus while it is narrow.
+  While you arrange them, the keyboard no longer opens a menu.
+* **Arrow map:** a message (an angle map of other pixels, too many arrows)
+  stays when you draw on the window or open the dialog again; when the
+  weight map is deleted, the note on the color wheel stays text, with its
+  **Match the wheel** link. Finding the color wheel no longer copies the
+  window's whole drawing.
+* **Analysis** > Spectral PCA / Clusters, Robust PCA Background and
+  Particle Analysis explain themselves in tooltips again, and a checkable
+  menu entry (Draw ROI) shows what its button does.
+
 1.32.1 — 11 December 2026
 -------------------------
 

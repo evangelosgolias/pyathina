@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPen, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -175,7 +175,14 @@ class TileRow(QWidget):
 
 
 class MenuRow(TileRow):
-    """One of the two menu rows, laid over its menu bar."""
+    """One of the two menu rows, laid over its menu bar: beside it, not in
+    it, so that the bar can be disabled meanwhile (no menu opens from the
+    keyboard either) while the row takes the mouse."""
+
+    def __init__(self, arranger: MenuArranger, row: str, bar) -> None:
+        super().__init__(arranger, row, bar.parentWidget())
+        self.bar = bar
+        self.setFont(bar.font())
 
 
 class ShelfTiles(TileRow):
@@ -267,11 +274,20 @@ class MenuArranger(QObject):
 
     finished = pyqtSignal()
 
-    def __init__(self, window, arrangement: MenuArrangement, default: MenuArrangement) -> None:
+    def __init__(
+        self,
+        window,
+        arrangement: MenuArrangement,
+        default: MenuArrangement,
+        handed_on: list[str] | None = None,
+    ) -> None:
         super().__init__(window)
         self.window = window
         self.arrangement = arrangement
         self.default = default
+        # Top-row menus on the second row only for lack of room (unless
+        # the user drags them): they go back up at Done.
+        self.handed_on: list[str] = list(handed_on or [])
         self.drag: Drag | None = None
         top_bar = window.menuBar()
         self.start_x = window.menu_bar_start(top_bar)
@@ -280,6 +296,12 @@ class MenuArranger(QObject):
         )
         self.top_row = MenuRow(self, TOP, top_bar)
         self.second_row = MenuRow(self, SECOND, window.subject_menu_bar)
+        # Placed again once the layouts have settled (the shelf, the
+        # second row's height).
+        self._place_timer = QTimer(self)
+        self._place_timer.setSingleShot(True)
+        self._place_timer.setInterval(0)
+        self._place_timer.timeout.connect(self.relayout)
         self.shelf = HiddenShelf(self, window.workspace)
         self.ghost = Ghost(self, window)
         self.escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), window)
@@ -292,12 +314,14 @@ class MenuArranger(QObject):
         # The second row shows while arranging, empty or not.
         window.subject_menu_bar.setMinimumHeight(window.menuBar().height())
         window.subject_menu_bar.show()
+        for bar in (window.menuBar(), window.subject_menu_bar):
+            bar.setEnabled(False)
         window.workspace.layout().insertWidget(0, self.shelf)
         self.shelf.show()
         for row in (self.top_row, self.second_row):
             row.show()
-            row.raise_()
         self.relayout()
+        self._place_timer.start()
 
     def relayout(self) -> None:
         """Cover the menu bars again (after a resize), and hand on what no
@@ -305,9 +329,12 @@ class MenuArranger(QObject):
         while self.arrangement.top and not self.window.top_row_fits(
             top_row(self.arrangement.top)
         ):
-            self.arrangement.move(self.arrangement.top[-1], SECOND, 0)
+            title = self.arrangement.top[-1]
+            self.arrangement.move(title, SECOND, 0)
+            self.handed_on.insert(0, title)
         for row in (self.top_row, self.second_row):
-            row.setGeometry(row.parentWidget().rect())
+            row.setGeometry(row.bar.geometry())
+            row.raise_()
         self.update_rows()
 
     def update_rows(self) -> None:
@@ -329,10 +356,13 @@ class MenuArranger(QObject):
             widget.deleteLater()
         self.escape.deleteLater()
         window.subject_menu_bar.setMinimumHeight(0)
+        for bar in (window.menuBar(), window.subject_menu_bar):
+            bar.setEnabled(True)
         self.deleteLater()
 
     def reset(self) -> None:
         self.arrangement = self.default.copy()
+        self.handed_on = []
         self.relayout()
 
     # ------------------------------------------------------------- tiles
@@ -385,6 +415,8 @@ class MenuArranger(QObject):
             self.ghost.hide()
             if target is not None:
                 self.arrangement.move(drag.title, *target)
+                if drag.title in self.handed_on:  # placed by the user now
+                    self.handed_on.remove(drag.title)
         self.update_rows()
 
     def target_at(self, global_pos: QPoint) -> tuple[str, int] | None:

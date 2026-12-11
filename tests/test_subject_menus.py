@@ -62,6 +62,34 @@ class SubjectMenuTests(MainWindowTestCase):
     def action(self, key: str):
         return self.window.subject_actions[key]
 
+    def test_the_analysis_tools_explain_themselves(self) -> None:
+        for command_id in ("spectral_pca", "pca_background", "particle_analysis"):
+            self.assertIn(
+                "Uses the front image window, or the Data Browser selection.",
+                self.action(command_id).toolTip(),
+            )
+        self.assertTrue(self.window.subject_menus["Analysis"].toolTipsVisible())
+
+    def test_a_checkable_entry_shows_what_its_button_does(self) -> None:
+        path = "processing.btn_draw_rectangle"
+        action, button = self.action(path), self.window._subject_button(path)
+        self.assertTrue(action.isCheckable())
+        # The menu opened while the button was on; the button went off
+        # since, so it takes no click.
+        action.setEnabled(True)
+        button.setEnabled(False)
+        action.trigger()
+        self.assertFalse(button.isChecked())
+        self.assertFalse(action.isChecked())
+        # A button that takes the click (its tool itself is not started:
+        # without an image it would ask in a dialog).
+        button.setEnabled(True)
+        with patch.object(button, "click", lambda: button.setChecked(not button.isChecked())):
+            action.trigger()
+        self.assertTrue(button.isChecked())
+        self.assertTrue(action.isChecked())
+        button.setChecked(False)
+
     def test_a_row_of_their_own_where_the_menu_bar_is_in_the_window(self) -> None:
         bar = self.window.menuBar()
         row = self.window.subject_menu_bar

@@ -890,6 +890,7 @@ class ArrowMapDialog(QDialog):
         # narrower than the dialog's least.
         self.lbl_status = QLabel()
         self.status_lines: list[str] = []  # the status, before a note on the color wheel
+        self.status_wheel_note = False  # may the note follow (arrows are drawn)?
         self.status_link = ""
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -1060,6 +1061,13 @@ class ArrowMapDialog(QDialog):
             self.lbl_status.setText(text)
         self.lbl_status.setToolTip(text)
         self.status_link = link
+
+    def show_message(self, text: str) -> None:
+        """A status of its own (an error, the arrows gone): no note on the
+        color wheel, and it stays when the drawing changes."""
+        self.status_lines = [text]
+        self.status_wheel_note = False
+        self.set_status(text)
 
     def set_image_shape(self, rows: int, columns: int) -> None:
         """The image's size in pixels, for Centre."""

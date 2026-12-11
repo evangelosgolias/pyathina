@@ -43,6 +43,7 @@ class Cmd:
     command_id: str
     text: str
     checkable: bool = False
+    tooltip: str = ""
 
 
 @dataclass(frozen=True)
@@ -268,9 +269,14 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Cmd("peak_fit", "Peak Fitting…"),
         Cmd("quantify", "Quantify…"),
         None,
-        Cmd("spectral_pca", "Spectral PCA / Clusters…"),
-        Cmd("pca_background", "Robust PCA Background…"),
-        Cmd("particle_analysis", "Particle Analysis…"),
+        Cmd("spectral_pca", "Spectral PCA / Clusters…", tooltip=(
+            "Eigenimages, eigenspectra and scree; reconstruct spectra and "
+            "classify pixels. Uses the front image window, or the Data Browser selection.")),
+        Cmd("pca_background", "Robust PCA Background…", tooltip=(
+            "Separate a low-rank background from a sparse foreground. Uses the front image window, or the Data Browser selection.")),
+        Cmd("particle_analysis", "Particle Analysis…", tooltip=(
+            "Thresholding, watershed separation and calibrated particle "
+            "measurements. Uses the front image window, or the Data Browser selection.")),
         None,
         Sub("4D Data", (
             Cmd("chunks_swap", "Swap z ↔ t"),
@@ -339,6 +345,8 @@ class SubjectMenusMixin:
             # The window's, not the row's: the row's style sheet stays off
             # the menus.
             menu = QMenu(title, self)
+            # Only entries given a tooltip show one (the analysis tools).
+            menu.setToolTipsVisible(True)
             bar.addMenu(menu)
             self.subject_menus[title] = menu
             self._add_subject_entries(menu, entries)
@@ -396,6 +404,8 @@ class SubjectMenusMixin:
                 action = add_menu_entry(menu, entry.text)
                 if isinstance(entry, Cmd):
                     action.setCheckable(entry.checkable)
+                    if entry.tooltip:
+                        action.setToolTip(entry.tooltip)
                     action.triggered.connect(
                         lambda _checked=False, value=entry.command_id: self.run_command(value)
                     )
@@ -435,6 +445,11 @@ class SubjectMenusMixin:
         button = self._subject_button(path)
         if button is not None and button.isEnabled():
             button.click()
+        # The entry toggled itself: it shows what the button does, also
+        # when the button took no click.
+        action = self.subject_actions.get(path)
+        if action is not None and action.isCheckable():
+            action.setChecked(bool(button is not None and button.isChecked()))
 
     def show_panel(self, panel: str) -> None:
         """Open a panel: all of Operations, one of its tabs, or the 1D or

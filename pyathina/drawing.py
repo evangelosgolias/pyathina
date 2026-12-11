@@ -2269,6 +2269,17 @@ class DrawingLayer(QObject):
     def records(self) -> list[dict]:
         return [copy.deepcopy(item.record) for item in self._items]
 
+    def color_wheel_frame(self) -> tuple[str, float] | None:
+        """How the last color wheel added reads angles: ("image", 0) or
+        ("camera", FoVRot); None without one. No record is copied (an
+        arrow map asks at each change of the drawing)."""
+        for item in reversed(self._items):
+            if item.kind == "colorwheel":
+                if item.record.get("frame", "image") == "camera":
+                    return "camera", float(item.record.get("fov_rotation", 0.0))
+                return "image", 0.0
+        return None
+
     def set_records(self, records) -> None:
         """Show saved records (no undo step, no change signal)."""
         self._cancel_creation()

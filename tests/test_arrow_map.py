@@ -7,6 +7,7 @@ vector's length over the total weight."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 import os
 import tempfile
 import unittest
@@ -339,6 +340,46 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertNotIn("color wheel", dialog.lbl_status.toolTip())
         self.assertLess(self.disagreement(settings), 1e-6)
         self.assertEqual(self.display.arrow_map_settings["offset"], -13.0)  # drawn so
+
+    def test_the_weight_gone_note_stays_text_and_keeps_the_link(self) -> None:
+        dialog = self.open()
+        other = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 32, 40)), name="weights"))
+        settings = dialog.settings()
+        settings.weight_item_id = other
+        dialog.set_settings(settings)
+        dialog.changed.emit(dialog.settings())
+        # The wheel's note, with its link (the label holds HTML).
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.app.processEvents()
+        self.assertEqual(dialog.status_link, "Match the wheel")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([other])
+        status = dialog.lbl_status.toolTip()
+        self.assertTrue(status.startswith("The weight map is gone: no weight.\n"), status)
+        self.assertNotIn("<", status)
+        self.assertIn("the arrows do not.", status)
+        self.assertEqual(dialog.status_link, "Match the wheel")
+
+    def test_an_error_stays_when_the_drawing_changes(self) -> None:
+        dialog = self.open()
+        small = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((1, 8, 8), dtype=np.float32), name="small_phase")
+        )
+        self.window._apply_arrow_map(self.display, replace(dialog.settings(), angle_item_id=small))
+        self.assertIn("does not have the window's pixels", dialog.lbl_status.toolTip())
+        # Something drawn (here a wheel) does not bring back an arrow count.
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.app.processEvents()
+        self.assertIn("does not have the window's pixels", dialog.lbl_status.toolTip())
+        self.assertEqual(dialog.status_link, "")
+
+    def test_the_wheel_is_read_without_copying_the_drawing(self) -> None:
+        layer = self.display.viewer.drawing_layer
+        self.assertIsNone(self.window._window_wheel_directions(self.display))
+        layer.add_color_wheel(-90.0, 90.0)
+        layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)  # the last counts
+        with patch.object(type(layer), "records", side_effect=AssertionError("copied")):
+            self.assertEqual(self.window._window_wheel_directions(self.display), ("camera", -13.0))
 
     def test_the_magnetism_button_opens_the_dialog_of_the_front_window(self) -> None:
         dialog = self.open()

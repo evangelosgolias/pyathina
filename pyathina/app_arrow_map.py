@@ -192,14 +192,7 @@ class ArrowMapMixin:
         """How the window's color wheel (the last one added) reads the
         angles: ("image", 0) or ("camera", FoVRot); None without one."""
         layer = getattr(getattr(window, "viewer", None), "drawing_layer", None)
-        if layer is None:
-            return None
-        wheels = [record for record in layer.records() if record.get("kind") == "colorwheel"]
-        if not wheels:
-            return None
-        if wheels[-1].get("frame", "image") == "camera":
-            return "camera", float(wheels[-1].get("fov_rotation", 0.0))
-        return "image", 0.0
+        return None if layer is None else layer.color_wheel_frame()
 
     @staticmethod
     def _arrows_follow_wheel(settings: ArrowMapSettings, directions: tuple[str, float]) -> bool:
@@ -229,13 +222,17 @@ class ArrowMapMixin:
         dialog.set_settings(settings)
         self._apply_arrow_map(window, settings)
 
-    def _show_arrow_map_status(self, window, dialog, settings: ArrowMapSettings, lines=None) -> None:
-        """The dialog's status: ``lines`` (or the last ones), and a note
-        with a link when the arrows do not follow the window's color wheel."""
+    def _show_arrow_map_status(
+        self, window, dialog, settings: ArrowMapSettings, lines=None, *, wheel_note: bool = True
+    ) -> None:
+        """The dialog's status: ``lines`` (or the last ones), and, when
+        arrows are drawn (``wheel_note``), a note with a link if they do not
+        follow the window's color wheel."""
         if lines is not None:
             dialog.status_lines = list(lines)
-        lines = list(getattr(dialog, "status_lines", []))
-        directions = self._window_wheel_directions(window)
+            dialog.status_wheel_note = wheel_note
+        lines = list(dialog.status_lines)
+        directions = self._window_wheel_directions(window) if dialog.status_wheel_note else None
         if directions is None or self._arrows_follow_wheel(settings, directions):
             dialog.set_status("\n".join(lines))
             return
@@ -343,7 +340,7 @@ class ArrowMapMixin:
             window.clear_arrow_map(keep_settings=True)
             window.arrow_map_settings = settings.to_dict()
             if dialog is not None:
-                dialog.set_status(str(exc))
+                dialog.show_message(str(exc))
             return
         if settings.grid_centred:
             # Kept centred in 1.24.0: now the offsets that centre it, which
@@ -358,9 +355,7 @@ class ArrowMapMixin:
             window.clear_arrow_map(keep_settings=True)
             window.arrow_map_settings = settings.to_dict()
             if dialog is not None:
-                dialog.set_status(
-                    f"{arrows.count} arrows are too many to draw: take larger blocks."
-                )
+                dialog.show_message(f"{arrows.count} arrows are too many to draw: take larger blocks.")
             return
         window.show_arrow_map(
             arrows,
@@ -440,14 +435,22 @@ class ArrowMapMixin:
             if self.experiment.get(str(settings.get("angle_item_id", ""))) is None:
                 window.clear_arrow_map()
                 if dialog is not None:
-                    dialog.set_status("The angle map is gone: choose another.")
+                    dialog.show_message("The angle map is gone: choose another.")
             elif settings.get("weight_item_id") and self.experiment.get(str(settings["weight_item_id"])) is None:
                 values = ArrowMapSettings.from_dict(settings)
                 values.weight_item_id = ""
                 self._apply_arrow_map(window, values)
                 if dialog is not None:
                     dialog.set_settings(values)
-                    dialog.set_status("The weight map is gone: no weight.\n" + dialog.lbl_status.text())
+                    # The lines just shown, as text (the label may hold the
+                    # wheel note's link, as HTML).
+                    self._show_arrow_map_status(
+                        window,
+                        dialog,
+                        values,
+                        ["The weight map is gone: no weight.", *dialog.status_lines],
+                        wheel_note=dialog.status_wheel_note,
+                    )
         for key, dialog in list(self._arrow_map_dialogs.items()):
             window = self._stack_display_for_key(key)
             if window is None or not dialog.isVisible():
@@ -463,7 +466,7 @@ class ArrowMapMixin:
         window.clear_arrow_map()
         dialog = self._arrow_map_dialog_for(window)
         if dialog is not None:
-            dialog.set_status("No arrows: change a setting to draw them again.")
+            dialog.show_message("No arrows: change a setting to draw them again.")
 
     # ------------------------------------------------------------ output
     def _arrow_map_current(self, window):
@@ -565,7 +568,7 @@ class ArrowMapMixin:
         window.clear_arrow_map()
         dialog = self._arrow_map_dialog_for(window)
         if dialog is not None:
-            dialog.set_status(
+            dialog.show_message(
                 f"{arrows.count} arrows are now drawing objects (Edit > Undo takes "
                 "them back); change a setting to draw an arrow map again."
             )
