@@ -49,6 +49,8 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import file_formats
+from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
+from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.region_operations import (
     format_region_statistics,
     partition_stack,
@@ -3817,6 +3819,9 @@ class MainWindow(
         self._when_local(files, load)
 
     def _load_files_separately(self, files: list[Path]) -> list[str]:
+        # Text files that hold no spectrum (notes beside the data, say) are
+        # named in the status bar; the other files load all the same.
+        not_spectra: list[str] = []
         try:
             profile = self._active_hdf5_import_profile()
             loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
@@ -3827,6 +3832,14 @@ class MainWindow(
                     )
                 elif self._is_igor_binary_wave_path(path):
                     loaded_items.append(("ibw", load_ibw(path)))
+                elif self._is_text_spectrum_path(path):
+                    # Each column after x: a spectrum of its own.
+                    try:
+                        spectra = load_text_spectra(path)
+                    except ValueError as exc:
+                        not_spectra.append(str(exc))
+                        continue
+                    loaded_items.extend(("text", spectrum) for spectrum in spectra)
                 else:
                     loaded_items.append(
                         (
@@ -3847,12 +3860,18 @@ class MainWindow(
                 str(exc),
             )
             return []
+        if not loaded_items:
+            if not_spectra:
+                self.notify("Not imported: " + "; ".join(not_spectra[:2]), 8000)
+            return []
 
         added: list[str] = []
         last_item_id = None
         stack_count = 0
         profile_count = 0
-        for _kind, data in loaded_items:
+        # Runs of numbers a text file held besides the one read, by file.
+        left_out: dict[str, int] = {}
+        for kind, data in loaded_items:
             if isinstance(data, ImageStack):
                 item = self.experiment.add_stack(data)
                 stack_count += 1
@@ -3860,9 +3879,14 @@ class MainWindow(
                 item = self.experiment.add_profile(
                     data,
                     name=str(data.name or "profile"),
-                    kind="Igor wave",
+                    kind="Text spectrum" if kind == "text" else "Igor wave",
                 )
                 profile_count += 1
+                record = data.attrs.get(TEXT_SPECTRUM_KEY)
+                if isinstance(record, dict):
+                    left_out[str(record.get("file", ""))] = int(
+                        record.get("other_blocks", 0) or 0
+                    )
             last_item_id = item.item_id
             added.append(item.item_id)
         self._mark_experiment_dirty("load")
@@ -3872,7 +3896,15 @@ class MainWindow(
             pieces.append(f"{stack_count} dataset(s)")
         if profile_count:
             pieces.append(f"{profile_count} profile(s)")
-        self.statusBar().showMessage(f"Added {' and '.join(pieces)} separately")
+        message = f"Added {' and '.join(pieces)} separately"
+        if sum(left_out.values()):
+            message += (
+                f"; {sum(left_out.values())} other block(s) of numbers left out "
+                "(each file's longest was read)"
+            )
+        if not_spectra:
+            message += "; not imported: " + "; ".join(not_spectra[:2])
+        self.statusBar().showMessage(message)
         return added
 
     # ---------------------------------------------- drag and drop import
@@ -3946,7 +3978,11 @@ class MainWindow(
         if not load:
             return
         as_stack = False
-        if len(load) > 1 or load[0].is_dir():
+        only_spectra = all(
+            path.is_file() and path.suffix.casefold() in SPECTRUM_FILE_SUFFIXES
+            for path in load
+        )
+        if (len(load) > 1 or load[0].is_dir()) and not only_spectra:
             choice = self._choose_drop_action(
                 ["Import as separate datasets", "Import as one stack"], position
             )
@@ -4003,7 +4039,23 @@ class MainWindow(
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
-        self._load_files(files, then=then)
+        # Spectra are no layers: each becomes a dataset of its own, and the
+        # images, if any, make the stack.
+        spectra = [
+            path for path in files
+            if path.suffix.casefold() in SPECTRUM_FILE_SUFFIXES
+        ]
+        images = [path for path in files if path not in spectra]
+        if spectra:
+            self.load_workspace_paths([str(path) for path in spectra], then=then)
+            if not images:
+                self.notify(
+                    "Spectra cannot be the layers of a stack: each was loaded "
+                    "as a dataset of its own.",
+                    6000,
+                )
+                return
+        self._load_files(images, then=then)
 
     def load_id_stack_from_root(self) -> None:
         """Load root-level files matching ``*-ID-*`` into a named stack."""
@@ -4236,6 +4288,15 @@ class MainWindow(
     @staticmethod
     def _is_igor_binary_wave_path(path: str | Path) -> bool:
         return Path(path).suffix.lower() == ".ibw"
+
+    @staticmethod
+    def _is_text_spectrum_path(path: str | Path) -> bool:
+        """A text file of spectra: by its name, or a ``.dat`` file that is
+        not an Elmitec image (no UKSOFT2001 header)."""
+        suffix = Path(path).suffix.casefold()
+        if suffix in SPECTRUM_FILE_SUFFIXES:
+            return True
+        return suffix == ".dat" and not is_elmitec_dat(path)
 
     @staticmethod
     def _list_hdf5_files_in_folder(folder: str | Path) -> list[Path]:

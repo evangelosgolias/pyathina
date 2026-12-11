@@ -25,7 +25,7 @@ from pyathina.elmitec import (
 
 
 # Every list of extensions comes from pyathina.file_formats.
-_SUPPORTED_STACK_EXTENSIONS = file_formats.LOADABLE_SUFFIXES
+_SUPPORTED_STACK_EXTENSIONS = file_formats.STACK_SUFFIXES
 
 # HDF5 file extensions: PtyPy reconstructions (``.ptyr``) and NeXus
 # (``.nxs``) too.

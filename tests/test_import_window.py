@@ -210,6 +210,60 @@ class ImportWindowTests(MainWindowTestCase):
             # Three lines high whatever it says: the window never grows.
             self.assertEqual(note.minimumHeight(), note.maximumHeight())
 
+    def test_text_spectra_load_as_datasets(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            csv = root / "xas.csv"
+            csv.write_text("Energy (eV),TEY,FY\n700,1,5\n701,2,6\n702,3,7\n")
+            dat = root / "edge.dat"  # a text .dat: no Elmitec header
+            dat.write_text("# energy mu\n7100 0.1\n7101 0.2\n")
+            regions = root / "regions.txt"
+            regions.write_text("A\n1 2\n3 4\n5 6\nB\n7 8\n9 10\n")
+            self.window.load_workspace_paths([str(csv), str(dat), str(regions)])
+            self.app.processEvents()
+            items = {item.name: item for item in self.window.experiment.items()}
+            self.assertEqual(items["xas_TEY"].kind, "Text spectrum")
+            np.testing.assert_array_equal(items["xas_FY"].profile.values, [5.0, 6.0, 7.0])
+            np.testing.assert_array_equal(items["xas_FY"].profile["x"].values, [700.0, 701.0, 702.0])
+            self.assertEqual(items["xas_FY"].profile["x"].attrs["units"], "eV")
+            np.testing.assert_array_equal(items["edge"].profile.values, [0.1, 0.2])
+            np.testing.assert_array_equal(items["regions"].profile.values, [2.0, 4.0, 6.0])
+            self.assertIn(
+                "1 other block(s) of numbers left out",
+                self.window.statusBar().currentMessage(),
+            )
+            # A spectrum opens in a graph, as an Igor wave's does.
+            self.window.display_experiment_item(items["xas_TEY"].item_id)
+            self.app.processEvents()
+
+            # Spectra are no layers of a stack: Load as stack loads each as a
+            # dataset of its own, and says so.
+            count = len(self.window.experiment.items())
+            self.window.load_workspace_stack_paths([str(csv)])
+            self.app.processEvents()
+            self.assertEqual(len(self.window.experiment.items()), count + 2)
+            self.assertIn("cannot be the layers of a stack", self.window.statusBar().currentMessage())
+            count += 2
+
+            # A text file that holds no spectrum is named; the rest loads.
+            notes = root / "notes.txt"
+            notes.write_text("Beamtime notes\nall fine\n")
+            self.window.load_workspace_paths([str(notes), str(dat)])
+            self.app.processEvents()
+            self.assertEqual(len(self.window.experiment.items()), count + 1)
+            self.assertIn("not imported: notes.txt holds no spectrum", self.window.statusBar().currentMessage())
+            count += 1
+
+            # Dropped spectra load one by one, without asking about a stack.
+            with patch.object(
+                self.window, "_choose_drop_action", side_effect=AssertionError("asked")
+            ):
+                self.window.import_dropped_files(
+                    [str(csv), str(regions)], self.window.experiment.current_folder_id
+                )
+            self.app.processEvents()
+            self.assertEqual(len(self.window.experiment.items()), count + 3)
+
     def test_import_window_opens_from_db_button_and_window_menu(self) -> None:
         workspace = self.window.workspace
         self.assertFalse(workspace.import_window.isVisible())

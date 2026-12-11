@@ -7,6 +7,24 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Spectra in text files:** **Load** and drag and drop read text files of
+  spectra (``.txt``, ``.csv``, ``.tsv``, ``.asc``, ``.xas``, ``.xmu``,
+  ``.nor``, ``.ref``, and ``.dat`` files that are text, not Elmitec
+  images). The first column is x; every other column becomes a 1D dataset
+  of its own, named after the file and the column, ready for the graph,
+  peak fitting and sum rules. The separator (tab, semicolon, comma or
+  spaces) and a decimal comma are recognised; the line above the numbers
+  names the columns, and units in brackets become the axes' units
+  (:doc:`file_formats`). Load as stack loads spectra one by one, and a
+  text file that holds no spectrum is named in the status bar while the
+  other files load.
+
 1.28.0 — 10 December 2026
 -------------------------
 

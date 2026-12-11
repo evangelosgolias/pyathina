@@ -33,6 +33,8 @@ class FileFormat:
     opens: tuple[str, ...]
     # Load matching gathers it into a stack.
     match: bool = False
+    # It can be a layer of a stack (Load as stack): images, not spectra.
+    stack: bool = True
     # A folder of these loads as one stack (Load, Load as stack, drops).
     folder: bool = False
     # An ordinary picture (read with Pillow).
@@ -52,6 +54,7 @@ FORMATS: tuple[FileFormat, ...] = (
         "Elmitec DAT", (".dat",),
         "Image or stack with calibrated axes and instrument metadata",
         (LOAD,), match=True, folder=True,
+        notes="a .dat file of text columns loads as spectra",
     ),
     FileFormat(
         "TIFF", (".tif", ".tiff"),
@@ -113,9 +116,11 @@ FORMATS: tuple[FileFormat, ...] = (
     ),
     FileFormat(
         "Spectrum (text)",
-        (".txt", ".csv", ".dat", ".xas", ".xmu", ".nor", ".asc", ".ref"),
-        "Energy and value, two numbers a line; other lines are left out",
-        (TOOL,), tools="STXM Reference fit (reference spectra), Spectral PCA (I₀)",
+        (".txt", ".csv", ".tsv", ".asc", ".xas", ".xmu", ".nor", ".ref"),
+        "Spectra in columns: x, then one or more spectra, each a 1D dataset; "
+        "the line above the numbers names them (pyathina.text_spectra)",
+        (LOAD, TOOL), stack=False,
+        tools="STXM Reference fit (reference spectra), Spectral PCA (I₀)",
     ),
 )
 
@@ -138,8 +143,13 @@ def _imported(file_format: FileFormat) -> bool:
     return LOAD in file_format.opens or BROWSE in file_format.opens
 
 
-# Loaded as datasets (pyathina.io.load_stack_auto, igor_io.load_ibw).
+# Loaded as datasets: images and stacks (pyathina.io.load_stack_auto,
+# igor_io.load_ibw), and spectra in text files (pyathina.text_spectra).
 LOADABLE_SUFFIXES = suffixes(opens=LOAD)
+# Images and stacks: what pyathina.io.load_stack_auto reads.
+STACK_SUFFIXES = suffixes(opens=LOAD, stack=True)
+# Spectra in text files, each column a 1D dataset.
+SPECTRUM_FILE_SUFFIXES = suffixes(opens=LOAD, stack=False)
 # Opened in an experiment browser (Browse…).
 BROWSABLE_SUFFIXES = suffixes(opens=BROWSE)
 # What the Import window lists and drag and drop takes.
@@ -273,13 +283,15 @@ def hdf5_dialog_filter(all_files: str = "last") -> str:
     )
 
 
-# Spectra in the order the format lists them (the dialog shows them so).
+# Spectra in the order the format lists them (the dialog shows them so);
+# the tools read text .dat files too, which Load takes for Elmitec images
+# unless they are text.
 SPECTRUM_SUFFIXES_ORDERED: tuple[str, ...] = tuple(
     suffix
     for file_format in FORMATS
     if TOOL in file_format.opens
     for suffix in file_format.extensions
-)
+) + (".dat",)
 
 
 def spectrum_dialog_filter() -> str:
@@ -291,7 +303,10 @@ def how_opened(file_format: FileFormat, *, short: bool = False) -> str:
     for the Import window's note."""
     ways: list[str] = []
     if LOAD in file_format.opens:
-        ways.append("Load, Load as stack" if short else "Load, Load as stack, drag and drop")
+        if file_format.stack:
+            ways.append("Load, Load as stack" if short else "Load, Load as stack, drag and drop")
+        else:
+            ways.append("Load" if short else "Load, drag and drop")
         if file_format.match:
             ways.append("Load matching")
         if file_format.folder:
@@ -305,7 +320,7 @@ def how_opened(file_format: FileFormat, *, short: bool = False) -> str:
         ways.append("Browse…")
     if file_format.notes:
         ways.append(file_format.notes)
-    if TOOL in file_format.opens:
+    if TOOL in file_format.opens and not short:
         ways.append(f"read by {file_format.tools}")
     return "; ".join(ways)
 

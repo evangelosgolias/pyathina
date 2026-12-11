@@ -17,7 +17,7 @@ class FileFormatListTests(unittest.TestCase):
     def test_the_old_lists_come_from_it(self) -> None:
         from pyathina import browser_items, import_list, io
 
-        self.assertEqual(io._SUPPORTED_STACK_EXTENSIONS, ff.LOADABLE_SUFFIXES)
+        self.assertEqual(io._SUPPORTED_STACK_EXTENSIONS, ff.STACK_SUFFIXES)
         self.assertEqual(io.HDF5_FILE_EXTENSIONS, ff.HDF5_SUFFIXES)
         self.assertEqual(io.PICTURE_FILE_EXTENSIONS, ff.PICTURE_SUFFIXES)
         self.assertEqual(io.MATCHABLE_IMAGE_SUFFIXES, ff.MATCHABLE_SUFFIXES)
@@ -33,13 +33,16 @@ class FileFormatListTests(unittest.TestCase):
             ".npy", ".h5", ".hdf5", ".hdf", ".ptyr", ".tif", ".tiff", ".dat",
             ".ibw", ".png", ".jpg", ".jpeg", ".gif", ".hdr",
         }
-        self.assertEqual(ff.LOADABLE_SUFFIXES, before | {".nxs"})
-        self.assertEqual(ff.IMPORTABLE_SUFFIXES, before | {".nxs", ".pxp", ".h5xp"})
+        spectra = {".txt", ".csv", ".tsv", ".asc", ".xas", ".xmu", ".nor", ".ref"}
+        self.assertEqual(ff.STACK_SUFFIXES, before | {".nxs"})
+        self.assertEqual(ff.SPECTRUM_FILE_SUFFIXES, spectra)
+        self.assertEqual(ff.LOADABLE_SUFFIXES, before | {".nxs"} | spectra)
+        self.assertEqual(ff.IMPORTABLE_SUFFIXES, before | {".nxs", ".pxp", ".h5xp"} | spectra)
         self.assertEqual(ff.BROWSE_ONLY_SUFFIXES, {".pxp", ".h5xp"})
         self.assertEqual(ff.HDF5_SUFFIXES, {".h5", ".hdf5", ".hdf", ".nxs", ".ptyr"})
         # Igor waves may be spectra: Load matching leaves them out.
         self.assertNotIn(".ibw", ff.MATCHABLE_SUFFIXES)
-        self.assertEqual(ff.MATCHABLE_SUFFIXES, ff.LOADABLE_SUFFIXES - {".ibw"})
+        self.assertEqual(ff.MATCHABLE_SUFFIXES, ff.STACK_SUFFIXES - {".ibw"})
         # File > Open Experiment: athina's own and Igor's experiments.
         self.assertEqual(ff.EXPERIMENT_SUFFIXES, {".h5", ".hdf5", ".pxp", ".h5xp"})
         self.assertEqual(ff.IGOR_EXPERIMENT_SUFFIXES, {".pxp", ".h5xp"})
@@ -53,7 +56,9 @@ class FileFormatListTests(unittest.TestCase):
         self.assertEqual(ff.kind_name(".hdr"), "STXM scan")  # it had none
         self.assertEqual(ff.kind_name("DAT"), "Elmitec DAT")
         self.assertEqual(ff.kind_name(".h5"), "HDF5")  # not told apart by name
-        self.assertIsNone(ff.kind_name(".txt"))  # spectra are read by tools only
+        self.assertEqual(ff.kind_name(".txt"), "Spectrum (text)")
+        self.assertEqual(ff.kind_name(".dat"), "Elmitec DAT")  # by name; text .dat loads as spectra
+        self.assertIsNone(ff.kind_name(".docx"))
 
     def test_dialog_filters_hold_every_extension(self) -> None:
         browse = ff.browse_dialog_filter(all_files="first")
@@ -66,7 +71,7 @@ class FileFormatListTests(unittest.TestCase):
         self.assertTrue(load.endswith(";;All files (*)"))
         self.assertEqual(
             ff.spectrum_dialog_filter(),
-            "Spectra (*.txt *.csv *.dat *.xas *.xmu *.nor *.asc *.ref);;All files (*)",
+            "Spectra (*.txt *.csv *.tsv *.asc *.xas *.xmu *.nor *.ref *.dat);;All files (*)",
         )
         self.assertEqual(ff.save_experiment_dialog_filter(), "athina experiment (*.h5 *.hdf5);;All files (*)")
         self.assertEqual(

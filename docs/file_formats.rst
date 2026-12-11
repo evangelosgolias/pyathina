@@ -116,6 +116,43 @@ Imported image formats
    Complex waves stay complex: complex64 images and complex128 curves
    (complex integer waves too).
 
+Spectra in text files
+---------------------
+
+``.txt``, ``.csv``, ``.tsv``, ``.asc``, ``.xas``, ``.xmu``, ``.nor``,
+``.ref``, and ``.dat`` files of text (an Elmitec image starts with
+``UKSOFT2001``; anything else is read as text). **Load** and drag and drop
+make a 1D dataset of each spectrum, as an Igor wave's (kind **Text
+spectrum**), named after the file, or ``<file>_<column>`` when it holds
+several. They are columns of numbers:
+
+* The **first column is x** (an energy, say); every other column is a
+  spectrum over it. A file of one column is a spectrum over its point
+  numbers (0, 1, 2…).
+* The **separator** is a tab, a semicolon, a comma or spaces: the one that
+  reads the most rows. A **decimal comma** (``1,5``) is read too, except in
+  comma-separated files. An empty cell is NaN; a row without x is left
+  out. The numbers keep the file's order.
+* The **numbers** are the longest run of rows with the same number of
+  columns; blank lines inside it are skipped. Lines above it (titles,
+  comments starting with ``#``, ``%``, ``!`` or ``//``) are kept in the
+  dataset's record. Other runs of numbers (several regions in one file)
+  are left out, and the status bar says how many.
+* The **line just above the numbers** names the columns when it has a name
+  for each: ``Energy (eV),TEY,FY`` or Athena's ``# energy norm nbkg``.
+  Units in brackets (``Energy (eV)``, ``Energy [eV]``) or after a slash
+  (``BE/eV``, known units only: ``I/I0`` stays a name) become the axis's
+  units. Without names, the columns are x and y (y1, y2… for several).
+  athina guesses no units a file does not give.
+
+Each dataset records the file, its column, the separator and the header
+lines (``text_spectrum`` in its metadata). Spectra are no images: **Load as
+stack**, or a drop imported as one stack, loads each spectrum as a dataset
+of its own, and the images among the files make the stack. A text file that
+holds no spectrum (notes beside the data, say) is named in the status bar,
+and the other files load. The STXM reference fit and the Spectral PCA's I₀
+read the first two numbers of each line of such files.
+
 Colour pictures
 ---------------
 

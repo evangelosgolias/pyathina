@@ -58,8 +58,13 @@ Browser. The files are copied into the experiment; nothing is moved.
 Good to know
 ------------
 
-* **Formats:** TIFF, PNG, JPEG, GIF, Elmitec DAT, NumPy NPY, HDF5, Igor
-  IBW, Igor experiments (H5XP, PXP). Details in :doc:`../file_formats`.
+* **Formats:** TIFF, PNG, JPEG, GIF, Elmitec DAT, NumPy NPY, HDF5, NeXus,
+  Igor IBW, Igor experiments (H5XP, PXP), and spectra in text files.
+  Details in :doc:`../file_formats`.
+* **Spectra in text files** (``.txt``, ``.csv``, ``.xmu``…): **Load** or
+  drop them. The first column is x and each other column becomes a 1D
+  dataset of its own, ready for the graph, peak fitting and sum rules
+  (:doc:`../file_formats`).
 * **Stacks in one file:** a multi-page TIFF or an animated GIF loads as one
   stack, a layer per page or frame. **Load as stack** joins several such
   files, or single pictures, into one stack.
