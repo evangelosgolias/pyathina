@@ -28,12 +28,24 @@ Changed
 * athina starts about a third faster: the fitting libraries (scipy's
   optimisation and peak finding) load when a fit or a calibration first
   needs them, not at every start.
+* Processing every chunk of 4D data (**All chunks**) runs in the
+  background: athina's windows no longer freeze while a chunk is worked on
+  (a 5×5 median filter takes seconds a chunk), and **Cancel** answers at
+  once, stopping after the chunk being worked on. No window takes clicks
+  until the run has ended, so no other command can start on the same data.
 
 Fixed
 ~~~~~
 
 * Binning every chunk of 4D data recorded the layers, rows and columns
   binned in the wrong order in the dataset's history.
+* Cancelling Flip Stack, Average, Average and delete, Rotate axes or an
+  XMC(L)D calculation on every chunk of 4D data showed an "Unexpected
+  error"; it now says it was cancelled and that the dataset is unchanged.
+* The filters, background removal, Flatten, Threshold, Edges and Remove
+  phase ramp, run on one layer of every chunk, read the layer shown once,
+  before the run: a layer changed meanwhile no longer applied to the later
+  chunks.
 
 1.32.2 — 11 December 2026
 -------------------------

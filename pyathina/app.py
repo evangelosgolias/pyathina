@@ -211,6 +211,7 @@ from pyathina.io import (
 )
 from pyathina.lineprofile import LineProfileWindow
 from pyathina import chunks as chunk_ops
+from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
 from pyathina.models import ImageStack
@@ -488,6 +489,8 @@ class MainWindow(
         # (front window, focus) while running a command palette command.
         self._command_context: tuple | None = None
         self._saving = False
+        # Runs on every chunk of 4D data going on in a worker thread.
+        self._chunk_runs = 0
         # While above 0, Data Browser refreshes wait for one at the end
         # (many datasets saved in a row: see one_browser_refresh).
         self._browser_hold = 0
@@ -944,6 +947,7 @@ class MainWindow(
     def _long_processing_running(self) -> bool:
         return bool(
             self._saving
+            or self._chunk_runs
             or self._alignment_running
             or self._xmld_fit_thread is not None
             or any(window.is_running for window in self.spectral_pca_windows)
@@ -5433,11 +5437,15 @@ class MainWindow(
             return
         assert item.stack is not None
         labels = layer_labels(item.stack, source_name=item.name)
-        result = self._per_chunk(
-            item,
-            lambda stack: average_stack(stack),
-            all_chunks=True,
-        )
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: average_stack(stack),
+                all_chunks=True,
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Average and delete stack", str(exc))
+            return
         self._record_image_operation(
             result,
             item,
@@ -5562,10 +5570,14 @@ class MainWindow(
         if item.stack.n_images <= 1:
             return
         labels = layer_labels(item.stack, source_name=item.name)
-        result = self._per_chunk(
-            item,
-            lambda stack: average_stack(stack),
-        )
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: average_stack(stack),
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Average stack", str(exc))
+            return
         self._record_image_operation(
             result,
             item,
@@ -5595,11 +5607,15 @@ class MainWindow(
                 "The active dataset contains only one image.",
             )
             return
-        result = self._per_chunk(
-            item,
-            lambda stack: reverse_stack(stack, source_name=item.name),
-            in_place=True,
-        )
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: reverse_stack(stack, source_name=item.name),
+                in_place=True,
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Flip stack", str(exc))
+            return
         self._record_image_operation(
             result,
             item,
@@ -5657,11 +5673,15 @@ class MainWindow(
             for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS)
             if key in item.stack.data_array.attrs
         }
-        result = self._per_chunk(
-            item,
-            lambda stack: rotate_axes(stack, permutation),
-            in_place=True,
-        )
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: rotate_axes(stack, permutation),
+                in_place=True,
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Rotate axes", str(exc))
+            return
         self._record_image_operation(
             result,
             item,
@@ -6456,6 +6476,8 @@ class MainWindow(
                 1,
             )
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             return remove_background(
                 stack,
@@ -6463,7 +6485,7 @@ class MainWindow(
                 order=order,
                 line_points=line_points,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
                 fit_roi=fit_roi_pixel,
             )
 
@@ -6533,6 +6555,8 @@ class MainWindow(
         kind = dialog.flattening_kind()
         apply_all = dialog.apply_all_layers()
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             return remove_background_by_flattening(
                 stack,
@@ -6540,7 +6564,7 @@ class MainWindow(
                 passes=passes,
                 method=method,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
                 kind=kind,
             )
 
@@ -6862,6 +6886,8 @@ class MainWindow(
         sigma = dialog.sigma()
         apply_all = dialog.apply_all_layers()
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             return apply_image_filter(
                 stack,
@@ -6870,7 +6896,7 @@ class MainWindow(
                 passes=passes,
                 sigma=sigma,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
             )
 
         details = {
@@ -6937,6 +6963,8 @@ class MainWindow(
         output = dialog.output_mode()
         apply_all = dialog.apply_all_layers()
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             return threshold_image_stack(
                 stack,
@@ -6945,7 +6973,7 @@ class MainWindow(
                 polarity=polarity,
                 output=output,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
             )
 
         if self._shown_part(item, display) is not None:
@@ -7213,6 +7241,8 @@ class MainWindow(
         low, high = dialog.thresholds()
         apply_all = dialog.apply_all_layers()
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             return detect_image_edges(
                 stack,
@@ -7222,7 +7252,7 @@ class MainWindow(
                 threshold_low=low,
                 threshold_high=high,
                 apply_all_layers=apply_all,
-                current_index=display.current_index,
+                current_index=layer,
             )
 
         if self._shown_part(item, display) is not None:
@@ -7593,6 +7623,10 @@ class MainWindow(
         size cannot replace one chunk in place (all chunks share one size),
         so such an in-place operation runs on every chunk. Cancelling the
         progress dialog raises :class:`ChunkRunCancelled` (a ValueError).
+        On every chunk, ``operation`` runs in a worker thread
+        (:meth:`_map_chunks_with_progress`): it must not touch Qt, so read
+        what it needs from windows and dialogs before (the shown layer, a
+        selection), as tests/test_background_run.py checks.
         """
         full = item.full_stack
         if full is None or not full.is_4d:
@@ -7616,41 +7650,45 @@ class MainWindow(
         primary: int = 0,
         first: ImageStack | None = None,
     ) -> ImageStack:
-        """``full.map_chunks`` with a progress dialog that can cancel."""
+        """``full.map_chunks`` in a worker thread, behind a progress dialog
+        that can cancel (:func:`pyathina.background_run.run_with_progress`):
+        the windows keep responding while a chunk is worked on, and none
+        takes clicks or keys until the run has ended. ``operation`` must
+        not touch Qt. Autosave waits meanwhile."""
         total = full.n_chunks
-        dialog = QProgressDialog(
+        dialog = WorkProgressDialog(
             f"Processing {total} chunks of {full.name}…",
-            "Cancel",
-            0,
             total,
             self,
+            stopping_text="Stopping after this chunk…",
         )
         dialog.setWindowTitle("All chunks")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setMinimumDuration(400)
         dialog.setValue(0)
-
-        def progress(done: int, count: int) -> None:
-            dialog.setValue(done)
-            QApplication.processEvents()
-            if dialog.wasCanceled():
-                raise ChunkRunCancelled(
-                    f"Cancelled after {done} of {count} chunks; "
-                    f"{full.name} is unchanged."
-                )
 
         def run(chunk: ImageStack) -> ImageStack:
             if first is not None and chunk.chunk_info is not None and chunk.chunk_info.index == primary:
                 return first
             return operation(chunk)
 
+        def cancelled(done: int, count: int) -> ChunkRunCancelled:
+            return ChunkRunCancelled(
+                f"Cancelled after {done} of {count} chunks; "
+                f"{full.name} is unchanged."
+            )
+
         QApplication.setOverrideCursor(wait_cursor())
+        self._chunk_runs += 1
         try:
-            return full.map_chunks(run, primary=primary, progress=progress)
+            return run_with_progress(
+                lambda progress: full.map_chunks(run, primary=primary, progress=progress),
+                dialog,
+                cancelled,
+            )
         finally:
+            self._chunk_runs -= 1
             QApplication.restoreOverrideCursor()
-            dialog.close()
-            dialog.deleteLater()
+            dialog.finish()
 
     def _replace_active_processed_stack(
         self,
@@ -8046,15 +8084,19 @@ class MainWindow(
         if source.stack is None or source.stack.n_images != 2:
             return False
         result_name = f"{source.name}_xmcd"
-        result = self._per_chunk(
-            source,
-            lambda stack: calculate_averaged_xmcd(
-                stack,
-                [0],
-                [1],
-                name=result_name,
-            ),
-        )
+        try:
+            result = self._per_chunk(
+                source,
+                lambda stack: calculate_averaged_xmcd(
+                    stack,
+                    [0],
+                    [1],
+                    name=result_name,
+                ),
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Calculate XMC(L)D", str(exc))
+            return True
         self._record_image_operation(
             result,
             source,
@@ -8570,15 +8612,19 @@ class MainWindow(
         w1_indices, w2_indices = split_stack_xmcd_indices(
             source.stack.n_images
         )
-        result = self._per_chunk(
-            source,
-            lambda stack: calculate_averaged_xmcd(
-                stack,
-                w1_indices,
-                w2_indices,
-                name=f"{source.name}_split_xmcd",
-            ),
-        )
+        try:
+            result = self._per_chunk(
+                source,
+                lambda stack: calculate_averaged_xmcd(
+                    stack,
+                    w1_indices,
+                    w2_indices,
+                    name=f"{source.name}_split_xmcd",
+                ),
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Split stack XMC(L)D", str(exc))
+            return
         self._record_image_operation(
             result,
             source,
@@ -8626,15 +8672,19 @@ class MainWindow(
             sample_size,
         )
         overlap = sorted(set(w1_indices).intersection(w2_indices))
-        result = self._per_chunk(
-            source,
-            lambda stack: calculate_averaged_xmcd(
-                stack,
-                w1_indices,
-                w2_indices,
-                name=f"{source.name}_random_xmcd",
-            ),
-        )
+        try:
+            result = self._per_chunk(
+                source,
+                lambda stack: calculate_averaged_xmcd(
+                    stack,
+                    w1_indices,
+                    w2_indices,
+                    name=f"{source.name}_random_xmcd",
+                ),
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "Random sample XMC(L)D", str(exc))
+            return
         self._record_image_operation(
             result,
             source,
@@ -8703,13 +8753,17 @@ class MainWindow(
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        result = self._per_chunk(
-            source,
-            lambda stack: calculate_xmcd_combinations(
-                stack,
-                name="xmcdcomb3d",
-            ),
-        )
+        try:
+            result = self._per_chunk(
+                source,
+                lambda stack: calculate_xmcd_combinations(
+                    stack,
+                    name="xmcdcomb3d",
+                ),
+            )
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, "XMC(L)D combinations", str(exc))
+            return
         self._record_image_operation(
             result,
             source,
@@ -11502,6 +11556,8 @@ class MainWindow(
         )
         fits_by_chunk: dict[int, list[dict]] = {}
 
+        layer = display.current_index  # read here: the chunks may run in a worker thread
+
         def run(stack: ImageStack) -> ImageStack:
             result, fits = complex_data.remove_phase_ramp_stack(
                 stack,
@@ -11509,7 +11565,7 @@ class MainWindow(
                 weighted=weighted,
                 region=region,
                 apply_all_layers=all_layers,
-                current_index=display.current_index,
+                current_index=layer,
             )
             info = stack.chunk_info
             fits_by_chunk[info.index if info is not None else 0] = fits
