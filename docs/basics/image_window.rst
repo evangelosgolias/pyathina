@@ -241,16 +241,14 @@ colormap and the histogram levels and keeps its size when you zoom. Drag a
 corner to resize it (it stays round); double-click it, or **Edit color
 wheel…** in its menu, to change it.
 
-**Directions** says how the wheel reads the angles. **Image frame**: each
-value is the direction on the image. **Lab angles on a camera image**: the
-map holds angles of the lab frame (an XMLD phase fitted with the light's
-angles in the lab, say), but the image is as the camera took it, mirrored
-and turned by FoVRot against the lab. A value φ then lies along FoVRot − φ
-on the image, and the wheel is mirrored and turned to match. **From
-metadata** takes FoVRot from the dataset (and chooses this frame). The
-picture in the dialog shows the wheel as it will be drawn, its values
-marked. For arrows on such an image, the arrow map needs the same:
-``Anticlockwise`` off and the offset FoVRot (:ref:`arrow-map`).
+**Colorwheel rotation** turns the wheel counter-clockwise, so that an angle φ
+shows at φ plus the rotation: for a map whose 0° is not to the right. Leave it
+at 0 for an XMLD angle map, whose angles are the directions on the image
+(:ref:`xmld-map`). The picture in the dialog shows the wheel as it will be
+drawn, its values marked. For arrows on such an image, give the arrow map the
+same number as **Offset** (:ref:`arrow-map`). A wheel drawn for the camera's
+image with athina 1.25 to 1.33 is mirrored; the dialog says it. Turned to the
+lab with its image, it becomes an ordinary one.
 
 Drawings belong to the dataset: they show on every layer (marks on their
 own), are saved with the experiment, and are copied and exported with the

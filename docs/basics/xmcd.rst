@@ -24,6 +24,8 @@ Quick: XMC(L)D
 A **two-layer stack** works too: bring its window to the front and press
 **X** — layer 0 is w1, layer 1 is w2, the result is ``<name>_xmcd``.
 
+The result's **History** (:doc:`metadata`) says which images w1 and w2 were.
+
 Interactive: iXMC(L)D
 ---------------------
 
@@ -59,8 +61,12 @@ Good to know
 * **Combinations**, **Split stack** and **Random sample** compute XMCD from
   many layers; **Domains** tools segment and fit the result
   (:doc:`../how_to_xmcd_domains`).
+* **Fit XMLD map** turns a stack of XMLD images, one for each angle of the
+  light's polarization, into a map of the domains' directions
+  (:doc:`../how_to_xmld_map`).
 * **Sum rules** turns two helicity spectra — two stacks over an area, or two
   z-profiles — into orbital and spin moments (:doc:`../how_to_sum_rules`).
 
-See also: :doc:`../how_to_xmcd_domains` · :doc:`../how_to_sum_rules` ·
+See also: :doc:`../how_to_xmcd_domains` · :doc:`../how_to_xmld_map` ·
+:doc:`../how_to_sum_rules` ·
 :doc:`image_window`

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.theme import set_button_role, set_label_role
+from pyathina.ui_features import show_tick_boxes
 
 
 class SaveProgressDialog(QDialog):
@@ -74,6 +75,7 @@ class CleanupExperimentDialog(QDialog):
         )
         summary.setWordWrap(True)
         self.tree = QTreeWidget()
+        show_tick_boxes(self.tree)
         self.tree.setColumnCount(len(self.COLUMNS))
         self.tree.setHeaderLabels(list(self.COLUMNS))
         self.tree.setRootIsDecorated(False)

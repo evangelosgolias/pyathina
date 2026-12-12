@@ -284,7 +284,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
 
         blocks = self.window._arrow_map_field(self.display, settings)
         arrows = self.window._arrow_map_arrows(self.display, settings, blocks)
-        frame, fov_rotation = self.window._window_wheel_directions(self.display)
+        rotation, mirrored = self.display.viewer.drawing_layer.color_wheel_turn()
         shown = np.isfinite(blocks.angle) & np.isfinite(blocks.uniformity)
         if settings.hide:
             shown &= blocks.uniformity >= settings.threshold
@@ -295,23 +295,57 @@ class ArrowMapWindowTests(MainWindowTestCase):
             start = view.mapViewToScene(QPointF(arrows.x[k], arrows.y[k]))
             end = view.mapViewToScene(QPointF(arrows.x[k] + 1e-4 * arrows.ux[k], arrows.y[k] + 1e-4 * arrows.uy[k]))
             seen = math.degrees(math.atan2(-(end.y() - start.y()), end.x() - start.x()))
-            on_wheel = direction_values(np.array([seen]), -90.0, 90.0, frame, fov_rotation)[0]
+            on_wheel = direction_values(np.array([seen]), -90.0, 90.0, rotation, mirrored)[0]
             value = blocks.angle[rows[k], columns[k]]
             worst = max(worst, abs(((on_wheel - value + 90.0) % 180.0) - 90.0))
         self.assertGreater(arrows.count, 0)
         return worst
 
-    def test_new_arrows_take_the_directions_of_the_color_wheel(self) -> None:
-        # Lab angles on a camera image: a value φ lies along FoVRot − φ.
-        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
-        dialog = self.open()
-        settings = dialog.settings()
-        self.assertEqual((settings.anticlockwise, settings.offset), (False, -13.0))
-        self.assertEqual(dialog.status_link, "")
-        self.square_pixels()
-        self.assertLess(self.disagreement(settings), 1e-6)
+    def add_mirrored_wheel(self, fov_rotation: float = -13.0) -> None:
+        """A wheel of lab angles on the camera's image, as athina 1.25 to
+        1.33 saved it: a value φ lies along FoVRot − φ."""
+        self.display.viewer.drawing_layer.add_record({
+            "kind": "colorwheel", "pin": "window", "points": [[0.97, 0.035]], "anchor": [1.0, 0.0],
+            "first": -90.0, "last": 90.0, "frame": "camera", "fov_rotation": fov_rotation,
+        })
 
-    def test_an_image_frame_wheel_keeps_the_usual_directions(self) -> None:
+    def test_new_arrows_take_the_directions_of_the_color_wheel(self) -> None:
+        self.square_pixels()
+        for add, directions in (
+            (lambda: self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, rotation=20.0), (True, 20.0)),
+            (self.add_mirrored_wheel, (False, -13.0)),
+        ):
+            with self.subTest(directions=directions):
+                add()
+                dialog = self.open()
+                settings = dialog.settings()
+                self.assertEqual((settings.anticlockwise, settings.offset), directions)
+                self.assertEqual(dialog.chk_anticlockwise.isChecked(), directions[0])
+                self.assertEqual(dialog.status_link, "")
+                self.assertLess(self.disagreement(settings), 1e-6)
+                self.window._remove_arrow_map(self.display)
+                self.window._close_arrow_map_dialog(self.window._display_key_for_window(self.display))
+
+    def test_the_anticlockwise_box_is_ticked_and_turns_the_sense(self) -> None:
+        # The user's words (2026-12-12): "leave anticlockwise and set it as
+        # default".
+        dialog = self.open()
+        self.assertEqual(dialog.chk_anticlockwise.text(), "Anticlockwise")
+        self.assertTrue(dialog.chk_anticlockwise.isChecked())
+        self.assertTrue(dialog.settings().anticlockwise)
+        blocks = self.window._arrow_map_field(self.display, dialog.settings())
+        before = self.window._arrow_map_arrows(self.display, dialog.settings(), blocks)
+        dialog.chk_anticlockwise.setChecked(False)
+        self.assertFalse(dialog.settings().anticlockwise)
+        self.assertFalse(self.display.arrow_map_settings["anticlockwise"])  # drawn so
+        after = self.window._arrow_map_arrows(self.display, dialog.settings(), blocks)
+        np.testing.assert_allclose(after.ux, before.ux)
+        np.testing.assert_allclose(after.uy, -before.uy)
+        # Settings saved earlier show in the box.
+        dialog.set_settings(replace(dialog.settings(), anticlockwise=True))
+        self.assertTrue(dialog.chk_anticlockwise.isChecked())
+
+    def test_a_wheel_not_turned_keeps_the_usual_directions(self) -> None:
         self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0)
         dialog = self.open()
         settings = dialog.settings()
@@ -323,11 +357,10 @@ class ArrowMapWindowTests(MainWindowTestCase):
         # The user's figure: arrows drawn, then a wheel of lab angles.
         dialog = self.open()
         self.assertEqual(dialog.status_link, "")
-        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.add_mirrored_wheel()
         self.app.processEvents()
         self.assertIn(
-            "The color wheel shows lab angles on a camera image (FoVRot\u00a0\u221213°); the arrows do not.",
-            dialog.lbl_status.toolTip(),
+            "⚠ The arrows do not lie as the color wheel shows.", dialog.lbl_status.toolTip()
         )
         self.assertEqual(dialog.status_link, "Match the wheel")
         self.square_pixels()
@@ -349,7 +382,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         dialog.set_settings(settings)
         dialog.changed.emit(dialog.settings())
         # The wheel's note, with its link (the label holds HTML).
-        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, rotation=-13.0)
         self.app.processEvents()
         self.assertEqual(dialog.status_link, "Match the wheel")
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
@@ -357,7 +390,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         status = dialog.lbl_status.toolTip()
         self.assertTrue(status.startswith("The weight map is gone: no weight.\n"), status)
         self.assertNotIn("<", status)
-        self.assertIn("the arrows do not.", status)
+        self.assertIn("The arrows do not lie as the color wheel shows.", status)
         self.assertEqual(dialog.status_link, "Match the wheel")
 
     def test_an_error_stays_when_the_drawing_changes(self) -> None:
@@ -368,7 +401,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.window._apply_arrow_map(self.display, replace(dialog.settings(), angle_item_id=small))
         self.assertIn("does not have the window's pixels", dialog.lbl_status.toolTip())
         # Something drawn (here a wheel) does not bring back an arrow count.
-        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)
+        self.display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, rotation=-13.0)
         self.app.processEvents()
         self.assertIn("does not have the window's pixels", dialog.lbl_status.toolTip())
         self.assertEqual(dialog.status_link, "")
@@ -377,9 +410,9 @@ class ArrowMapWindowTests(MainWindowTestCase):
         layer = self.display.viewer.drawing_layer
         self.assertIsNone(self.window._window_wheel_directions(self.display))
         layer.add_color_wheel(-90.0, 90.0)
-        layer.add_color_wheel(-90.0, 90.0, frame="camera", fov_rotation=-13.0)  # the last counts
+        layer.add_color_wheel(-90.0, 90.0, rotation=20.0)  # the last counts
         with patch.object(type(layer), "records", side_effect=AssertionError("copied")):
-            self.assertEqual(self.window._window_wheel_directions(self.display), ("camera", -13.0))
+            self.assertEqual(self.window._window_wheel_directions(self.display), (True, 20.0))
 
     def test_the_magnetism_button_opens_the_dialog_of_the_front_window(self) -> None:
         dialog = self.open()

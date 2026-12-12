@@ -74,7 +74,7 @@ from pyathina.rgb_composite import apply_class_colors
 from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
 from pyathina.theme import set_button_role, set_label_role, tabular_digits
-from pyathina.ui_features import defer_call, FlowLayout
+from pyathina.ui_features import FlowLayout, defer_call, set_spin_box_width
 from pyathina.viewer import (
     build_histogram_row,
     configure_aspect_toggle,
@@ -285,6 +285,9 @@ class StackDisplayWindow(QMainWindow):
         # Arrow map (Magnetism > Arrow Map…): its overlay and settings.
         self.arrow_map_item = None
         self.arrow_map_settings: dict | None = None
+        # What the arrows were drawn along, if along it: the light's angle of
+        # their map, the color wheel (app_arrow_map turns them with these).
+        self.arrow_map_along: tuple = (None, None)
         # The marks of the dataset's saved profiles, from the main window:
         # () -> [{"mark_id", "geometry", "source", "text", "default_text",
         # "style", "hidden"}, …] (see ImageViewer.profile_mark_record).
@@ -497,9 +500,7 @@ class StackDisplayWindow(QMainWindow):
         )
 
         self.viewer = PEEMImageView(self.signals)
-        # Color wheels of lab angles on a camera image take FoVRot from the
-        # image's metadata.
-        self.viewer.drawing_layer.fov_rotation_source = self._metadata_fov_rotation
+        self.viewer.drawing_layer.wheel_note_source = self._wheel_note
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -574,7 +575,7 @@ class StackDisplayWindow(QMainWindow):
         self.spin_layer.setToolTip(
             "Displayed layer (0-based) / number of layers"
         )
-        self.spin_layer.setFixedWidth(96)
+        set_spin_box_width(self.spin_layer, 96)
         self.lbl_layer_info = QLabel()
         self.lbl_layer_info.setToolTip("Layer axis value")
         set_label_role(self.lbl_layer_info, "hint")
@@ -606,7 +607,7 @@ class StackDisplayWindow(QMainWindow):
         self.spin_chunk.setToolTip(
             "Displayed chunk (0-based) / number of chunks (↑/↓)"
         )
-        self.spin_chunk.setFixedWidth(96)
+        set_spin_box_width(self.spin_chunk, 96)
         self.lbl_chunk_info = QLabel()
         self.lbl_chunk_info.setToolTip("Chunk axis value")
         set_label_role(self.lbl_chunk_info, "hint")
@@ -618,8 +619,8 @@ class StackDisplayWindow(QMainWindow):
         self.btn_all_chunks.setToolTip(
             "On: processing (filters, background, normalising, binning, "
             "XMCD, drift correction…) applies to every chunk of this 4D "
-            "dataset. Off: only to the chunk shown. Operations that change "
-            "the image size always apply to every chunk."
+            "dataset. Off: only to the chunk shown. Turning images, flipping "
+            "the stack and removing layers always apply to every chunk."
         )
         self.chunk_controls = QWidget()
         chunk_row = QHBoxLayout(self.chunk_controls)
@@ -812,14 +813,24 @@ class StackDisplayWindow(QMainWindow):
         finally:
             defer_call(self, self._finish_display_restore, 0)
 
-    def _metadata_fov_rotation(self) -> float | None:
-        """The FoVRot of the image's metadata (degrees), or None."""
-        from pyathina.image_operations import fov_rotation_from_metadata
+    def _wheel_note(self) -> str:
+        """What the color wheel's dialog says of an XMLD fit's map whose
+        values are not the directions seen: a phase, or the light's angle on
+        an image that is not in the lab."""
+        from pyathina.xmld_angle import k2_meaning, value_directions
 
-        try:
-            return fov_rotation_from_metadata(self.stack)
-        except ValueError:  # none, or different ones in the stack
-            return None
+        meaning = k2_meaning(self.stack)
+        if meaning == "phase":
+            return (
+                "This map holds a fit's phase, not the light's angle: its values are\n"
+                "no directions. Fit the stack again (Magnetism > Fit XMLD Map…)."
+            )
+        if meaning == "angle" and value_directions(self.stack) not in (None, (True, 0.0)):
+            return (
+                "This map is not in the lab: its values are not the directions seen.\n"
+                "Fit the stack again (Magnetism > Fit XMLD Map…)."
+            )
+        return ""
 
     # ------------------------------------------------------------ arrow map
     def show_arrow_map(self, arrows, settings: dict, grid=None) -> None:

@@ -52,7 +52,7 @@ from pyathina.settings import app_settings
 from pyathina.spectrum_sets import SpectrumSet
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, wrap_without_widening
+from pyathina.ui_features import CompactDoubleSpinBox, ElidedLabel, set_spin_box_width, wrap_without_widening
 from pyathina.qt_signals import signals_blocked
 
 PLUS_COLOR = "#d62728"
@@ -111,7 +111,7 @@ def _spin(
     box.setValue(value)
     box.setSuffix(suffix)
     box.setKeyboardTracking(False)
-    box.setFixedWidth(width)
+    set_spin_box_width(box, width)
     return box
 
 

@@ -29,9 +29,10 @@ A record::
 The scale bar and the color wheel are keys to the image. A scale bar adds
 ``"length"`` (X-axis units; its pixel length follows the zoom), a color
 wheel ``"radius"`` (screen pixels), ``"first"`` and ``"last"`` (one turn of
-the colormap, see pyathina.color_wheel), ``"frame"`` (``"image"``, or
-``"camera"`` for lab angles on the image as the camera took it) and
-``"fov_rotation"`` (degrees, for the camera frame). Both have one point and an
+the colormap, see pyathina.color_wheel) and ``"rotation"`` (degrees,
+counter-clockwise); one of athina 1.25 to 1.33 may have the ``"frame"``
+``"camera"`` with its ``"fov_rotation"``, a mirrored wheel (wheel_turn). Both
+have one point and an
 ``"anchor"`` ([0, 0.5 or 1] for left/centre/right, then top/middle/bottom)
 saying which point of the object it is: the side nearest the edge of the
 view, so a scale bar grows away from that edge when zooming in.
@@ -86,19 +87,15 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
-    QPushButton,
-    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -112,6 +109,7 @@ from pyathina.color_wheel import (
     lut_colors,
     render_wheel,
     value_directions,
+    wheel_turn,
 )
 from pyathina.measurement_marks import (
     MARK_COLORS,
@@ -128,6 +126,7 @@ from pyathina.measurement_marks import (
     prefix_name,
     split_records,
 )
+from pyathina.theme import set_label_role
 
 DRAWING_METADATA_KEY = "pyathina_drawing"
 # Where athina kept the scale bar and the color wheel before they were
@@ -374,8 +373,10 @@ def normalize_record(value) -> dict | None:
         except (TypeError, ValueError):
             first, last = -90.0, 90.0
         record["first"], record["last"] = first, last
+        record["rotation"] = _float_in(value.get("rotation"), 0.0, -360.0, 360.0)
         record["frame"] = value.get("frame") if value.get("frame") in FRAMES else "image"
-        record["fov_rotation"] = _float_in(value.get("fov_rotation"), 0.0, -360.0, 360.0)
+        if record["frame"] == "camera":
+            record["fov_rotation"] = _float_in(value.get("fov_rotation"), 0.0, -360.0, 360.0)
         record["anchor"] = _anchor(value.get("anchor"), (1.0, 0.0))
     return record
 
@@ -1691,26 +1692,27 @@ def _length_decimals(value: float) -> int:
 
 class WheelPreview(QWidget):
     """The color wheel as it will be drawn, with its values marked: one
-    turn of the colormap, in the image frame or the camera frame."""
+    turn of the colormap, turned by the wheel's rotation."""
 
     RADIUS = 62.0
 
     def __init__(self, colors, parent=None) -> None:
         super().__init__(parent)
         self._colors = colors
-        self._wheel = (-90.0, 90.0, "image", 0.0)
+        self._wheel = (-90.0, 90.0, 0.0, False)
         self._image = None
         side = int(2 * (self.RADIUS + 34))
         self.setFixedSize(side, side)
 
-    def set_wheel(self, first: float, last: float, frame: str, fov_rotation: float) -> None:
-        wheel = (float(first), float(last), frame, float(fov_rotation))
+    def set_wheel(self, first: float, last: float, rotation: float, mirrored: bool = False) -> None:
+        wheel = (float(first), float(last), float(rotation), bool(mirrored))
         if wheel != self._wheel or self._image is None:
             self._wheel = wheel
-            self._image = render_wheel(self.RADIUS, *wheel[:2], self._colors, wheel[2], wheel[3])
+            self._image = render_wheel(self.RADIUS, *wheel[:2], self._colors, *wheel[2:])
             self.update()
 
-    def wheel(self) -> tuple[float, float, str, float]:
+    def wheel(self) -> tuple[float, float, float, bool]:
+        """(first, last, rotation, mirrored)."""
         return self._wheel
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
@@ -1729,7 +1731,7 @@ class WheelPreview(QWidget):
             angle = math.radians(direction)
             return QPointF(centre.x() + distance * math.cos(angle), centre.y() - distance * math.sin(angle))
 
-        first, last, frame, fov_rotation = self._wheel
+        first, last, rotation, mirrored = self._wheel
         period = last - first
         text_colour = self.palette().color(self.foregroundRole())
         font = QFont(self.font())
@@ -1739,7 +1741,7 @@ class WheelPreview(QWidget):
         # period has two directions, opposite.
         for step in range(4):
             value = first + step * period / 4.0
-            direction = value_directions(value, frame, fov_rotation)
+            direction = value_directions(value, rotation, mirrored)
             turns = (0.0, 180.0) if period <= 180.0 else (0.0,)
             painter.setPen(QPen(text_colour, 1.2))
             for turn in turns:
@@ -1757,70 +1759,56 @@ def ask_wheel_range(
     parent,
     first: float,
     last: float,
-    frame: str = "image",
-    fov_rotation: float = 0.0,
+    rotation: float = 0.0,
     context: dict | None = None,
-) -> tuple[float, float, str, float] | None:
-    """Ask for a color wheel's first and last value and how its directions
-    are read: (first, last, frame, FoVRot), or None when cancelled.
-    ``context``: "colors" (values -> RGB) and "metadata_fov" (the FoVRot of
-    the image's metadata, or None)."""
+) -> tuple[float, float, float] | None:
+    """Ask for a color wheel's first and last value and its rotation
+    (degrees, counter-clockwise): the three, or None when cancelled.
+    ``context``: "colors" (values -> RGB), "mirrored" (a mirrored wheel of
+    an earlier athina) and "note" (what to know of the image's values, or
+    "")."""
     context = context or {}
-    metadata_fov = context.get("metadata_fov")
+    mirrored = bool(context.get("mirrored"))
     dialog = QDialog(parent)
     dialog.setWindowTitle("Color wheel")
     outer = QVBoxLayout(dialog)
     outer.addWidget(QLabel("One turn of the colormap, from the first to the last value."))
     form = QFormLayout()
     # Rows as wide as the dialog (on the Mac a form keeps them at their
-    # size hint, and radio buttons at a row's end are cut).
+    # size hint).
     form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
     edit_first = QLineEdit(f"{float(first):.10g}")
     edit_last = QLineEdit(f"{float(last):.10g}")
     edit_first.setObjectName("wheel_first")
     edit_last.setObjectName("wheel_last")
+    spin_rotation = QDoubleSpinBox()
+    spin_rotation.setObjectName("wheel_rotation")
+    spin_rotation.setRange(-360.0, 360.0)
+    spin_rotation.setDecimals(2)
+    spin_rotation.setSuffix("°")
+    spin_rotation.setValue(float(rotation))
+    spin_rotation.setToolTip(
+        "Turns the wheel counter-clockwise: an angle φ shows at φ + this. "
+        "0: every angle at its own direction, counted from the right, as an "
+        "XMLD angle map needs"
+    )
     form.addRow("First value:", edit_first)
     form.addRow("Last value:", edit_last)
-    image_frame = QRadioButton("Image frame: each value at its own direction")
-    image_frame.setToolTip("Angles counted anticlockwise from the right, as the image shows them")
-    camera_frame = QRadioButton("Lab angles on a camera image: mirrored, then turned by")
-    camera_frame.setToolTip(
-        "The map holds lab angles, the image is as the camera took it: a value "
-        "φ lies along FoVRot − φ on the image"
-    )
-    frames = QButtonGroup(dialog)
-    frames.addButton(image_frame)
-    frames.addButton(camera_frame)
-    (camera_frame if frame == "camera" else image_frame).setChecked(True)
-    spin_fov = QDoubleSpinBox()
-    spin_fov.setRange(-360.0, 360.0)
-    spin_fov.setDecimals(2)
-    spin_fov.setSuffix("°")
-    spin_fov.setValue(float(fov_rotation))
-    spin_fov.setToolTip("The rotation of the field of view (FoVRot)")
-    from_metadata = QPushButton("From metadata")
-    from_metadata.setAutoDefault(False)
-    if metadata_fov is None:
-        from_metadata.setEnabled(False)
-        from_metadata.setToolTip("This dataset's metadata has no FoVRot")
-    else:
-        from_metadata.setToolTip(f"The FoVRot of this dataset: {float(metadata_fov):g}°")
-    fov_row = QWidget()
-    row = QHBoxLayout(fov_row)
-    row.setContentsMargins(22, 0, 0, 0)
-    label_fov = QLabel("FoVRot")
-    row.addWidget(label_fov)
-    row.addWidget(spin_fov)
-    row.addWidget(from_metadata)
-    row.addStretch()
-    directions = QWidget()
-    column = QVBoxLayout(directions)
-    column.setContentsMargins(0, 0, 0, 0)
-    column.addWidget(image_frame)
-    column.addWidget(camera_frame)
-    column.addWidget(fov_row)
-    form.addRow("Directions:", directions)
+    form.addRow("Colorwheel rotation:", spin_rotation)
     outer.addLayout(form)
+    # Lines of their own, not wrapped: Qt counts too little height for
+    # wrapping text.
+    notes = [str(context["note"])] if context.get("note") else []
+    if mirrored:
+        notes.append(
+            "This wheel of an earlier athina is mirrored, for the camera's image.\n"
+            "On an image in the lab, delete it and add a new one."
+        )
+    for text in notes:
+        note = QLabel(text)
+        note.setObjectName("wheel_note")
+        set_label_role(note, "hint")
+        outer.addWidget(note)
     preview = WheelPreview(context.get("colors") or (lambda values: lut_colors(None, values)))
     outer.addWidget(preview, 0, Qt.AlignmentFlag.AlignHCenter)
     buttons = QDialogButtonBox(
@@ -1828,35 +1816,17 @@ def ask_wheel_range(
         | QDialogButtonBox.StandardButton.Cancel
     )
     outer.addWidget(buttons)
-    # Radio buttons keep their text's width (the Mac lays them out by a
-    # narrower rectangle than they draw in).
-    for radio in (image_frame, camera_frame):
-        radio.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
-        radio.setMinimumWidth(radio.sizeHint().width())
 
-    def chosen() -> tuple[float, float, str, float]:
-        return (
-            float(edit_first.text()),
-            float(edit_last.text()),
-            "camera" if camera_frame.isChecked() else "image",
-            float(spin_fov.value()),
-        )
+    def chosen() -> tuple[float, float, float]:
+        return float(edit_first.text()), float(edit_last.text()), float(spin_rotation.value())
 
     def refresh(*_args) -> None:
-        # FoVRot counts in the camera frame only; From metadata stays
-        # usable, as it chooses the camera frame.
-        label_fov.setEnabled(camera_frame.isChecked())
-        spin_fov.setEnabled(camera_frame.isChecked())
         try:
             values = chosen()
             check_wheel_range(values[0], values[1])
         except ValueError:
             return  # the preview keeps the last wheel that could be drawn
-        preview.set_wheel(*values)
-
-    def take_metadata() -> None:
-        spin_fov.setValue(float(metadata_fov))
-        camera_frame.setChecked(True)
+        preview.set_wheel(*values, mirrored)
 
     def accept() -> None:
         try:
@@ -1873,9 +1843,7 @@ def ask_wheel_range(
 
     for edit in (edit_first, edit_last):
         edit.textChanged.connect(refresh)
-    camera_frame.toggled.connect(refresh)
-    spin_fov.valueChanged.connect(refresh)
-    from_metadata.clicked.connect(take_metadata)
+    spin_rotation.valueChanged.connect(refresh)
     buttons.accepted.connect(accept)
     buttons.rejected.connect(dialog.reject)
     refresh()
@@ -1929,9 +1897,9 @@ class DrawingLayer(QObject):
         # image (its radius is in screen pixels, and the figure's image is
         # smaller or larger than the window's). See figure_export.laid_out.
         self.key_scale = 1.0
-        # () -> the FoVRot of the image's metadata (degrees) or None: for
-        # color wheels of lab angles on a camera image.
-        self.fov_rotation_source: Callable[[], float | None] | None = None
+        # () -> what the color wheel's dialog should say of the image's
+        # values, or "".
+        self.wheel_note_source: Callable[[], str] | None = None
         self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
         self._wheel_colors = 0  # counts the changes of the image's colors
         self._wheel_timer = QTimer(self)
@@ -2013,9 +1981,8 @@ class DrawingLayer(QObject):
         # Drawn a little larger than needed and scaled down: resizing a wheel
         # does not render it again at every pixel.
         radius = math.ceil(float(record["radius"]) / 8.0) * 8.0
-        frame = record.get("frame", "image")
-        fov_rotation = float(record.get("fov_rotation", 0.0)) if frame == "camera" else 0.0
-        key = (radius, float(record["first"]), float(record["last"]), frame, fov_rotation)
+        rotation, mirrored = wheel_turn(record)
+        key = (radius, float(record["first"]), float(record["last"]), rotation, mirrored)
         image, colors = self._wheel_images.get(key, (None, None))
         if image is not None and (
             colors == self._wheel_colors
@@ -2026,7 +1993,7 @@ class DrawingLayer(QObject):
             self._wheel_images.clear()
         source = self._color_source
         image = render_wheel(
-            radius, key[1], key[2], lambda values: lut_colors(source, values), frame, fov_rotation
+            radius, key[1], key[2], lambda values: lut_colors(source, values), rotation, mirrored
         )
         self._wheel_images[key] = (image, self._wheel_colors)
         return image
@@ -2140,26 +2107,21 @@ class DrawingLayer(QObject):
         first: float | None = None,
         last: float | None = None,
         *,
-        frame: str = "image",
-        fov_rotation: float = 0.0,
+        rotation: float = 0.0,
     ) -> str | None:
         """Add a color wheel at the top right of the visible image, pinned
-        to the window; asks for its range and frame unless given. Returns
+        to the window; asks for its range and rotation unless given. Returns
         its id."""
         if first is None or last is None:
             wheels = [i.record for i in self._items if i.kind == "colorwheel"]
-            if wheels:
-                current = (
-                    wheels[-1]["first"], wheels[-1]["last"],
-                    wheels[-1].get("frame", "image"), wheels[-1].get("fov_rotation", 0.0),
-                )
-            else:
-                metadata = self.metadata_fov_rotation()
-                current = (-90.0, 90.0, "image", 0.0 if metadata is None else metadata)
+            current = (-90.0, 90.0, 0.0)
+            if wheels:  # as the last one; a new wheel is never mirrored
+                turn, mirrored = wheel_turn(wheels[-1])
+                current = (wheels[-1]["first"], wheels[-1]["last"], 0.0 if mirrored else turn)
             answer = self._ask_range(self._dialog_parent, *current, self._wheel_context())
             if answer is None:
                 return None
-            first, last, frame, fov_rotation = self._wheel_answer(answer, current)
+            first, last, rotation = self._wheel_answer(answer, current)
         check_wheel_range(first, last)
         area = self._visible_image_area()
         point = QPointF(area.right() - WHEEL_MARGIN, area.top() + WHEEL_MARGIN)
@@ -2172,43 +2134,29 @@ class DrawingLayer(QObject):
             "radius": WHEEL_RADIUS,
             "first": float(first),
             "last": float(last),
-            "frame": frame if frame in FRAMES else "image",
-            "fov_rotation": float(fov_rotation),
+            "rotation": float(rotation),
             "style": dict(KIND_STYLES["colorwheel"]),
         })
 
-    def metadata_fov_rotation(self) -> float | None:
-        """The FoVRot of the image's metadata, or None (no source, none in
-        the metadata)."""
-        source = self.fov_rotation_source
-        if source is None:
-            return None
-        try:
-            value = source()
-        except (TypeError, ValueError):
-            return None
-        return float(value) if value is not None and math.isfinite(float(value)) else None
-
-    def _wheel_context(self) -> dict:
+    def _wheel_context(self, *, mirrored: bool = False) -> dict:
         """What the color wheel dialog shows besides the numbers: the
-        image's colors and the FoVRot of its metadata."""
+        image's colors, whether the wheel is a mirrored one of an earlier
+        athina, and a note on the image's values."""
         source = self._color_source
+        note = self.wheel_note_source
         return {
             "colors": lambda values: lut_colors(source, values),
-            "metadata_fov": self.metadata_fov_rotation(),
+            "mirrored": mirrored,
+            "note": note() if note is not None else "",
         }
 
     @staticmethod
-    def _wheel_answer(answer, current) -> tuple[float, float, str, float]:
-        """(first, last, frame, FoVRot) from the dialog's answer; an answer
-        of two values keeps the current frame."""
+    def _wheel_answer(answer, current) -> tuple[float, float, float]:
+        """(first, last, rotation) from the dialog's answer; an answer of
+        two values keeps the current rotation."""
         values = tuple(answer)
-        if len(values) >= 4:
-            first, last, frame, fov_rotation = values[:4]
-        else:
-            first, last = values[:2]
-            frame, fov_rotation = current[2], current[3]
-        return float(first), float(last), str(frame), float(fov_rotation)
+        rotation = values[2] if len(values) > 2 else current[2]
+        return float(values[0]), float(values[1]), float(rotation)
 
     def _reanchor(self, item: "DrawingItem") -> None:
         """Keep a scale bar's or wheel's point on its side nearest the edge
@@ -2269,15 +2217,13 @@ class DrawingLayer(QObject):
     def records(self) -> list[dict]:
         return [copy.deepcopy(item.record) for item in self._items]
 
-    def color_wheel_frame(self) -> tuple[str, float] | None:
-        """How the last color wheel added reads angles: ("image", 0) or
-        ("camera", FoVRot); None without one. No record is copied (an
-        arrow map asks at each change of the drawing)."""
+    def color_wheel_turn(self) -> tuple[float, bool] | None:
+        """(rotation, mirrored) of the last color wheel added (see
+        wheel_turn); None without one. No record is copied (an arrow map
+        asks at each change of the drawing)."""
         for item in reversed(self._items):
             if item.kind == "colorwheel":
-                if item.record.get("frame", "image") == "camera":
-                    return "camera", float(item.record.get("fov_rotation", 0.0))
-                return "image", 0.0
+                return wheel_turn(item.record)
         return None
 
     def set_records(self, records) -> None:
@@ -2676,25 +2622,23 @@ class DrawingLayer(QObject):
                 return
             record["length"] = float(length)
         elif item.kind == "colorwheel":
-            current = (
-                record["first"], record["last"],
-                record.get("frame", "image"), record.get("fov_rotation", 0.0),
+            turn, mirrored = wheel_turn(record)
+            current = (record["first"], record["last"], turn)
+            answer = self._ask_range(
+                self._dialog_parent, *current, self._wheel_context(mirrored=mirrored)
             )
-            if current[2] != "camera":
-                metadata = self.metadata_fov_rotation()
-                if metadata is not None:  # ready, should the camera frame be chosen
-                    current = (*current[:3], metadata)
-            answer = self._ask_range(self._dialog_parent, *current, self._wheel_context())
             if answer is None:
                 return
             try:
-                first, last, frame, fov_rotation = self._wheel_answer(answer, current)
+                first, last, rotation = self._wheel_answer(answer, current)
                 check_wheel_range(first, last)
             except (TypeError, ValueError):
                 return
             record["first"], record["last"] = first, last
-            record["frame"] = frame if frame in FRAMES else "image"
-            record["fov_rotation"] = float(fov_rotation)
+            if mirrored:  # it stays so, with this turn
+                record["fov_rotation"], record["rotation"] = rotation, 0.0
+            else:
+                record["rotation"] = rotation
         elif item.kind in MARK_KINDS:
             space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
             prefix = self._ask_mark_label(

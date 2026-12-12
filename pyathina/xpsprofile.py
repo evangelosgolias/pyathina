@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.lineprofile import LineProfileWindow
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
 
 
@@ -260,10 +260,10 @@ class XPSProfileWindow(LineProfileWindow):
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, 0)
         self.spin_layer.setToolTip("Displayed stack layer for XPS sampling")
-        self.spin_layer.setFixedWidth(90)
+        set_spin_box_width(self.spin_layer, 90)
         for spin in (self.spin_stv, self.spin_hv, self.spin_wf):
-            spin.setFixedWidth(115)
-        self.spin_epp.setFixedWidth(125)
+            set_spin_box_width(spin, 115)
+        set_spin_box_width(self.spin_epp, 125)
         self.cmb_energy_mode.setFixedWidth(72)
 
         energy_controls.addWidget(QLabel("hv"))

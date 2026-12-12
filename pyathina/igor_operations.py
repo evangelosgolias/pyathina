@@ -18,6 +18,7 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
+from pyathina.image_operations import CHUNKS_METADATA_KEY, rearrange_layers
 from pyathina.igor_runtime import (
     Assign,
     Dims,
@@ -200,7 +201,16 @@ def _select(
     for dim, (kind, span) in enumerate(specs[: dims.ndims]):
         vector = runtime.span_vector(span, kind, dims, dim, cursor.ctx, name=name)
         selection[dims.name(dim)] = vector
-    return data.isel(selection)
+    selected = data.isel(selection)
+    if "z" in selection:
+        order = np.atleast_1d(np.asarray(selection["z"])).astype(int).tolist()
+        selected = _follow_layers(data, selected, 2, order)
+    if "t" in selection and CHUNKS_METADATA_KEY in selected.attrs:
+        chosen = np.atleast_1d(np.asarray(selection["t"])).astype(int).tolist()
+        selected.attrs[CHUNKS_METADATA_KEY] = [
+            *selected.attrs[CHUNKS_METADATA_KEY], {"operation": "extract_chunks", "chunks": chosen}
+        ]
+    return selected
 
 
 def _store(runtime: IgorRuntime, item, data: xr.DataArray):
@@ -529,6 +539,18 @@ def op_note(runtime, cursor, name) -> None:
     runtime.session._notify_changed(item)
 
 
+def _follow_layers(data: xr.DataArray, new: xr.DataArray, dim: int, order) -> xr.DataArray:
+    """``new``, made of ``data`` by rearranging dimension ``dim`` (2 the
+    layers, 3 the chunks): the metadata of each layer go with it (``order``:
+    the old layer of every new one; None when there are new ones)."""
+    if dim == 2 and "z" in data.dims:
+        new.attrs = rearrange_layers(data.attrs, order, n_images=data.sizes["z"])
+    elif dim == 3 and CHUNKS_METADATA_KEY in new.attrs:
+        # Which stack each chunk was is not followed here.
+        new.attrs[CHUNKS_METADATA_KEY] = [*new.attrs[CHUNKS_METADATA_KEY], {"operation": "console"}]
+    return new
+
+
 def _insert_or_delete(runtime, cursor, delete: bool) -> None:
     flags = cursor.flags()
     dim = flags.choice("M", (0, 1, 2, 3), 0)
@@ -550,10 +572,12 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
         size = values.shape[dim]
         first = int(min(max(start, 0), size))
         number = max(count, 0)
+        order = None
         if delete:
             number = int(min(number, size))
             if first >= size or number == 0:
                 continue
+            order = [index for index in range(size) if not first <= index < first + number]
             values = np.delete(values, np.arange(first, min(first + number, size)), axis=dim)
             if values.shape[dim] == 0:
                 values = np.zeros((0,), dtype=values.dtype)
@@ -568,7 +592,7 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
                 [np.take(values, range(first), axis=dim), cast_to(block, values.dtype), np.take(values, range(first, size), axis=dim)],
                 axis=dim,
             )
-        _store(runtime, item, _with_values(wave.xr, values))
+        _store(runtime, item, _follow_layers(wave.xr, _with_values(wave.xr, values), dim, order))
 
 
 @operation("InsertPoints", summary="InsertPoints [/M=dim /V=value] before, count, wave, …")
@@ -605,21 +629,23 @@ def op_concatenate(runtime, cursor, name) -> None:
     if existing is not None and "O" not in flags:
         waves = [runtime.read(existing)] + waves
     arrays = [_to_igor_array(np.asarray(w.values), dims_of(w)) for w in waves]
-    no_promotion = flags.raw("NP")
-    if no_promotion is not None or "NP" in flags:
+    if flags.raw("NP") is not None:
         dim = flags.choice("NP", (0, 1, 2, 3), 0)
         width = max(max(a.ndim for a in arrays), dim + 1)
         arrays = [a.reshape(a.shape + (1,) * (width - a.ndim)) for a in arrays]
         result = np.concatenate(arrays, axis=dim)
     else:
         shapes = [a.shape for a in arrays]
-        if all(s == shapes[0] for s in shapes) and len(shapes[0]) < 4:
+        alike = all(s == shapes[0] for s in shapes)
+        if alike and len(shapes[0]) < 4 and "NP" not in flags:
             result = np.stack(arrays, axis=len(shapes[0]))
         else:
             shared = 0
             low = min(len(s) for s in shapes)
             while shared < low and all(s[shared] == shapes[0][shared] for s in shapes):
                 shared += 1
+            if alike and "NP" in flags:  # longer along the last dimension, no new one
+                shared -= 1
             pieces = [np.reshape(a, a.shape[:shared] + (-1,), order="F") for a in arrays]
             result = np.concatenate(pieces, axis=shared)
     if result.ndim > 4:
@@ -696,12 +722,15 @@ def op_reverse(runtime, cursor, name) -> None:
         if dim < 0 and dims.ndims > 1:
             new_values = values.ravel()[::-1].reshape(values.shape)
             new = data.copy(deep=False, data=new_values)
+            for turned in (2, 3)[: max(0, dims.ndims - 2)]:
+                new = _follow_layers(data, new, turned, list(range(dims.sizes[2]))[::-1])
         else:
             use = 0 if dim < 0 else dim
             if use >= dims.ndims:
                 raise IgorError(f"Reverse: '{item.name}' has no dimension {use}")
             axis = dims.axes[use]
             new = data.copy(deep=False, data=np.flip(values, axis=axis).copy())
+            new = _follow_layers(data, new, use, list(range(dims.sizes[use]))[::-1])
             if "P" not in flags:
                 coords = dims.coords(use)[::-1]
                 new = _set_coords(new, dims.name(use), coords)
@@ -1633,8 +1662,11 @@ def op_imagetransform(runtime, cursor, name) -> None:
         if igor.ndim != 3:
             raise IgorError(f"ImageTransform {keyword}: needs a 3D wave")
 
-    def in_place(values) -> None:
-        _store(runtime, item, _with_values(data, values))
+    def in_place(values, dim: int | None = None, order=None) -> None:
+        """Into the wave itself; ``dim`` and ``order`` when layers or chunks
+        changed places (_follow_layers)."""
+        new = _with_values(data, values)
+        _store(runtime, item, new if dim is None else _follow_layers(data, new, dim, order))
 
     def chunk_index(count: int, *, insert: bool = False) -> int:
         index = int(flags.number("CHIX", 0) or 0)
@@ -1668,14 +1700,14 @@ def op_imagetransform(runtime, cursor, name) -> None:
         index = chunk_index(igor.shape[3])
         updated = igor.copy()
         updated[:, :, :, index] = chunk_data(igor.dtype)
-        in_place(updated)
+        in_place(updated, 3)
     elif key == "insertchunk":
         if igor.ndim == 2:
             raise IgorError("ImageTransform insertChunk: needs a 3D or 4D wave")
         stack = igor if igor.ndim == 4 else igor[:, :, :, np.newaxis]
         index = chunk_index(stack.shape[3], insert=True)
         chunk = chunk_data(stack.dtype)
-        in_place(np.concatenate([stack[..., :index], chunk[..., np.newaxis], stack[..., index:]], axis=3))
+        in_place(np.concatenate([stack[..., :index], chunk[..., np.newaxis], stack[..., index:]], axis=3), 3)
     elif key == "getplane":
         _new_wave(runtime, "M_ImagePlane", layer_of(plane), data, (0, 1))
     elif key == "getbeam":
@@ -1732,13 +1764,14 @@ def op_imagetransform(runtime, cursor, name) -> None:
         in_place(flipped)
     elif key == "flipplanes":
         need_3d()
-        in_place(igor[:, :, ::-1])
+        in_place(igor[:, :, ::-1], 2, list(range(igor.shape[2]))[::-1])
     elif key == "removezplane":
         need_3d()
         count = int(flags.number("NP", 1))
-        kept = np.delete(igor, np.arange(plane, min(plane + count, igor.shape[2])), axis=2)
+        left = np.delete(np.arange(igor.shape[2]), np.arange(plane, min(plane + count, igor.shape[2])))
+        kept = igor[:, :, left]
         if "O" in flags:
-            in_place(kept)
+            in_place(kept, 2, left.tolist())
         else:
             _new_wave(runtime, "M_ReducedWave", kept, data, (0, 1))
     elif key == "transposevol":

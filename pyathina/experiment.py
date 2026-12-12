@@ -748,7 +748,7 @@ class Experiment:
                 )
 
         data = np.concatenate(
-            [item.stack.data for item in selected if item.stack is not None],
+            [item.stack.along(first.stack).data for item in selected if item.stack is not None],
             axis=0,
         )
         z_coords, z_attrs = self._combined_stack_z_axis(selected)
@@ -759,11 +759,16 @@ class Experiment:
         }
         stacked_images: list[str] = []
         stacked_sources: list[dict] = []
+        from pyathina.image_frame import image_frame_record
+
         for item in selected:
             assert item.stack is not None
             labels, sources = self.layer_provenance(item.item_id)
             stacked_images.extend(labels)
-            stacked_sources.extend(sources)
+            # With the images' FoVRot, which the stack's metadata lacks, for
+            # Fit XMLD map.
+            frame = image_frame_record(item.stack)
+            stacked_sources.extend({**source, **frame} for source in sources)
 
         data_array = xr.DataArray(
             data,
@@ -792,11 +797,14 @@ class Experiment:
         if not item.is_image:
             raise ValueError("Only image datasets have layer provenance.")
         assert item.stack is not None
+        from pyathina.image_operations import layers_known
+
         attrs = item.stack.data_array.attrs
+        known = layers_known(attrs)
         labels = self._flatten_stacked_images(
             attrs.get(STACKED_IMAGES_METADATA_KEY)
         )
-        if len(labels) != item.stack.n_images:
+        if not known or len(labels) != item.stack.n_images:
             labels = (
                 [item.name]
                 if item.stack.n_images == 1
@@ -809,7 +817,8 @@ class Experiment:
             STACKED_IMAGE_SOURCES_METADATA_KEY
         )
         if (
-            isinstance(existing_sources, (list, tuple))
+            known
+            and isinstance(existing_sources, (list, tuple))
             and len(existing_sources) == item.stack.n_images
             and all(isinstance(entry, dict) for entry in existing_sources)
         ):
@@ -821,6 +830,7 @@ class Experiment:
                 "source_name": item.name,
                 "data_browser_path": path,
                 "source_layer": index,
+                **({"source_chunk": item.current_chunk} if item.is_4d else {}),
             }
             for index in range(item.stack.n_images)
         ]

@@ -33,6 +33,8 @@ I want to…
      - :doc:`basics/plane_profile`
    * - Calculate XMCD / XMLD
      - :doc:`basics/xmcd`
+   * - Map which way the domains lie (XMLD)
+     - :doc:`how_to_xmld_map`
    * - Get orbital and spin moments (XMCD sum rules)
      - :doc:`how_to_sum_rules`
    * - Work with a series of stacks (4D: time, temperature…)

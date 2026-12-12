@@ -263,6 +263,17 @@ class WorkspaceTests(MainWindowTestCase):
         history = self.window.workspace.history_text.toPlainText()
         self.assertIn("image_binning", history)
         self.assertIn("bin_stack", history)
+        # Made on another dataset: which one; on itself: nothing to say.
+        item = self.window.experiment.get(item_id)
+        item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            {"operation": "two_layer_xmcd", "source": {"item_id": "other", "data_browser_path": "root/a/pair"}},
+            {"operation": "flip", "source": {"item_id": item_id, "data_browser_path": "root/itself"}},
+        ]
+        self.window.workspace._update_preview()
+        history = self.window.workspace.history_text.toPlainText()
+        self.assertIn("1. two_layer_xmcd of root/a/pair", history)
+        self.assertIn("2. flip", history)
+        self.assertNotIn("itself", history)
 
     def test_metadata_windows_are_non_modal_and_multiple(self) -> None:
         first_id = self.window.add_stack_to_experiment(
@@ -683,6 +694,25 @@ class WorkspaceTests(MainWindowTestCase):
                 for index in range(original_parent.childCount())
             ],
         )
+
+    def test_moving_to_a_folder_that_holds_the_name(self) -> None:
+        # The tree took the new name of the row for the user's renaming: an
+        # "Unexpected error" box.
+        folder = self.window.experiment.create_folder("Destination")
+        errors, ids, names = [], [], []
+        with patch("sys.excepthook", lambda *error: errors.append(error)):
+            for _ in range(2):
+                ids.append(self.window.add_stack_to_experiment(ImageStack(np.zeros((1, 8, 9)), name="scan")))
+                names.append(self.window.experiment.get(ids[-1]).name)
+                self.window.workspace.move_item_requested.emit(ids[-1], folder.folder_id)
+                self.app.processEvents()
+        self.assertEqual((errors, names), ([], ["scan", "scan"]))
+        first, second = ids
+        names = [self.window.experiment.get(item_id).name for item_id in ids]
+        self.assertEqual(len(set(names)), 2)
+        for item_id, name in zip((first, second), names):
+            row = self.window.workspace._browser_items[item_id]
+            self.assertEqual((row.text(0), row.parent().data(0, Qt.ItemDataRole.UserRole)), (name, folder.folder_id))
 
     def test_remove_button_removes_all_selected_with_one_warning(self) -> None:
         item_ids = [

@@ -7,6 +7,115 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **Fit XMLD map** works in the lab. It asks for **FoVRot** (filled in from
+  the metadata), **Flip y-axis** (on) and **Flip x-axis** (off), turns the
+  stack, saved as ``<stack>_lab``, and fits it. The map,
+  ``<stack>_lab_xmld_angle``, shows the light's angle where each pixel's signal
+  is largest, and its angles are the directions you see: the color wheel and
+  the arrows need no rotation. **Map the angle of the** > **Smallest signal**
+  maps the other end, 90° away. A new manual page explains it step by step:
+  :doc:`how_to_xmld_map`.
+
+  Until now the fit was ``K0 + K1*sin(2*(x + K2))`` on the camera's image. The
+  curve is the same, but its phase is no direction (the signal is largest at
+  45° − K2): **arrows and color wheels drawn from a** ``_xmld_phase`` **map
+  showed wrong directions**, unless the arrows were set to clockwise with an
+  offset of 45° on a stack turned to the lab. The arrow map says so now; fit
+  the stack again.
+* Pixels with nothing to fit are left out of **Fit XMLD map**: the empty
+  corners a turn leaves, pixels with the same value in every layer, and those
+  with fewer than three different light angles. They were each tried, which was
+  slow, and counted as fit errors; a corner filled with zeros came out as a
+  domain. With fewer than three different light angles the fit does not start.
+* The **color wheel** has one option for its directions, **Colorwheel
+  rotation**. The image frame, the lab angles on a camera image and **From
+  metadata** are gone, as the XMLD maps are in the lab now. A wheel drawn for
+  the camera's image before shows as it did.
+* **Arrow map**: on the other maps of an XMLD fit, and on its stack, the
+  arrows start with the angle map of that fit, not with the first angle map of
+  the experiment. Arrows that lie along the light's angle stay along it when
+  you choose another angle map.
+* athina follows every flip and turn that its menus make of an image, in its
+  history. **Fit XMLD map** starts with the turn that is left to the lab;
+  XMC(L)D results, and stacks made from single images, keep how their images
+  lay, and their FoVRot. When the history does not tell (after a console
+  command that can turn an image, say), the dialog says so.
+* **Rotate by FoVRot** asks before it turns an image that was flipped or turned
+  before, such as the stack **Fit XMLD map** turned or its maps: it would leave
+  the lab. Repeat Processing leaves out the datasets that are in the lab.
+
+Removed
+~~~~~~~
+
+* **FoV rotation** in **Fit XMLD map**, which was added to the light's angles:
+  it did not refer the map to the image's axes, since the camera's image is
+  mirrored.
+
+Fixed
+~~~~~
+
+* **The standalone Mac app did not show the tick boxes** in the lists of
+  **Repeat Processing…** and **Clean Up Experiment…** and in the tables of
+  **Quantify** and the STXM reference fit: only the first row had one, in the
+  wrong place. In **Repeat Processing…** a click anywhere on a row ticks it now.
+* On **Windows 11** the narrow number fields, such as the pixel drift in
+  **Interactive XMC(L)D**, showed only their two arrows and no number. They are
+  wider there now.
+* **XMC(L)D** of a stack of two images (**X**) kept only the layer numbers of
+  w1 and w2, not which images they were. The result's **History** names them
+  now, with their place in the Data Browser or their files; so it does for
+  **Split stack**, **Random sample** and **Combinations**. Results made before
+  have to be calculated again to get the names. The images are named only when
+  athina is sure of them: not in 4D data and what is made of it, nor after a
+  console command that can move layers. There the layers are given, such as
+  ``run[0]``.
+* **History** says of which dataset a result was made ("of root/…").
+* **Rotate image…** and **Rotate by FoVRot** turned an image the wrong way
+  round when one of its axes, x or y, runs backwards (a negative step): the
+  window shows it mirrored. They also refused axes in metres with a step of
+  10 nm or less, and axes in single precision.
+* **Rotate by FoVRot** could refuse an image on which a color wheel with
+  another FoVRot was drawn ("different FoV rotation values"), and took the
+  wheel's FoVRot for an image without one in its metadata. A wheel drawn for
+  the camera's image with athina 1.25 to 1.33 turns with its image now, and so
+  do the arrows of an arrow map.
+* **Rotate by FoVRot** turned every chunk of 4D data by the FoVRot of the first
+  stack combined. Chunks that differ in it are refused now: turn their stacks
+  before you combine them, or split them.
+* **Fit XMLD map** with a function of your own built on a cosine, such as a
+  cosine with a second harmonic, missed the best fit on about one pixel in
+  twenty. Finding it takes about twice as long. One with a logarithm or an
+  exponential could stop the fit with the message ``'__import__'``.
+* **Unpack to source** could write layers to the wrong datasets: from 4D data
+  combined from stacks and all that is made of it, and after console commands
+  that move layers. The names of the images go along with the layers now
+  (``Reverse/DIM=2``, ``DeletePoints/M=2`` and the like); where athina cannot
+  tell which image a layer is, it refuses. Layers that came from a chunk of 4D
+  data go back into that chunk, not into the one shown at the moment.
+* **Another window of the same stack** kept the old layers after **Flip
+  stack**, **Remove**, **Restore** and **Unpack to source**. A command there
+  then took, or removed, another image than the one it showed.
+* Datasets with an x or y axis that runs the other way (a negative step) were
+  put together row by row, so the second one was mirrored: in **Make stack**,
+  **Append**, **Insert**, **Combine into 4D**, **XMC(L)D** and **Calculate**.
+* **Flip stack** of 4D data turned one chunk over but the z axis of all, so
+  that the layers of the other chunks got the wrong energies. **Rotate axes**,
+  **Rotate by FoVRot** and **Overwrite** in **Rotate image…** turned only the
+  chunk shown when the size stayed the same. All act on every chunk now.
+* **Fit XMLD map** with fewer layers than its function has parameters says so,
+  instead of making empty maps.
+* Dragging a dataset into a folder that holds one of its name opened an
+  "Unexpected error".
+* Console: ``Concatenate/NP`` without a number joins along the last dimension,
+  as in Igor: images side by side in y, stacks layer after layer. It joined
+  them in x.
+
 1.33.0 — 12 December 2026
 -------------------------
 

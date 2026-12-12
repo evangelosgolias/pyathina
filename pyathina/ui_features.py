@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from typing import Callable
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QLocale, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QDoubleValidator, QKeySequence
+from PyQt6.QtCore import QEvent, QLocale, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QAction,
+    QColor,
+    QDoubleValidator,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPen,
+    QPolygonF,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -22,8 +34,11 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QProxyStyle,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyleOptionSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QKeySequenceEdit,
@@ -196,6 +211,88 @@ class FlowLayout(QLayout):
         return max(0, y - self.spacing() - rect.y()) + margins.bottom()
 
 
+class TickBoxStyle(QProxyStyle):
+    """The application's style, with the tick boxes of lists, trees and
+    tables drawn here. In a program built for macOS 26 or later, as the
+    standalone athina, Qt 6.11 draws the first row's box in the corner of
+    the view and none of the others (the user, 2026-12-13: "Repeat operation
+    does not allow to select the other waves")."""
+
+    def drawPrimitive(self, element, option, painter, widget=None) -> None:  # noqa: N802 (Qt API)
+        if element == QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck:
+            self._draw_tick_box(option, painter)
+        else:
+            super().drawPrimitive(element, option, painter, widget)
+
+    @staticmethod
+    def _draw_tick_box(option, painter: QPainter) -> None:
+        state, flag, palette = option.state, QStyle.StateFlag, option.palette
+        ticked, partly = bool(state & flag.State_On), bool(state & flag.State_NoChange)
+        rect = QRectF(option.rect)
+        side = min(rect.width(), rect.height(), 14.0) - 1.0
+        box = QRectF(0.0, 0.0, side, side)
+        box.moveCenter(rect.center())
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not state & flag.State_Enabled:
+            painter.setOpacity(0.4)
+        edge = QColor(palette.color(QPalette.ColorRole.Text))
+        edge.setAlpha(130)
+        fill = palette.color(QPalette.ColorRole.Base)
+        if ticked or partly:
+            # Qt has the accent color since 6.6.
+            fill = palette.color(getattr(QPalette.ColorRole, "Accent", QPalette.ColorRole.Highlight))
+            # Seen on a selected row too, which has the same color.
+            edge = QColor("white") if state & flag.State_Selected else fill
+        painter.setPen(QPen(edge, 1.0))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(box, 3.5, 3.5)
+        mark = QPen(QColor("white"), 1.8)
+        mark.setCapStyle(Qt.PenCapStyle.RoundCap)
+        mark.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(mark)
+        points = ((0.24, 0.53), (0.43, 0.72), (0.77, 0.29)) if ticked else ((0.27, 0.5), (0.73, 0.5)) if partly else ()
+        painter.drawPolyline(QPolygonF([QPointF(box.x() + x * side, box.y() + y * side) for x, y in points]))
+        painter.restore()
+
+
+_tick_box_style: TickBoxStyle | None = None
+
+
+def show_tick_boxes(view: QAbstractItemView) -> None:
+    """Call for every list, tree or table with tick boxes: on the Mac they
+    are drawn by :class:`TickBoxStyle`."""
+    global _tick_box_style
+    if sys.platform != "darwin":
+        return
+    if _tick_box_style is None or sip.isdeleted(_tick_box_style):
+        # One for all; a view does not own its style, the application does.
+        _tick_box_style = TickBoxStyle()
+        _tick_box_style.setParent(QApplication.instance())
+    view.setStyle(_tick_box_style)
+
+
+def tick_by_row(view: QListWidget) -> None:
+    """A click anywhere on a row of ``view`` ticks or unticks it, as a click
+    on its box does."""
+    pressed: dict = {}
+
+    def press(item) -> None:
+        pressed["item"], pressed["state"] = item, item.checkState()
+
+    def click(item) -> None:
+        wanted = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+        # On the box itself Qt changed it already.
+        if item.flags() & wanted == wanted and pressed.get("item") is item and pressed["state"] == item.checkState():
+            checked = item.checkState() == Qt.CheckState.Checked
+            item.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
+
+    view.itemPressed.connect(press)
+    view.itemClicked.connect(click)
+    # A press on the box itself is not told; what changed since ends the last.
+    view.itemChanged.connect(lambda _item: pressed.clear())
+
+
 def defer_call(parent, callback, milliseconds: int = 0):
     """Run later only while the owning QObject is alive."""
     owner = weakref.ref(parent)
@@ -324,6 +421,31 @@ class ElidedLabel(QLabel):
         )
         if QLabel.text(self) != shown:
             QLabel.setText(self, shown)
+
+
+# What the arrows and the frame of a spin box take of its width on the Mac,
+# where the fixed widths were chosen, and the most they take in a style that
+# puts one arrow above the other (Fusion, Windows 10), where those widths do.
+_MAC_SPIN_BOX_PARTS = 16
+_STACKED_SPIN_BOX_PARTS = 24
+
+
+def set_spin_box_width(spin: QAbstractSpinBox, width: int) -> None:
+    """Fix the width of a spin box: ``width`` pixels, and wider where the
+    arrows lie side by side, so that its number has the room it has on the
+    Mac. That is how Windows 11 draws them: a field of 50 pixels showed the
+    two arrows and no number (a Windows user, 2026-12-12)."""
+    option = QStyleOptionSpinBox()
+    option.initFrom(spin)
+    option.frame = spin.hasFrame()
+    option.buttonSymbols = spin.buttonSymbols()
+    option.rect = QRect(0, 0, 400, spin.sizeHint().height())
+    number = spin.style().subControlRect(
+        QStyle.ComplexControl.CC_SpinBox, option, QStyle.SubControl.SC_SpinBoxEditField, spin
+    )
+    parts = option.rect.width() - number.width()
+    wider = parts - _MAC_SPIN_BOX_PARTS if parts > _STACKED_SPIN_BOX_PARTS else 0
+    spin.setFixedWidth(int(width) + wider)
 
 
 class CompactDoubleSpinBox(QDoubleSpinBox):

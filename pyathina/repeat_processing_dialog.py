@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.repeat_processing import Step, fitting, misfit, start_values
 from pyathina.theme import set_label_role
+from pyathina.ui_features import show_tick_boxes, tick_by_row
 
 TITLE = "Repeat Processing"
 DEFAULT_SUFFIX = "_proc"
@@ -83,6 +84,8 @@ class RepeatProcessingDialog(QDialog):
         layout.addWidget(QLabel("Steps, in the order they were made:"))
         self.list_steps = QListWidget()
         self.list_steps.setMinimumHeight(120)
+        show_tick_boxes(self.list_steps)
+        tick_by_row(self.list_steps)
         # A long step is shortened, with its whole text in its tooltip.
         self.list_steps.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.list_steps)
@@ -94,6 +97,8 @@ class RepeatProcessingDialog(QDialog):
         layout.addWidget(self.lbl_targets)
         self.list_targets = QListWidget()
         self.list_targets.setMinimumHeight(120)
+        show_tick_boxes(self.list_targets)
+        tick_by_row(self.list_targets)
         for item_id, name, _complex in self.targets:
             entry = QListWidgetItem(name)
             entry.setData(Qt.ItemDataRole.UserRole, item_id)

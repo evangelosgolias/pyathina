@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import xas_edges as xe
 from pyathina.theme import set_label_role
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
 
 PRE_COLOR = "#2f6db5"
@@ -58,7 +58,7 @@ def number_box(
     box.setSuffix(suffix)
     box.setPrefix(prefix)
     box.setKeyboardTracking(False)
-    box.setFixedWidth(width)
+    set_spin_box_width(box, width)
     return box
 
 

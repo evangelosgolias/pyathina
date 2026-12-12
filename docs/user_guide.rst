@@ -179,7 +179,8 @@ magnitude, phase or another part (the steps are in the history of the
 dataset extracted), Remove phase ramp (each dataset's own fit), and tools
 run on the part a window showed; the list then holds the complex datasets,
 since that is what the first step takes. Tick the datasets under **Repeat
-them on** (the Data Browser's selection is ticked). Each gets a new dataset
+them on**, with a click on each (the Data Browser's selection is ticked). Each
+gets a new dataset
 beside it, named with **New names end with** (``_proc``), with the steps made
 in order and on every chunk of 4D data; the datasets themselves do not
 change. A step made on one layer acts on the same layer number. **Cancel**
@@ -238,12 +239,14 @@ XMC(L)D and interactive XMCD: :doc:`basics/xmcd`. **Sum rules** gives the
 orbital and spin moments from two helicity spectra (stacks or z-profiles):
 :doc:`how_to_sum_rules`.
 
-For angular stacks, verify that Z contains the intended angles, choose
-**Fit XMLD map**, review the model/settings (**Fit angles** shows the angles
-the fit uses; **List each angle** takes angles that are not evenly spaced),
-and run the fit. **Inspect XMLD fit** puts cursor A on the phase map and
-shows the fit of the pixel under it; **Save** keeps the points and the
-curve, with the fit's parameters.
+For a stack of XMLD images at several angles of the light's polarization,
+choose **Fit XMLD map**. Give the light's angles as they were set (**List each
+angle** takes angles that are not evenly spaced), and check **FoVRot** and the
+flips: athina turns the stack to the lab, then fits it. The map shows, for
+each pixel, the light's angle where its signal is largest, as a direction on
+the image; :doc:`how_to_xmld_map` explains it step by step. **Inspect XMLD
+fit** puts cursor A on the map and shows the fit of the pixel under it;
+**Save** keeps the points and the curve, with the fit's parameters.
 **Segment** separates domains; **Polar plot** combines an angle map with a
 matching radius map; **Angle histogram** counts the pixels of an angle map
 per direction, as a rose that follows the image; **Arrow map** draws it as

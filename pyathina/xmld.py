@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.complex_data import ComplexWarning
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formulas import refuse_power_chains
 from pyathina.models import ImageStack
@@ -29,8 +30,14 @@ from pyathina.ui_features import ElidedLabel
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_XMLD_FIT_FUNCTION = "K0 + K1*sin(2*(x + K2))"
-# The XMLD signal has a 180 degree period in x. In sin(2*(x + K2)) that is
+# x is the light's angle (of its linear polarization) in the lab, and K2 the
+# angle where the signal is largest, or smallest (pyathina.xmld_angle). Until
+# 1.33 the fit was K0 + K1*sin(2*(x + K2)), whose K2 is neither: its signal is
+# largest at 45 degrees - K2.
+XMLD_LARGEST_FIT_FUNCTION = "K0 + K1*cos(2*(x - K2))"
+XMLD_SMALLEST_FIT_FUNCTION = "K0 - K1*cos(2*(x - K2))"
+DEFAULT_XMLD_FIT_FUNCTION = XMLD_LARGEST_FIT_FUNCTION
+# The XMLD signal has a 180 degree period in x. In cos(2*(x - K2)) that is
 # also K2's period, so -pi/2 < K2 <= pi/2 covers every orientation with
 # K1 >= 0. (K1 > 1e-3, Igor athina's, kept iterative fits away from K1 = 0;
 # the exact solution needs no floor, which raised every weaker amplitude
@@ -91,13 +98,20 @@ class XMLDFitResult:
     parameter_names: tuple[str, ...]
     error_count: int
     closed_form_pixels: int = 0
+    # Pixels with nothing to fit (a mask), as the corners a rotation leaves
+    # empty: no coefficients there, and no errors either.
+    left_out: np.ndarray | None = None
+
+    @property
+    def left_out_count(self) -> int:
+        return 0 if self.left_out is None else int(np.count_nonzero(self.left_out))
 
 
 class XMLDInteractiveFitWindow(QMainWindow):
     """Interactive fit of a dataset (Inspect XMLD fit): the measured points
     of one pixel and the curve fitted to them, for the pixel under cursor A
     on an image of the fit. One line above the graph reads the pixel and
-    the fit's parameters (K2 in degrees, as the phase map); Save asks to
+    the fit's parameters (K2 in degrees, as its map); Save asks to
     keep the points and the curve (``save_requested``)."""
 
     closed = pyqtSignal(object)
@@ -122,7 +136,8 @@ class XMLDInteractiveFitWindow(QMainWindow):
         self.result = result
         self.angles = np.asarray(angles_radians, dtype=np.float64)
         self.fit_function = str(fit_function)
-        self.model, _ = compile_fit_function(fit_function)
+        self.model, names = compile_fit_function(fit_function)
+        self._is_wave = _two_fold_model_form(self.model, names) is not None
         self.row: int | None = None
         self.column: int | None = None
 
@@ -182,7 +197,8 @@ class XMLDInteractiveFitWindow(QMainWindow):
         column = min(max(int(column), 0), columns - 1)
         self.row, self.column = row, column
         fit = self.pixel_fit()
-        self.data_curve.setData(fit["angles_degrees"], fit["signal"])
+        measured = np.isfinite(fit["signal"])  # none in an empty corner
+        self.data_curve.setData(fit["angles_degrees"][measured], fit["signal"][measured])
         self.fit_curve.setData(
             fit["fit_angles_degrees"], fit["fit_values"]
         )
@@ -222,13 +238,30 @@ class XMLDInteractiveFitWindow(QMainWindow):
             },
             "chi_square": float(self.result.chi_square[row, column]),
             "success": bool(np.asarray(self.result.success)[row, column]),
+            "left_out": self._left_out(row, column),
         }
+
+    def _left_out(self, row: int, column: int) -> str:
+        """Why the fit left a pixel out (it has no values there then), or ""."""
+        if np.isfinite(self.result.coefficients[:, row, column]).any():
+            return ""
+        pixel = np.asarray(self.source.data[:, row : row + 1, column : column + 1], dtype=np.float64)
+        needed = max(3, len(self.result.parameter_names))
+        if nothing_to_fit(pixel, self.angles, needed)[0, 0]:
+            values = int(np.count_nonzero(np.isfinite(pixel[np.isfinite(self.angles)])))
+            return f"{values} values, {needed} needed" if values < needed else "no signal that changes with the angle"
+        if self._is_wave and _without_a_direction(pixel, self.angles)[0, 0]:
+            return "too few different light angles"
+        return ""
 
     @staticmethod
     def line_text(fit: dict) -> str:
         """p and q of the pixel, the parameters (K2 in degrees) and
         chi-square."""
         parts = [f"p {fit['column']}, q {fit['row']}"]
+        if fit["left_out"]:
+            parts.append(f"nothing to fit here ({fit['left_out']})")
+            return "   ·   ".join(parts)
         for name, value in fit["coefficients"].items():
             if name == "K2":
                 parts.append(f"K2 = {np.rad2deg(value):.6g}°")
@@ -244,9 +277,34 @@ class XMLDInteractiveFitWindow(QMainWindow):
         super().closeEvent(event)
 
 
+class FitModel:
+    """A typed fit function, compiled once: called with x and the
+    coefficients K0, K1…, many thousand times by a fit. NumPy's warnings are
+    off in it: an overflow (exp at a trial step) is no error, and the function
+    has no builtins to warn with (it ended the fit: KeyError '__import__')."""
+
+    def __init__(self, function: Callable, count: int) -> None:
+        self._function = function
+        self._count = count
+
+    def __call__(self, x: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+        values = (float(coefficients[index]) for index in range(self._count))
+        with np.errstate(all="ignore"):
+            return np.asarray(self._function(np.asarray(x, dtype=np.float64), *values), dtype=np.float64)
+
+    def at_each(self, x: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+        """The function at ``x`` for every row of ``coefficients``, as rows."""
+        x = np.asarray(x, dtype=np.float64)
+        coefficients = np.asarray(coefficients, dtype=np.float64)
+        columns = (coefficients[:, index, None] for index in range(self._count))
+        with np.errstate(all="ignore"):
+            values = np.asarray(self._function(x[None, :], *columns), dtype=np.float64)
+        return np.broadcast_to(values, (coefficients.shape[0], x.size))
+
+
 def compile_fit_function(
     expression: str,
-) -> tuple[Callable[[np.ndarray, np.ndarray], np.ndarray], tuple[str, ...]]:
+) -> tuple[FitModel, tuple[str, ...]]:
     normalized = str(expression).strip().replace("^", "**")
     if not normalized:
         raise ValueError("Fit function cannot be empty.")
@@ -275,30 +333,18 @@ def compile_fit_function(
     expected = set(range(maximum + 1))
     if parameter_indices != expected:
         raise ValueError("Fit parameters must be contiguous from K0.")
-    code = compile(tree, "<xmld-fit-function>", "eval")
     parameter_names = tuple(f"K{index}" for index in range(maximum + 1))
-
-    def model(x: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
-        namespace = {
-            "x": np.asarray(x, dtype=np.float64),
-            **_FUNCTIONS,
-            **{name.capitalize(): function for name, function in _FUNCTIONS.items()},
-            **_CONSTANTS,
-            **{
-                f"K{index}": float(coefficients[index])
-                for index in range(len(parameter_names))
-            },
-            **{
-                f"k{index}": float(coefficients[index])
-                for index in range(len(parameter_names))
-            },
-        }
-        return np.asarray(
-            eval(code, {"__builtins__": {}}, namespace),
-            dtype=np.float64,
-        )
-
-    return model, parameter_names
+    # As a function of x, K0, K1…: names are the same in capitals or not.
+    known = {name.casefold(): name for name in ("x", *_FUNCTIONS, *_CONSTANTS)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            parameter = re.fullmatch(r"[Kk](\d+)", node.id)
+            node.id = f"K{int(parameter.group(1))}" if parameter else known[node.id.casefold()]
+    arguments = ast.parse(f"lambda x, {', '.join(parameter_names)}: 0", mode="eval").body
+    arguments.body = tree.body
+    code = compile(ast.fix_missing_locations(ast.Expression(arguments)), "<xmld-fit-function>", "eval")
+    function = eval(code, {"__builtins__": {}, **_FUNCTIONS, **_CONSTANTS})
+    return FitModel(function, len(parameter_names)), parameter_names
 
 
 def parse_constraints(
@@ -367,13 +413,16 @@ def _safe_numeric_value(text: str) -> float:
             raise ValueError(f"Invalid numeric constraint value: {text!r}.")
         if isinstance(node, ast.Name) and node.id.casefold() != "pi":
             raise ValueError(f"Invalid numeric constraint value: {text!r}.")
-    return float(
-        eval(
-            compile(tree, "<xmld-constraint>", "eval"),
-            {"__builtins__": {}},
-            {"pi": np.pi},
+    try:
+        return float(
+            eval(
+                compile(tree, "<xmld-constraint>", "eval"),
+                {"__builtins__": {}},
+                {"pi": np.pi},
+            )
         )
-    )
+    except (ArithmeticError, TypeError) as exc:  # pi/0, 10^400, (-1)^0.5
+        raise ValueError(f"Invalid numeric constraint value: {text!r} ({exc}).") from None
 
 
 def parse_initial_guesses(text: str) -> tuple[float, ...]:
@@ -427,15 +476,17 @@ class _TwoFoldForm:
 
     ``scale`` is 2 when K2 is added to x (``sin(2*(x + K2))``,
     ``sin(x + K2)^2``), 1 when it is added to 2x (``sin(2*x + K2)``), and
-    negative when K2 is subtracted. The default ``K0 + K1*sin(2*(x + K2))``
-    is ``(0, 1, 2, -pi/2)``; ``K0 + K1*sin(x + K2)^2``, which is
+    negative when K2 is subtracted. The default ``K0 + K1*cos(2*(x - K2))``
+    is ``(0, 1, -2, 0)``, ``K0 - K1*cos(2*(x - K2))`` is ``(0, 1, -2, pi)``
+    and ``K0 + K1*sin(2*(x + K2))`` is ``(0, 1, 2, -pi/2)``;
+    ``K0 + K1*sin(x + K2)^2``, which is
     ``K0 + K1*(1/2 - cos(2*x + 2*K2)/2)``, is ``(1/2, 1/2, 2, pi)``.
     """
 
     alpha: float = 0.0
     beta: float = 1.0
-    scale: float = 2.0
-    phi: float = -0.5 * np.pi
+    scale: float = -2.0
+    phi: float = 0.0
 
     def values(self, x: np.ndarray, coefficients) -> np.ndarray:
         k0, k1, k2 = coefficients
@@ -482,7 +533,7 @@ def _two_fold_model_form(
                 np.asarray(model(x, coefficients), dtype=np.float64)
                 for coefficients in samples
             ]
-    except (FloatingPointError, ValueError, TypeError, ZeroDivisionError, OverflowError):
+    except (FloatingPointError, ValueError, TypeError, ZeroDivisionError, OverflowError, ComplexWarning):
         return None
     if unit.shape != x.shape or not np.all(np.isfinite(unit)):
         return None
@@ -566,7 +617,7 @@ def _closed_form_xmld_fit(
     for every pixel.
 
     ``model_form`` holds alpha, beta, scale and phi; the default is
-    ``K0 + K1*sin(2*(x + K2))``. The model equals
+    ``K0 + K1*cos(2*(x - K2))``. The model equals
     ``C + A*cos(2x) + B*sin(2x)`` with ``C = K0 + alpha*K1``,
     ``A = beta*K1*cos(scale*K2 + phi)`` and
     ``B = -beta*K1*sin(scale*K2 + phi)``: a linear least-squares
@@ -699,23 +750,63 @@ def _equivalent_representations(period: float) -> list[tuple[float, float]]:
     ]
 
 
-def _two_fold_start(x: np.ndarray, y: np.ndarray, start: np.ndarray) -> np.ndarray | None:
-    """``start`` with K0, K1 and K2 of K0 + K1*sin(2*(x + K2)) fitted
-    exactly to ``y`` (linear least squares in 1, cos 2x and sin 2x; K2 in
-    -pi/2 .. pi/2): a start near the best fit of models built on that term."""
+# Starts taken from the phases below, besides the two athina had until 1.33.
+# With three, the fit reached the best of 25 starts spread over the phase on
+# all 13 500 pixels of a test with nine models (a second harmonic as strong as
+# 0.9 K1 among them); with two or one it missed one in 10 000, with those two
+# alone one in 18. A start this close in K2 (radians) to the best fit so far is
+# skipped, as the fit is there already: the test took 1.5 times the time of
+# 1.33, not twice.
+_PHASE_STARTS = 3
+_SAME_PHASE = 0.2
+
+
+def _phase_starts(
+    model: FitModel,
+    x: np.ndarray,
+    y: np.ndarray,
+    start: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> list[np.ndarray]:
+    """Starts for a model built on a two-fold wave (with a second harmonic
+    or a slope added, say): ``start`` with K0 and K1 of the wave fitted
+    exactly to ``y`` (linear least squares in 1, cos 2x and sin 2x) and K2
+    at the phases it has in the usual ways to write that wave: K2 added to
+    x, subtracted from it, or added to 2x, in a sine or a cosine of either
+    sign. Those the model itself describes ``y`` best with, inside the
+    bounds, after the one of ``sin(2*(x + K2))``: the start athina had until
+    1.33, so that no fit ends worse than it did there."""
     design = np.column_stack([np.ones_like(x), np.cos(2.0 * x), np.sin(2.0 * x)])
     try:
         (offset, cosine, sine), *_rest = np.linalg.lstsq(design, y, rcond=None)
     except np.linalg.LinAlgError:
-        return None
+        return []
     if not np.all(np.isfinite((offset, cosine, sine))):
-        return None
-    seed = np.array(start, dtype=np.float64, copy=True)
-    seed[0] = offset
-    seed[1] = float(np.hypot(cosine, sine))
-    # K1 sin(2x + 2K2) = K1 sin 2K2 cos 2x + K1 cos 2K2 sin 2x
-    seed[2] = (0.5 * float(np.arctan2(cosine, sine)) + 0.5 * np.pi) % np.pi - 0.5 * np.pi
-    return seed
+        return []
+
+    def seed_at(phase: float) -> np.ndarray:
+        seed = np.array(start, dtype=np.float64, copy=True)
+        seed[:3] = offset, float(np.hypot(cosine, sine)), phase
+        return np.clip(seed, lower, upper)
+
+    # K1 sin(2x + 2 K2) = K1 sin 2K2 cos 2x + K1 cos 2K2 sin 2x
+    sine_phase = (0.5 * float(np.arctan2(cosine, sine)) + 0.5 * np.pi) % np.pi - 0.5 * np.pi
+    # The wave is largest at x = largest: A cos(2(x - largest)).
+    largest = 0.5 * float(np.arctan2(sine, cosine))
+    phases = [sign * largest + turn * 0.25 * np.pi for sign in (1.0, -1.0) for turn in range(8)]
+    phases += [2.0 * sign * largest + turn * 0.5 * np.pi for sign in (1.0, -1.0) for turn in range(4)]
+    seeds = np.array([seed_at((phase + np.pi) % (2.0 * np.pi) - np.pi) for phase in phases])
+    with np.errstate(all="ignore"):
+        misfits = np.sum(np.square(model.at_each(x, seeds) - y), axis=1)
+    chosen = [seed_at(sine_phase)]
+    for index in np.argsort(misfits, kind="stable"):
+        seed = seeds[index]
+        if np.isfinite(misfits[index]) and all(abs(seed[2] - other[2]) > 1e-9 for other in chosen):
+            chosen.append(seed)
+            if len(chosen) == 1 + _PHASE_STARTS:
+                break
+    return chosen
 
 
 def _form_start(
@@ -753,6 +844,57 @@ def _form_start(
     return seed
 
 
+def nothing_to_fit(values: np.ndarray, angles: np.ndarray, needed: int) -> np.ndarray:
+    """A mask of the pixels of ``values`` (layers, rows, columns) that hold
+    no angular signal: fewer than ``needed`` finite values (the corners a
+    rotation leaves empty, the edges after a drift correction), or the same
+    value in every layer (a region filled with zeros, say). A fit would give
+    such a pixel an angle that means nothing."""
+    shape = values.shape[1:]
+    count = np.zeros(shape, dtype=np.int64)
+    low, high = np.full(shape, np.inf), np.full(shape, -np.inf)
+    for layer, usable in zip(values, np.isfinite(angles)):
+        if usable:
+            finite = np.isfinite(layer)
+            count += finite
+            np.minimum(low, layer, out=low, where=finite)
+            np.maximum(high, layer, out=high, where=finite)
+    return (count < needed) | (low == high)
+
+
+def fixes_a_wave(angles: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """Whether samples at ``angles`` (radians) fix a wave in 2x, its height
+    and its phase: it takes three different angles within 180° (0° and 180°
+    are the same polarization). ``weights`` (angles, pixels): the samples
+    each pixel has; without, one answer for all the angles."""
+    angles = np.asarray(angles, dtype=np.float64)
+    if weights is None:
+        weights = np.ones((angles.size, 1))
+    weights = np.asarray(weights, dtype=np.float64) * np.isfinite(angles)[:, None]
+    doubled = 2.0 * np.where(np.isfinite(angles), angles, 0.0)
+    cosine, sine = np.cos(doubled), np.sin(doubled)
+    count = np.maximum(weights.sum(axis=0), 1.0)
+    mean_c, mean_s = (cosine @ weights) / count, (sine @ weights) / count
+    m_cc = (cosine**2) @ weights - count * mean_c**2
+    m_ss = (sine**2) @ weights - count * mean_s**2
+    m_cs = (cosine * sine) @ weights - count * mean_c * mean_s
+    # As the exact solver decides (see _closed_form_xmld_fit).
+    return (count >= 3) & (m_cc * m_ss - m_cs**2 > 1e-10 * (m_cc + m_ss) ** 2)
+
+
+def _without_a_direction(values: np.ndarray, angles: np.ndarray) -> np.ndarray:
+    """A mask of the pixels whose finite layers do not fix a wave in 2x."""
+    shape = values.shape[1:]
+    finite = np.isfinite(values)
+    if not bool(fixes_a_wave(angles)[0]):
+        return np.ones(shape, dtype=bool)
+    mask = np.zeros(shape, dtype=bool)
+    gaps = ~finite.all(axis=0)
+    if gaps.any():
+        mask[gaps] = ~fixes_a_wave(angles, finite[:, gaps])
+    return mask
+
+
 def fit_xmld_map(
     data: np.ndarray,
     angles_radians: np.ndarray,
@@ -768,9 +910,10 @@ def fit_xmld_map(
 ) -> XMLDFitResult:
     """Fit ``fit_function`` to every pixel's angle dependence.
 
-    For ``K0 + K1*sin(2*(x + K2))`` (the default) and every other model of
-    the form ``K0 + K1*(alpha + beta*cos(2*x + scale*K2 + phi))`` (see
-    :func:`_two_fold_model_form`: ``cos(2*(x + K2))``, ``sin(2*x + K2)``,
+    For ``K0 + K1*cos(2*(x - K2))`` (the default: K2 is the angle of the
+    largest signal), ``K0 - K1*cos(2*(x - K2))`` (the smallest) and every
+    other model of the form ``K0 + K1*(alpha + beta*cos(2*x + scale*K2 + phi))``
+    (see :func:`_two_fold_model_form`: ``sin(2*(x + K2))``, ``sin(2*x + K2)``,
     ``sin(x + K2)^2``, ``cos(x - K2)^2`` and the like), every pixel with at
     least three usable samples is solved exactly (including the ``K1`` bounds),
     which is orders of magnitude faster than per-pixel iterative fitting and
@@ -778,6 +921,11 @@ def fit_xmld_map(
     solution satisfies the remaining parameter bounds. Remaining pixels, and
     every pixel of other models, use bounded ``scipy.optimize.least_squares``. Set
     ``closed_form=False`` to force the iterative fitter everywhere.
+
+    Pixels with nothing to fit (:func:`nothing_to_fit`) are left out: their
+    coefficients and chi-square are NaN, and they count as no errors. So are,
+    for these waves, the pixels whose layers do not fix one
+    (:func:`fixes_a_wave`).
 
     ``cancelled`` is polled between pixels and blocks; when it returns true
     the fit stops promptly and :class:`XMLDFitCancelled` is raised.
@@ -818,23 +966,21 @@ def fit_xmld_map(
         initial[0] = float(np.mean(y))
         if len(initial) > 1:
             initial[1] = max(0.5 * float(np.max(y) - np.min(y)), 1e-3)
-        guesses = [initial]
+        guesses, phases = [initial], []
         if len(initial) > 2:
-            # Also from the exact fit of K0 + K1*sin(2*(x + K2)): one start
-            # can end in a local minimum (one pixel in ten of a model with a
-            # second harmonic in a test); with this one too none did, as
-            # many starts over the whole phase range.
-            seed = _two_fold_start(x, y, initial)
-            if seed is not None:
-                guesses.append(seed)
+            # Also from the exact fit of a two-fold wave: one start can end
+            # in a local minimum (one pixel in ten of a model with a second
+            # harmonic in a test).
+            seeds = _phase_starts(model, x, y, initial, lower, upper)
+            guesses.extend(seeds[:1])
+            phases = seeds[1:]
             if model_form is not None:
                 # And from the same fit in a two-fold model's own terms,
-                # inside the bounds (the start above is in the default
-                # model's, and a K2 outside a K2 window is clipped to its
-                # edge). More starts: never a worse best fit.
+                # inside the bounds (a K2 outside a K2 window is clipped to
+                # its edge above). More starts: never a worse best fit.
                 own = _form_start(x, y, initial, model_form, lower, upper)
-                if own is not None and (
-                    seed is None or not np.allclose(own, seed, rtol=1e-12, atol=1e-12)
+                if own is not None and not any(
+                    np.allclose(own, seed, rtol=1e-12, atol=1e-12) for seed in seeds
                 ):
                     guesses.append(own)
         if multiple_initial_values and len(initial) > 2:
@@ -842,8 +988,12 @@ def fit_xmld_map(
                 candidate = initial.copy()
                 candidate[2] = float(phase)
                 guesses.append(candidate)
-        best = None
-        for guess in guesses:
+
+        negligible = 1e-7 * float(np.sum(np.square(y - np.mean(y))))
+
+        def better(guess, best):
+            """The best fit so far, or the one from ``guess``: not when it is
+            better by rounding only (another K2 for the same curve)."""
             guess = np.maximum(np.minimum(guess, upper), lower)
             try:
                 fitted = least_squares(
@@ -852,14 +1002,29 @@ def fit_xmld_map(
                     bounds=(lower, upper),
                     method="trf",
                 )
-            except (FloatingPointError, ValueError):
-                continue
-            residual = model(x, fitted.x) - y
-            chisq = float(np.sum(np.square(residual)))
-            if np.isfinite(chisq) and (
-                best is None or chisq < best[1]
-            ):
-                best = (np.asarray(fitted.x), chisq, bool(fitted.success))
+            except (FloatingPointError, ValueError, ComplexWarning):
+                return best
+            chisq = float(np.sum(np.square(model(x, fitted.x) - y)))
+            if np.isfinite(chisq) and (best is None or chisq < best[1] - negligible):
+                return np.asarray(fitted.x), chisq, bool(fitted.success)
+            return best
+
+        best = None
+        for guess in guesses:
+            best = better(guess, best)
+        for guess in phases:
+            if best is None or abs(guess[2] - best[0][2]) >= _SAME_PHASE:
+                best = better(guess, best)
+        if best is not None and len(initial) > 2 and np.isfinite(upper[2] - lower[2]):
+            # A phase that ran into one end of its range may go on from the
+            # other, as −90° and 90° are one polarization.
+            reach = 0.01 * (upper[2] - lower[2])
+            for here, there in ((lower[2], upper[2]), (upper[2], lower[2])):
+                if abs(best[0][2] - here) < reach:
+                    other = best[0].copy()
+                    other[2] = there
+                    best = better(other, best)
+                    break
         if best is None:
             return row, column, None, np.nan, False
         return row, column, *best
@@ -874,6 +1039,9 @@ def fit_xmld_map(
 
     solved = np.zeros((rows, columns), dtype=bool)
     _raise_if_cancelled(cancelled)
+    left_out = nothing_to_fit(values, angles, max(3, len(parameter_names)))
+    if model_form is not None:
+        left_out |= _without_a_direction(values, angles)
     if closed_form and model_form is not None:
         solved = _closed_form_xmld_fit(
             values,
@@ -887,7 +1055,12 @@ def fit_xmld_map(
             cancelled=cancelled,
             model_form=model_form,
         )
-    closed_form_pixels = int(np.count_nonzero(solved))
+    report(int(np.count_nonzero(left_out & ~solved)))
+    coefficient_maps[:, left_out] = np.nan  # the exact solver fits a constant
+    chi_square[left_out] = np.nan
+    success[left_out] = False
+    closed_form_pixels = int(np.count_nonzero(solved & ~left_out))
+    solved |= left_out
     closed_form_seconds = time.perf_counter() - started
 
     def fit_row(row: int):
@@ -925,16 +1098,19 @@ def fit_xmld_map(
             total,
         )
         raise XMLDFitCancelled("XMLD fit aborted.")
+    empty = int(np.count_nonzero(left_out))
+    errors = int(total - empty - np.count_nonzero(success))
     LOGGER.info(
         "XMLD fit %dx%d, %d angles: %d pixels exact (%.2fs), %d iterative, "
-        "%d failed; %.2fs total",
+        "%d failed, %d with nothing to fit; %.2fs total",
         rows,
         columns,
         angles.size,
         closed_form_pixels,
         closed_form_seconds,
-        total - closed_form_pixels,
-        int(total - np.count_nonzero(success)),
+        total - empty - closed_form_pixels,
+        errors,
+        empty,
         time.perf_counter() - started,
     )
     return XMLDFitResult(
@@ -942,6 +1118,7 @@ def fit_xmld_map(
         chi_square=chi_square,
         success=success,
         parameter_names=parameter_names,
-        error_count=int(total - np.count_nonzero(success)),
+        error_count=errors,
         closed_form_pixels=closed_form_pixels,
+        left_out=left_out,
     )

@@ -45,7 +45,7 @@ with a single chunk is stored as an ordinary 3D stack.
 
 In an experiment, ``ExperimentItem.full_stack`` holds the whole dataset and
 ``ExperimentItem.stack`` the current chunk (``chunk_index``) as a 3D stack.
-Every 3D tool therefore works on the chunk shown; assigning a 3D result to
+A 3D tool therefore works on the chunk shown; assigning a 3D result to
 ``item.stack`` replaces that chunk, and ``Experiment.update_stack(...,
 whole=True)`` replaces the whole dataset. :mod:`pyathina.chunks` holds the
 operations on the chunk axis itself (extract, split, remove, swap layers and

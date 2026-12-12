@@ -232,6 +232,20 @@ class ImageStack:
         new_da = self.data_array.isel(z=keep)
         return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
 
+    def along(self, other: "ImageStack") -> "ImageStack":
+        """This stack with rows and columns in the order of ``other``'s axes,
+        to put their values together point by point: an axis that runs the
+        other way (from high to low) is turned round, values and
+        coordinates."""
+        turned = {}
+        for axis in ("y", "x"):
+            mine, theirs = (stack.data_array.coords[axis].values for stack in (self, other))
+            if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):
+                turned[axis] = slice(None, None, -1)
+        if not turned:
+            return self
+        return ImageStack.from_xarray(self.data_array.isel(turned), name=self.name, source_path=self.source_path)
+
     @property
     def axes(self) -> tuple[str, ...]:
         """Dimension names: ``('z', 'y', 'x')`` or ``('t', 'z', 'y', 'x')``."""
@@ -456,7 +470,7 @@ class ImageStack:
                     f"images and {first.name} {_shape_text(first.data.shape)}: "
                     "chunks must have one size."
                 )
-        values = np.stack([np.asarray(stack.data) for stack in stacks])
+        values = np.stack([np.asarray(stack.along(first).data) for stack in stacks])
         count = len(stacks)
         if t_values is None:
             t_array = np.arange(count, dtype=np.float64)

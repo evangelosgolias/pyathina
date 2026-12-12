@@ -1,9 +1,11 @@
-"""The Data Browser's side of XMLD fitting: fitting the selected stack's
-XMLD map in the background (progress, cancel, the result saved as maps with
-how they were made), and inspecting a saved fit: cursor A on an image of the
-fit and the Interactive fit window, which shows the fit of the pixel under
-the cursor and saves it. MainWindow takes these methods from
-:class:`XMLDFitMixin`; the fit itself is :mod:`pyathina.xmld`."""
+"""The Data Browser's side of XMLD fitting: turning the selected stack to
+the lab and fitting its XMLD map in the background (progress, cancel, the
+turned stack and the result saved as maps with how they were made), and
+inspecting a saved fit: cursor A on an image of the fit and the Interactive
+fit window, which shows the fit of the pixel under the cursor and saves it.
+MainWindow takes these methods from :class:`XMLDFitMixin`; the fit itself is
+:mod:`pyathina.xmld`, the turn and what the map holds
+:mod:`pyathina.xmld_angle`."""
 
 from __future__ import annotations
 
@@ -18,10 +20,13 @@ import xarray as xr
 from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import source_metadata
-from pyathina.experiment import ExperimentItem
+from pyathina.experiment import DRAWING_METADATA_KEY, ExperimentItem
+from pyathina.image_frame import LAB_TURN, Frame, frame_record, image_frame_record, turn_left
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    XMLD_K2_QUANTITIES,
     append_operation_name,
+    interpolation_for,
 )
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
@@ -32,8 +37,10 @@ from pyathina.xmld import (
     XMLDFitResult,
     XMLDInteractiveFitWindow,
     compile_fit_function,
+    fixes_a_wave,
     parse_constraints,
 )
+from pyathina.xmld_angle import is_wave, signal_at_k2
 
 
 class XMLDFitMixin:
@@ -96,7 +103,6 @@ class XMLDFitMixin:
                 settings["first_angle_degrees"]
                 + settings["angle_step_degrees"]
                 * np.arange(item.stack.n_images, dtype=np.float64)
-                + float(settings.get("fov_rotation_degrees", 0.0))
             )
         if angles_degrees.size != item.stack.n_images or not np.all(
             np.isfinite(angles_degrees)
@@ -107,16 +113,37 @@ class XMLDFitMixin:
                 f"The fit needs one angle per layer ({item.stack.n_images}).",
             )
             return
+        if item.stack.n_images < len(parameter_names):
+            QMessageBox.warning(
+                self,
+                "Too few layers",
+                f"This fit function has {len(parameter_names)} parameters and needs as many layers at least: "
+                f"{item.name} has {item.stack.n_images}.",
+            )
+            return
+        if is_wave(settings["fit_function"]) and not fixes_a_wave(np.deg2rad(angles_degrees))[0]:
+            QMessageBox.warning(
+                self,
+                "Too few light angles",
+                "A direction needs at least three different light angles within "
+                "180° (0° and 180° are the same polarization).",
+            )
+            return
         self._capture_xmld_fit_source(item)
         self._xmld_fit_settings = {
             **settings,
             "angles_degrees": angles_degrees.tolist(),
             "fit_id": str(uuid.uuid4()),
         }
+        # Turned to the lab first, in the background too.
+        turn = settings.get("lab_turn")
+        turn = turn if turn is not None and turn.needed else None
+        snapshot = self._xmld_fit_source_snapshot.stack
         self._xmld_fit_worker = XMLDFitWorker(
-            self._xmld_fit_source_snapshot.stack.data,
+            snapshot.data,
             np.deg2rad(angles_degrees),
             settings,
+            turn=None if turn is None else lambda: turn.apply(snapshot),
         )
         self._xmld_fit_thread = create_xmld_fit_thread(
             self._xmld_fit_worker
@@ -132,7 +159,7 @@ class XMLDFitMixin:
             self._xmld_fit_thread.deleteLater
         )
         self._xmld_fit_progress = QProgressDialog(
-            "Fitting XMLD map...",
+            "Fitting XMLD map..." if turn is None else "Turning the stack to the lab...",
             "",
             0,
             item.stack.shape2d[0] * item.stack.shape2d[1],
@@ -145,6 +172,7 @@ class XMLDFitMixin:
         self._xmld_fit_progress.setAutoClose(False)
         self._xmld_fit_progress.canceled.connect(self.abort_xmld_fit)
         self._xmld_fit_progress.setMinimumDuration(0)
+        self._xmld_fit_progress.setValue(0)  # shown, with Abort, during the turn too
         self.processing.btn_fit_xmld.setEnabled(False)
         self._xmld_fit_thread.start()
         self.task_center.update_task(
@@ -303,16 +331,16 @@ class XMLDFitMixin:
 
     @staticmethod
     def _xmld_fits_of(fits: dict[str, dict], item_ids: set[str]) -> set[str]:
-        """The fits whose source or maps are among ``item_ids``."""
+        """The fits whose source (also before it was turned to the lab) or
+        maps are among ``item_ids``."""
         matching = set()
         for fit_id, entry in fits.items():
-            source = entry["operation"].get("source", {})
-            source_id = (
+            source_ids = {
                 str(source.get("item_id", ""))
+                for source in (entry["operation"].get("source"), entry["operation"].get("turned_from"))
                 if isinstance(source, dict)
-                else ""
-            )
-            if source_id in item_ids or any(
+            }
+            if source_ids & item_ids or any(
                 item.item_id in item_ids for item in entry["items"]
             ):
                 matching.add(fit_id)
@@ -348,15 +376,20 @@ class XMLDFitMixin:
             ): item
             for item in fit_entry["maps"]
         }
+        k2_item = next(
+            (output_by_quantity[name] for name in XMLD_K2_QUANTITIES if name in output_by_quantity),
+            None,
+        )
         parameter_maps = []
         labels = {
             "K0": "XMLD offset",
             "K1": "XMLD amplitude",
-            "K2": "XMLD phase",
         }
         for parameter_name in parameter_names:
-            item = output_by_quantity.get(
-                labels.get(parameter_name, parameter_name)
+            item = (
+                k2_item
+                if parameter_name == "K2"
+                else output_by_quantity.get(labels.get(parameter_name, parameter_name))
             )
             if item is None or item.stack is None:
                 raise ValueError(
@@ -388,7 +421,8 @@ class XMLDFitMixin:
             ),
             success=success,
             parameter_names=parameter_names,
-            error_count=int(success.size - np.count_nonzero(success)),
+            # A pixel left out (NaN in the map) is no error.
+            error_count=int(np.count_nonzero(np.asarray(success_item.stack.data[0]) <= 0.5)),
         )
         angles = np.deg2rad(
             np.asarray(operation.get("angles_degrees", []), dtype=np.float64)
@@ -401,7 +435,7 @@ class XMLDFitMixin:
         display = self._xmld_fit_display(
             source,
             fit_entry["items"],
-            output_by_quantity.get("XMLD phase", maps[0]),
+            k2_item or maps[0],
         )
         self._start_interactive_xmld_fit(
             display, source, result, angles, operation, maps
@@ -411,12 +445,12 @@ class XMLDFitMixin:
         self,
         source: ExperimentItem,
         fit_items: list[ExperimentItem],
-        phase_item: ExperimentItem,
+        k2_item: ExperimentItem,
     ):
         """The image window cursor A goes on: the active one when it shows
         the fitted stack or a dataset that comes from the fit (the cursor
-        finds the pixel by its x and y), else a window of the phase map
-        (opened when none is open)."""
+        finds the pixel by its x and y), else a window of the fit's angle
+        (or phase) map, opened when none is open."""
         fit_ids = {source.item_id, *(item.item_id for item in fit_items)}
         active = self._active_stack_display_window
         try:
@@ -428,10 +462,10 @@ class XMLDFitMixin:
                 return active
         except RuntimeError:  # closed meanwhile
             pass
-        displays = self._stack_displays_for_item(phase_item.item_id)
+        displays = self._stack_displays_for_item(k2_item.item_id)
         if displays:
             return displays[0]
-        return self.display_experiment_item(phase_item.item_id)
+        return self.display_experiment_item(k2_item.item_id)
 
     def _start_interactive_xmld_fit(
         self,
@@ -565,9 +599,13 @@ class XMLDFitMixin:
             "fit_function": str(operation.get("fit_function", "")),
             "constraints": str(operation.get("constraints", "")),
             "angles_degrees": [float(value) for value in fit["angles_degrees"]],
-            "fov_rotation_degrees": float(
-                operation.get("fov_rotation_degrees", 0.0)
-            ),
+            # What the fit's record keeps beside these (the rotation only
+            # fits of athina until 1.33).
+            **{
+                key: operation[key]
+                for key in ("signal_at_angle", "fov_rotation_degrees")
+                if key in operation
+            },
             "pixel": {
                 "p": int(fit["column"]),
                 "q": int(fit["row"]),
@@ -603,6 +641,8 @@ class XMLDFitMixin:
                     fit["fit_values"],
                 ),
             ):
+                if not np.isfinite(values).any():
+                    continue  # an empty corner, or nothing was fitted there
                 attrs = append_operation_name(
                     {"quantity": f"XMLD {what}", "units": units},
                     "inspect_xmld_fit",
@@ -628,9 +668,12 @@ class XMLDFitMixin:
                         profile, name=f"{base}_{suffix}", kind=kind
                     )
                 )
+        if not saved:
+            self.statusBar().showMessage("Nothing to save: this pixel has no values.")
+            return
         folder = self.experiment.folder_path(saved[0].parent_id)
         self.statusBar().showMessage(
-            f"Saved {saved[0].name} and {saved[1].name} in {folder}."
+            f"Saved {' and '.join(item.name for item in saved)} in {folder}."
         )
 
     @staticmethod
@@ -645,16 +688,24 @@ class XMLDFitMixin:
                                      sort_keys=True, default=str).encode())
         return digest.hexdigest()
 
-    def _capture_xmld_fit_source(self, item: ExperimentItem) -> None:
+    def _capture_xmld_fit_source(self, item: ExperimentItem, *, copy: bool = True) -> None:
+        """Keep the stack being fitted as it is now (``copy``: its values
+        too, which may change during the fit)."""
         self._xmld_fit_source_id = item.item_id
         self._xmld_fit_experiment = self.experiment
         self._xmld_fit_source_snapshot = replace(
-            item, stack=item.stack.copy(deep=True), original_stack=None,
+            item, stack=item.stack.copy(deep=True) if copy else item.stack, original_stack=None,
         )
         self._xmld_fit_source_record = source_metadata(
             item, data_browser_path=self.experiment.item_path(item.item_id),
         )
         self._xmld_fit_source_record["snapshot_attrs"] = deepcopy(dict(item.stack.data_array.attrs))
+        # The user said in the dialog how the stack gets to the lab, or that
+        # it is there: so do the maps lie. Where the stack's history says that
+        # it is not, it is not known how they do.
+        in_lab = turn_left(item.stack) in (None, (0.0, False))
+        self._xmld_fit_source_record.update(image_frame_record(item.stack))
+        self._xmld_fit_source_record.update(frame_record(Frame("lab") if in_lab else None))
         self._xmld_fit_source_record["snapshot_fingerprint"] = self._xmld_source_fingerprint(self._xmld_fit_source_snapshot.stack)
 
     def _on_xmld_fit_finished(self, result) -> None:
@@ -667,6 +718,12 @@ class XMLDFitMixin:
             )
             return
         settings = dict(self._xmld_fit_settings)
+        turned = getattr(self._xmld_fit_worker, "turned_stack", None)
+        if turned is not None:
+            source = self._save_lab_stack(source, turned, settings["lab_turn"])
+        # K2 is the light's angle with the largest or the smallest signal
+        # when the formula says so; else it is a phase, and named so.
+        signal = signal_at_k2(settings["fit_function"], settings["constraints"])
         output_items = []
         for index, parameter_name in enumerate(result.parameter_names):
             values = np.asarray(result.coefficients[index])
@@ -679,7 +736,10 @@ class XMLDFitMixin:
                 label, suffix = "XMLD amplitude", "xmld_amplitude"
             elif parameter_name == "K2":
                 values = np.rad2deg(values)
-                label, units, suffix = "XMLD phase", "deg", "xmld_phase"
+                units = "deg"
+                label, suffix = (
+                    ("XMLD angle", "xmld_angle") if signal else ("XMLD phase", "xmld_phase")
+                )
             output_items.append(
                 self._save_xmld_fit_map(
                     source,
@@ -690,6 +750,7 @@ class XMLDFitMixin:
                     units=units,
                     result=result,
                     settings=settings,
+                    signal=signal,
                 )
             )
         output_items.append(
@@ -702,18 +763,24 @@ class XMLDFitMixin:
                 units="",
                 result=result,
                 settings=settings,
+                signal=signal,
             )
         )
         output_items.append(
             self._save_xmld_fit_map(
                 source,
-                result.success.astype(np.float64),
+                (
+                    result.success.astype(np.float64)
+                    if result.left_out is None
+                    else np.where(result.left_out, np.nan, result.success)
+                ),
                 name=f"{source.name}_xmld_success",
                 kind="xmld fit quality",
                 quantity="XMLD fit success",
                 units="boolean",
                 result=result,
                 settings=settings,
+                signal=signal,
             )
         )
         self._refresh_browser(select_id=output_items[0].item_id)
@@ -724,11 +791,75 @@ class XMLDFitMixin:
             1,
             state="finished",
         )
+        notes = []
+        if result.left_out_count:
+            notes.append(f"{result.left_out_count} pixels with nothing to fit left out")
+        if result.error_count:
+            notes.append(f"{result.error_count} pixels could not be fitted")
         self.notify(
-            f"XMLD fit finished for {source.name}: "
-            f"{result.error_count} pixel fit error(s). "
-            "Use Inspect XMLD fit to explore it."
+            f"XMLD fit finished for {source.name}"
+            + (f" ({', '.join(notes)})" if notes else "")
+            + ". Use Inspect XMLD fit to explore it."
         )
+
+    def _save_lab_stack(self, source: ExperimentItem, turned: ImageStack, turn) -> ExperimentItem:
+        """Save the stack turned to the lab for the fit as
+        ``<stack>_lab``, which the fit's maps then come from: they share its
+        pixels, so Inspect XMLD fit finds its points there. The one an
+        earlier fit saved is taken when it is the same. Returns it as the
+        fitted source."""
+        self._xmld_fit_settings["turned_from"] = {
+            "item_id": source.item_id,
+            "name": source.name,
+        }
+        # The color wheel of the camera's image is none of the lab's.
+        attrs = turned.data_array.attrs
+        if isinstance(attrs.get(DRAWING_METADATA_KEY), (list, tuple)):
+            attrs[DRAWING_METADATA_KEY] = [
+                record for record in attrs[DRAWING_METADATA_KEY]
+                if not (isinstance(record, dict) and record.get("kind") == "colorwheel")
+            ]
+        saved = self._same_lab_stack(source, turned, turn)
+        if saved is not None:
+            self._capture_xmld_fit_source(saved, copy=False)
+            return self._xmld_fit_source_snapshot
+        self._record_image_operation(
+            turned,
+            source,
+            "rotate_image",
+            function_name="rotate_stack",
+            made_for=LAB_TURN,
+            **turn.record(),
+            interpolation=interpolation_for(source.stack),
+            outside_value="NaN",
+            source_shape=list(source.stack.data.shape),
+            result_shape=list(turned.data.shape),
+        )
+        saved = self._save_derived_image(turned, name=f"{source.name}_lab", kind="rotated image")
+        self._capture_xmld_fit_source(saved, copy=False)
+        return self._xmld_fit_source_snapshot
+
+    def _same_lab_stack(self, source: ExperimentItem, turned: ImageStack, turn) -> ExperimentItem | None:
+        """The ``<stack>_lab`` of an earlier fit that holds the very values
+        of ``turned``, as its last operation left them; else None."""
+        for item in self.experiment.items():
+            history = self._xmld_fit_history(item)
+            last = history[-1] if history else None
+            if (
+                not isinstance(last, dict)
+                or last.get("made_for") != LAB_TURN
+                or (last.get("source") or {}).get("item_id") != source.item_id
+                or any(last.get(key) != value for key, value in turn.record().items())
+                or item.kind == "backup"
+            ):
+                continue
+            if all(
+                dict(item.stack.data_array.coords[axis].attrs) == dict(turned.data_array.coords[axis].attrs)
+                and np.array_equal(item.stack.data_array.coords[axis], turned.data_array.coords[axis])
+                for axis in ("z", "y", "x")
+            ) and np.array_equal(item.stack.data, turned.data, equal_nan=True):
+                return item
+        return None
 
     def _save_xmld_fit_map(
         self,
@@ -741,6 +872,7 @@ class XMLDFitMixin:
         units: str,
         result,
         settings: dict,
+        signal: str = "",
     ) -> ExperimentItem:
         assert source.stack is not None
         data_array = xr.DataArray(
@@ -774,18 +906,25 @@ class XMLDFitMixin:
             fit_id=settings["fit_id"],
             fit_function=settings["fit_function"],
             constraints=settings["constraints"],
+            **({"signal_at_angle": signal} if signal else {}),
             first_angle_degrees=settings["first_angle_degrees"],
             angle_step_degrees=settings["angle_step_degrees"],
             angles_degrees=settings["angles_degrees"],
             angle_list=bool(settings.get("angle_list", False)),
-            fov_rotation_degrees=float(settings.get("fov_rotation_degrees", 0.0)),
             num_workers=settings["num_workers"],
             parameter_names=list(result.parameter_names),
             output_quantity=quantity,
             output_units=units,
             fit_error_count=result.error_count,
+            left_out_pixel_count=result.left_out_count,
             closed_form_pixel_count=result.closed_form_pixels,
             source_shape=list(source.stack.data.shape),
+            # The stack turned to the lab for this fit, when it was.
+            **(
+                {"turned_from": deepcopy(self._xmld_fit_settings["turned_from"])}
+                if "turned_from" in self._xmld_fit_settings
+                else {}
+            ),
             source_record=self._xmld_fit_source_record,
         )
         return self._save_derived_image(stack, name=name, kind=kind)

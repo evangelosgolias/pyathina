@@ -340,7 +340,7 @@ class ReviewFindingTests(unittest.TestCase):
             {"operation": "rotate_image_from_metadata", **details}
         ]
         rotation = {"operation": "rotate_image_from_metadata"}
-        with self.assertRaisesRegex(ValueError, "rotated by its FoVRot already"):
+        with self.assertRaisesRegex(ValueError, "it was turned already"):
             check_target(rotated, [RECORDS["flip"], rotation])
         check_target(rotated, [RECORDS["flip"]])
         check_target(once, [rotation, rotation])  # the source was rotated twice
@@ -493,7 +493,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
             made = self.window.repeat_steps(source, [0, 1], [fresh, rotated])
         self.assertEqual([self.window.experiment.get(i).name for i in made], ["fresh_proc"])
         np.testing.assert_array_equal(self.window.experiment.get(made[0]).full_stack.data, expected.data)
-        self.assertIn("rotated: it is rotated by its FoVRot already", warning.call_args[0][2])
+        self.assertIn("rotated: it was turned already", warning.call_args[0][2])
 
     def test_xmcd_combinations_refuse_complex_values(self) -> None:
         item_id = self.window.add_stack_to_experiment(waves(name="wave"))

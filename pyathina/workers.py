@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal, pyqtSlot
 
+from pyathina.models import ImageStack
 from pyathina.processing import (
     ROI,
     align_stack_multi_roi_translation,
@@ -138,9 +139,16 @@ class XMLDFitWorker(QObject):
         data: np.ndarray,
         angles_radians: np.ndarray,
         settings: dict,
+        *,
+        turn: Callable[[], ImageStack] | None = None,
     ) -> None:
+        """``turn``, when given, gives the stack to fit in place of ``data``
+        (turned to the lab); it runs in the worker's thread, and
+        ``turned_stack`` keeps it."""
         super().__init__()
-        self.data = np.asarray(data, dtype=np.float64)
+        self._turn = turn
+        self.turned_stack: ImageStack | None = None
+        self.data = None if turn is not None else np.asarray(data, dtype=np.float64)
         self.angles_radians = np.asarray(
             angles_radians,
             dtype=np.float64,
@@ -158,6 +166,12 @@ class XMLDFitWorker(QObject):
 
     def run(self) -> None:
         try:
+            if self._turn is not None:
+                self.turned_stack = self._turn()
+                self._turn = None  # and the stack it was made from
+                if self._cancel_event.is_set():
+                    raise XMLDFitCancelled("XMLD fit aborted.")
+                self.data = np.asarray(self.turned_stack.data, dtype=np.float64)
             result = fit_xmld_map(
                 self.data,
                 self.angles_radians,
@@ -172,7 +186,7 @@ class XMLDFitWorker(QObject):
                 cancelled=self._cancel_event.is_set,
             )
         except XMLDFitCancelled:
-            self.data = None
+            self.data = self.turned_stack = None
             self.cancelled.emit()
             return
         except Exception as exc:

@@ -36,6 +36,7 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     rotate_stack,
     interpolation_for,
+    layer_images,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
@@ -44,6 +45,43 @@ from pyathina.models import ImageStack
 
 
 class ImageOperationTests(unittest.TestCase):
+    def test_every_layer_says_which_image_it_is(self):
+        def images(stack):
+            return layer_images(stack, source_name="s")
+
+        stack = ImageStack(np.zeros((3, 4, 4)), name="s")
+        self.assertEqual(images(stack), [("s[0]", ""), ("s[1]", ""), ("s[2]", "")])
+        self.assertEqual(images(ImageStack(np.zeros((1, 4, 4)), name="s")), [("s", "")])
+        # Files loaded as a stack, with the paths of either system.
+        files = ["/data/a 1.dat", "/data/b.dat", r"C:\data\c.dat"]
+        loaded = list(enumerate(files))
+        stack.data_array.attrs = {"LoadedData": loaded}
+        self.assertEqual(images(stack), [("a 1.dat", files[0]), ("b.dat", files[1]), ("c.dat", files[2])])
+        # The files read are no names: one can hold many layers, or be one of
+        # two that make an image.
+        stack.data_array.attrs = {"source_files": files}
+        self.assertEqual(images(stack), [("s[0]", ""), ("s[1]", ""), ("s[2]", "")])
+        # Chosen or turned over, the files are still named.
+        stack.data_array.attrs = {"LoadedData": loaded}
+        self.assertEqual(images(reverse_stack(stack, source_name="s"))[0], ("c.dat", files[2]))
+        self.assertEqual(images(select_stack_layers(stack, [1], source_name="s")), [("b.dat", files[1])])
+        # Datasets stacked: their names and paths follow the layers.
+        stack.data_array.attrs = {
+            "LoadedData": loaded,
+            "StackedImages": ["w1", "w2", "w3"],
+            "StackedImageSources": [{"data_browser_path": f"root/{name}"} for name in ("w1", "w2", "w3")],
+        }
+        self.assertEqual(images(stack), [("w1", "root/w1"), ("w2", "root/w2"), ("w3", "root/w3")])
+        self.assertEqual(
+            images(reverse_stack(stack, source_name="s")), [("w3", "root/w3"), ("w2", "root/w2"), ("w1", "root/w1")]
+        )
+        self.assertEqual(
+            images(select_stack_layers(stack, [2, 0], source_name="s")), [("w3", "root/w3"), ("w1", "root/w1")]
+        )
+        self.assertEqual(images(bin_stack(stack, (3, 1, 1), source_name="s")), [("bin(w1, w2, w3)", "")])
+        del stack.data_array.attrs["StackedImageSources"]  # of an earlier athina
+        self.assertEqual(images(stack)[0], ("w1", ""))
+
     def test_marks_follow_their_layers(self):
         # Flip a 5-layer stack, then remove layers: a mark on one layer goes
         # with it (or goes with it), a mark on every layer stays.

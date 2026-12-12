@@ -108,11 +108,13 @@ Angle histogram
 
 How many pixels point each way. **Magnetism > Angle
 Histogram** (or the Magnetism panel's **Angle histogram**, or **⌘K**, "angle") opens a
-rose plot of the active image window, an angle map such as an XMLD phase
+rose plot of the active image window, an angle map such as an XMLD angle
 map. Each wedge is one angular
-bin, as long as its share of the pixels, in the color its direction has on
+bin, as long as its share of the pixels, in the color its angle has on
 the image. Angles count anticlockwise from the right, as on the color wheel;
-when the image has a color wheel, the wedges take the wheel's colors.
+when the image has a color wheel, the wedges take the wheel's colors. The rose
+shows the angles of the map as they are: a wheel's **Colorwheel rotation** does
+not turn it.
 
 .. figure:: _static/manual/angle-histogram.png
    :alt: The angle histogram window.
@@ -176,7 +178,7 @@ averages the blocks again and draws at once. The arrows stay when the
 dialog closes; the button opens it again.
 
 .. figure:: _static/manual/arrow-map.png
-   :alt: An amplitude map with the arrows of its XMLD phase map, and the Arrow map dialog.
+   :alt: An amplitude map with the arrows of its XMLD angle map, and the Arrow map dialog.
    :width: 720px
 
    (1) the angle map, (2) the block, (3) the grid, (4) weight and length,
@@ -202,8 +204,9 @@ wall or in noise.
 
 ``Period``
    ``180°``: θ and θ + 180° are one axis, as XMLD sees it, drawn as double
-   arrows. ``360°``: directions, drawn as arrows. An XMLD phase map starts
-   at 180°, weighted by the amplitude map of its fit.
+   arrows. ``360°``: directions, drawn as arrows. An XMLD angle map starts
+   at 180°, weighted by the amplitude map of its fit. On another map of the
+   fit, the amplitude say, the arrows start with that fit's angle map.
 
 ``Block``
    N pixels square: 4, 8, 16, 32 or any size. A block needs half its pixels
@@ -240,19 +243,18 @@ wall or in noise.
 ``Angle``
    0° points right and angles grow anticlockwise, as the image shows them
    and as the angle histogram counts them. ``Offset`` is added to every
-   angle; untick ``Anticlockwise`` for clockwise angles. The arrows show the
-   values of the map: for an XMLD phase map that is the fit's phase K2. The
-   default model ``K0 + K1*sin(2*(x + K2))`` peaks at x = 45° − K2; with
-   ``Anticlockwise`` unticked and an offset of 45°, the arrows show that
-   angle. Lab angles on the image as the camera took it (mirrored and turned
-   by FoVRot against the lab) lie along FoVRot − φ: untick
-   ``Anticlockwise`` and set the offset to FoVRot. A color wheel on such an
-   image needs its **Directions** set to the camera frame
-   (:ref:`drawing`). Arrows and wheel then agree: each arrow lies along the
-   wheel's color of its value. New arrows on a window with a color wheel
-   take its directions, and the status says when the arrows and the wheel
-   disagree, with **Match the wheel** to set ``Anticlockwise`` and the
-   offset as the wheel reads the angles. Pixels that are not square on the
+   angle; untick ``Anticlockwise`` for angles that grow clockwise. The arrows
+   show the values of the map. An XMLD angle map needs neither: its angles are
+   the directions on the image (:ref:`xmld-map`). The **phase** map of athina
+   1.33 and earlier holds no directions, and the status says so: fit the stack
+   again. It also says when the angle map lies turned against the image, or is
+   not in the lab, as far as their histories tell.
+
+   New arrows on a window with a color wheel take the wheel's rotation as
+   their offset (:ref:`drawing`), so that each arrow lies along the wheel's
+   color of its value. The status says when the arrows and the wheel
+   disagree, with **Match the wheel** to set ``Offset`` and ``Anticlockwise``
+   as the wheel shows the angles. Pixels that are not square on the
    screen bend directions: the arrows follow the image, a wheel cannot
    (**View > Square Image**).
 

@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import QInputDialog
 from pyathina import chunks, ondemand
 from pyathina.experiment import Experiment
 from pyathina.hdf5_parallel import read_array, write_compressed
+from pyathina.image_operations import layer_images, layer_labels, reverse_stack
 from pyathina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.project_io import (
@@ -457,6 +458,32 @@ class ChunkOperationTests(unittest.TestCase):
         self.assertEqual(chunks.swap_z_and_t(ImageStack(hyper()[:, :1])).axes, ("z", "y", "x"))
         del one_layer
 
+    def test_no_layer_of_4d_data_has_another_stacks_names(self) -> None:
+        # The metadata of 4D data is that of the first stack combined: every
+        # chunk, and all that was made of one, had its names.
+        def pair(letter: str) -> ImageStack:
+            stack = ImageStack(np.ones((2, 3, 4)), name=f"stack_{letter}")
+            stack.data_array.attrs["StackedImages"] = [f"{letter}1", f"{letter}2"]
+            return stack
+
+        def names(stack: ImageStack) -> list[str]:
+            return [name for name, _path in layer_images(stack, source_name="s")]
+
+        self.assertEqual(names(pair("a")), ["a1", "a2"])
+        four = chunks.combine_stacks([pair("a"), pair("b"), pair("c")], name="four")
+        for made in (
+            four.chunk(0), four.chunk(1), chunks.extract_chunks(four, [1]), chunks.extract_chunks(four, [2, 0]),
+            chunks.remove_chunks(four, [0]), chunks.swap_z_and_t(chunks.remove_chunks(four, [2])),
+            chunks.reduce_chunks(four, "mean"), reverse_stack(four.chunk(1), source_name="s"),
+            chunks.combine_stacks([chunks.extract_chunks(four, [1]), pair("a")], name="again").chunk(0),
+        ):
+            self.assertEqual(names(made), ["s[0]", "s[1]"])
+            self.assertEqual(layer_labels(made, source_name="s"), ["s[0]", "s[1]"])  # what the history names
+        # A chunk of 4D data saved as 3D data, whose history says so.
+        one = pair("a")
+        one.data_array.attrs["pyathina_image_operations"] = [{"operation": "extract_images", "chunks": [1]}]
+        self.assertEqual(names(one), ["s[0]", "s[1]"])
+
     def test_region_statistics_ignore_nan_chunk_by_chunk(self) -> None:
         values = hyper()
         values[1, :, 0, 0] = np.nan  # one pixel of chunk 1
@@ -482,6 +509,23 @@ class ChunkOperationTests(unittest.TestCase):
         self.assertEqual(image.data.shape, (1, 3, 4))
         np.testing.assert_allclose(image.data[0], hyper()[:, :, self.mask].mean(axis=2))
         np.testing.assert_array_equal(image.y_coords, [0, 1, 2])
+
+    def test_a_layer_of_files_loaded_together_names_its_own(self) -> None:
+        # Two files of two pages each: "source_files" lists two, as many as
+        # the layers left when two go, and both are of the first file.
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("T100K.tif", "T300K.tif")]
+            for path in paths:
+                tifffile.imwrite(path, np.zeros((2, 5, 6), dtype=np.float32), photometric="minisblack")
+            stack = load_stacks_from_files(paths)
+        names = [name for name, _path in layer_images(stack, source_name="s")]
+        self.assertEqual(names, ["T100K.tif", "T100K.tif", "T300K.tif", "T300K.tif"])
+        experiment = Experiment()
+        item = experiment.add_stack(stack, name="pages")
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            WaveConsole(PyAthinaSession(experiment), mode="igor").push("DeletePoints/M=2 2, 2, pages")
+        names = [name for name, _path in layer_images(experiment.get(item.item_id).stack, source_name="s")]
+        self.assertEqual(names, ["T100K.tif", "T100K.tif"])
 
     def test_combine_stacks(self) -> None:
         a, b = self.stack.chunk(0), self.stack.chunk(2)

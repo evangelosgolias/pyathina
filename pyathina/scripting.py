@@ -405,6 +405,7 @@ class PyAthinaSession:
                     source_items=source_items,
                     operation=operation,
                     parameters=parameters or {},
+                    replaced=item,
                 )
                 # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
@@ -553,13 +554,31 @@ class PyAthinaSession:
         source_items: list[ExperimentItem],
         operation: str,
         parameters: dict[str, Any],
+        replaced: ExperimentItem | None = None,
     ) -> None:
+        from pyathina.image_frame import frame_record, image_frame_record, reversed_axes
+
         stack.data_array.attrs = self._provenance_attrs(
             dict(stack.data_array.attrs),
             source_items=source_items,
             operation=operation,
             parameters=parameters,
         )
+        record = stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        # How the images read lay (pyathina.image_frame): not known for one
+        # whose axes run the other way, as its values were read by number.
+        for entry, item in zip(record["sources"], source_items):
+            if item.full_stack is not None:
+                opposite = item is not replaced and reversed_axes(item.full_stack, stack)
+                entry.update(frame_record(None) if opposite else image_frame_record(item.full_stack))
+        # The axes that run the other way round since while the values stayed
+        # (SetScale): the windows show the images mirrored along them.
+        turned = reversed_axes(replaced.full_stack, stack) if replaced is not None else []
+        before = replaced.full_stack.data if turned else None
+        stayed = turned and before.shape == stack.data.shape and np.array_equal(
+            before, stack.data, equal_nan=before.dtype.kind in "fc"
+        )
+        record["reversed_axes"] = turned if stayed else []
 
     def _provenance_attrs(
         self,

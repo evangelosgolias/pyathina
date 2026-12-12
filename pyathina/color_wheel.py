@@ -8,11 +8,11 @@ the span from the first to the last value is one period. For -90…90 the
 period is 180°, so every color appears twice, on opposite sides, as an
 axis (θ and θ + 180°) should; for 0…360 it appears once.
 
-That is the image frame: the map's angles are directions on the image. A
-map of lab angles shown on the image as the camera took it (frame
-``"camera"``) is mirrored and turned by FoVRot against the lab: a value φ
-lies along the direction FoVRot − φ, so the wheel shows at each direction ψ
-the color of FoVRot − ψ.
+The wheel's **rotation** turns it counter-clockwise: a value φ then shows at
+φ + rotation, for a map whose 0° is not to the right. (A wheel of athina 1.25
+to 1.33 can be mirrored too, for lab angles on the image as the camera took
+it, frame ``"camera"``: a value φ shows at FoVRot − φ. Such wheels still draw
+so; Fit XMLD map turns the images to the lab now, so no new ones are made.)
 """
 
 from __future__ import annotations
@@ -43,23 +43,30 @@ def direction_values(
     directions: np.ndarray,
     first: float,
     last: float,
-    frame: str = "image",
-    fov_rotation: float = 0.0,
+    rotation: float = 0.0,
+    mirrored: bool = False,
 ) -> np.ndarray:
     """The value shown at each screen direction (degrees, anticlockwise
-    from the right), folded into ``first``…``last``: the direction itself
-    in the image frame, FoVRot − direction in the camera frame."""
-    directions = np.asarray(directions, dtype=np.float64)
-    if frame == "camera":
-        directions = float(fov_rotation) - directions
-    return wheel_values(directions, first, last)
+    from the right), folded into ``first``…``last``: the direction itself on
+    a wheel that is not turned."""
+    directions = np.asarray(directions, dtype=np.float64) - float(rotation)
+    return wheel_values(-directions if mirrored else directions, first, last)
 
 
-def value_directions(value: float, frame: str = "image", fov_rotation: float = 0.0) -> float:
+def value_directions(value: float, rotation: float = 0.0, mirrored: bool = False) -> float:
     """The screen direction (degrees, anticlockwise from the right) of a
-    value: the inverse of direction_values (and the same mirror: a
-    direction's value's direction is the direction)."""
-    return float(fov_rotation) - float(value) if frame == "camera" else float(value)
+    value: the inverse of direction_values."""
+    return float(rotation) + (-float(value) if mirrored else float(value))
+
+
+def wheel_turn(record: dict) -> tuple[float, bool]:
+    """(rotation, mirrored) of a saved wheel: its ``"rotation"``, and for a
+    wheel of lab angles on the camera's image (athina 1.25 to 1.33) the
+    mirror and its FoVRot."""
+    rotation = float(record.get("rotation", 0.0))
+    if record.get("frame") == "camera":
+        return rotation + float(record.get("fov_rotation", 0.0)), True
+    return rotation, False
 
 
 def check_wheel_range(first: float, last: float) -> None:
@@ -97,13 +104,13 @@ def render_wheel(
     first: float,
     last: float,
     colors: Callable[[np.ndarray], np.ndarray],
-    frame: str = "image",
-    fov_rotation: float = 0.0,
+    rotation: float = 0.0,
+    mirrored: bool = False,
 ) -> QImage:
     """The wheel for ``first``…``last``, ``radius`` screen pixels, as an
     RGBA image drawn at a few times that size (transparent outside the
-    circle); ``colors`` gives the RGB (uint8) of values; ``frame`` and
-    ``fov_rotation`` as for direction_values."""
+    circle); ``colors`` gives the RGB (uint8) of values; ``rotation`` and
+    ``mirrored`` as for direction_values."""
     across = 2.0 * float(radius)
     scale = max(1.0, min(float(_RENDER_SCALE), _MAX_RENDER / max(across, 1.0)))
     n = max(2, int(round(across * scale)))
@@ -111,7 +118,7 @@ def render_wheel(
     dx = x - n / 2.0
     dy = n / 2.0 - y
     directions = np.degrees(np.arctan2(dy, dx))
-    rgb = colors(direction_values(directions, first, last, frame, fov_rotation))
+    rgb = colors(direction_values(directions, first, last, rotation, mirrored))
     distance = np.hypot(dx, dy)
     # Anti-aliased rim: alpha falls off over the last pixel.
     alpha = np.clip(n / 2.0 - distance, 0.0, 1.0)

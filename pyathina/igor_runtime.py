@@ -33,6 +33,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import ExperimentItem
+from pyathina.image_operations import rearrange_layers
 from pyathina.igor_syntax import (
     STAR,
     Assign,
@@ -2156,7 +2157,11 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
         coords[dim] = xr.DataArray(
             offset + delta * np.arange(size, dtype=np.float64), dims=(dim,), attrs=attrs
         )
-    return xr.DataArray(values, dims=dims_names, coords=coords, attrs=dict(data.attrs), name=data.name)
+    attrs = dict(data.attrs)
+    if "z" in data.dims and "z" in dims_names and data.sizes["z"] != values.shape[dims_names.index("z")]:
+        # Another number of layers: the names of the old ones are no use.
+        attrs = rearrange_layers(attrs, None, n_images=data.sizes["z"])
+    return xr.DataArray(values, dims=dims_names, coords=coords, attrs=attrs, name=data.name)
 
 
 # ------------------------------------------------------------ operations

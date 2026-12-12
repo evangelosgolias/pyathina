@@ -122,7 +122,9 @@ from pyathina.image_operations import (
     fft_magnitude_stack,
     insert_stack_data,
     keep_every_layer_marks,
+    layer_images,
     layer_labels,
+    layers_known,
     parse_layer_selection,
     parse_remove_selection,
     remove_background,
@@ -136,6 +138,7 @@ from pyathina.image_operations import (
     rgb_stack_to_grayscale,
     rotate_axes,
     angle_period,
+    fov_rotation_from_metadata,
     interpolation_for,
     is_angle_map,
     period_text,
@@ -146,6 +149,16 @@ from pyathina.image_operations import (
     threshold_image_stack,
 )
 from pyathina.image_export import export_image_item
+from pyathina.image_frame import (
+    NEGLIGIBLE_TURN,
+    common_frame,
+    frame_record,
+    image_frame,
+    image_frame_record,
+    reversed_axes,
+    settled_frame,
+    turn_to_lab,
+)
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
@@ -5056,6 +5069,8 @@ class MainWindow(
                 axis_ranges=ranges,
                 axis_labels=labels,
                 axis_units=units,
+                # Shown mirrored along these since.
+                reversed_axes=reversed_axes(item.full_stack, scaled_stack),
             )
             # The drawing and the marks stay on their pixels.
             old_xy = self._stack_xy_values(item.full_stack)
@@ -5228,14 +5243,14 @@ class MainWindow(
         )
         if backup_window is not None:
             backup_window.close()
-        display = self.stack_display_windows.get(source.item_id)
-        if display is not None:
+        for display in self._stack_displays_for_item(source.item_id):
             display.set_stack(source.stack, source.name)
             display.set_frame(display.current_index)
             display._update_visible_contrast(force=True)
             display.viewer.show_crosshair(False, reset_position=False)
             display.viewer.set_anchor_marker(None)
             display.viewer.set_linear_reference(None)
+        display = self.stack_display_windows.get(source.item_id)
         self._manual_drift_states.pop(source.item_id, None)
         self._refresh_browser(select_id=source.item_id)
         if self.active_window_id == source.item_id and display is not None:
@@ -5609,10 +5624,13 @@ class MainWindow(
             )
             return
         try:
+            # The chunks share one z axis, and the names of the layers: every
+            # chunk is turned over, or the others' layers would be mislabelled.
             result = self._per_chunk(
                 item,
                 lambda stack: reverse_stack(stack, source_name=item.name),
                 in_place=True,
+                all_chunks=True,
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Flip stack", str(exc))
@@ -5625,17 +5643,9 @@ class MainWindow(
             source_layers=list(range(item.stack.n_images)),
             result_layers=list(range(item.stack.n_images - 1, -1, -1)),
         )
-        item = self.experiment.update_stack(
-            item.item_id,
-            result,
-            update_name=False,
-        )
-        item.kind = "processed"
-        display.set_stack(item.stack, item.name)
-        self._refresh_browser(select_id=item.item_id)
-        self._sync_processing_target()
+        self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Reversed the layer order of {item.name}."
+            f"Reversed the layer order of {'every chunk of ' if item.is_4d else ''}{item.name}."
         )
 
     def rotate_active_axes(self) -> None:
@@ -5675,10 +5685,12 @@ class MainWindow(
             if key in item.stack.data_array.attrs
         }
         try:
+            # Every chunk: they share the axes.
             result = self._per_chunk(
                 item,
                 lambda stack: rotate_axes(stack, permutation),
                 in_place=True,
+                all_chunks=True,
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Rotate axes", str(exc))
@@ -5720,8 +5732,18 @@ class MainWindow(
             rotations.append(angle)
             return rotated
 
+        frame = image_frame(item.stack)
+        to_lab = False
         try:
-            result = self._per_chunk(item, rotate, in_place=True)
+            # Nothing to ask without one, or when the chunks of 4D data differ.
+            fov_rotation = fov_rotation_from_metadata(item.full_stack)
+            # What would be left to the lab after the command: nothing, for
+            # an image that lies as the camera took it.
+            left = None if frame is None else turn_to_lab(frame.then(fov_rotation, flip_y=True), fov_rotation)
+            to_lab = left is not None and not left[1] and abs(left[0]) < NEGLIGIBLE_TURN
+            if not to_lab and not self._turn_again(item, left):
+                return
+            result = self._per_chunk(item, rotate, in_place=True, all_chunks=True)
             applied_rotation = rotations[0]
         except ValueError as exc:
             QMessageBox.warning(
@@ -5736,6 +5758,7 @@ class MainWindow(
             item,
             "rotate_image_from_metadata",
             function_name="rotate_image_from_metadata",
+            turned_as_seen=True,
             metadata_key="FoVRot / FOV Rotation",
             metadata_rotation_degrees=metadata_rotation,
             applied_rotation_degrees=applied_rotation,
@@ -5773,9 +5796,33 @@ class MainWindow(
         self._replace_active_processed_stack(item, display, result)
         angles = " (a map of angles: each pixel its nearest pixel's angle)" if is_angle_map(item.stack) else ""
         self.statusBar().showMessage(
-            f"Flipped Y and rotated {item.name} by "
-            f"{applied_rotation:g} degrees from FoVRot metadata{angles}."
+            f"Turned {item.name} {'to the lab' if to_lab else 'by its FoVRot'}: vertical axis "
+            f"flipped, then turned {metadata_rotation:g}° counter-clockwise{angles}."
         )
+
+    def _turn_again(self, item: ExperimentItem, left: tuple[float, bool] | None) -> bool:
+        """Ask before Rotate by FoVRot turns an image that does not lie as
+        the camera took it, so that it would not end in the lab: ``left`` is
+        what would be left to it (turn_to_lab), None when the history does
+        not say how the image lies."""
+        if left is None:
+            what, then = f"The history of {item.name} does not say how its images lie.", ""
+        elif left[1]:
+            # It is on the lab's side now (a stack Fit XMLD map turned, its
+            # maps) and would go back to the camera's.
+            what, then = f"{item.name} was turned already.", " An image that is in the lab would leave it."
+        else:
+            missed = f"{round(abs(left[0]), 2) + 0.0:g}"
+            what, then = f"{item.name} was rotated before.", f" This one would miss the lab by {missed}°."
+        answer = QMessageBox.question(
+            self,
+            "Turned already",
+            f"{what}\n\nRotate by FoVRot is for images as the camera took them."
+            f"{then} Turn it anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _active_measurement_window(self) -> StackDisplayWindow | None:
         context = self._active_context(complex_ok=True)
@@ -6657,6 +6704,7 @@ class MainWindow(
                 mask = display.viewer.selection_mask()
         metadata = source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
         metadata["snapshot_attrs"] = deepcopy(dict(item.stack.data_array.attrs))
+        metadata.update(image_frame_record(item.stack))
         window = SpectralPCAWindow(
             item.item_id, item.stack, source_metadata=metadata,
             selection_mask=mask, selection_geometry=geometry, parent=self,
@@ -7115,6 +7163,7 @@ class MainWindow(
                 item,
                 lambda stack: rotate_stack(stack, angle, flip_y=flip_y),
                 in_place=in_place,
+                all_chunks=True if in_place else None,
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot rotate image", str(exc))
@@ -7124,6 +7173,7 @@ class MainWindow(
             item,
             "rotate_image",
             function_name="rotate_stack",
+            turned_as_seen=True,
             angle_degrees_counterclockwise=float(angle),
             vertical_flip=bool(flip_y),
             interpolation=interpolation_for(item.stack),
@@ -7350,7 +7400,11 @@ class MainWindow(
             )
             additions.append(candidate.stack)
             added_labels.extend(labels)
-            added_sources.extend(sources)
+            lie = image_frame_record(candidate.stack)
+            added_sources.extend({**source, **lie} for source in sources)
+        # The stack's own metadata of its images goes with the insertion.
+        lie = image_frame_record(target.stack)
+        target_sources = [{**lie, **source} for source in target_sources]
         combined_labels = [
             *target_labels[:insertion_index],
             *added_labels,
@@ -7383,6 +7437,8 @@ class MainWindow(
                 candidate.item_id for candidate in selected
             ],
             inserted_names=added_labels,
+            # How all the images lie now, or that they do not lie alike.
+            **image_frame_record(target.stack, *additions),
         )
         self._replace_active_processed_stack(target, display, result)
         self.statusBar().showMessage(
@@ -7437,42 +7493,53 @@ class MainWindow(
         for target_id, layer_assignments in assignments.items():
             target = self.experiment.get(target_id)
             assert target is not None and target.stack is not None
+            whole = target.full_stack
             dtype = np.result_type(
-                target.stack.data.dtype,
+                whole.data.dtype,
                 stack_item.stack.data.dtype,
             )
-            data = np.asarray(target.stack.data, dtype=dtype).copy()
-            for source_layer, target_layer in layer_assignments:
-                data[target_layer] = stack_item.stack.data[source_layer]
+            data = np.asarray(whole.data, dtype=dtype).copy()
+            layers = stack_item.stack.along(whole).data
+            for source_layer, place in layer_assignments:
+                data[place] = layers[source_layer]
             # A new array of that type (complex layers into a real source):
             # the source's axes and metadata stay.
             result = ImageStack.from_xarray(
-                target.stack.data_array.copy(deep=True, data=data),
-                name=target.stack.name,
-                source_path=target.stack.source_path,
+                whole.data_array.copy(deep=True, data=data),
+                name=whole.name,
+                source_path=whole.source_path,
             )
+            chunks = sorted({place[0] for _layer, place in layer_assignments}) if whole.is_4d else []
+            # The layers written lie as the stack did; with others left, all
+            # must lie alike to be known.
+            frames = [settled_frame(stack_item.stack)]
+            if len(layer_assignments) < target.stack.n_images * max(1, len(chunks)):
+                frames.append(settled_frame(whole))
             self._record_image_operation(
                 result,
                 stack_item,
                 "unpack_to_source",
                 function_name="unpack_to_source",
+                **frame_record(common_frame(frames)),
+                **({"chunks": chunks} if chunks else {}),
                 target_item_id=target.item_id,
                 layer_mapping=[
                     {
                         "stack_layer": source_layer,
-                        "target_layer": target_layer,
+                        "target_layer": place[-1],
+                        **({"target_chunk": place[0]} if chunks else {}),
                     }
-                    for source_layer, target_layer in layer_assignments
+                    for source_layer, place in layer_assignments
                 ],
             )
             updated = self.experiment.update_stack(
                 target.item_id,
                 result,
                 update_name=False,
+                whole=True,
             )
             updated.kind = "processed"
-            window = self.stack_display_windows.get(updated.item_id)
-            if window is not None:
+            for window in self._stack_displays_for_item(updated.item_id):
                 window.set_stack(updated.stack, updated.name)
         self._refresh_browser(select_id=stack_item.item_id)
         self._sync_processing_target()
@@ -7484,9 +7551,16 @@ class MainWindow(
     def _validated_unpack_assignments(
         self,
         stack_item: ExperimentItem,
-    ) -> dict[str, list[tuple[int, int]]]:
+    ) -> dict[str, list[tuple[int, tuple[int, ...]]]]:
+        """For every source dataset, the layers of the stack it gets and
+        where they go: (layer,), or (chunk, layer) of 4D data."""
         assert stack_item.stack is not None
         attrs = stack_item.stack.data_array.attrs
+        if not layers_known(attrs):
+            raise ValueError(
+                f"athina cannot tell which images the layers of {stack_item.name} are: it is, or was "
+                "made from, 4D data, or a console command may have moved its layers."
+            )
         labels = attrs.get(STACKED_IMAGES_METADATA_KEY)
         if not isinstance(labels, (list, tuple)):
             raise ValueError("StackedImages metadata is missing.")
@@ -7506,8 +7580,8 @@ class MainWindow(
                 labels,
             )
 
-        assignments: dict[str, list[tuple[int, int]]] = {}
-        used_targets: set[tuple[str, int]] = set()
+        assignments: dict[str, list[tuple[int, tuple[int, ...]]]] = {}
+        used_targets: set[tuple[str, tuple[int, ...]]] = set()
         for stack_layer, (label, source) in enumerate(
             zip(labels, sources)
         ):
@@ -7528,7 +7602,13 @@ class MainWindow(
                     f"Layer {stack_layer} refers to an invalid source layer "
                     f"in '{target.name}'."
                 )
-            target_key = (target.item_id, target_layer)
+            chunk = source.get("source_chunk")
+            if (chunk is not None) != target.is_4d or not 0 <= int(chunk or 0) < target.full_stack.n_chunks:
+                raise ValueError(
+                    f"athina cannot tell which chunk of '{target.name}' layer {stack_layer} came from."
+                )
+            place = (int(chunk), target_layer) if target.is_4d else (target_layer,)
+            target_key = (target.item_id, place)
             if target_key in used_targets:
                 raise ValueError(
                     f"More than one stack layer points to "
@@ -7546,7 +7626,7 @@ class MainWindow(
                     "dimensions."
                 )
             assignments.setdefault(target.item_id, []).append(
-                (stack_layer, target_layer)
+                (stack_layer, place)
             )
         return assignments
 
@@ -7779,15 +7859,7 @@ class MainWindow(
             removed_layers=list(indices),
             removed_layer_names=removed_names,
         )
-        item = self.experiment.update_stack(
-            item.item_id,
-            result,
-            update_name=False,
-        )
-        item.kind = "processed"
-        display.set_stack(item.stack, item.name)
-        self._refresh_browser(select_id=item.item_id)
-        self._sync_processing_target()
+        self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Removed {len(indices)} layer(s) from {item.name}."
         )
@@ -7998,6 +8070,17 @@ class MainWindow(
     ) -> None:
         function_name = str(details.pop("function_name", operation))
         source_record = details.pop("source_record", None)
+        if source_record is None:
+            source_record = source_metadata(
+                source_item,
+                data_browser_path=self.experiment.item_path(source_item.item_id),
+            )
+        images = source_item.stack
+        if source_item.is_4d:
+            # Which chunks of the 4D source the operation used.
+            shown = [int(source_item.current_chunk)]
+            if details.setdefault("chunks", "all" if stack.is_4d else shown) != shown:
+                images = source_item.full_stack
         attrs = append_operation_name(
             dict(stack.data_array.attrs),
             function_name,
@@ -8012,21 +8095,15 @@ class MainWindow(
             {
                 "operation": str(operation),
                 "function": function_name,
-                "source": deepcopy(source_record) if source_record is not None else source_metadata(
-                    source_item,
-                    data_browser_path=self.experiment.item_path(
-                        source_item.item_id
-                    ),
-                ),
+                # With how its images lay, which the result's metadata may
+                # not say (pyathina.image_frame).
+                "source": {
+                    **image_frame_record(images),
+                    **deepcopy(source_record),
+                },
                 **details,
             }
         )
-        if source_item.is_4d:
-            # Which chunks of the 4D source the operation used.
-            history[-1].setdefault(
-                "chunks",
-                "all" if stack.is_4d else [int(source_item.current_chunk)],
-            )
         attrs[IMAGE_OPERATIONS_METADATA_KEY] = history
         stack.data_array.attrs = attrs
 
@@ -8109,25 +8186,27 @@ class MainWindow(
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Calculate XMC(L)D", str(exc))
             return True
+        w1, w2 = (
+            self._xmcd_layer_details(source, [layer]) for layer in (0, 1)
+        )
         self._record_image_operation(
             result,
             source,
             "two_layer_xmcd",
             function_name="calculate_averaged_xmcd",
             formula="(w1-w2)/(w1+w2)",
-            w1=self._xmcd_layer_details(source.stack, [0]),
-            w2=self._xmcd_layer_details(source.stack, [1]),
+            w1=w1,
+            w2=w2,
             source_layer_count=source.stack.n_images,
+            source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
         )
         saved = self._save_derived_image(
             result,
             name=result_name,
             kind="xmcd",
         )
-        self.statusBar().showMessage(
-            f"Calculated XMCD of {source.name} (layer 0 - layer 1) "
-            f"as {saved.name}."
-        )
+        images = "" if result.is_4d else f": w1 = {w1['images'][0]}, w2 = {w2['images'][0]}"
+        self.statusBar().showMessage(f"Calculated XMCD of {source.name} as {saved.name}{images}.")
         return True
 
     def segment_active_domains(self) -> None:
@@ -8602,10 +8681,19 @@ class MainWindow(
 
     @staticmethod
     def _xmcd_layer_details(
-        stack: ImageStack,
+        source: ExperimentItem,
         indices: list[int],
     ) -> dict:
+        """w1 or w2 of an XMC(L)D calculated within the stack ``source``:
+        the image it is, or those averaged, by name and by where they came
+        from (when the stack says), and their layers."""
+        stack = source.stack
+        assert stack is not None
+        named = layer_images(stack, source_name=source.name)
+        paths = [named[index][1] for index in indices]
         return {
+            "images": [named[index][0] for index in indices],
+            **({"paths": paths} if any(paths) else {}),
             "indices": [int(index) for index in indices],
             "z_values": [
                 float(stack.z_value(index)) for index in indices
@@ -8644,8 +8732,9 @@ class MainWindow(
             function_name="calculate_averaged_xmcd",
             formula="(mean(w1)-mean(w2))/(mean(w1)+mean(w2))",
             split_method="sequential_array_split",
-            w1=self._xmcd_layer_details(source.stack, w1_indices),
-            w2=self._xmcd_layer_details(source.stack, w2_indices),
+            w1=self._xmcd_layer_details(source, w1_indices),
+            w2=self._xmcd_layer_details(source, w2_indices),
+            source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
             overlap_indices=[],
             source_layer_count=source.stack.n_images,
         )
@@ -8710,8 +8799,9 @@ class MainWindow(
                 else "disjoint_without_replacement"
             ),
             random_seed=int(seed),
-            w1=self._xmcd_layer_details(source.stack, w1_indices),
-            w2=self._xmcd_layer_details(source.stack, w2_indices),
+            w1=self._xmcd_layer_details(source, w1_indices),
+            w2=self._xmcd_layer_details(source, w2_indices),
+            source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
             overlap_indices=overlap,
             overlap_count=len(overlap),
             source_layer_count=source.stack.n_images,
@@ -8786,6 +8876,9 @@ class MainWindow(
             formula="(w1-w2)/(w1+w2)",
             pair_count=int(pair_count),
             pair_metadata_key=XMCD_COMBINATION_PAIRS_METADATA_KEY,
+            # The images by layer: each pair keeps the layers of w1 and w2.
+            layers=self._xmcd_layer_details(source, list(range(source.stack.n_images))),
+            source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
         )
         saved = self._save_derived_image(
             result,
@@ -9157,11 +9250,16 @@ class MainWindow(
             return None
         return w1_item, w2_item
 
-    def _xmcd_source_metadata(self, item: ExperimentItem) -> dict:
-        return source_metadata(
-            item,
-            data_browser_path=self.experiment.item_path(item.item_id),
-        )
+    def _xmcd_source_metadata(self, item: ExperimentItem, *, every_chunk: bool = False) -> dict:
+        """The record of w1 or w2, with how its images lie: the result has
+        none of their metadata, and Fit XMLD map asks for the FoVRot."""
+        return {
+            **source_metadata(
+                item,
+                data_browser_path=self.experiment.item_path(item.item_id),
+            ),
+            **image_frame_record(item.full_stack if every_chunk else item.stack),
+        }
 
     @staticmethod
     def _record_xmcd_operation(
@@ -12395,8 +12493,13 @@ class MainWindow(
             items[0],
             "combine_stacks",
             function_name="combine_stacks",
+            # Each with how its images lie, as the chunks' history is the
+            # first stack's.
             sources=[
-                source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
+                {
+                    **source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id)),
+                    **image_frame_record(item.stack),
+                }
                 for item in items
             ],
             chunks="all",

@@ -393,6 +393,11 @@ def _summarize_metadata_value(value):
     return value
 
 
+def _ends(values) -> dict:
+    """The first and the last value of an axis; none for one without points."""
+    return {"start": compact_number(values[0]), "stop": compact_number(values[-1])} if len(values) else {}
+
+
 def _metadata_dict(item: ExperimentItem) -> dict:
     """Everything recorded about a dataset, as shown by Show metadata."""
     if item.profile is not None:
@@ -411,8 +416,7 @@ def _metadata_dict(item: ExperimentItem) -> dict:
             ),
             "coordinates": {
                 dim: {
-                    "start": compact_number(data_array.coords[dim].values[0]),
-                    "stop": compact_number(data_array.coords[dim].values[-1]),
+                    **_ends(data_array.coords[dim].values),
                     "size": int(data_array.coords[dim].size),
                     "attrs": dict(data_array.coords[dim].attrs),
                 }
@@ -440,8 +444,7 @@ def _metadata_dict(item: ExperimentItem) -> dict:
         ),
         "coordinates": {
             axis: {
-                "start": compact_number(da.coords[axis].values[0]),
-                "stop": compact_number(da.coords[axis].values[-1]),
+                **_ends(da.coords[axis].values),
                 "size": int(da.coords[axis].size),
                 "attrs": dict(da.coords[axis].attrs),
             }
@@ -491,8 +494,14 @@ def _history_text(item: ExperimentItem) -> str:
                 if function_name and function_name != name
                 else ""
             )
+            # The dataset it was made from, when that is another one.
+            source = operation.get("source")
+            made_from = ""
+            if isinstance(source, dict) and source.get("item_id") not in (None, item.item_id):
+                made_from = str(source.get("data_browser_path") or source.get("name") or "")
             lines.append(
                 f"{index}. {name or 'operation'}{function_suffix}"
+                + (f" of {made_from}" if made_from else "")
             )
             details = {
                 key: value

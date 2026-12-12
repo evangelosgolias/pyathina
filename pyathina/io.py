@@ -1568,6 +1568,10 @@ def load_stacks_from_files(
         "source_format": "multi_file_stack",
         "source_files": [str(path) for path in ordered_paths],
         "source_stack_names": [stack.name for stack in stacks],
+        # The file of every layer.
+        "LoadedData": list(enumerate(
+            str(path) for path, stack in zip(ordered_paths, stacks) for _layer in range(stack.n_images)
+        )),
         "source_metadata": [dict(stack.data_array.attrs) for stack in stacks],
         "user_metadata": {},
     }

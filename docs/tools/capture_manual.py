@@ -16,12 +16,14 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import h5py
 import numpy as np
+import pyqtgraph as pg
 import xarray as xr
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
@@ -788,7 +790,7 @@ for shift in (0.4, 0.0, -0.4):  # more of the 45° domains layer by layer
     phase_layers.append((phase + 90.0) % 180.0 - 90.0)
 phase_stack = calibrated(
     np.asarray(phase_layers, dtype=np.float32),
-    "xmld_phase",
+    "xmld_angle",
     z=np.array([1.6, 5.0, 10.0]),
     z_label="Thickness",
     z_units="nm",
@@ -867,6 +869,192 @@ capture_beside(
 arrow_dialog.close()
 amplitude_display.close()
 experiment.remove(amplitude_id)
+window._refresh_browser()
+
+# ------------------------------------------------------------ 15c XMLD map
+# A ring of six domains, brightest with the light along their edge, as the
+# camera takes it: the lab with its vertical axis flipped, then turned by
+# FoVRot. The fit turns the stack back (as Rotate by FoVRot) and runs there.
+from pyathina.operation_dialogs import XMLDFitDialog  # noqa: E402
+from pyathina.xmld import (  # noqa: E402
+    DEFAULT_XMLD_FIT_FUNCTION,
+    XMLDInteractiveFitWindow,
+    fit_xmld_map,
+)
+
+LIGHT = np.arange(-90.0, 91.0, 15.0)
+XMLD_SIZE, XMLD_FOV_ROTATION = 220, 25.0
+
+
+def seen_from(rows: int, columns: int):
+    """x to the right and up, in pixels from the image's centre."""
+    row, column = np.mgrid[0:rows, 0:columns]
+    return column - (columns - 1) / 2.0, (rows - 1) / 2.0 - row
+
+
+def lab_sample(right, up):
+    """(on the ring, direction of its edge, on the dust particle) in the lab."""
+    directions = 60.0 * np.arange(6)
+    normals = np.deg2rad(directions + 90.0)
+    reach = np.stack([right * np.cos(t) + up * np.sin(t) for t in normals])
+    size = reach.max(axis=0)
+    dust = (right - 64) ** 2 + (up - 62) ** 2 < 8**2
+    return (size > 44) & (size < 74), directions[reach.argmax(axis=0)], dust
+
+
+def xmld_stack(data, name, **attrs):
+    pixels = [np.arange(n) * 0.02 for n in data.shape]
+    da = xr.DataArray(
+        data.astype(np.float32),
+        dims=("z", "y", "x"),
+        coords={"z": LIGHT[: data.shape[0]], "y": pixels[1], "x": pixels[2]},
+        attrs=attrs,
+    )
+    for axis, label, unit in (("x", "X", "µm"), ("y", "Y", "µm"), ("z", "Light angle", "deg")):
+        da.coords[axis].attrs.update(long_name=label, units=unit)
+    return ImageStack.from_xarray(da, name=name)
+
+
+rng = np.random.default_rng(3)
+right, up = seen_from(XMLD_SIZE, XMLD_SIZE)
+turn = np.deg2rad(-XMLD_FOV_ROTATION)
+ring, edge, dust = lab_sample(
+    right * np.cos(turn) - up * np.sin(turn), -(right * np.sin(turn) + up * np.cos(turn))
+)
+xmld_data = (
+    100.0
+    + np.where(ring, 14.0, 0.0) * np.cos(2.0 * np.deg2rad(LIGHT[:, None, None] - edge))
+    + 30.0 * dust
+    + rng.normal(0.0, 1.5, (LIGHT.size, XMLD_SIZE, XMLD_SIZE))
+)
+before_xmld = {item.item_id for item in experiment.items()}
+xmld_windows = []
+for name in ("camera", "lab"):
+    item_id = window.add_stack_to_experiment(
+        xmld_stack(xmld_data, f"XMLD_{name}", FoVRot=XMLD_FOV_ROTATION)
+    )
+    window.display_experiment_item(item_id)
+    shown = window.stack_display_windows[item_id]
+    shown.resize(380, 460)
+    if name == "lab":
+        window._set_active_window(item_id, shown)
+        window.rotate_active_image_from_metadata()
+        lab_stack = experiment.get(item_id).stack
+    shown.set_frame(int(np.argmin(np.abs(LIGHT))))  # the light at 0°
+    shown.viewer.hist.setLevels(80.0, 135.0)
+    shown.viewer.plot.autoRange()
+    xmld_windows.append(shown)
+xmld_fit = fit_xmld_map(np.asarray(lab_stack.data), np.deg2rad(LIGHT))
+on_ring, _edge, _dust = lab_sample(*seen_from(*lab_stack.shape2d))
+xmld_angles = np.where(on_ring, np.rad2deg(xmld_fit.coefficients[2]), np.nan)
+angle_stack = ImageStack.from_xarray(
+    xr.DataArray(
+        xmld_angles[np.newaxis],
+        dims=("z", "y", "x"),
+        coords={"z": [0.0], "y": lab_stack.data_array.coords["y"], "x": lab_stack.data_array.coords["x"]},
+        attrs={"units": "deg"},
+    ),
+    name="XMLD_lab_xmld_angle",
+)
+xmld_angle_id = window.add_stack_to_experiment(angle_stack)
+window.display_experiment_item(xmld_angle_id)
+angle_display = window.stack_display_windows[xmld_angle_id]
+angle_display.resize(380, 460)
+angle_display.viewer.hist.gradient.setColorMap(pg.colormap.get("CET-C6"))
+angle_display.viewer.hist.setLevels(-90.0, 90.0)
+angle_display.viewer.drawing_layer.add_color_wheel(-90.0, 90.0)
+angle_display.viewer.drawing_layer.clear_selection()
+window._set_active_window(xmld_angle_id, angle_display)
+window.open_arrow_map_dialog()
+xmld_arrows = window._arrow_map_dialog_for(angle_display)
+window._apply_arrow_map(
+    angle_display,
+    replace(
+        xmld_arrows.settings(), block=18, threshold=0.8, colour_mode="single", colour="#000000"
+    ),
+)
+xmld_arrows.hide()
+xmld_windows.append(angle_display)
+for shown in xmld_windows:  # directions need pixels square on the screen
+    window._set_active_window(shown.item_id, shown)
+    window.run_command("square_image")
+    settle(150)
+capture_beside(
+    "xmld-lab",
+    [shown.viewer for shown in xmld_windows],
+    "The camera's image, the lab, and the angle map",
+    [
+        (0, QPoint(90, 70), "Camera", "With the light at 0°, the bright domains lie 25° off the horizontal."),
+        (1, QPoint(90, 70), "Lab", "Turned to the lab, the same domains lie along the light."),
+        (2, QPoint(90, 70), "Map", "The angle of each domain, as the image shows it: wheel and arrows as they come."),
+    ],
+)
+for shown in xmld_windows:
+    shown.close()
+
+# One pixel: the signal against the light's angle, largest at 30°.
+one_light = np.arange(-90.0, 91.0, 10.0)
+one_pixel = (
+    100.0
+    + 14.0 * np.cos(2.0 * np.deg2rad(one_light - 30.0))
+    + np.random.default_rng(4).normal(0.0, 0.6, one_light.size)
+)[:, None, None] * np.ones((1, 2, 2))
+one_fit = fit_xmld_map(one_pixel, np.deg2rad(one_light))
+pixel_window = XMLDInteractiveFitWindow(
+    ImageStack(one_pixel, name="XMLD_lab"),
+    one_fit,
+    np.deg2rad(one_light),
+    DEFAULT_XMLD_FIT_FUNCTION,
+    source_name="XMLD_lab",
+)
+pixel_window.resize(600, 400)
+pixel_window.show()
+pixel_window.show_pixel(1, 1)
+settle()
+
+
+def pixel_point(angle: float, signal: float) -> QPoint:
+    scene = pixel_window.plot.getPlotItem().vb.mapViewToScene(QPointF(angle, signal))
+    return pixel_window.plot.mapTo(pixel_window, pixel_window.plot.mapFromScene(scene))
+
+
+capture(
+    "xmld-signal",
+    pixel_window,
+    "The signal of one pixel",
+    [
+        (pixel_point(30.0, 110.5), "Largest", "The signal is largest with the light at 30°: the map shows 30° here."),
+        (pixel_point(-60.0, 89.5), "Smallest", "It is smallest 90° away, at −60°."),
+        ((pixel_window.line, QPoint(472, 8)), "Parameters", "K0 the mean, K1 the swing, K2 the angle of the largest signal."),
+    ],
+)
+pixel_window.close()
+
+xmld_dialog = XMLDFitDialog(xmld_stack(xmld_data, "XMLD", FoVRot=XMLD_FOV_ROTATION))
+xmld_dialog.show()
+capture(
+    "xmld-fit",
+    xmld_dialog,
+    "Fit XMLD map",
+    [
+        (xmld_dialog.spin_first_angle, "Light angles", "As they were set, one per layer."),
+        (
+            (xmld_dialog.chk_flip_x, QPoint(xmld_dialog.chk_flip_x.width() + 16, 9)),
+            "To the lab",
+            "FoVRot from the metadata, and the flips: the stack is turned, then fitted.",
+        ),
+        (
+            (xmld_dialog.radio_smallest, QPoint(xmld_dialog.radio_smallest.width() + 16, 9)),
+            "Largest or smallest",
+            "Which of the two angles the map shows.",
+        ),
+        (xmld_dialog.edit_fit_function, "Fit function", "Written by the choice above, or typed; the line under it says what K2 is."),
+    ],
+)
+xmld_dialog.close()
+for item in list(experiment.items()):
+    if item.item_id not in before_xmld:
+        experiment.remove(item.item_id)
 window._refresh_browser()
 
 # ------------------------------------------------------- 16 RGB composite

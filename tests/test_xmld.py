@@ -47,7 +47,8 @@ class XMLDFitTests(unittest.TestCase):
             signal[:, None, None], angles, constraints=_FLOORED_CONSTRAINTS,
             closed_form=False, multiple_initial_values=True,
         )
-        self.assertAlmostEqual(np.rad2deg(exact.coefficients[2, 0, 0]), -49.996133, places=4)
+        # The largest signal at -85.003867° (the sine fit's 45° - K2).
+        self.assertAlmostEqual(np.rad2deg(exact.coefficients[2, 0, 0]), -85.003867, places=4)
         self.assertLessEqual(exact.chi_square[0, 0], iterative.chi_square[0, 0] + 1e-18)
 
     @classmethod
@@ -85,7 +86,7 @@ class XMLDFitTests(unittest.TestCase):
         )
         data = np.stack(
             [
-                offset + amplitude * np.sin(2.0 * (angle + phase))
+                offset + amplitude * np.cos(2.0 * (angle - phase))
                 for angle in angles
             ]
         )
@@ -115,34 +116,42 @@ class XMLDFitTests(unittest.TestCase):
         # K2) fitted from one start ended in a local minimum on about one
         # pixel in ten; the fit now also starts from the exact two-fold fit
         # and reaches the best of 25 starts spread over the phase range.
+        # Until 1.33 that start had the sine's phase, whatever the formula:
+        # of the models with a cosine one pixel in ten missed the best fit.
         rng = np.random.default_rng(31)
         angles = np.deg2rad(np.arange(-90.0, 91.0, 15.0))
-        expression = "K0 + K1*sin(2*(x + K2)) + K3*sin(4*(x + K2))"
-        k = (
-            rng.uniform(0.5, 2, (1, 8, 10)),
-            rng.uniform(0.2, 1, (1, 8, 10)),
-            rng.uniform(-np.pi / 2 + 0.05, np.pi / 2, (1, 8, 10)),
-            rng.uniform(-0.3, 0.3, (1, 8, 10)),
-        )
         x = angles[:, None, None]
-        data = k[0] + k[1] * np.sin(2 * (x + k[2])) + k[3] * np.sin(4 * (x + k[2]))
-        data = data + rng.normal(scale=0.03, size=data.shape)
-        fitted = fit_xmld_map(data, angles, fit_function=expression)
-        reference = fit_xmld_map(
-            data,
-            angles,
-            fit_function=expression,
-            multiple_initial_values=True,
-            initial_guesses=tuple(np.linspace(-np.pi / 2 + 1e-3, np.pi / 2, 25)),
-        )
-        np.testing.assert_allclose(fitted.chi_square, reference.chi_square, rtol=1e-6, atol=1e-12)
+        for expression, sign, wave, offset in (
+            ("K0 + K1*sin(2*(x + K2)) + K3*sin(4*(x + K2))", 1, np.sin, 1),
+            ("K0 + K1*cos(2*(x - K2)) + K3*cos(4*(x - K2))", 1, np.cos, -1),
+            ("K0 - K1*cos(2*(x - K2)) + K3*cos(4*(x - K2))", -1, np.cos, -1),
+        ):
+            k = (
+                rng.uniform(0.5, 2, (1, 8, 10)),
+                rng.uniform(0.2, 1, (1, 8, 10)),
+                rng.uniform(-np.pi / 2 + 0.05, np.pi / 2, (1, 8, 10)),
+                rng.uniform(-0.3, 0.3, (1, 8, 10)),
+            )
+            u = x + offset * k[2]
+            data = k[0] + sign * k[1] * wave(2 * u) + k[3] * wave(4 * u)
+            data = data + rng.normal(scale=0.03, size=data.shape)
+            fitted = fit_xmld_map(data, angles, fit_function=expression)
+            reference = fit_xmld_map(
+                data,
+                angles,
+                fit_function=expression,
+                multiple_initial_values=True,
+                initial_guesses=tuple(np.linspace(-np.pi / 2 + 1e-3, np.pi / 2, 25)),
+            )
+            with self.subTest(expression=expression):
+                np.testing.assert_allclose(fitted.chi_square, reference.chi_square, rtol=1e-6, atol=1e-12)
 
     def test_multiple_initial_values_choose_lowest_chi_square(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 13))
         phase = 0.7
         data = np.stack(
             [
-                np.full((1, 1), 3.0 + 2.0 * np.sin(2.0 * (angle + phase)))
+                np.full((1, 1), 3.0 + 2.0 * np.cos(2.0 * (angle - phase)))
                 for angle in angles
             ]
         )
@@ -168,7 +177,7 @@ class XMLDFitTests(unittest.TestCase):
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
         data = np.stack(
             [
-                np.full((2, 3), 4.0 + 2.0 * np.sin(2.0 * (angle + 0.2)))
+                np.full((2, 3), 4.0 + 2.0 * np.cos(2.0 * (angle - 0.2)))
                 for angle in angles
             ]
         )
@@ -189,7 +198,7 @@ class XMLDFitTests(unittest.TestCase):
             self.assertAlmostEqual(fit_angles[0], angles[0])
             self.assertAlmostEqual(fit_angles[-1], angles[-1])
             np.testing.assert_allclose(
-                fit["fit_values"], k0 + k1 * np.sin(2.0 * (fit_angles + k2))
+                fit["fit_values"], k0 + k1 * np.cos(2.0 * (fit_angles - k2))
             )
             self.assertTrue(fit["success"])
             self.assertEqual(window.data_curve.xData.size, 7)
@@ -199,7 +208,7 @@ class XMLDFitTests(unittest.TestCase):
             self.assertIn(f"K2 = {np.rad2deg(k2):.6g}°", line)
             self.assertIn("χ² = ", line)
             self.assertNotIn("fit failed", line)
-            # Another pixel: the pure sine, phase 0.2 rad.
+            # Another pixel: the pure wave, largest at 0.2 rad.
             window.show_pixel(0, 0)
             self.assertAlmostEqual(
                 window.pixel_fit()["coefficients"]["K2"], 0.2, places=6
@@ -332,7 +341,9 @@ class XMLDClosedFormTests(unittest.TestCase):
         self.assertEqual(result.closed_form_pixels, 4)
 
     def test_default_model_and_constraints(self) -> None:
-        self.assertEqual(DEFAULT_XMLD_FIT_FUNCTION, "K0 + K1*sin(2*(x + K2))")
+        # K2 is the light's angle with the largest signal (the user's
+        # default, 2026-12-12); until 1.33 the sine's phase.
+        self.assertEqual(DEFAULT_XMLD_FIT_FUNCTION, "K0 + K1*cos(2*(x - K2))")
         lower, upper = parse_constraints(
             DEFAULT_XMLD_CONSTRAINTS, ("K0", "K1", "K2")
         )
@@ -348,9 +359,12 @@ class XMLDClosedFormTests(unittest.TestCase):
         data = np.stack(
             [5.0 + 0.8 * np.cos(2.0 * (angle + half_phase)) for angle in angles]
         )
-        # cos(2(x + p)) = sin(2(x + p + pi/4)) = sin(2x + 2p + pi/2)
+        # cos(2(x + p)) = sin(2(x + p + pi/4)) = sin(2x + 2p + pi/2), and
+        # -cos(2(x - k)) for k = pi/2 - p.
         expected = {
-            DEFAULT_XMLD_FIT_FUNCTION: half_phase + np.pi / 4,
+            DEFAULT_XMLD_FIT_FUNCTION: -half_phase,
+            "K0 - K1*cos(2*(x - K2))": np.pi / 2 - half_phase,
+            "K0 + K1*sin(2*(x + K2))": half_phase + np.pi / 4,
             "K0 + K1*cos(2*(x + K2))": half_phase,
             "K0 + K1*sin(2*x + K2)": 2 * half_phase + np.pi / 2,
             "K0 + K1*cos(2*x + K2)": 2 * half_phase,
@@ -365,7 +379,7 @@ class XMLDClosedFormTests(unittest.TestCase):
                 )
                 self.assertEqual(result.closed_form_pixels, 4)
                 np.testing.assert_allclose(result.coefficients[1], 0.8)
-                scale = 2.0 if "(x + K2)" in function else 1.0
+                scale = 2.0 if "2*(x" in function else 1.0
                 np.testing.assert_allclose(
                     np.angle(
                         np.exp(1j * scale * (result.coefficients[2] - phase))
@@ -438,7 +452,8 @@ class XMLDClosedFormTests(unittest.TestCase):
         # offset + a sin(2(x + phase)) = (offset - a) + 2a sin(x + phase + pi/4)^2:
         # K1 = 2a is 0.4 to 6, so K1 < 1 clamps most pixels to the bound.
         data, angles = self._noisy_map(3, 3)
-        data[:, 2, 2] = 5.0  # no angular dependence: K1 sits on the floor
+        data[:, 2, 2] = 5.0
+        data[3, 2, 2] += 1e-9  # hardly any angular dependence: K1 sits on the floor
         exact = self._assert_matches_iterative(
             data,
             angles,
@@ -454,7 +469,13 @@ class XMLDClosedFormTests(unittest.TestCase):
             return _two_fold_model_form(*compile_fit_function(function))
 
         self.assertEqual(
-            form(DEFAULT_XMLD_FIT_FUNCTION), _TwoFoldForm(0.0, 1.0, 2.0, -np.pi / 2)
+            form(DEFAULT_XMLD_FIT_FUNCTION), _TwoFoldForm(0.0, 1.0, -2.0, 0.0)
+        )
+        self.assertEqual(
+            form("K0 - K1*cos(2*(x - K2))"), _TwoFoldForm(0.0, 1.0, -2.0, np.pi)
+        )
+        self.assertEqual(
+            form("K0 + K1*sin(2*(x + K2))"), _TwoFoldForm(0.0, 1.0, 2.0, -np.pi / 2)
         )
         # sin(x + K2)^2 = 1/2 + cos(2x + 2 K2 + pi)/2
         self.assertEqual(
@@ -496,9 +517,9 @@ class XMLDClosedFormTests(unittest.TestCase):
         # K2 in [0, pi] and K0 > 5.1: no equivalent of the free best fit
         # (K0 = 5) is allowed, so every pixel goes to the iterative fitter.
         # 5 + 0.8 sin(x + p)^2 = 5.4 + 0.4 sin(2(x + p - pi/4)), so for
-        # p = -0.3 the default model's start has K2 = p - pi/4 = -1.09 and
-        # the usual start K2 = 0: both at the bound K2 = 0, where the fit
-        # stops. The start in the model's own terms, K2 = p + pi, is inside.
+        # p = -0.3 the usual start and one with the phase p - pi/4 = -1.09
+        # are both at the bound K2 = 0, where the fit stops. The start in the
+        # model's own terms, K2 = p + pi, is inside.
         data, angles, p = self._squared_sine_map()
         data += np.random.default_rng(4).normal(0.0, 0.01, data.shape)
         function = "K0 + K1*sin(x + K2)^2"
@@ -525,7 +546,7 @@ class XMLDClosedFormTests(unittest.TestCase):
         self.assertEqual(result.closed_form_pixels, 0)
 
     def _assert_matches_iterative(
-        self, data, angles, *, skip_curves=(), **kwargs
+        self, data, angles, *, skip_curves=(), left_out=(), **kwargs
     ):
         exact = fit_xmld_map(data, angles, **kwargs)
         iterative = fit_xmld_map(
@@ -536,11 +557,18 @@ class XMLDClosedFormTests(unittest.TestCase):
             initial_guesses=tuple(np.linspace(-1.5, 1.5, 7)),
             **kwargs,
         )
-        self.assertEqual(exact.closed_form_pixels, data[0].size)
-        self.assertTrue(np.all(exact.success))
+        self.assertEqual(exact.closed_form_pixels, data[0].size - len(left_out))
+        fitted = np.ones(data.shape[1:], dtype=bool)
+        for pixel in left_out:
+            fitted[pixel] = False
+        for result in (exact, iterative):
+            np.testing.assert_array_equal(result.left_out, ~fitted)
+            np.testing.assert_array_equal(result.success, fitted)
+            np.testing.assert_array_equal(np.isfinite(result.coefficients).all(axis=0), fitted)
+            self.assertEqual(result.error_count, 0)
         # Never worse than the iterative optimum, and essentially equal.
         self.assertTrue(
-            np.all(exact.chi_square <= iterative.chi_square * (1 + 1e-7) + 1e-12)
+            np.all((exact.chi_square <= iterative.chi_square * (1 + 1e-7) + 1e-12)[fitted])
         )
         np.testing.assert_allclose(
             exact.chi_square, iterative.chi_square, rtol=1e-5, atol=1e-11
@@ -549,7 +577,7 @@ class XMLDClosedFormTests(unittest.TestCase):
             kwargs.get("fit_function", DEFAULT_XMLD_FIT_FUNCTION)
         )
         for row, column in np.ndindex(data.shape[1:]):
-            if (row, column) in skip_curves:
+            if (row, column) in skip_curves or (row, column) in left_out:
                 continue
             finite = np.isfinite(data[:, row, column])
             np.testing.assert_allclose(
@@ -561,21 +589,20 @@ class XMLDClosedFormTests(unittest.TestCase):
             )
         return exact
 
-    def test_incomplete_and_flat_pixels_are_solved_exactly(self) -> None:
+    def test_incomplete_pixels_are_solved_exactly_and_flat_ones_left_out(self) -> None:
         data, angles = self._noisy_map(3, 3)
         data[4, 1, 1] = np.nan
-        data[:, 2, 2] = 5.0  # no angular dependence: K1 is 0
-        # A flat pixel's phase is not identifiable (every K2 has the same
-        # chi-square), so only its chi-square is compared.
-        exact = self._assert_matches_iterative(
-            data, angles, skip_curves={(2, 2)}
-        )
-        self.assertAlmostEqual(exact.coefficients[1, 2, 2], 0.0, places=12)
-        # With a floor on K1 it sits on the floor.
-        exact = self._assert_matches_iterative(
-            data, angles, skip_curves={(2, 2)}, constraints=_FLOORED_CONSTRAINTS
-        )
-        self.assertAlmostEqual(exact.coefficients[1, 2, 2], 1e-3, places=12)
+        data[:, 2, 2] = 5.0  # no angular dependence: any K2 fits it
+        for constraints in (DEFAULT_XMLD_CONSTRAINTS, _FLOORED_CONSTRAINTS):
+            exact = self._assert_matches_iterative(
+                data, angles, left_out={(2, 2)}, constraints=constraints
+            )
+            self.assertTrue(np.isfinite(exact.coefficients[:, 1, 1]).all())
+        # Hardly changing is still a signal: fitted, with a tiny amplitude.
+        data[3, 2, 2] += 1e-9
+        exact = fit_xmld_map(data, angles)
+        self.assertEqual(exact.left_out_count, 0)
+        self.assertLess(exact.coefficients[1, 2, 2], 1e-8)
 
     def test_weak_contrast_and_missing_samples_match_iterative(self) -> None:
         rng = np.random.default_rng(11)
@@ -606,7 +633,7 @@ class XMLDClosedFormTests(unittest.TestCase):
         amplitude = np.array([[1e-4, 4e-4], [8e-4, 2e-3]])
         phase = np.array([[-1.1, -0.2], [0.5, 1.3]])
         data = np.stack(
-            [1.0 + amplitude * np.sin(2.0 * (angle + phase)) for angle in angles]
+            [1.0 + amplitude * np.cos(2.0 * (angle - phase)) for angle in angles]
         )
         result = fit_xmld_map(data, angles)
         self.assertEqual(result.closed_form_pixels, 4)

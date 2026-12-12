@@ -17,9 +17,8 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
+from pyathina.image_operations import CHUNKS_METADATA_KEY
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
-
-CHUNKS_METADATA_KEY = "pyathina_chunks"
 
 
 class ChunkRunCancelled(ValueError):

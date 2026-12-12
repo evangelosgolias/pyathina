@@ -3,9 +3,10 @@
 A rose plot, one wedge per angular bin, that follows the active image
 window: its layer, its ROI, its colormap and levels. Angles count
 anticlockwise from the right, as on the color wheel, and each wedge has the
-color its direction has on the image (on the image's color wheel, if it has
-one). A series puts one rose per layer, or per dataset, side by side on one
-scale.
+color its angle has on the image (on the image's color wheel, if it has one).
+The rose shows the angles of the map as they are: a wheel's Colorwheel
+rotation does not turn it. A series puts one rose per layer, or per dataset,
+side by side on one scale.
 """
 
 from __future__ import annotations

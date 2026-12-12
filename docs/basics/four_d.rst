@@ -52,9 +52,10 @@ Every stack tool works on 4D data:
   can cancel. Filters, background removal, flattening, thresholds, edges,
   normalising, binning, resampling, XMCD and drift correction all do so.
   Drift correction corrects one chunk after the other.
-* Operations that change the image size (removing layers, rotating axes,
-  rotating from metadata) always run on every chunk: all chunks share one
-  size.
+* What all chunks share is changed in every chunk, whatever the switch says:
+  **Remove**, **Flip stack**, **Rotate axes**, **Rotate by FoVRot** and
+  **Overwrite** in **Rotate image…**. Rotate by FoVRot refuses chunks that
+  differ in FoVRot: split them into stacks first.
 * Interactive windows (FFT filtering, PCA, particle analysis, interactive
   XMCD, XMLD fits, domain segmentation) and **Edit data** work on the chunk
   shown.

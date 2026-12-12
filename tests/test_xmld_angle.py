@@ -1,0 +1,1550 @@
+"""Fit XMLD map in the lab (the user, 2026-12-12: "XMLD map fitting now asks
+for FoVRot", "whether to flip y-axis (default yes)", "whether to flip x-axis
+(default no)", "Then fits the map and colorwheel, and arrows do not need
+rotation"; light angles refer to the lab, and the camera flips the vertical
+axis and turns every image by FoVRot; the largest signal by default; no fit
+of the dead regions a rotation creates). The camera's images here are
+computed from a sample laid out in the lab by those facts alone, with none
+of athina's code."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+import unittest
+import warnings
+from dataclasses import replace
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtWidgets import QMessageBox
+
+from pyathina import xmld
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
+from pyathina.image_frame import (
+    LAB_TURN,
+    Frame,
+    frame_record,
+    image_fov_rotation,
+    image_frame,
+    lie_alike,
+    turn_to_lab,
+)
+from pyathina.image_operations import (
+    angle_period,
+    fov_rotation_from_metadata,
+    rotate_axes,
+    rotate_image_from_metadata,
+    rotate_stack,
+)
+from pyathina.models import ImageStack
+from pyathina.operation_dialogs import XMLDFitDialog
+from pyathina.repeat_processing import check_target, steps_of
+from pyathina.xmld import DEFAULT_XMLD_CONSTRAINTS, compile_fit_function, fit_xmld_map, parse_constraints
+from pyathina.xmld_angle import (
+    LabTurn,
+    empty_corners,
+    fit_record,
+    k2_meaning,
+    k2_note,
+    lab_start,
+    signal_at_k2,
+    value_directions,
+)
+from tests.main_window_case import MainWindowTestCase
+
+LARGEST = "K0 + K1*cos(2*(x - K2))"
+SMALLEST = "K0 - K1*cos(2*(x - K2))"
+SINE = "K0 + K1*sin(2*(x + K2))"  # athina's fit until 1.33
+LIGHT = np.arange(-90.0, 91.0, 15.0)
+# The sample in the lab: a hexagonal ring whose pixels are brightest with the
+# light along its edges, and a disc at one corner, which shows any mirroring.
+EDGES = 12.0 + 60.0 * np.arange(6)
+
+
+def by_hand(angle: float, flips: str = "") -> dict:
+    """The record of Rotate image…"""
+    return {
+        "operation": "rotate_image", "angle_degrees_counterclockwise": angle,
+        "vertical_flip": "y" in flips, "horizontal_flip": "x" in flips,
+    }
+
+
+def apart(a, b):
+    """The angle between two axes, 0 to 90 degrees."""
+    return np.abs((np.asarray(a, dtype=float) - b + 90.0) % 180.0 - 90.0)
+
+
+def seen(rows: int, columns: int):
+    """x to the right and up, in pixels from the image's centre."""
+    row, column = np.mgrid[0:rows, 0:columns]
+    return column - (columns - 1) / 2.0, (rows - 1) / 2.0 - row
+
+
+def sample(x, up):
+    """(on the ring, direction of its edge, on the disc) at points of the lab."""
+    normals = np.deg2rad(EDGES + 90.0)
+    reach = np.stack([x * np.cos(t) + up * np.sin(t) for t in normals])
+    size = reach.max(axis=0)
+    ring = (size > 26) & (size < 46)
+    return ring, EDGES[reach.argmax(axis=0)], (x - 40) ** 2 + (up - 42) ** 2 < 6**2
+
+
+def camera_images(
+    fov_rotation: float, *, flipped: str = "y", size: int = 128, noise: float = 0.1, sign: float = 1.0
+):
+    """What the camera records of the sample, one layer per light angle: the
+    lab with its vertical axis flipped (``flipped`` "x": the horizontal one),
+    then turned by FoVRot (counter-clockwise as seen). So a camera point
+    shows the lab's point found by turning back, then flipping back."""
+    x, up = seen(size, size)
+    t = np.deg2rad(-fov_rotation)
+    x, up = x * np.cos(t) - up * np.sin(t), x * np.sin(t) + up * np.cos(t)
+    ring, edge, disc = sample(x, -up) if flipped == "y" else sample(-x, up)
+    data = 10.0 + sign * np.where(ring, 2.0, 0.0) * np.cos(2.0 * np.deg2rad(LIGHT[:, None, None] - edge)) + 5.0 * disc
+    return data + noise * np.random.default_rng(3).standard_normal(data.shape)
+
+
+def lab_images(rows: int, columns: int):
+    """The same in the lab, without noise."""
+    ring, edge, disc = sample(*seen(rows, columns))
+    return 10.0 + np.where(ring, 2.0, 0.0) * np.cos(2.0 * np.deg2rad(LIGHT[:, None, None] - edge)) + 5.0 * disc
+
+
+def stack_of(data, name, **attrs) -> ImageStack:
+    data = np.asarray(data, dtype=np.float64)
+    coords = {
+        "z": xr.DataArray(
+            LIGHT[: data.shape[0]], dims=("z",), attrs={"units": "deg"}
+        ),
+        "y": np.arange(data.shape[1], dtype=float),
+        "x": np.arange(data.shape[2], dtype=float),
+    }
+    return ImageStack.from_xarray(
+        xr.DataArray(data, dims=("z", "y", "x"), coords=coords, attrs=attrs), name=name
+    )
+
+
+class FormulaTests(unittest.TestCase):
+    """What K2 is, against the curve itself."""
+
+    FORMULAS = {
+        LARGEST: "largest",
+        SMALLEST: "smallest",
+        "K0 + K1*cos(x - K2)^2": "largest",
+        "K0 + K1*sin(x - K2)^2": "smallest",
+        SINE: "",
+        "K0 + K1*cos(2*(x + K2))": "",
+        "K0 + K1*sin(2*(x - K2))": "",
+        "K0 + K1*sin(x + K2)^2": "",
+        "K0 + K1*sin(2*x + K2)": "",
+        "K0 + K1*cos(2*x - K2)": "",
+    }
+
+    def test_k2_is_where_the_curve_is_largest_or_smallest(self) -> None:
+        # Read off each formula's own curve.
+        light = np.arange(-90.0, 90.0, 0.05)
+        rng = np.random.default_rng(5)
+        for formula, signal in self.FORMULAS.items():
+            model, _names = compile_fit_function(formula)
+            for constraints, k1 in ((DEFAULT_XMLD_CONSTRAINTS, 1.3), ("K1 <= 0", -1.3)):
+                said = signal_at_k2(formula, constraints)
+                if k1 < 0:  # the wave turned round
+                    signal_here = {"largest": "smallest", "smallest": "largest", "": ""}[signal]
+                else:
+                    signal_here = signal
+                with self.subTest(formula=formula, constraints=constraints):
+                    self.assertEqual(said, signal_here)
+                    k2s = rng.uniform(-90.0, 90.0, 6)
+                    curves = [model(np.deg2rad(light), [4.0, k1, np.deg2rad(k2)]) for k2 in k2s]
+                    largest = np.array([light[np.argmax(curve)] for curve in curves])
+                    smallest = np.array([light[np.argmin(curve)] for curve in curves])
+                    if said:
+                        at = largest if said == "largest" else smallest
+                        self.assertLess(apart(k2s, at).max(), 0.06)
+                    else:
+                        self.assertGreater(apart(k2s, largest).max(), 1.0)
+                        self.assertGreater(apart(k2s, smallest).max(), 1.0)
+        # K1 of either sign says neither; nor does what is no such wave.
+        self.assertEqual(signal_at_k2(LARGEST, "K2 > -pi/2"), "")
+        for other in ("", "K0 +", "K0 + K1*x", "K0 + K1*cos(2*(x - K2)) + K3*x"):
+            self.assertEqual(signal_at_k2(other), "")
+
+    def test_a_typed_function_is_what_it_says(self) -> None:
+        # Against the formula written out, and many coefficients at once.
+        x = np.linspace(-1.5, 1.5, 13)
+        rows = np.random.default_rng(2).uniform(-2.0, 2.0, (20, 5))
+        for formula, written in (
+            (LARGEST, lambda k: k[0] + k[1] * np.cos(2 * (x - k[2]))),
+            ("k0 + K1*Cos(X - K2)^4 + K3*x", lambda k: k[0] + k[1] * np.cos(x - k[2]) ** 4 + k[3] * x),
+            ("K0*exp(-((x - K1)/K2)^2) + pi*K3 - LOG(abs(K4))",
+             lambda k: k[0] * np.exp(-(((x - k[1]) / k[2]) ** 2)) + np.pi * k[3] - np.log(abs(k[4]))),
+            ("K0 - 2", lambda k: np.float64(k[0] - 2)),
+        ):
+            model, names = compile_fit_function(formula)
+            with self.subTest(formula=formula):
+                together = model.at_each(x, rows)
+                self.assertEqual(together.shape, (20, x.size))
+                for row, values in zip(rows, together):
+                    np.testing.assert_allclose(model(x, row[: len(names)]), written(row), rtol=1e-14)
+                    np.testing.assert_allclose(values, np.broadcast_to(written(row), x.shape), rtol=1e-14)
+
+    def test_the_dialogs_sentence(self) -> None:
+        self.assertEqual(k2_note(LARGEST), "K2 is the light's angle where the signal is largest.")
+        self.assertEqual(k2_note(SMALLEST), "K2 is the light's angle where the signal is smallest.")
+        self.assertEqual(
+            k2_note(SINE), "K2 is not the light's angle here: the signal is largest at 45° − K2."
+        )
+        self.assertIn("largest at K2/2.", k2_note("K0 + K1*cos(2*x - K2)"))
+        self.assertIn("Keep K1 >= 0", k2_note(LARGEST, "K2 > -pi/2"))
+        self.assertEqual(k2_note("K0 +"), "What K2 means is up to this formula.")
+
+    def test_angle_and_phase_maps(self) -> None:
+        def meaning(**record):
+            fit = {
+                "operation": "xmld_map_fit", "fit_id": "f", "output_quantity": "XMLD angle",
+                "fit_function": LARGEST, "constraints": DEFAULT_XMLD_CONSTRAINTS, **record,
+            }
+            return k2_meaning(stack_of(np.zeros((1, 2, 2)), "map", **{HISTORY: [fit]}))
+
+        self.assertEqual(meaning(), "angle")
+        self.assertEqual(meaning(fit_function=SMALLEST), "angle")
+        # Typed in athina 1.33, whose maps were all called phase.
+        self.assertEqual(meaning(output_quantity="XMLD phase"), "angle")
+        self.assertEqual(meaning(output_quantity="XMLD phase", fit_function=SINE), "phase")
+        # Until 1.33 a FoV rotation could be added to the light's angles.
+        self.assertEqual(meaning(output_quantity="XMLD phase", fov_rotation_degrees=13.0), "phase")
+        # What K2 is in these the formula does not say: no claim either way.
+        self.assertEqual(meaning(fit_function="K0 + K1*cos(x - K2)^4"), "")
+        self.assertEqual(meaning(fit_function=LARGEST + " + K3*x"), "")
+        self.assertEqual(meaning(constraints="K2 > -pi/2"), "")
+        self.assertEqual(meaning(output_quantity="XMLD amplitude"), "")
+        self.assertEqual(k2_meaning(stack_of(np.zeros((1, 2, 2)), "other", units="deg")), "")
+
+
+    def test_where_the_values_of_a_map_point_on_its_image(self) -> None:
+        # Only the facts: a lab angle a lies along a on the lab's image, and
+        # along FoVRot - a on the camera's.
+        turn = {"operation": "rotate_image_from_metadata", "metadata_rotation_degrees": 25.0}
+        angles = np.arange(-80.0, 90.0, 10.0)
+        for formula, k2 in (
+            (LARGEST, angles), (SMALLEST, angles), (SINE, 45.0 - angles), ("K0 + K1*cos(2*(x + K2))", -angles),
+        ):
+            for added in (0.0, 13.0):  # to the light's angles, until 1.33
+                for before, after, shown in (
+                    ([turn], [], angles), ([], [], 25.0 - angles), ([], [turn], angles),
+                    ([by_hand(5.0)], [], 30.0 - angles), ([turn], [by_hand(90.0)], angles + 90.0),
+                ):
+                    fit = {
+                        "operation": "xmld_map_fit", "output_quantity": "XMLD phase", "fit_function": formula,
+                        "constraints": DEFAULT_XMLD_CONSTRAINTS, "fov_rotation_degrees": added,
+                        "source": {"snapshot_attrs": {HISTORY: before, "FoVRot": 25.0}},
+                    }
+                    values = stack_of(np.zeros((1, 2, 2)), "map", **{HISTORY: [fit, *after]})
+                    anticlockwise, offset = value_directions(values)
+                    # A fit with the added angle finds K2 that much further.
+                    found = k2 + (added if formula in (LARGEST, SMALLEST) else -added)
+                    drawn = (found if anticlockwise else -found) + offset
+                    with self.subTest(formula=formula, added=added, before=before, after=after):
+                        self.assertLess(apart(drawn, shown).max(), 1e-6)
+        unknown = {"operation": "xmld_map_fit", "output_quantity": "XMLD phase", "fit_function": SINE,
+                   "constraints": DEFAULT_XMLD_CONSTRAINTS, "source": {"snapshot_attrs": {}}}
+        self.assertIsNone(value_directions(stack_of(np.zeros((1, 2, 2)), "map", **{HISTORY: [unknown]})))
+
+
+class TypedTextTests(unittest.TestCase):
+    """Formulas and constraints as they are typed, unfinished ones too."""
+
+    def test_a_trial_step_that_overflows_does_not_end_the_fit(self) -> None:
+        # One pixel ended it, minutes later: KeyError '__import__'.
+        light = np.deg2rad(LIGHT)
+        for formula, at in (("K0 + K1*exp(K2*x)", [0.0, 1.0, 1e4]), ("K0 + K1*ln(x + K2)", [0.0, 1.0, 0.0])):
+            model, _names = compile_fit_function(formula)
+            self.assertFalse(np.isfinite(model(light, np.array(at))).all())
+            self.assertFalse(np.isfinite(model.at_each(light, np.array([at, at]))).all())
+        rng = np.random.default_rng(3)
+        data = 1.0 + 0.1 * np.cos(2.0 * light)[:, None, None] + 0.02 * rng.standard_normal((light.size, 2, 2))
+        result = fit_xmld_map(data, light, fit_function="K0 + K1*cos(2*(x - K2)) + K3*ln(x + K4)", constraints="K1 >= 0")
+        self.assertEqual(result.coefficients.shape, (5, 2, 2))
+
+    def test_unfinished_constraints_are_no_errors(self) -> None:
+        from pyathina.complex_data import ComplexWarning
+
+        # What is typed on the way ("pi/0" of "pi/0.5") opened an error box.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ComplexWarning)  # as athina has it
+            for formula in (LARGEST, "K0 + K1^1.5*cos(2*(x - K2))"):
+                for text in ("K2 <= pi/0.5", "K1 >= 10^400", "K1 >= (-1)^0.5", "K1 >= 2j", "K1 >= None"):
+                    for end in range(len(text) + 1):
+                        with self.subTest(formula=formula, typed=text[:end]):
+                            self.assertTrue(k2_note(formula, text[:end]))
+                            signal_at_k2(formula, text[:end])
+            for text in ("K2 <= pi/0", "K1 >= 10^400", "K1 >= (-1)^0.5", "K1 >= None"):
+                with self.assertRaisesRegex(ValueError, "Invalid numeric constraint value"):
+                    parse_constraints(text, ("K0", "K1", "K2"))
+            # A power that is complex for K1 < 0 is fitted, as no plain wave.
+            light = np.deg2rad(LIGHT)
+            data = (2.0 + 0.5**1.5 * np.cos(2.0 * (light - 0.3)))[:, None, None] * np.ones((1, 1, 2))
+            formula = "K0 + K1^1.5*cos(2*(x - K2))"
+            result = fit_xmld_map(data, light, fit_function=formula)
+            np.testing.assert_allclose(result.coefficients[1], 0.5, atol=1e-3)
+            # Only complex: these pixels cannot be fitted, and it goes on.
+            self.assertEqual(fit_xmld_map(data, light, fit_function=formula, constraints="K1 <= -0.1").error_count, 2)
+
+
+class SameCurveTests(unittest.TestCase):
+    """Which of the K2 that give the same curve a typed function ends in."""
+
+    def test_a_domain_is_not_speckled_by_half_turns(self) -> None:
+        # Without limits on K2 the best of several starts was picked by
+        # rounding: pixels of one domain came out 180° apart.
+        rng = np.random.default_rng(9)
+        light = np.deg2rad(LIGHT)
+        data = 1.0 + 0.1 * np.cos(2.0 * (light - 0.5))[:, None, None] + 0.005 * rng.standard_normal((light.size, 8, 8))
+        result = fit_xmld_map(
+            data, light, fit_function="K0 + K1*cos(2*(x - K2)) + K3*cos(4*(x - K2))", constraints="K1 >= 0",
+        )
+        k2 = np.rad2deg(result.coefficients[2])
+        self.assertLess(np.max(apart(k2, np.rad2deg(0.5))), 10.0)
+        self.assertGreater(np.mean(np.abs(k2 - np.median(k2)) < 90.0), 0.9)
+
+    def test_a_phase_at_one_end_of_its_range_goes_on_from_the_other(self) -> None:
+        # One pixel in about 800 ends at 90° when the best is just above −90°.
+        light = np.deg2rad(LIGHT)
+        pixel = np.array([
+            0.9714, 1.0064, 0.9973, 1.0144, 0.9928, 0.9898, 0.9782, 0.9506, 1.0154, 1.0324, 1.0351, 1.0181, 1.0254,
+        ]).reshape(-1, 1, 1)
+        formula = "K0 + K1*cos(2*(x - K2)) + K3*cos(4*(x - K2))"
+        result = fit_xmld_map(pixel, light, fit_function=formula)
+        # The best of fits that each have 0.2 rad of the range to themselves.
+        least = min(
+            fit_xmld_map(pixel, light, fit_function=formula, constraints=f"K1 >= 0\nK2 > {low}\nK2 <= {low + 0.2}").chi_square[0, 0]
+            for low in np.arange(-np.pi / 2, np.pi / 2, 0.2)
+        )
+        self.assertLess(result.chi_square[0, 0], least * 1.0001)
+
+
+class DeadRegionTests(unittest.TestCase):
+    """The user, 2026-12-12: "Take care not to try to fit dead regions
+    created by the rotation.\""""
+
+    def test_the_corners_of_a_turned_stack_are_left_out(self) -> None:
+        turned, _angle = rotate_image_from_metadata(stack_of(camera_images(25.0), "s", FoVRot=25.0))
+        data = np.asarray(turned.data)
+        dead = ~np.isfinite(data).any(axis=0)
+        self.assertGreater(np.count_nonzero(dead), 4000)
+        done = []
+        # A formula without an exact solution, too: none of the dead pixels
+        # goes to the (slow) iterative fitter.
+        for formula in (LARGEST, SMALLEST, "K0 + K1*cos(2*(x - K2)) + K3*x"):
+            small = data[:, :40, :40] if "K3" in formula else data
+            empty = dead[:40, :40] if "K3" in formula else dead
+            calls = []
+            from scipy.optimize import least_squares
+
+            def counted(*args, **kwargs):
+                calls.append(1)
+                return least_squares(*args, **kwargs)
+
+            with patch("scipy.optimize.least_squares", counted):
+                result = fit_xmld_map(
+                    small, np.deg2rad(LIGHT), fit_function=formula,
+                    progress_callback=lambda n, total: done.append((n, total)),
+                )
+            with self.subTest(formula=formula):
+                np.testing.assert_array_equal(result.left_out, empty)
+                self.assertEqual(result.left_out_count, np.count_nonzero(empty))
+                self.assertEqual(result.error_count, 0)
+                self.assertTrue(np.isnan(result.coefficients[:, empty]).all())
+                self.assertTrue(np.isnan(result.chi_square[empty]).all())
+                self.assertFalse(result.success[empty].any())
+                self.assertTrue(result.success[~empty].all())
+                self.assertTrue(np.isfinite(result.coefficients[:, ~empty]).all())
+                self.assertEqual(done[-1], (empty.size, empty.size))
+                if "K3" in formula:
+                    # The usual start, the sine's and the cosines', and
+                    # one from the other end of K2's range.
+                    starts = 3 + xmld._PHASE_STARTS
+                    self.assertLessEqual(len(calls), starts * np.count_nonzero(~empty))
+                else:
+                    self.assertEqual(calls, [])
+                    self.assertEqual(result.closed_form_pixels, np.count_nonzero(~empty))
+
+    def test_layers_that_do_not_fix_a_direction_are_left_out(self) -> None:
+        # 0° and 180° are one polarization: -90, 0 and 90 are two.
+        data = camera_images(0.0)[:, 40:60, 40:60]
+        gaps = data.copy()
+        gaps[:, 3, 3] = np.nan
+        gaps[(0, 6, 12), 3, 3] = data[(0, 6, 12), 3, 3]
+        gaps[:, 4, 4] = np.nan
+        gaps[(0, 5, 9), 4, 4] = data[(0, 5, 9), 4, 4]  # three: an answer
+        for formula in (LARGEST, SINE):
+            result = fit_xmld_map(gaps, np.deg2rad(LIGHT), fit_function=formula)
+            self.assertEqual(np.argwhere(result.left_out).tolist(), [[3, 3]])
+            self.assertEqual(result.error_count, 0)
+            every = fit_xmld_map(data[[0, 6, 12]], np.deg2rad(LIGHT[[0, 6, 12]]), fit_function=formula)
+            self.assertTrue(every.left_out.all())
+
+    def test_a_region_filled_with_one_value_has_no_angle(self) -> None:
+        # Corners filled with zeros (another program's rotation) came out at
+        # 0°, as a domain; so would any other constant, at a random angle.
+        data = camera_images(0.0)
+        data[:, :10] = 0.0
+        data[:, 10:20] = 7.3
+        data[3, :5] = np.nan  # still the same value in every layer it has
+        data[2:, 40, :3] = np.nan  # two layers left: too few
+        data[2:5, 41, :3] = np.nan  # enough
+        result = fit_xmld_map(data, np.deg2rad(LIGHT))
+        wanted = np.zeros(data.shape[1:], dtype=bool)
+        wanted[:20] = True
+        wanted[40, :3] = True
+        np.testing.assert_array_equal(result.left_out, wanted)
+        self.assertTrue(np.isnan(result.coefficients[:, wanted]).all())
+        self.assertTrue(np.isfinite(result.coefficients[:, ~wanted]).all())
+        self.assertEqual(result.error_count, 0)
+
+    def test_an_unused_layer_does_not_make_a_signal(self) -> None:
+        # A layer without an angle is not fitted: what it holds cannot make
+        # a constant pixel one that changes.
+        data = np.full((4, 1, 1), 2.0)
+        data[3] = 9.0
+        result = fit_xmld_map(data, np.deg2rad([0.0, 45.0, 90.0, np.nan]))
+        self.assertTrue(result.left_out.all())
+
+
+class LabTurnTests(unittest.TestCase):
+    """From the camera's images to the lab's."""
+
+    TURN = {"operation": "rotate_image_from_metadata"}
+
+    def test_the_turn_undoes_the_camera(self) -> None:
+        for flipped in ("y", "x"):
+            for fov_rotation in (25.0, -13.0, 0.0, 90.0, -140.0):
+                stack = stack_of(camera_images(fov_rotation, flipped=flipped), "s")
+                turn = LabTurn(fov_rotation, flip_y=flipped == "y", flip_x=flipped == "x")
+                lab = np.asarray(turn.apply(stack).data)
+                truth = lab_images(*lab.shape[1:])
+                good = np.isfinite(lab)
+                with self.subTest(flipped=flipped, fov_rotation=fov_rotation):
+                    self.assertGreater(np.corrcoef(lab[good], truth[good])[0, 1], 0.98)
+                    # The disc shows any mirroring left.
+                    self.assertLess(np.corrcoef(lab[good], truth[:, ::-1][good])[0, 1], 0.5)
+                    self.assertEqual(empty_corners(turn.apply(stack)), fov_rotation % 90.0 != 0.0)
+
+    def test_the_default_is_the_step_of_rotate_by_fovrot(self) -> None:
+        stack = stack_of(camera_images(25.0)[:2], "s", FoVRot=25.0)
+        turned, _angle = rotate_image_from_metadata(stack)
+        np.testing.assert_array_equal(lab_start(stack).turn.apply(stack).data, turned.data)
+
+    def test_flips_alone_move_whole_pixels(self) -> None:
+        data = np.arange(24.0).reshape(1, 4, 6)
+        for flip_y, flip_x in ((True, False), (False, True), (True, True), (False, False)):
+            wanted = data[:, ::-1] if flip_y else data
+            wanted = wanted[:, :, ::-1] if flip_x else wanted
+            turn = LabTurn(0.0, flip_y=flip_y, flip_x=flip_x)
+            np.testing.assert_allclose(turn.apply(stack_of(data, "s")).data, wanted, atol=1e-12)
+            self.assertEqual(turn.needed, flip_y or flip_x)
+        self.assertTrue(LabTurn(25.0).needed)
+        self.assertFalse(LabTurn(360.0).needed)
+        # Flips first, then the turn, counter-clockwise as seen.
+        both = rotate_stack(stack_of(data, "s"), 90.0, flip_y=True, flip_x=True)
+        np.testing.assert_allclose(both.data[0], np.rot90(data[0, ::-1, ::-1]), atol=1e-12)
+
+    def start(self, *records, last=None, **attrs):
+        """(the note's first words, FoVRot, Flip y) the dialog starts with."""
+        start = lab_start(stack_of(np.zeros((1, 4, 4)), "m", **attrs, **{HISTORY: list(records)}), last)
+        self.assertFalse(start.turn.flip_x)
+        return " ".join(start.note.split()[:2]), start.turn.fov_rotation, start.turn.flip_y
+
+    def test_what_the_dialog_starts_with(self) -> None:
+        metadata = {"elmitec": {"FoVRot": -13.0}}
+        self.assertEqual(self.start(**metadata), ("FoVRot from", -13.0, True))
+        self.assertEqual(self.start(last=40.0, **metadata), ("FoVRot from", -13.0, True))
+        # Turned already: turning again would undo it. Twice is as the camera took it.
+        self.assertEqual(self.start(self.TURN, **metadata), ("Turned already:", 0.0, False))
+        self.assertEqual(self.start(self.TURN, {"operation": "edges"}, self.TURN, **metadata), ("FoVRot from", -13.0, True))
+        # The same by hand, and what is left after another turn.
+        self.assertEqual(self.start(by_hand(-13.0, "y"), **metadata), ("Turned already:", 0.0, False))
+        self.assertEqual(self.start(by_hand(5.0), **metadata), ("Rotated before:", -8.0, True))
+        self.assertEqual(self.start(by_hand(5.0), by_hand(-5.0), **metadata), ("FoVRot from", -13.0, True))
+        self.assertEqual(self.start(by_hand(0.0, "y"), **metadata), ("Rotated before:", -13.0, False))
+        self.assertEqual(self.start(self.TURN, by_hand(90.0), **metadata), ("Rotated before:", -90.0, False))
+        # No FoVRot: asked for, starting with the last one given.
+        self.assertEqual(self.start(), ("Not in", 0.0, True))
+        self.assertEqual(self.start(last=40.0), ("Not in", 40.0, True))
+        self.assertEqual(self.start(by_hand(5.0)), ("Not in", 5.0, True))
+        self.assertEqual(self.start(by_hand(5.0), last=40.0), ("The last", 45.0, True))
+        self.assertEqual(self.start(by_hand(25.0, "y"), last=40.0), ("Turned by", 0.0, False))
+        # Images that differ in it, and a command that can have turned them.
+        self.assertEqual(self.start(a={"FoVRot": 1.0}, b={"FoVRot": 2.0}), ("The images", 1.5, True))
+        command = {"operation": "console", "parameters": {"command": "MatrixTranspose m"}}
+        self.assertEqual(self.start(command, **metadata), ("How the", -13.0, True))
+        # The lab, whatever FoVRot the metadata has: the user gave the turn.
+        fitted = {**by_hand(40.0, "y"), "made_for": LAB_TURN}
+        self.assertEqual(self.start(fitted, **metadata), ("Turned already:", 0.0, False))
+        self.assertEqual(self.start(fitted, by_hand(10.0)), ("Rotated before:", -10.0, False))
+
+    def test_the_turn_left_is_exact_after_any_flips_and_turns(self) -> None:
+        # Random sequences of athina's own commands on the camera's images,
+        # then the turn the dialog offers: the lab, against its own picture.
+        rng = np.random.default_rng(11)
+        for trial in range(40):
+            fov_rotation = float(rng.choice([25.0, -13.0, 0.0, 140.0, 90.0]))
+            stack = stack_of(camera_images(fov_rotation, noise=0.0)[:7:3], "s", FoVRot=fov_rotation)
+            records = []
+            for _step in range(int(rng.integers(0, 4))):
+                which = rng.integers(0, 4)
+                if which == 0:
+                    records.append(dict(self.TURN, metadata_rotation_degrees=fov_rotation))
+                    stack = rotate_image_from_metadata(stack)[0]
+                elif which == 1:
+                    records.append({"operation": "rotate_axes", "permutation": "YXZ"})
+                    stack = rotate_axes(stack, "YXZ")
+                else:
+                    flips = str(rng.choice(["", "y", "x", "xy"]))
+                    angle = float(rng.choice([0.0, 10.0, -35.0, 90.0, 180.0]))
+                    records.append(by_hand(angle, flips))
+                    stack = rotate_stack(stack, angle, flip_y="y" in flips, flip_x="x" in flips)
+            stack.data_array.attrs[HISTORY] = records
+            lab = np.asarray(lab_start(stack).turn.apply(stack).data)
+            truth = lab_images(*lab.shape[1:])[:7:3]
+            good = np.isfinite(lab)
+            match = np.corrcoef(lab[good], truth[good])[0, 1]
+            with self.subTest(trial=trial, fov_rotation=fov_rotation, records=records):
+                self.assertGreater(match, 0.9)  # turned over again each time
+                for other in (truth[:, ::-1], truth[:, :, ::-1], np.roll(truth, 1, axis=0)):
+                    self.assertGreater(match, np.corrcoef(lab[good], other[good])[0, 1] + 0.2)
+
+    def test_a_turn_goes_the_way_the_window_shows(self) -> None:
+        # A window draws an axis that runs backwards the other way round: the
+        # array is laid so that the window shows the camera's image.
+        for backwards in ((), ("x",), ("y",), ("y", "x")):
+            axes = [{"y": 1, "x": 2}[axis] for axis in backwards]
+            shown = camera_images(25.0, noise=0.0)[:3]
+            stack = stack_of(np.flip(shown, axis=axes) if axes else shown, "s", FoVRot=25.0)
+            array = stack.data_array
+            for axis in backwards:
+                array = array.assign_coords({axis: np.asarray(array.coords[axis])[::-1]})
+            stack = ImageStack.from_xarray(array, name="s")
+            for turned in (rotate_image_from_metadata(stack)[0], lab_start(stack).turn.apply(stack)):
+                lab = np.asarray(turned.data)
+                lab = np.flip(lab, axis=axes) if axes else lab
+                truth, good = lab_images(*lab.shape[1:])[:3], np.isfinite(lab)
+                with self.subTest(backwards=backwards):
+                    self.assertGreater(np.corrcoef(lab[good], truth[good])[0, 1], 0.98)
+                    for axis, step in (("x", turned.x_coords), ("y", turned.y_coords)):
+                        self.assertEqual(bool(step[0] > step[-1]), axis in backwards)
+
+    def test_real_axes_turn(self) -> None:
+        # Rounded to single precision, and nanometres given in metres.
+        data = camera_images(25.0)[:1]
+        expected = rotate_stack(stack_of(data, "s"), 25.0, flip_y=True).data
+        for x in (
+            np.float32(0.0123) * np.arange(128, dtype=np.float32) + np.float32(100.0),
+            5e-9 * np.arange(128),
+        ):
+            stack = stack_of(data, "s")
+            array = stack.data_array.assign_coords(x=np.asarray(x, dtype=float), y=np.asarray(x, dtype=float))
+            turned = LabTurn(25.0, flip_y=True).apply(ImageStack.from_xarray(array, name="s"))
+            self.assertEqual(turned.data.shape, expected.shape)
+            both = np.isfinite(turned.data) & np.isfinite(expected)
+            np.testing.assert_allclose(turned.data[both], expected[both], atol=0.05)
+        uneven = stack_of(data, "s").data_array.assign_coords(x=np.arange(128.0) ** 1.1)
+        with self.assertRaisesRegex(ValueError, "evenly spaced.*\n\nWith FoVRot 0 and no flip"):
+            LabTurn(25.0).apply(ImageStack.from_xarray(uneven, name="s"))
+
+    def test_what_is_made_from_images_keeps_how_they_lie(self) -> None:
+        def made(*images):
+            return {"operation": "xmcd", "sources": {f"w{n}": image for n, image in enumerate(images, 1)}}
+
+        def image(frame, fov_rotation):
+            return {**frame_record(frame), "image_fov_rotation_degrees": fov_rotation}
+
+        camera, lab = image(Frame(), 25.0), image(Frame(flipped=True, turn=25.0), 25.0)
+        self.assertEqual(self.start(made(camera, camera)), ("FoVRot from", 25.0, True))
+        self.assertEqual(self.start(made(lab, lab)), ("Turned already:", 0.0, False))
+        self.assertEqual(self.start(made(camera, camera), self.TURN), ("Turned already:", 0.0, False))
+        rotated = image(Frame(turn=5.0), 25.0)
+        self.assertEqual(self.start(made(rotated, rotated)), ("Rotated before:", 30.0, True))
+        self.assertEqual(self.start(made(camera, image(Frame(), 10.0))), ("The images", 17.5, True))
+        self.assertEqual(self.start(made(camera, lab)), ("How the", 25.0, True))
+        self.assertEqual(self.start(made(image(None, 25.0), camera)), ("How the", 25.0, True))
+        # Of athina until 1.33: not known, and no FoVRot.
+        self.assertEqual(self.start(made({}, {})), ("Not in", 0.0, True))
+        self.assertIsNone(image_frame(stack_of(np.zeros((1, 4, 4)), "m", **{HISTORY: [made({}, {})]})))
+
+    def test_a_map_lies_as_the_stack_it_was_made_from(self) -> None:
+        def frame(*history, **attrs):
+            return image_frame(stack_of(np.zeros((1, 4, 4)), "m", **attrs, **{HISTORY: list(history)}))
+
+        turn = dict(self.TURN, metadata_rotation_degrees=25.0)
+        for before in ([], [turn], [by_hand(3.0)], [turn, turn]):
+            # A fit of 1.33: as the stack it kept the metadata of.
+            old = {"operation": "xmld_map_fit", "source": {"snapshot_attrs": {HISTORY: before}}}
+            self.assertEqual(frame(old), frame(*before))
+            self.assertEqual(frame(old, {"operation": "edges"}, turn), frame(*before, turn))
+            # Since: in the lab, as the user said in the dialog.
+            new = {"operation": "xmld_map_fit", "source": {**old["source"], **frame_record(Frame("lab"))}}
+            self.assertEqual(frame(new), Frame("lab"))
+        self.assertEqual(frame(turn), Frame(flipped=True, turn=25.0))
+        self.assertTrue(frame(turn, turn).untouched)
+
+    def test_lie_alike(self) -> None:
+        def stack(*history, **attrs):
+            return stack_of(np.zeros((1, 4, 4)), "m", **attrs, **{HISTORY: list(history)})
+
+        turn = dict(self.TURN, metadata_rotation_degrees=0.0)
+        fitted = {**by_hand(0.0, "y"), "made_for": LAB_TURN}
+        camera, lab, map_of_lab = stack(FoVRot=0.0), stack(turn, FoVRot=0.0), stack(fitted)
+        self.assertTrue(lie_alike(lab, map_of_lab))
+        self.assertFalse(lie_alike(camera, map_of_lab))  # of one size, but mirrored
+        self.assertFalse(lie_alike(camera, lab))
+        self.assertFalse(lie_alike(lab, stack(turn, by_hand(180.0), FoVRot=0.0)))
+        self.assertIsNone(lie_alike(stack(), map_of_lab))  # an image of another program
+
+    def test_a_color_wheels_fovrot_is_no_metadata(self) -> None:
+        # Rotate by FoVRot refused an image ("different FoV rotation values")
+        # whose color wheel (of athina 1.25 to 1.33) had another FoVRot
+        # typed, and took the wheel's for an image without any.
+        wheel = {"pyathina_drawing": [{"kind": "colorwheel", "frame": "camera", "fov_rotation": 10.0}]}
+        stack = stack_of(np.ones((1, 8, 8)), "m", elmitec={"FoVRot": 25.0}, **wheel)
+        self.assertEqual(fov_rotation_from_metadata(stack), 25.0)
+        self.assertEqual(rotate_image_from_metadata(stack)[1], -25.0)
+        with self.assertRaises(ValueError):
+            fov_rotation_from_metadata(stack_of(np.ones((1, 8, 8)), "m", **wheel))
+
+    def test_a_mirrored_wheel_turns_with_its_image(self) -> None:
+        # What lay along a direction lies, flipped and turned, along another.
+        from pyathina.color_wheel import value_directions as on_wheel, wheel_turn
+
+        wheel = {"kind": "colorwheel", "frame": "camera", "fov_rotation": 25.0, "first": -90.0, "last": 90.0}
+        plain = {"kind": "colorwheel", "frame": "image", "rotation": 20.0, "first": -90.0, "last": 90.0}
+        stack = stack_of(np.ones((1, 8, 8)), "m", pyathina_drawing=[wheel, plain, {"kind": "text", "text": "a"}])
+        for turn, flips in ((25.0, "y"), (40.0, ""), (-70.0, "x"), (10.0, "yx"), (180.0, "y")):
+            turned = rotate_stack(stack, turn, flip_y="y" in flips, flip_x="x" in flips)
+            drawn, ordinary, text = turned.data_array.attrs["pyathina_drawing"]
+            self.assertEqual((ordinary, text), (plain, {"kind": "text", "text": "a"}))
+            for value in (-60.0, 0.0, 35.0):
+                direction = 25.0 - value
+                direction = -direction if "y" in flips else direction
+                direction = (180.0 - direction if "x" in flips else direction) + turn
+                with self.subTest(turn=turn, flips=flips, value=value):
+                    self.assertLess(apart(on_wheel(value, *wheel_turn(drawn)), direction), 1e-9)
+        to_lab = rotate_stack(stack, 25.0, flip_y=True).data_array.attrs["pyathina_drawing"][0]
+        self.assertEqual(wheel_turn(to_lab), (0.0, False))  # an ordinary wheel
+        self.assertEqual(stack.data_array.attrs["pyathina_drawing"][0], wheel)
+
+    def test_repeat_processing_leaves_the_fits_turn_and_the_lab(self) -> None:
+        record = {"operation": "rotate_image", **LabTurn(25.0, flip_y=True).record(), "made_for": LAB_TURN}
+        [step] = steps_of(stack_of(np.ones((1, 8, 8)), "domains_lab", **{HISTORY: [record]}))
+        self.assertEqual(step.title, "Rotate 25° after flipping top to bottom")
+        self.assertEqual(step.reason, "Fit XMLD map turns each stack itself, by its own FoVRot")
+        # By hand it is repeated; Rotate by FoVRot not on what is in the lab.
+        [step] = steps_of(stack_of(np.ones((1, 8, 8)), "by hand", **{HISTORY: [by_hand(25.0, "yx")]}))
+        self.assertEqual((step.title, step.reason), ("Rotate 25° after flipping top to bottom and left to right", ""))
+        fit = {"operation": "xmld_map_fit", "source": {"snapshot_attrs": {HISTORY: [record]}}}
+        check_target(stack_of(np.ones((1, 8, 8)), "camera", FoVRot=25.0), [self.TURN])
+        check_target(stack_of(np.ones((1, 8, 8)), "rotated", **{HISTORY: [by_hand(5.0)]}), [self.TURN])
+        for history in ([record], [self.TURN], [fit], [by_hand(25.0, "y")]):
+            lab = stack_of(np.ones((1, 8, 8)), "lab", FoVRot=25.0, **{HISTORY: history})
+            with self.assertRaisesRegex(ValueError, "it was turned already"):
+                check_target(lab, [self.TURN])
+            check_target(lab, [by_hand(5.0)])
+
+
+class XMLDMapWindowTests(MainWindowTestCase):
+    """Fit XMLD map through the window, as its dialog opens."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.boxes = []
+        for kind in ("information", "warning", "critical"):
+            patcher = patch.object(
+                QMessageBox, kind, side_effect=lambda *args, **_kw: self.boxes.append(args[2])
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(XMLDFitDialog, "last_fov_rotation", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # ------------------------------------------------------------- helpers
+    def add(self, data, name, **attrs) -> str:
+        return self.window.add_stack_to_experiment(stack_of(data, name, **attrs))
+
+    def item(self, name: str):
+        return next(item for item in self.window.experiment.items() if item.name == name)
+
+    def names(self) -> set[str]:
+        return {item.name for item in self.window.experiment.items()}
+
+    def show(self, item_id):
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.app.processEvents()
+        return display
+
+    def turn(self, item_id) -> None:
+        """Image > Rotate by FoVRot."""
+        self.show(item_id)
+        self.window.rotate_active_image_from_metadata()
+        self.app.processEvents()
+
+    def rotate_by_hand(self, item_id, angle, flip_y=False) -> None:
+        """Image > Rotate image…, Overwrite."""
+        self.show(item_id)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window._overwrite_with_rotation(item_id, angle, flip_y)
+        self.app.processEvents()
+
+    def turn_answering(self, item_id, answer) -> list[str]:
+        """Image > Rotate by FoVRot, with ``answer`` to its question; the
+        questions asked."""
+        with patch.object(QMessageBox, "question", return_value=answer) as question:
+            self.turn(item_id)
+        return [call.args[2] for call in question.call_args_list]
+
+    def start_fit(self, item_id, change=None) -> XMLDFitDialog:
+        """Fit XMLD map as its dialog opens (``change`` touches it first)."""
+        init, opened = XMLDFitDialog.__init__, []
+
+        def created(dialog, *args, **kwargs):
+            init(dialog, *args, **kwargs)
+            opened.append(dialog)
+
+        def run(dialog):
+            if change is not None:
+                change(dialog)
+            dialog.accept()
+            return dialog.result()
+
+        with (
+            patch.object(self.window.workspace, "selected_item_ids", return_value=[item_id]),
+            patch("pyathina.app_xmld.XMLDFitDialog.exec", run),
+            patch("pyathina.app_xmld.XMLDFitDialog.__init__", created),
+        ):
+            self.window.fit_selected_xmld_map()
+        return opened[0]
+
+    def wait(self, *, until=None) -> None:
+        """Until the fit ended, or ``until()`` is true."""
+        deadline = time.monotonic() + 30.0
+
+        def waiting() -> bool:
+            return self.window._xmld_fit_thread is not None and not (until and until())
+
+        while waiting() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.005)
+        if waiting():  # stopped, or closing the window would ask about it and wait forever
+            self.window.abort_xmld_fit()
+            while self.window._xmld_fit_thread is not None:
+                self.app.processEvents()
+                time.sleep(0.005)
+            self.fail("the fit did not end in 30 s")
+
+    def fit(self, item_id, change=None):
+        """The K2 map of a fit."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        self.dialog = self.start_fit(item_id, change)
+        self.wait()
+        return next(
+            item for item in self.window.experiment.items()
+            if item.item_id not in before
+            and item.stack.data_array.attrs.get("quantity") in ("XMLD angle", "XMLD phase")
+        )
+
+    def off_the_edges(self, stack) -> float:
+        """The median angle between the map and the edges under it, as the
+        image shows them."""
+        values = stack.data[0]
+        ring, edge, _disc = sample(*seen(*values.shape))
+        self.assertFalse(np.any(ring & ~np.isfinite(values)))
+        return float(np.median(apart(values, edge)[ring]))
+
+    def arrows(self, display):
+        """Open the arrow map of ``display`` (blocks of 6); its dialog."""
+        self.window._set_active_window(display.item_id, display)
+        self.window.open_arrow_map_dialog()
+        dialog = self.window._arrow_map_dialog_for(display)
+        self.window._apply_arrow_map(display, replace(dialog.settings(), block=6, threshold=0.8))
+        self.app.processEvents()
+        return dialog
+
+    def arrows_off_the_edges(self, display) -> float:
+        settings = self.window._arrow_map_dialog_for(display).settings()
+        blocks = self.window._arrow_map_field(display, settings)
+        arrows = self.window._arrow_map_arrows(display, settings, blocks)
+        rows, columns = np.nonzero(np.isfinite(blocks.uniformity) & (blocks.uniformity >= 0.8))
+        x, up = seen(*display.stack.shape2d)
+        x, up = x[rows * 6 + 3, columns * 6 + 3], up[rows * 6 + 3, columns * 6 + 3]
+        ring, edge, _disc = sample(x, up)
+        self.assertGreater(np.count_nonzero(ring), 20)
+        drawn = np.degrees(np.arctan2(-arrows.uy, arrows.ux))
+        return float(np.median(apart(drawn, edge)[ring]))
+
+    def wheel_dialog(self, display) -> dict:
+        """What Color wheel… starts with on ``display``, and its note."""
+        asked = {}
+
+        def ask(_parent, first, last, rotation, context):
+            asked.update(rotation=rotation, note=context.get("note", ""))
+            return first, last, rotation
+
+        display.viewer.drawing_layer._ask_range = ask
+        self.assertIsNotNone(display.viewer.drawing_layer.add_color_wheel())
+        return asked
+
+    # ------------------------------------------------- the three questions
+    def test_the_fit_turns_the_stack_and_the_map_shows_the_directions(self) -> None:
+        for fov_rotation in (25.0, -13.0, -140.0):
+            with self.subTest(fov_rotation=fov_rotation):
+                data = camera_images(fov_rotation)
+                stack_id = self.add(data, f"domains{fov_rotation:g}", FoVRot=fov_rotation)
+                angle = self.fit(stack_id)
+                name = f"domains{fov_rotation:g}_lab"
+                self.assertEqual(self.dialog.spin_fov_rotation.value(), fov_rotation)
+                self.assertEqual((self.dialog.chk_flip_y.isChecked(), self.dialog.chk_flip_x.isChecked()), (True, False))
+                self.assertEqual(angle.name, f"{name}_xmld_angle")
+                self.assertLess(self.off_the_edges(angle.stack), 1.0)
+                # The wheel and the arrows as they come: nothing to turn.
+                display = self.show(angle.item_id)
+                self.assertEqual(self.wheel_dialog(display), {"rotation": 0.0, "note": ""})
+                dialog = self.arrows(display)
+                settings = dialog.settings()
+                self.assertEqual((settings.period, settings.anticlockwise, settings.offset), (180, True, 0.0))
+                self.assertTrue(dialog.chk_anticlockwise.isChecked())
+                self.assertLess(self.arrows_off_the_edges(display), 0.5)
+                self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+                display.close()
+                # The stack in the lab beside its maps; the original as it was.
+                lab = self.item(name)
+                self.assertEqual(lab.stack.data.shape[1:], angle.stack.data.shape[1:])
+                record = lab.stack.data_array.attrs[HISTORY][-1]
+                self.assertEqual(
+                    (record["operation"], record["angle_degrees_counterclockwise"], record["vertical_flip"], record["horizontal_flip"]),
+                    ("rotate_image", fov_rotation, True, False),
+                )
+                original = self.window.experiment.get(stack_id)
+                np.testing.assert_array_equal(original.stack.data, data)
+                self.assertNotIn(HISTORY, original.stack.data_array.attrs)
+                fit = angle.stack.data_array.attrs[HISTORY][-1]
+                self.assertEqual(fit["source"]["item_id"], lab.item_id)
+                self.assertEqual(fit["turned_from"]["item_id"], stack_id)
+                self.assertNotIn("fov_rotation_degrees", fit)
+        self.assertEqual(self.boxes, [])
+
+    def test_flip_x_for_images_mirrored_that_way(self) -> None:
+        stack_id = self.add(camera_images(25.0, flipped="x"), "domains", FoVRot=25.0)
+
+        def flip_x(dialog):
+            dialog.chk_flip_y.setChecked(False)
+            dialog.chk_flip_x.setChecked(True)
+
+        self.assertLess(self.off_the_edges(self.fit(stack_id, flip_x).stack), 1.0)
+
+    def test_a_stack_turned_before_is_fitted_as_it_is(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        self.turn(stack_id)
+        angle = self.fit(stack_id)
+        self.assertEqual(self.dialog.spin_fov_rotation.value(), 0.0)
+        self.assertFalse(self.dialog.chk_flip_y.isChecked())
+        self.assertEqual(angle.name, "domains_xmld_angle")
+        self.assertNotIn("domains_lab", self.names())
+        self.assertNotIn("turned_from", angle.stack.data_array.attrs[HISTORY][-1])
+        self.assertLess(self.off_the_edges(angle.stack), 1.0)
+        # So is the stack a fit turned: fitted again, it stays in the lab.
+        other = self.add(camera_images(25.0), "other", FoVRot=25.0)
+        self.fit(other)
+        again = self.fit(self.item("other_lab").item_id)
+        self.assertEqual(again.name, "other_lab_xmld_angle_0")
+        self.assertLess(self.off_the_edges(again.stack), 1.0)
+
+    def test_rotate_by_fovrot_asks_before_an_image_leaves_the_lab(self) -> None:
+        yes, cancel = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Cancel
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        self.fit(stack_id)
+        for name in ("domains_lab", "domains_lab_xmld_angle", "domains_lab_xmld_amplitude"):
+            item = self.item(name)
+            values = np.array(item.stack.data)
+            with self.subTest(name=name):
+                [question] = self.turn_answering(item.item_id, cancel)
+                self.assertIn(f"{name} was turned already.", question)
+                np.testing.assert_array_equal(self.item(name).stack.data, values)
+                # It may be meant, and the next press undoes it as ever.
+                self.assertEqual(len(self.turn_answering(item.item_id, yes)), 1)
+                self.assertTrue(image_frame(self.item(name).stack).mirrored)
+                self.assertIn(f"Turned {name} by its FoVRot", self.window.statusBar().currentMessage())
+                self.assertEqual(self.turn_answering(item.item_id, cancel), [])
+                np.testing.assert_array_equal(self.item(name).stack.data, values)
+        # The camera's image goes to the lab unasked, and back.
+        self.assertEqual(self.turn_answering(stack_id, cancel), [])
+        self.assertIn("Turned domains to the lab", self.window.statusBar().currentMessage())
+        self.assertEqual(self.turn_answering(stack_id, cancel), [])
+        # After another turn it would miss the lab by that turn: it says so.
+        rotated = self.add(camera_images(25.0), "rotated", FoVRot=25.0)
+        self.rotate_by_hand(rotated, 5.0)
+        [question] = self.turn_answering(rotated, cancel)
+        self.assertIn("rotated was rotated before.", question)
+        self.assertIn("This one would miss the lab by 5°.", question)
+        self.rotate_by_hand(rotated, -5.0)
+        self.assertEqual(self.turn_answering(rotated, cancel), [])
+        self.assertIn("Turned rotated to the lab", self.window.statusBar().currentMessage())
+        # Without a FoVRot there is nothing to ask.
+        unknown = self.add(camera_images(25.0), "unknown")
+        self.fit(unknown, lambda dialog: dialog.spin_fov_rotation.setValue(25.0))
+        self.assertEqual(self.boxes, [])
+        self.assertEqual(self.turn_answering(self.item("unknown_lab").item_id, cancel), [])
+        [box] = self.boxes
+        self.assertIn("No FoVRot", box)
+
+    def test_an_xmcld_stack_knows_how_its_images_lie(self) -> None:
+        # An XMC(L)D result has none of its images' metadata.
+        for turned in (False, True):
+            ids = [self.add(camera_images(25.0) * factor, f"w{factor}", FoVRot=25.0) for factor in (1.0, 0.5)]
+            if turned:
+                for item_id in ids:
+                    self.turn(item_id)
+            before = self.names()
+            sources = tuple(self.window.experiment.get(item_id) for item_id in ids)
+            # w1 changes with the light, w2 does not: the XMLD has the signal.
+            sources[1].stack.data_array.values[:] = np.where(np.isfinite(sources[1].stack.data), 10.0, np.nan)
+            with (
+                patch.object(self.window.workspace, "selected_item_ids", return_value=ids),
+                patch.object(self.window, "_select_xmcd_sources", return_value=sources),
+            ):
+                self.window.calculate_selected_xmcd()
+            [name] = self.names() - before - {"xmcd3d_undo"}
+            self.assertEqual(fov_rotation_from_metadata(self.item(name).stack), 25.0)
+            angle = self.fit(self.item(name).item_id)
+            with self.subTest(turned=turned):
+                self.assertEqual(self.dialog.chk_flip_y.isChecked(), not turned)
+                self.assertEqual(self.dialog.spin_fov_rotation.value(), 0.0 if turned else 25.0)
+                self.assertLess(self.off_the_edges(angle.stack), 1.0)
+
+    def test_images_of_two_layer_stacks_know_how_they_lie(self) -> None:
+        # The XMLD of two images at each light angle (X on their stack), then
+        # the results stacked and fitted.
+        def made(action) -> str:
+            before = {item.item_id for item in self.window.experiment.items()}
+            action()
+            [item] = [
+                item for item in self.window.experiment.items()
+                if item.item_id not in before and item.kind != "backup"
+            ]
+            return item.item_id
+
+        for turned in (False, True):
+            results = []
+            for i, layer in enumerate(camera_images(25.0)[::3]):  # every 45°
+                ids = [
+                    self.add(image[np.newaxis], f"{name}{i}", FoVRot=25.0)
+                    for name, image in (("w1_", layer), ("w2_", np.full_like(layer, 10.0)))
+                ]
+                if turned:
+                    for item_id in ids:
+                        self.turn(item_id)
+                pair = made(lambda ids=ids: self.window.make_stack_from_selected(ids))
+                self.show(pair)
+                with patch.object(self.window.workspace, "selected_item_ids", return_value=[pair]):
+                    results.append(made(self.window.calculate_selected_xmcd))
+            stack = made(lambda results=results: self.window.make_stack_from_selected(results))
+
+            def angles(dialog):
+                dialog.spin_first_angle.setValue(-90.0)
+                dialog.spin_angle_step.setValue(45.0)
+
+            angle = self.fit(stack, angles)
+            with self.subTest(turned=turned):
+                self.assertEqual(self.dialog.chk_flip_y.isChecked(), not turned)
+                self.assertEqual(self.dialog.spin_fov_rotation.value(), 0.0 if turned else 25.0)
+                self.assertLess(self.off_the_edges(angle.stack), 1.5)
+            for display in list(self.window.stack_display_windows.values()):
+                display.close()
+
+    def test_a_stack_made_of_images_knows_how_they_lie(self) -> None:
+        data = camera_images(25.0)
+        for turned in (False, True):
+            ids = [self.add(layer[np.newaxis], f"image{i}", FoVRot=25.0) for i, layer in enumerate(data)]
+            if turned:
+                for item_id in ids:
+                    self.turn(item_id)
+            before = {item.item_id for item in self.window.experiment.items()}
+            self.window.make_stack_from_selected(ids)
+            [stack] = [item for item in self.window.experiment.items() if item.item_id not in before]
+            self.assertEqual(image_frame(stack.stack).mirrored, not turned)
+            self.assertEqual(image_fov_rotation(stack.stack), 25.0)
+            angle = self.fit(stack.item_id, lambda dialog: dialog.spin_angle_step.setValue(15.0))
+            with self.subTest(turned=turned):
+                self.assertEqual(self.dialog.chk_flip_y.isChecked(), not turned)
+                self.assertLess(self.off_the_edges(angle.stack), 1.0)
+
+    def test_without_fovrot_the_dialog_asks_and_remembers(self) -> None:
+        first = self.add(camera_images(25.0), "first")
+        angle = self.fit(first, lambda dialog: dialog.spin_fov_rotation.setValue(25.0))
+        self.assertLess(self.off_the_edges(angle.stack), 1.0)
+        # The next stack without one starts with it; one with its own does not
+        # change it.
+        self.fit(self.add(camera_images(-13.0), "known", FoVRot=-13.0))
+        angle = self.fit(self.add(camera_images(25.0), "second"))
+        self.assertEqual(self.dialog.spin_fov_rotation.value(), 25.0)
+        self.assertEqual(self.dialog.label_lab.text(), "Not in the metadata: the last one you gave.")
+        self.assertLess(self.off_the_edges(angle.stack), 1.0)
+
+    def test_the_smallest_signal_is_a_choice(self) -> None:
+        stack_id = self.add(camera_images(25.0, sign=-1.0), "dark", FoVRot=25.0)
+        for choose, off in ((lambda dialog: dialog.radio_smallest.click(), 0.0), (None, 90.0)):
+            angle = self.fit(stack_id, choose)
+            self.assertLess(abs(self.off_the_edges(angle.stack) - off), 1.0)
+            record = angle.stack.data_array.attrs[HISTORY][-1]
+            self.assertEqual(record["signal_at_angle"], "largest" if off else "smallest")
+            self.assertEqual(angle.stack.data_array.attrs["quantity"], "XMLD angle")
+            self.assertEqual(angle_period(angle.stack), 180.0)
+
+    def test_the_chunk_shown_of_4d_data(self) -> None:
+        data = np.stack([camera_images(25.0), camera_images(25.0)[::-1]])
+        array = xr.DataArray(
+            data, dims=("t", "z", "y", "x"),
+            coords={"t": [0.0, 1.0], "z": xr.DataArray(LIGHT, dims=("z",), attrs={"units": "deg"}),
+                    "y": np.arange(128.0), "x": np.arange(128.0)},
+            attrs={"FoVRot": 25.0},
+        )
+        stack_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="run"))
+        angle = self.fit(stack_id)
+        self.assertEqual(angle.name, "run_lab_xmld_angle")
+        self.assertEqual(self.item("run_lab").stack.data.shape[0], LIGHT.size)
+        self.assertLess(self.off_the_edges(angle.stack), 1.0)
+        self.assertEqual(self.window.experiment.get(stack_id).full_stack.data.shape, data.shape)
+
+    # ------------------------------------------------- the run and its result
+    def test_abort_leaves_nothing_behind(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        before = self.names()
+        release, turning = threading.Event(), threading.Event()
+        apply = LabTurn.apply
+
+        def slow(turn, stack):
+            turning.set()
+            release.wait(20.0)
+            return apply(turn, stack)
+
+        with patch.object(LabTurn, "apply", slow):
+            self.start_fit(stack_id)
+            self.assertTrue(turning.wait(20.0))
+            self.app.processEvents()
+            self.assertTrue(self.window._xmld_fit_progress.isVisible())  # with its Abort
+            self.assertIn("Turning the stack to the lab", self.window._xmld_fit_progress.labelText())
+            self.window.abort_xmld_fit()
+            release.set()
+            self.wait()
+        self.assertEqual(self.names(), before)
+        self.assertIn("aborted", self.window.statusBar().currentMessage())
+        # Aborted while fitting, too: it stops at once, not after all pixels.
+        self.start_fit(stack_id, lambda dialog: dialog.edit_fit_function.setText("K0 + K1*cos(x - K2)^4"))
+        self.wait(until=lambda: "Fitting" in self.window._xmld_fit_progress.labelText())
+        self.assertIsNotNone(self.window._xmld_fit_thread)
+        self.window.abort_xmld_fit()
+        started = time.monotonic()
+        self.wait()
+        self.assertLess(time.monotonic() - started, 10.0)
+        self.assertEqual(self.names(), before)
+
+    def test_too_few_layers_for_the_function(self) -> None:
+        # Every pixel was "without a signal", and the maps came out empty.
+        stack_id = self.add(camera_images(0.0)[:4], "four", FoVRot=0.0)
+        before = self.names()
+        self.start_fit(stack_id, lambda dialog: dialog.edit_fit_function.setText("K0 + K1*cos(2*(x - K2)) + K3*x + K4*x^2"))
+        self.wait()
+        self.assertIn("has 5 parameters and needs as many layers at least: four has 4.", self.boxes.pop())
+        self.assertEqual(self.names(), before)
+        # A pixel with fewer values says so.
+        data = camera_images(0.0)[:6]
+        data[2:, 60, 60] = np.nan
+        self.fit(self.add(data, "six", FoVRot=0.0))
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=[self.item("six_lab").item_id]):
+            self.window.inspect_saved_xmld_fit()
+        [fit_window] = self.window.xmld_fit_windows
+        fit_window.show_pixel(127 - 60, 60)
+        self.assertIn("nothing to fit here (2 values, 3 needed)", fit_window.line.text())
+
+    def test_a_fit_without_a_turn_claims_no_lab_against_the_history(self) -> None:
+        def as_it_is(dialog):
+            dialog.spin_fov_rotation.setValue(0.0)
+            dialog.chk_flip_y.setChecked(False)
+
+        # The history says these are the camera's images: the maps lie as they
+        # do, and it is not known how. One that says nothing is believed.
+        for name, attrs, frame in (("camera", {"FoVRot": 25.0}, None), ("of another program", {}, Frame("lab"))):
+            angle = self.fit(self.add(camera_images(25.0), name, **attrs), as_it_is)
+            self.assertEqual(angle.name, f"{name}_xmld_angle")
+            self.assertEqual(image_frame(angle.stack), frame)
+            display = self.show(angle.item_id)
+            self.assertNotIn("⚠", self.arrows(display).lbl_status.toolTip())
+            display.close()
+
+    def test_the_fitted_stack_turned_since_is_said(self) -> None:
+        # FoVRot 0: turned back, the stack keeps the size of its maps.
+        stack_id = self.add(camera_images(0.0), "domains", FoVRot=0.0)
+        self.turn(stack_id)
+        self.fit(stack_id)
+        display = self.show(stack_id)
+        note = "⚠ The angle map lies turned against this image."
+        self.assertNotIn(note, self.arrows(display).lbl_status.toolTip())
+        display.close()
+        self.turn(stack_id)  # its undo
+        self.assertIn(note, self.arrows(self.show(stack_id)).lbl_status.toolTip())
+
+    def test_the_fit_says_what_it_left_out(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        with patch.object(self.window, "notify") as notify:
+            angle = self.fit(stack_id)
+        dead = int(np.count_nonzero(~np.isfinite(angle.stack.data[0])))
+        self.assertGreater(dead, 4000)
+        self.assertEqual(
+            notify.call_args.args[0],
+            f"XMLD fit finished for domains_lab ({dead} pixels with nothing to fit left out). "
+            "Use Inspect XMLD fit to explore it.",
+        )
+        record = angle.stack.data_array.attrs[HISTORY][-1]
+        self.assertEqual((record["left_out_pixel_count"], record["fit_error_count"]), (dead, 0))
+        for suffix in ("offset", "amplitude", "angle", "chisq", "success"):
+            with self.subTest(map=suffix):
+                values = self.item(f"domains_lab_xmld_{suffix}").stack.data[0]
+                self.assertEqual(np.count_nonzero(~np.isfinite(values)), dead)
+        success = self.item("domains_lab_xmld_success").stack.data[0]
+        np.testing.assert_array_equal(np.unique(success[np.isfinite(success)]), [1.0])
+
+    def test_inspect_from_the_stack_before_and_after_the_turn(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        angle = self.fit(stack_id)
+        self.fit(self.add(camera_images(-13.0), "another", FoVRot=-13.0))
+        lab = self.item("domains_lab")
+        for item_id, shown_on in ((stack_id, angle.item_id), (lab.item_id, lab.item_id), (angle.item_id, angle.item_id)):
+            self.show(item_id)
+            with (
+                patch.object(self.window.workspace, "selected_item_ids", return_value=[item_id]),
+                patch("pyathina.app_xmld.QInputDialog.getItem", side_effect=AssertionError("asked")),
+            ):
+                self.window.inspect_saved_xmld_fit()
+            [fit_window] = self.window.xmld_fit_windows
+            # Never on the camera's image: its pixels are not the map's.
+            self.assertEqual(fit_window.display.item_id, shown_on)
+            self.assertEqual(fit_window.result.error_count, 0)
+            middle = angle.stack.shape2d[0] // 2
+            fit_window.show_pixel(middle - 36, middle)
+            fit = fit_window.pixel_fit()
+            np.testing.assert_array_equal(fit["signal"], lab.stack.data[:, middle - 36, middle])
+            self.assertAlmostEqual(
+                np.rad2deg(fit["coefficients"]["K2"]), angle.stack.data[0, middle - 36, middle], places=9
+            )
+            # A corner the turn left empty: no fit there, and none that failed.
+            fit_window.show_pixel(0, 0)
+            self.assertIn("nothing to fit here", fit_window.line.text())
+            self.assertNotIn("nan", fit_window.line.text())
+            fit_window.close()
+            self.app.processEvents()
+
+    def test_save_on_a_pixel_without_values(self) -> None:
+        from pyathina.browser_items import _metadata_dict
+        from pyathina.operation_dialogs import DatasetScalingDialog
+
+        data = camera_images(25.0)
+        data[:, 60, 60] = 1.0  # values, and nothing to fit
+        stack_id = self.add(data, "domains", FoVRot=0.0)
+        self.fit(stack_id, lambda dialog: dialog.spin_fov_rotation.setValue(25.0))
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=[self.item("domains_lab").item_id]):
+            self.window.inspect_saved_xmld_fit()
+        [fit_window] = self.window.xmld_fit_windows
+        before = self.names()
+        fit_window.show_pixel(0, 0)  # an empty corner
+        fit_window.btn_save.click()
+        self.assertEqual(self.names(), before)
+        self.assertIn("Nothing to save", self.window.statusBar().currentMessage())
+        middle = self.item("domains_lab").stack.shape2d[0] // 2
+        fit_window.show_pixel(middle, middle)
+        fit_window.btn_save.click()
+        self.assertEqual(len(self.names() - before), 2)
+        self.assertEqual(self.boxes, [])
+        # A dataset without points can still come from the console.
+        self.window._console_window().console.run_igor_line("Make/N=0 nothing")
+        empty = self.item("nothing")
+        self.assertEqual(_metadata_dict(empty)["coordinates"][empty.profile.dims[0]]["size"], 0)
+        DatasetScalingDialog(empty.profile).close()
+
+    def test_arrows_on_the_other_maps_take_the_angles_of_their_own_fit(self) -> None:
+        # An experiment holds maps of earlier fits too, and backups.
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        old = self.fit(stack_id, lambda dialog: dialog.edit_fit_function.setText(SINE))
+        new = self.fit(stack_id)
+        # One turned stack for both: the same values.
+        self.assertEqual({name for name in self.names() if "xmld" not in name}, {"domains", "domains_lab"})
+        amplitudes = ("domains_lab_xmld_amplitude", "domains_lab_xmld_amplitude_0")
+        for name, angles, weight in (
+            (amplitudes[0], old, amplitudes[0]), (amplitudes[1], new, amplitudes[1]), ("domains_lab", new, amplitudes[1]),
+        ):
+            display = self.show(self.item(name).item_id)
+            self.window.open_arrow_map_dialog()
+            settings = self.window._arrow_map_dialog_for(display).settings()
+            with self.subTest(name=name):
+                self.assertEqual(settings.angle_item_id, angles.item_id)
+                self.assertEqual(self.window.experiment.get(settings.weight_item_id).name, weight)
+            display.close()
+
+    def test_arrows_do_not_take_a_copy_with_other_values(self) -> None:
+        # A copy of the angle map put through Threshold (0 and 1) was taken
+        # for the fit's map, as the last one that has the fit in its history.
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        self.fit(stack_id, lambda dialog: dialog.radio_smallest.click())
+        angle = self.fit(stack_id)
+        for name, operation, change in (
+            ("same", None, lambda values: values), ("ones", "threshold_image", lambda values: (values > 0.0) * 1.0),
+            ("half", "rotate_image", lambda values: values[:, ::-1, ::-1]),
+        ):
+            copy = angle.stack.copy(deep=True)
+            copy.data_array.values[:] = change(angle.stack.data)
+            if operation:
+                self.window._record_image_operation(copy, angle, operation, angle_degrees_counterclockwise=180.0)
+            copy.name = name
+            self.window.add_stack_to_experiment(copy)
+        self.window._console_window().console.run_igor_line(f"Duplicate {angle.name}, negative; negative = -negative")
+        known = {name: fit_record(self.item(name).stack) is not None for name in ("same", "ones", "half", "negative")}
+        self.assertEqual(known, {"same": True, "ones": False, "half": True, "negative": False})
+        for name in ("domains_lab", "domains_lab_xmld_amplitude_0"):
+            display = self.show(self.item(name).item_id)
+            self.window.open_arrow_map_dialog()
+            self.assertEqual(self.window._arrow_map_dialog_for(display).settings().angle_item_id, angle.item_id)
+            display.close()
+
+    def test_arrows_turn_with_their_map(self) -> None:
+        # A map of 1.33 on the camera's image, with its mirrored wheel and the
+        # arrows matched to it: turned to the lab, the arrows stayed behind.
+        fit = {
+            "operation": "xmld_map_fit", "fit_id": "old", "output_quantity": "XMLD phase", "fit_function": LARGEST,
+            "constraints": DEFAULT_XMLD_CONSTRAINTS, "source": {"snapshot_attrs": {"FoVRot": 25.0}},
+        }
+        values = np.rad2deg(fit_xmld_map(camera_images(25.0), np.deg2rad(LIGHT)).coefficients[2])[np.newaxis]
+        wheel = {
+            "kind": "colorwheel", "pin": "window", "points": [[0.97, 0.035]], "anchor": [1.0, 0.0],
+            "first": -90.0, "last": 90.0, "frame": "camera", "fov_rotation": 25.0,
+        }
+        # By the light's angle of a fit's map, or by the wheel alone.
+        for name, attrs in (("fitted", {HISTORY: [fit]}), ("of another program", {"FoVRot": 25.0})):
+            map_id = self.add(values, name, units="deg", **attrs)
+            display = self.show(map_id)
+            display.viewer.drawing_layer.add_record(wheel)
+            dialog = self.arrows(display)
+            self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (False, 25.0))
+            for anticlockwise, offset in ((True, 0.0), (False, 25.0)):  # to the lab, and back (undo)
+                self.assertEqual(self.turn_answering(map_id, QMessageBox.StandardButton.Cancel), [])
+                with self.subTest(name=name, anticlockwise=anticlockwise):
+                    settings = display.arrow_map_settings
+                    self.assertEqual((settings["anticlockwise"], settings["offset"]), (anticlockwise, offset))
+                    if anticlockwise:
+                        self.assertLess(self.arrows_off_the_edges(display), 0.5)
+            # The user's own wheel moves no arrows.
+            display.viewer.drawing_layer.replace_records([{**wheel, "fov_rotation": 60.0}])
+            self.window._refresh_arrow_map(display)
+            self.assertEqual(display.arrow_map_settings["offset"], 25.0)
+            display.close()
+
+    def test_arrows_of_a_phase_map_go_over_to_the_new_angle_map(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        phase = self.fit(stack_id, lambda dialog: dialog.edit_fit_function.setText(SINE))
+        display = self.show(phase.item_id)
+        dialog = self.arrows(display)
+        # As the manual of 1.33 said for such a map.
+        dialog.changed.emit(replace(dialog.settings(), anticlockwise=False, offset=45.0))
+        self.assertLess(self.arrows_off_the_edges(display), 0.5)
+        angle = self.fit(stack_id)
+        dialog.changed.emit(replace(dialog.settings(), angle_item_id=angle.item_id))
+        self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (True, 0.0))
+        self.assertLess(self.arrows_off_the_edges(display), 0.5)
+        # Offset and sense are the user's; off the light's angle, it is said.
+        for settings, said in (({"offset": 20.0}, True), ({"anticlockwise": False}, True), ({"offset": 90.0}, False)):
+            dialog.changed.emit(replace(dialog.settings(), **{"anticlockwise": True, "offset": 0.0, **settings}))
+            status = dialog.lbl_status.toolTip()
+            self.assertEqual("Not along the light's angle: for that, Offset 0 and Anticlockwise." in status, said)
+            self.assertNotIn("⚠", status)
+
+    def test_a_stack_turned_by_hand_first(self) -> None:
+        # Rotate image…, then Rotate by FoVRot: in the lab, and fitted so
+        # (it was turned out of it again, unsaid).
+        for first in (((10.0, False), (-10.0, False)), ((5.0, False),), ((90.0, False),), ((0.0, True),)):
+            stack_id = self.add(camera_images(25.0), f"by hand {len(self.names())}", FoVRot=25.0)
+            for angle, flip_y in first:
+                self.rotate_by_hand(stack_id, angle, flip_y)
+            for then_by_fovrot in (False, True):
+                if then_by_fovrot:
+                    self.turn_answering(stack_id, QMessageBox.StandardButton.Yes)
+                with self.subTest(first=first, then_by_fovrot=then_by_fovrot):
+                    self.assertLess(self.off_the_edges(self.fit(stack_id).stack), 1.5)
+            for display in list(self.window.stack_display_windows.values()):
+                display.close()
+
+    def test_arrows_on_the_camera_images_do_not_take_the_labs_map(self) -> None:
+        # FoVRot 0: the turned stack has the size of the camera's.
+        stack_id = self.add(camera_images(0.0), "domains", FoVRot=0.0)
+        self.fit(stack_id)
+        display = self.show(stack_id)
+        dialog = self.arrows(display)
+        self.assertIn("⚠ The angle map lies turned against this image.", dialog.lbl_status.toolTip())
+        display.close()
+        self.assertNotIn("⚠", self.arrows(self.show(self.item("domains_lab").item_id)).lbl_status.toolTip())
+        # With an angle map that lies as the image does, that one.
+        own = self.add(np.zeros((1, 128, 128)), "gradient", FoVRot=0.0, units="deg")
+        display = self.show(stack_id)
+        dialog = self.arrows(display)
+        self.assertEqual(dialog.settings().angle_item_id, own)
+        self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+
+    def test_names_that_speak_of_angles(self) -> None:
+        # The amplitude of an "angle_scan" was drawn as angles.
+        stack_id = self.add(camera_images(25.0), "angle_scan", FoVRot=25.0)
+        angle = self.fit(stack_id)
+        for name in ("angle_scan_lab_xmld_amplitude", "angle_scan_lab_xmld_success", "angle_scan_lab", angle.name):
+            display = self.show(self.item(name).item_id)
+            self.window.open_arrow_map_dialog()
+            with self.subTest(name=name):
+                settings = self.window._arrow_map_dialog_for(display).settings()
+                self.assertEqual(settings.angle_item_id, angle.item_id)
+            display.close()
+        counts = self.add(np.full((1, 128, 128), 4000.0), "angle 3")
+        self.assertEqual(self.window._angle_evidence(self.window.experiment.get(counts)), 0)
+        named = self.add(np.full((1, 128, 128), 40.0), "angle 4")
+        self.assertEqual(self.window._angle_evidence(self.window.experiment.get(named)), 1)
+
+    def test_a_wheel_of_the_cameras_image_is_not_taken_to_the_lab(self) -> None:
+        wheel = {
+            "kind": "colorwheel", "pin": "window", "points": [[0.97, 0.035]], "anchor": [1.0, 0.0],
+            "first": -90.0, "last": 90.0, "frame": "camera", "fov_rotation": 25.0,
+        }
+        bar = {"kind": "scalebar", "pin": "window", "points": [[0.5, 0.5]], "anchor": [1.0, 1.0], "length": 10.0}
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0, pyathina_drawing=[wheel, bar])
+        self.fit(stack_id)
+        lab = self.item("domains_lab")
+        self.assertEqual([record["kind"] for record in lab.stack.data_array.attrs["pyathina_drawing"]], ["scalebar"])
+        self.assertEqual(len(self.window.experiment.get(stack_id).stack.data_array.attrs["pyathina_drawing"]), 2)
+        dialog = self.arrows(self.show(lab.item_id))
+        self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (True, 0.0))
+
+    def test_too_few_light_angles_are_refused(self) -> None:
+        stack_id = self.add(camera_images(25.0)[[0, 6, 12]], "domains", FoVRot=25.0)
+        before = self.names()
+
+        def angles(dialog):
+            dialog.spin_first_angle.setValue(-90.0)
+            dialog.spin_angle_step.setValue(90.0)
+
+        self.start_fit(stack_id, angles)
+        self.assertIsNone(self.window._xmld_fit_thread)
+        self.assertIn("at least three different light angles", self.boxes[-1])
+        self.assertEqual(self.names(), before)
+
+    def test_a_turned_stack_is_kept_once_while_it_is_the_same(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        self.fit(stack_id)
+        self.fit(stack_id, lambda dialog: dialog.radio_smallest.click())
+        self.assertNotIn("domains_lab_0", self.names())
+        # Another turn, another stack; so when either was changed since.
+        self.fit(stack_id, lambda dialog: dialog.spin_fov_rotation.setValue(24.0))
+        self.assertIn("domains_lab_0", self.names())
+        self.window.experiment.get(stack_id).stack.data_array.values[0, 60, 60] += 1.0
+        self.fit(stack_id)
+        self.assertIn("domains_lab_1", self.names())
+        self.item("domains_lab_1").stack.data_array.values[0, 90, 90] += 1.0
+        self.fit(stack_id)
+        self.assertIn("domains_lab_2", self.names())
+        # The same numbers, but nanometres now: not the stack in pixels.
+        self.window.experiment.get(stack_id).stack.data_array.coords["x"].attrs["units"] = "nm"
+        self.fit(stack_id)
+        self.assertEqual(self.item("domains_lab_3").stack.axis_units("x"), "nm")
+
+    def test_a_phase_map_warns_in_the_arrows_and_the_wheel(self) -> None:
+        stack_id = self.add(camera_images(25.0), "domains", FoVRot=25.0)
+        phase = self.fit(stack_id, lambda dialog: dialog.edit_fit_function.setText(SINE))
+        self.assertEqual(phase.name, "domains_lab_xmld_phase")
+        self.assertEqual(phase.stack.data_array.attrs["quantity"], "XMLD phase")
+        self.assertNotIn("signal_at_angle", phase.stack.data_array.attrs[HISTORY][-1])
+        display = self.show(phase.item_id)
+        self.assertIn("Fit the stack again", self.wheel_dialog(display)["note"])
+        dialog = self.arrows(display)
+        self.assertGreater(self.arrows_off_the_edges(display), 10.0)
+        self.assertIn("⚠ This is a fit's phase, not the light's angle. Fit the stack again.", dialog.lbl_status.toolTip())
+        self.assertEqual(dialog.status_link, "")
+        # Set as the manual of 1.33 said for such a map, they are right.
+        dialog.set_settings(replace(dialog.settings(), anticlockwise=False, offset=45.0))
+        self.window._apply_arrow_map(display, dialog.settings())
+        self.assertLess(self.arrows_off_the_edges(display), 0.5)
+        self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+
+    def test_no_claim_on_a_formula_that_does_not_say_what_k2_is(self) -> None:
+        stack_id = self.add(camera_images(25.0)[:, 56:72, 56:72], "domains", FoVRot=25.0)
+        fourth = self.fit(stack_id, lambda dialog: dialog.edit_fit_function.setText("K0 + K1*cos(x - K2)^4"))
+        self.assertEqual(fourth.name, "domains_lab_xmld_phase")
+        display = self.show(fourth.item_id)
+        self.assertEqual(self.wheel_dialog(display)["note"], "")
+        self.window.open_arrow_map_dialog()
+        self.assertNotIn("⚠", self.window._arrow_map_dialog_for(display).lbl_status.toolTip())
+
+    def test_an_angle_map_on_the_cameras_image(self) -> None:
+        # A cosine typed in athina 1.33, fitted on the camera's images.
+        data = camera_images(25.0)
+        result = fit_xmld_map(data, np.deg2rad(LIGHT))
+        fit = {
+            "operation": "xmld_map_fit", "fit_id": "old", "output_quantity": "XMLD phase", "fit_function": LARGEST,
+            "constraints": DEFAULT_XMLD_CONSTRAINTS, "source": {"snapshot_attrs": {"FoVRot": 25.0}},
+        }
+        map_id = self.add(np.rad2deg(result.coefficients[2])[np.newaxis], "old_xmld_phase", units="deg", **{HISTORY: [fit]})
+        display = self.show(map_id)
+        self.assertIn("This map is not in the lab", self.wheel_dialog(display)["note"])
+        display.viewer.drawing_layer.set_records([])
+        self.assertIn("⚠ This map is not in the lab", self.arrows(display).lbl_status.toolTip())
+        display.close()
+        # With the mirrored wheel of 1.25 to 1.33, which shows it right.
+        display = self.show(map_id)
+        display.viewer.drawing_layer.add_record({
+            "kind": "colorwheel", "pin": "window", "points": [[0.97, 0.035]], "anchor": [1.0, 0.0],
+            "first": -90.0, "last": 90.0, "frame": "camera", "fov_rotation": 25.0,
+        })
+        self.app.processEvents()
+        # Turned to the lab, unasked, it is right.
+        self.assertEqual(self.turn_answering(map_id, QMessageBox.StandardButton.Cancel), [])
+        display = self.window.stack_display_windows[map_id]
+        self.assertEqual(display.viewer.drawing_layer.color_wheel_turn(), (0.0, False))
+        display.close()
+        self.assertLess(self.off_the_edges(self.window.experiment.get(map_id).stack), 1.0)
+        display = self.show(map_id)
+        dialog = self.arrows(display)
+        self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+        self.assertLess(self.arrows_off_the_edges(display), 0.5)
+
+    def test_the_maps_are_still_known_after_saving(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "angles.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        angle = self.item("domains_lab_xmld_angle")
+        self.assertEqual(k2_meaning(angle.stack), "angle")
+        self.assertTrue(lab_start(self.item("domains_lab").stack).done)
+        self.assertEqual(lab_start(self.item("domains").stack).turn, LabTurn(25.0, flip_y=True))
+        self.assertEqual(image_frame(angle.stack), Frame("lab"))
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=[self.item("domains").item_id]):
+            self.window.inspect_saved_xmld_fit()
+        self.assertEqual(len(self.window.xmld_fit_windows), 1)
+
+    # -------------------------------------------------------------- the dialog
+    def dialog_for(self, stack) -> XMLDFitDialog:
+        dialog = XMLDFitDialog(stack)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_the_dialog_asks_for_fovrot_and_the_flips(self) -> None:
+        dialog = self.dialog_for(stack_of(camera_images(25.0), "domains", FoVRot=25.0))
+        self.assertEqual([check.text() for check in (dialog.chk_flip_y, dialog.chk_flip_x)], ["Flip y-axis", "Flip x-axis"])
+        self.assertEqual(dialog.settings()["lab_turn"], LabTurn(25.0, flip_y=True))
+        self.assertEqual(dialog.label_lab.text(), "FoVRot from the metadata.")
+        dialog.chk_flip_y.setChecked(False)
+        dialog.spin_fov_rotation.setValue(0.0)
+        self.assertFalse(dialog.settings()["lab_turn"].needed)
+        self.assertEqual(dialog.label_lab.text(), "Not turned: right for a stack in the lab already.")
+        # Another number than the one offered is the user's, not the metadata's.
+        dialog.chk_flip_y.setChecked(True)
+        for value, note in ((10.0, "As you set it: turned so before the fit."), (25.0, "FoVRot from the metadata.")):
+            dialog.spin_fov_rotation.setValue(value)
+            self.assertEqual(dialog.label_lab.text(), note)
+        dialog = self.dialog_for(stack_of(camera_images(25.0), "xmcd3d"))
+        self.assertEqual(dialog.label_lab.text(), "Not in the metadata: give that of the images.")
+        dialog.spin_fov_rotation.setValue(25.0)
+        self.assertEqual(dialog.label_lab.text(), "As you set it: turned so before the fit.")
+        # What was rotated by hand is in the number already: not to be added.
+        rotated = stack_of(camera_images(25.0), "rotated", **{HISTORY: [by_hand(5.0)]})
+        with patch.object(XMLDFitDialog, "last_fov_rotation", 25.0):
+            dialog = self.dialog_for(rotated)
+            self.assertEqual(dialog.spin_fov_rotation.value(), 30.0)
+            self.assertEqual(dialog.label_lab.text(), "The last FoVRot you gave, plus the 5° it was rotated.")
+            dialog.accept()
+            self.assertEqual(XMLDFitDialog.last_fov_rotation, 25.0)
+        # Nothing known, and corners another program may have left.
+        data = camera_images(25.0)
+        data[:, (0, 0, -1, -1), (0, -1, 0, -1)] = np.nan
+        dialog = self.dialog_for(stack_of(data, "xmcd3d"))
+        self.assertEqual(dialog.settings()["lab_turn"], LabTurn(0.0, flip_y=True))
+        self.assertEqual(dialog.label_lab.text(), "Not in the metadata. Empty corners: turned already?")
+        # A program that turned the images can have kept their FoVRot.
+        dialog = self.dialog_for(stack_of(data, "turned elsewhere", FoVRot=25.0))
+        self.assertEqual(dialog.settings()["lab_turn"], LabTurn(25.0, flip_y=True))
+        self.assertEqual(dialog.label_lab.text(), "From the metadata. Empty corners: turned already?")
+        # Turned twice in athina, the corners are no surprise.
+        twice = [dict(LabTurnTests.TURN, metadata_rotation_degrees=25.0)] * 2
+        dialog = self.dialog_for(stack_of(data, "there and back", FoVRot=25.0, **{HISTORY: twice}))
+        self.assertEqual(dialog.label_lab.text(), "FoVRot from the metadata.")
+        # Turned already: turning it again is a warning.
+        turned, _angle = rotate_image_from_metadata(stack_of(camera_images(25.0), "domains", FoVRot=25.0))
+        turned.data_array.attrs[HISTORY] = [{"operation": "rotate_image_from_metadata"}]
+        dialog = self.dialog_for(turned)
+        self.assertEqual(dialog.settings()["lab_turn"], LabTurn())
+        self.assertEqual(dialog.label_lab.text(), "Turned already: fitted as it is.")
+        dialog.chk_flip_y.setChecked(True)
+        self.assertEqual(dialog.label_lab.text(), "Turned already: turning it again leaves the lab.")
+
+    def test_the_choice_of_signal_is_what_is_fitted(self) -> None:
+        # With K1 <= 0 the formulas change places; a click on the choice wrote
+        # the one that was there already, and nothing else.
+        dialog = self.dialog_for(stack_of(camera_images(0.0), "domains"))
+        radios = {"largest": dialog.radio_largest, "smallest": dialog.radio_smallest}
+        rng = np.random.default_rng(8)
+        constraints = ("K1 >= 0", "K1 <= 0", "K1 >= 0\nK2 > -pi/2\nK2 <= pi/2", "K2 <= pi/2", "")
+        for _step in range(80):
+            if rng.random() < 0.5:
+                dialog.edit_constraints.setPlainText(str(rng.choice(constraints)))
+            clicked = str(rng.choice(["largest", "smallest"]))
+            radios[clicked].click()
+            text = dialog.edit_constraints.toPlainText()
+            signal = signal_at_k2(dialog.edit_fit_function.text(), text)
+            with self.subTest(clicked=clicked, constraints=text):
+                self.assertEqual(signal, clicked if "K1" in text else "")  # K1 of either sign: no one angle
+                self.assertEqual({name for name, radio in radios.items() if radio.isChecked()}, {signal} - {""})
+                self.assertEqual(f"signal is {clicked}" in dialog.label_k2.text(), bool(signal))
+
+    def test_the_dialog_starts_with_the_largest_signal(self) -> None:
+        dialog = self.dialog_for(stack_of(camera_images(0.0), "domains"))
+        radios = (dialog.radio_largest, dialog.radio_smallest)
+        self.assertEqual([radio.text() for radio in radios], ["Largest signal", "Smallest signal"])
+        self.assertEqual([radio.isChecked() for radio in radios], [True, False])
+        self.assertEqual(dialog.settings()["fit_function"], LARGEST)
+        self.assertEqual(dialog.settings()["constraints"], DEFAULT_XMLD_CONSTRAINTS)
+        dialog.radio_smallest.click()
+        self.assertEqual([radio.isChecked() for radio in radios], [False, True])
+        self.assertEqual(dialog.settings()["fit_function"], SMALLEST)
+        self.assertIn("smallest", dialog.label_k2.text())
+        # A formula typed shows the choice it is, or none.
+        dialog.edit_fit_function.setText("K0 + K1*cos(x - K2)^2")
+        self.assertEqual([radio.isChecked() for radio in radios], [True, False])
+        dialog.edit_fit_function.setText(SINE)
+        self.assertEqual([radio.isChecked() for radio in radios], [False, False])
+        self.assertIn("largest at 45° − K2", dialog.label_k2.text())
+        dialog.edit_fit_function.setText("K0 + K1*")  # half typed
+        self.assertEqual([radio.isChecked() for radio in radios], [False, False])
+        dialog.radio_largest.click()
+        self.assertEqual(dialog.settings()["fit_function"], LARGEST)
+        self.assertEqual([radio.isChecked() for radio in radios], [True, False])
+        dialog.edit_constraints.setPlainText("K2 > -pi/2\nK2 <= pi/2")
+        self.assertEqual([radio.isChecked() for radio in radios], [False, False])
+        self.assertIn("Keep K1 >= 0", dialog.label_k2.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

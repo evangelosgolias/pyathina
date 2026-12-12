@@ -41,7 +41,7 @@ from pyathina import peak_fit as pf
 from pyathina import quantify as qn
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role, tokens
-from pyathina.ui_features import ElidedLabel, wrap_without_widening
+from pyathina.ui_features import ElidedLabel, show_tick_boxes, wrap_without_widening
 
 SETTINGS_PREFIX = "quantify/"
 DEFAULT_PHOTON_ENERGY = 1486.6  # eV: Al Kα, until another is typed
@@ -155,6 +155,7 @@ class QuantifyWindow(QMainWindow):
         source_row.addWidget(self.lbl_own, stretch=1)
 
         self.table = QTableWidget(0, len(HEADERS))
+        show_tick_boxes(self.table)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(
             QTableWidget.EditTrigger.DoubleClicked

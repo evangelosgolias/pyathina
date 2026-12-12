@@ -26,6 +26,7 @@ from pyathina.igor_syntax import (
     parse_expression,
     parse_line,
 )
+from pyathina.image_operations import layer_images
 from pyathina.models import ImageStack
 from pyathina.scripting import SCRIPT_OPERATION_METADATA_KEY, PyAthinaSession
 from pyathina.scripting_ui import CONSOLE_GUIDE_KEY, CONSOLE_MODE_KEY, PythonConsoleWindow
@@ -359,6 +360,99 @@ class IgorSyntaxTests(unittest.TestCase):
         with self.assertRaises(IgorSyntaxError):
             parse_expression("a ? b:c")
         self.assertIsInstance(parse_expression("a ? b : c"), Ternary)
+
+
+class ConsoleLayerNamesTests(_ConsoleCase):
+    """What a stack's metadata says of each layer follows the layers that a
+    command moves: after Reverse/DIM=2 the names, and the datasets that
+    Unpack to source writes to, were those of the other layers."""
+
+    mode = "igor"
+    NUMBERS = {"one": 1.0, "two": 2.0, "three": 3.0, "four": 4.0}
+
+    def setUp(self) -> None:
+        super().setUp()
+        stack = ImageStack(np.stack([np.full((3, 4), value) for value in self.NUMBERS.values()]), name="pairs")
+        stack.data_array.attrs["StackedImages"] = list(self.NUMBERS)
+        stack.data_array.attrs["StackedImageSources"] = [
+            {"data_browser_path": f"root/{name}", "source_name": name} for name in self.NUMBERS
+        ]
+        self.experiment.add_stack(stack)
+
+    def names(self, wave: str = "pairs") -> list[str]:
+        """The names of the layers; each must be the one its number says."""
+        [item] = [item for item in self.experiment.items() if item.name == wave]
+        named = layer_images(item.stack, source_name=wave)
+        for layer, (name, path) in zip(item.stack.data, named, strict=True):
+            if name in self.NUMBERS:
+                self.assertEqual((layer[0, 0], path), (self.NUMBERS[name], f"root/{name}"))
+        return [name for name, _path in named]
+
+    def test_names_follow_the_layers(self) -> None:
+        self.assertEqual(self.names(), ["one", "two", "three", "four"])
+        for command, names in (
+            ("Reverse/DIM=2 pairs", ["four", "three", "two", "one"]),
+            ("Reverse/DIM=2/P pairs", ["one", "two", "three", "four"]),
+            ("Reverse/DIM=0 pairs", ["one", "two", "three", "four"]),
+            ("ImageTransform/O flipPlanes pairs", ["four", "three", "two", "one"]),
+            ("DeletePoints/M=2 1, 1, pairs", ["four", "two", "one"]),
+            ("DeletePoints/M=0 1, 1, pairs", ["four", "two", "one"]),
+            ("ImageTransform/O/P=0 removeZplane pairs", ["two", "one"]),
+            ("pairs *= 1", ["two", "one"]),
+            ("InsertPoints/M=2 0, 1, pairs", ["pairs[0]", "pairs[1]", "pairs[2]"]),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_lines(command), "")
+                self.assertEqual(self.names(), names)
+
+    def test_a_part_of_the_layers(self) -> None:
+        self.run_lines("Duplicate/R=[][][1,2] pairs, part")
+        self.assertEqual(self.names("part"), ["two", "three"])
+        # Two more layers: as many as the names once were, and none of them.
+        self.run_lines("InsertPoints/M=2 0, 2, part")
+        self.assertEqual(self.names("part"), [f"part[{n}]" for n in range(4)])
+        self.run_lines("Reverse pairs")  # every value, from the last to the first
+        self.assertEqual(self.names(), ["four", "three", "two", "one"])
+
+    def test_no_names_after_a_command_that_can_move_layers(self) -> None:
+        # Each line is run on the stack as it was; what is named is what the
+        # layers hold (names() checks it), the rest has no names.
+        [before] = [item.full_stack for item in self.experiment.items() if item.name == "pairs"]
+        for mode, command, wave, named in (
+            ("igor", "Duplicate/O pairs, o; o = pairs[p][q][3-r]", "o", False),
+            ("igor", "pairs = pairs[p][q][3-r]", "pairs", False),
+            ("igor", "pairs = pairs[p][q][r] / 1", "pairs", True),
+            ("igor", "pairs[][][2] = pairs[p][q][0]", "pairs", False),
+            ("igor", "pairs[][][2] = pairs[p][q][2] * 1", "pairs", True),
+            ("igor", "Rotate 12, pairs", "pairs", False),
+            ("igor", "Concatenate/O {pairs, pairs}, both", "both", False),
+            ("python", "pairs = pairs[::-1]", "pairs", False),
+            ("python", "o = pairs[[2, 0, 1, 3]]", "o", False),
+            ("python", "pairs = np.flip(pairs, 0)", "pairs", False),
+            ("python", "pairs[0] = pairs[1]", "pairs", False),
+            ("python", "pairs = pairs * 1", "pairs", True),
+            ("python", "o = Reverse(pairs)", "o", True),
+        ):
+            for item in self.experiment.items():
+                self.experiment.remove(item.item_id)
+            self.experiment.add_stack(before.copy(deep=True), name="pairs")
+            with self.subTest(command=command):
+                self.console.set_mode(mode)
+                self.assertEqual(self.run_lines(command), "")
+                [item] = [item for item in self.experiment.items() if item.name == wave]
+                count = item.stack.n_images
+                expected = sorted(self.NUMBERS) if named else sorted(f"{wave}[{n}]" for n in range(count))
+                self.assertEqual(sorted(self.names(wave)), expected)
+
+    def test_files_are_named_as_long_as_the_layers_are_theirs(self) -> None:
+        stack = ImageStack(np.zeros((2, 3, 4)), name="files")
+        stack.data_array.attrs["LoadedData"] = [(0, "/d/a.dat"), (1, "/d/b.dat")]
+        self.experiment.add_stack(stack)
+        self.assertEqual(self.names("files"), ["a.dat", "b.dat"])
+        self.run_lines("Reverse/DIM=2 files")
+        self.assertEqual(self.names("files"), ["b.dat", "a.dat"])
+        self.run_lines("DeletePoints/M=2 0, 1, files", "InsertPoints/M=2 0, 1, files")
+        self.assertEqual(self.names("files"), ["files[0]", "files[1]"])
 
 
 class IgorEmulationTests(_ConsoleCase):
@@ -1455,6 +1549,17 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.igor("wdest").shape, (10, 3))
         self.run_lines("Concatenate/O/NP {a1,a2}, wflat")
         self.assertEqual(self.igor("wflat").shape, (20,))
+        # /NP alone: along the last dimension (the examples of Igor's manual).
+        self.run_lines("Make/O/N=(10,7) m1=p+10*q, m2=-1, m3=2; Make/O/N=(10,8) m4=4; Make/O/N=(9,8) m5=5")
+        for flags, waves, shape in (
+            ("", "m1,m2,m3", (10, 7, 3)), ("/NP", "m1,m2,m3", (10, 21)), ("", "m1,m2,m3,m4", (10, 29)), ("/NP=0", "m4,m5", (19, 8)),
+        ):
+            self.run_lines(f"Concatenate/O{flags} {{{waves}}}, wdest")
+            self.assertEqual(self.igor("wdest").shape, shape)
+        self.run_lines("Concatenate/O/NP {m1,m2}, wdest")
+        np.testing.assert_array_equal(self.igor("wdest"), np.concatenate([self.igor("m1"), self.igor("m2")], axis=1))
+        self.run_lines("Make/O/N=(4,5,2) s1=r, s2=r+2; Concatenate/O/NP {s1,s2}, pile")
+        np.testing.assert_array_equal(self.igor("pile")[0, 0], [0, 1, 2, 3])  # stacks: layer after layer
         output = self.printed("Make/O/N=100 st = p; WaveStats st")
         self.assertEqual(output[0], "V_npnts= 100; V_numNaNs= 0; V_numINFs= 0; V_avg= 49.5;")
         self.assertEqual(self.printed("WaveStats/Q/R=[10,19] st; Print V_avg, V_maxloc"), ["14.5  19"])

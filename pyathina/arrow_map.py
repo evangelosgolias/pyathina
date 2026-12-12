@@ -5,7 +5,7 @@ The angle map (degrees or radians) is cut into blocks of N × N pixels,
 from the top-left corner; the last pixels at the right and bottom, fewer
 than a block, get no arrow, so the blocks form a regular grid. Each block
 gets the circular mean of its angles: with the period P (360° for
-directions, 180° for axes such as the XMLD phase), an angle θ becomes the
+directions, 180° for axes such as the XMLD angle), an angle θ becomes the
 unit vector at 360°·θ/P, the vectors (weighted, optionally) are added, and
 the mean angle is the sum's direction times P/360°. An ordinary mean goes
 wrong where the angles wrap: 179° and −179° are 180° apart by it, not 2°.

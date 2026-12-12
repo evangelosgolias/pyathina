@@ -361,7 +361,9 @@ Processing operations
    pixels and keeps its own x and y axes, as in Igor athina. It overwrites
    the sources without a backup (it asks first). Complex stacks unpack as
    well; a real source given complex layers becomes complex, as in Igor
-   athina (the question says which).
+   athina (the question says which). athina refuses when it cannot tell which
+   image each layer is: for 4D data and all that was made of it, and after a
+   console command that can have moved layers.
 
 ``Restore``
    Restores the selected processed dataset from its backup.
@@ -370,17 +372,19 @@ Processing operations
    Averages all layers into one image.
 
 ``Flip stack``
-   Reverses layer order.
+   Reverses layer order. In 4D data that of every chunk, as the chunks share
+   their axes.
 
 ``Rotate axes``
-   Permutes the X, Y, and Z axes while preserving coordinate metadata.
+   Permutes the X, Y, and Z axes while preserving coordinate metadata. In 4D
+   data those of every chunk.
 
 ``Binning``
    Reduces image size by averaging neighboring pixels or layers. A map of
    angles (units degrees or radians) takes the circular mean of each bin,
    not the mean of the numbers: each angle becomes a unit vector, the
    vectors are added, and the bin gets the sum's direction, so 179° and
-   −179° average to 180°. The period is 180° for an XMLD phase map (axes:
+   −179° average to 180°. The period is 180° for an XMLD angle map (axes:
    +89° and −89° average to 90°) and a whole turn for other angles
    (directions). A bin whose angles cancel exactly has no mean: NaN. The
    dialog says when this applies.
@@ -567,17 +571,23 @@ Explore
    (:doc:`how_to_rgb_composite`).
 
 ``Rotate (meta)`` / ``Undo rotation``
-   From the camera's image to the lab frame, with the dataset's FoVRot (or
-   FOV Rotation) metadata, as Igor athina's "Rotate and scale from
-   metadata": the rows are reversed (top and bottom swap), then the image
+   Turns the camera's image to the lab (**Image > Rotate by FoVRot**), with
+   the dataset's FoVRot (or FOV Rotation) metadata, as Igor athina's "Rotate
+   and scale from metadata". The camera flips the vertical axis of the lab's
+   view and turns it by FoVRot; the command does the same once more, which
+   undoes it: the rows are reversed (top and bottom swap), then the image
    turns by FoVRot, counter-clockwise as displayed (−13° turns it 13°
-   clockwise). The image grows to hold the corners, as ``Rotate image…``.
-   A backup is kept; pressed again, the button restores it. A map of angles
-   (units degrees or radians, as an XMLD phase map) takes each pixel's
-   angle from the nearest source pixel: interpolating angles mixes them
-   across the wrap, where +89° and −89° (two axes 2° apart) came out near
-   0°. Its values stay what they were: an XMLD phase fitted with the
-   light's angles in the lab is in the lab frame already.
+   clockwise). The image then shows the sample as the light sees it. (**Fit
+   XMLD map** does this itself, :ref:`xmld-map`.) The image grows to hold the
+   corners, as with ``Rotate image…``; the pixels outside the original are
+   empty (NaN). A backup is kept; pressed again, the button restores it. The
+   command is for images as the camera took them. When the history says that
+   an image was flipped or turned since (the stack that **Fit XMLD map** turned,
+   say, or its maps), athina asks first: in the lab already, it would leave it.
+   A map of angles (units degrees or radians) takes each pixel's angle from the
+   nearest source pixel: interpolating angles mixes them across the wrap,
+   where +89° and −89° (two axes 2° apart) came out near 0°. Its values stay
+   what they were.
 
 ``Distance``
    Toggles two image-measurement cursors and reports distance.
@@ -620,7 +630,10 @@ Magnetism and ferroelectric tools
    Two datasets selected in the Data Browser take priority. Otherwise, when the
    front graph is a two-layer stack, the button or ``X`` uses its first layer as
    ``w1`` and its second layer as ``w2``, and saves the result as
-   ``<name>_xmcd``.
+   ``<name>_xmcd``. The result's **History** names the images that were ``w1``
+   and ``w2``: the datasets the stack was made from, or the files it was
+   loaded from. **Combinations**, **Split stack** and **Random sample** keep
+   the names of their images too.
 
 ``iXMC(L)D``
    Opens the interactive XMCD calculator with factor, drift, histogram, sum,
@@ -654,33 +667,46 @@ Magnetism and ferroelectric tools
 ``Arrow map``
    Draws an angle map as arrows on the front image window, one per block of
    N × N pixels: the circular mean of the block, double arrows for a 180°
-   period such as the XMLD phase. See :ref:`arrow-map`.
+   period such as the XMLD angle. See :ref:`arrow-map`.
 
 ``Fit XMLD map``
-   Fits an angular XMLD model independently at each pixel. The default
-   model is ``K0 + K1*sin(2*(x + K2))`` with ``K1 >= 0`` and
-   ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period). It, and
-   every model that is K0 plus K1 times a sine wave of 2x with its phase
-   set by K2, however written, such as ``K0 + K1*cos(2*x + K2)``,
+   Turns a stack of XMLD images, one for each angle x of the light's linear
+   polarization in the lab, to the lab (``FoVRot``, ``Flip y-axis``,
+   ``Flip x-axis``), fits every pixel, and maps the light's angle where the
+   signal is largest (or smallest). The map's angles are the directions seen
+   on it. :doc:`how_to_xmld_map` explains it all.
+
+   The default model is ``K0 + K1*cos(2*(x - K2))`` with ``K1 >= 0`` and
+   ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period): K2 is the
+   angle of the largest signal. **Map the angle of the** > **Smallest
+   signal** writes ``K0 - K1*cos(2*(x - K2))``. These, and every model that
+   is K0 plus K1 times a sine wave of 2x with its phase set by K2, however
+   written, such as ``K0 + K1*sin(2*(x + K2))``, ``K0 + K1*cos(2*x + K2)``,
    ``K0 + K1*sin(x + K2)^2`` (``sin(u)^2 = 1/2 - cos(2u)/2``) or
-   ``K0 + K1*cos(x - K2)^2``, is solved exactly by linear least squares in
+   ``K0 + K1*cos(x - K2)^2``, are solved exactly by linear least squares in
    1, cos 2x and sin 2x: the best fit, with no starting values. Other
-   models use iterative fitting, from two starts: the usual one and the
-   exact two-fold fit; so do pixels whose exact fit lies outside a ``K0``
-   bound or the ``K2`` bounds, which also start from that fit moved inside
-   the bounds. The
-   angles are the first angle plus a step per layer, or, with ``List each
+   models use iterative fitting, which takes much longer. It starts from the
+   usual values and from the exact two-fold fit with the phases K2 that
+   describe the pixel best, up to five starts in all, and goes on from the
+   other end of K2's range when K2 ends at one; the best fit is kept. So are
+   fitted the pixels whose exact fit lies outside a ``K0`` bound or the ``K2``
+   bounds, also from that fit moved inside the bounds. Pixels with nothing to
+   fit (the empty corners of the turned stack, the same value in every layer,
+   or fewer than three different light angles) are left out, and stay empty in
+   the maps.
+
+   The angles are the first angle plus a step per layer, or, with ``List each
    angle``, one typed for each layer (ticked with the stack's own angles
-   when they are not evenly spaced); ``FoV rotation`` (0 by default) is
-   added to every angle, so the phase map is referred to the image's x
-   axis, and ``Fit angles`` shows the angles the fit uses, on one line (it
-   wraps only when the dialog is too narrow for it). Press ``Abort`` in
-   the progress dialog to stop a running fit.
+   when they are not evenly spaced). ``Fit angles`` shows the angles the fit
+   uses, on one line (it wraps only when the dialog is too narrow for it).
+   Press ``Abort`` in the progress dialog to stop a running fit: nothing is
+   saved then.
 
 ``Inspect XMLD fit``
    Shows how the fit describes the data, one pixel at a time. Cursor A
-   appears on the image of the fit in front (the fitted stack or one of its
-   maps), else on the phase map, and the ``Interactive fit of <dataset>``
+   appears on the image of the fit in front (the fitted stack, which is
+   ``<stack>_lab`` when the fit turned it, or one of its maps), else on the
+   angle map, and the ``Interactive fit of <dataset>``
    window shows the pixel's measured points (red) and fitted curve (blue).
    The line above the graph reads the pixel (p, q), the fitted parameters
    (K2 in degrees) and χ². Drag the cursor, or move it with ⌥ and the arrow

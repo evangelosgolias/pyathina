@@ -718,6 +718,88 @@ class OperationsUITests(MainWindowTestCase):
         self.window.processing.btn_toggle_comb_metadata.click()
         self.assertTrue(display.lbl_combination_pair.isHidden())
 
+    def test_xmcd_within_a_stack_names_the_images_used(self) -> None:
+        # The user (2026-12-13): "In calculated xmcd from a stack of two
+        # images the file name_xmcd does not have the source waves w1, w2
+        # used for calculation".
+        values = {"plus": 8.0, "minus": 2.0, "third": 4.0}
+        ids = [
+            self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), value), name=name))
+            for name, value in values.items()
+        ]
+
+        def made(action):
+            before = {item.item_id for item in self.window.experiment.items()}
+            action()
+            [item] = [
+                item for item in self.window.experiment.items()
+                if item.item_id not in before and item.kind != "backup"
+            ]
+            return item
+
+        def select(item):
+            self.window.workspace.data_tree.setCurrentItem(self.window.workspace._browser_items[item.item_id])
+
+        def front(item):
+            self.window.display_experiment_item(item.item_id)
+            self.window._set_active_window(item.item_id)
+            select(item)
+
+        def of(result):
+            record = result.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            return record, float(result.stack.data[0, 0, 0])
+
+        pair = made(lambda: self.window.make_stack_from_selected(ids[:2]))
+        front(pair)
+        result = made(self.window.calculate_selected_xmcd)
+        self.assertEqual(result.name, f"{pair.name}_xmcd")
+        record, value = of(result)
+        self.assertAlmostEqual(value, (8.0 - 2.0) / (8.0 + 2.0))
+        self.assertEqual((record["w1"]["images"], record["w1"]["paths"]), (["plus"], ["root/plus"]))
+        self.assertEqual((record["w2"]["images"], record["w2"]["paths"]), (["minus"], ["root/minus"]))
+        self.assertIn("w1 = plus, w2 = minus", self.window.statusBar().currentMessage())
+        # History, below the Data Browser, says it, and of which stack.
+        self.window.workspace.reveal_node("dataset", result.item_id)
+        self.window.workspace._update_preview()
+        history = self.window.workspace.history_text.toPlainText()
+        self.assertIn(f"1. two_layer_xmcd [calculate_averaged_xmcd] of root/{pair.name}", history)
+        self.assertIn("'images': ['plus']", history)
+        self.assertIn("'paths': ['root/minus']", history)
+        # The names go with the layers: flipped, w1 is the other image.
+        front(pair)
+        self.window.processing.btn_flip_stack.click()
+        record, value = of(made(self.window.calculate_selected_xmcd))
+        self.assertAlmostEqual(value, (2.0 - 8.0) / (2.0 + 8.0))
+        self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["minus"], ["plus"]))
+        # The other ways within a stack.
+        three = made(lambda: self.window.make_stack_from_selected(ids))
+        select(three)
+        record, _value = of(made(self.window.processing.btn_split_stack_xmcd.click))
+        self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["plus", "minus"], ["third"]))
+        select(three)
+        with (
+            patch("pyathina.app.QInputDialog.getInt", return_value=(1, True)),
+            patch("pyathina.app.random_sample_xmcd_indices", return_value=([2], [0], 5)),
+        ):
+            record, _value = of(made(self.window.processing.btn_random_sample_xmcd.click))
+        self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["third"], ["plus"]))
+        select(three)
+        result = made(self.window.processing.btn_xmcd_combinations.click)
+        record, _value = of(result)
+        self.assertEqual(record["layers"]["images"], ["plus", "minus", "third"])
+        pairs = result.stack.data_array.attrs[XMCD_COMBINATION_PAIRS_METADATA_KEY]
+        for layer, pair_of in zip(result.stack.data, pairs):
+            first, second = (values[record["layers"]["images"][index]] for index in pair_of["source_layers"])
+            self.assertAlmostEqual(float(layer[0, 0]), (first - second) / (first + second))
+        # A stack that does not know its images: its own layers.
+        plain = self.window.experiment.get(
+            self.window.add_stack_to_experiment(ImageStack(np.ones((2, 3, 4)), name="plain"))
+        )
+        front(plain)
+        record, _value = of(made(self.window.calculate_selected_xmcd))
+        self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["plain[0]"], ["plain[1]"]))
+        self.assertNotIn("paths", record["w1"])
+
     def test_split_stack_xmcd_saves_layer_provenance(self) -> None:
         stack = ImageStack.from_xarray(
             xr.DataArray(
@@ -960,12 +1042,13 @@ class OperationsUITests(MainWindowTestCase):
             window.close()
 
     def _saved_xmld_fit(self):
-        """An XMLD fit of a 2 x 3 stack saved as maps (fit id fit-123):
-        phase 0.25 rad everywhere, an offset of its own at each pixel."""
+        """An XMLD fit of a 2 x 3 stack saved as maps (fit id fit-123): the
+        signal largest at 0.25 rad everywhere, an offset of its own at each
+        pixel."""
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 7))
         offsets = 5.0 + 0.1 * np.arange(6.0).reshape(2, 3)
         data = np.stack(
-            [offsets + 1.5 * np.sin(2.0 * (angle + 0.25)) for angle in angles]
+            [offsets + 1.5 * np.cos(2.0 * (angle - 0.25)) for angle in angles]
         )
         source_id = self.window.add_stack_to_experiment(
             ImageStack(data, name="angular-series", source_path="/data/xmld.h5")
@@ -973,13 +1056,12 @@ class OperationsUITests(MainWindowTestCase):
         result = fit_xmld_map(data, angles, num_workers=2)
         self.window._capture_xmld_fit_source(self.window.experiment.get(source_id))
         self.window._xmld_fit_settings = {
-            "fit_function": "K0 + K1*sin(2*(x + K2))",
+            "fit_function": "K0 + K1*cos(2*(x - K2))",
             "constraints": "K1>1e-3\nK2>-pi/2\nK2<=pi/2",
             "first_angle_degrees": -90.0,
             "angle_step_degrees": 30.0,
             "angles_degrees": np.rad2deg(angles).tolist(),
             "angle_list": False,
-            "fov_rotation_degrees": 0.0,
             "num_workers": 2,
             "fit_id": "fit-123",
         }
@@ -1004,7 +1086,7 @@ class OperationsUITests(MainWindowTestCase):
             {
                 "angular-series_xmld_offset",
                 "angular-series_xmld_amplitude",
-                "angular-series_xmld_phase",
+                "angular-series_xmld_angle",
                 "angular-series_xmld_chisq",
                 "angular-series_xmld_success",
             },
@@ -1022,13 +1104,17 @@ class OperationsUITests(MainWindowTestCase):
                 for operation in operations
             )
         )
-        phase = next(
+        angle_map = next(
             item
             for item in outputs
-            if item.name.endswith("_xmld_phase")
+            if item.name.endswith("_xmld_angle")
         )
-        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-5)
-        self.assertEqual(phase.stack.data_array.attrs["units"], "deg")
+        np.testing.assert_allclose(angle_map.stack.data, np.rad2deg(0.25), atol=1e-5)
+        self.assertEqual(angle_map.stack.data_array.attrs["units"], "deg")
+        self.assertEqual(angle_map.stack.data_array.attrs["quantity"], "XMLD angle")
+        # The answer the fit was made with, on every map of it.
+        self.assertEqual({operation["signal_at_angle"] for operation in operations}, {"largest"})
+        self.assertFalse(any("fov_rotation_degrees" in operation for operation in operations))
         # Inspection opens only on request, via "Inspect XMLD fit".
         self.assertEqual(self.window.xmld_fit_windows, [])
 
@@ -1036,27 +1122,27 @@ class OperationsUITests(MainWindowTestCase):
             path = Path(directory) / "xmld-fit.h5"
             self.assertTrue(self.window.save_experiment_file(path))
             self.assertTrue(self.window.open_experiment_file(path))
-        restored_phase = next(
+        restored_angle = next(
             item
             for item in self.window.experiment.items()
-            if item.name == "angular-series_xmld_phase"
+            if item.name == "angular-series_xmld_angle"
         )
-        restored_operation = restored_phase.stack.data_array.attrs[
+        restored_operation = restored_angle.stack.data_array.attrs[
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
         self.assertEqual(restored_operation["fit_id"], "fit-123")
         self.assertEqual(
             restored_operation["fit_function"],
-            "K0 + K1*sin(2*(x + K2))",
+            "K0 + K1*cos(2*(x - K2))",
         )
-        self.assertEqual(restored_operation["fov_rotation_degrees"], 0.0)
+        self.assertEqual(restored_operation["signal_at_angle"], "largest")
         self.assertFalse(restored_operation["angle_list"])
         self.assertEqual(
             restored_operation["source"]["system_path"],
             "/data/xmld.h5",
         )
         self.window.workspace.data_tree.setCurrentItem(
-            self.window.workspace._browser_items[restored_phase.item_id]
+            self.window.workspace._browser_items[restored_angle.item_id]
         )
         self.window.processing.btn_inspect_xmld.click()
         self.assertEqual(len(self.window.xmld_fit_windows), 1)
@@ -1065,15 +1151,15 @@ class OperationsUITests(MainWindowTestCase):
     def test_inspect_xmld_fit_follows_cursor_a_and_saves_the_pixel(self) -> None:
         source_id, data, angles = self._saved_xmld_fit()
         experiment = self.window.experiment
-        phase = self._xmld_output("angular-series_xmld_phase")
+        angle_map = self._xmld_output("angular-series_xmld_angle")
         tree = self.window.workspace.data_tree
-        tree.setCurrentItem(self.window.workspace._browser_items[phase.item_id])
+        tree.setCurrentItem(self.window.workspace._browser_items[angle_map.item_id])
         self.window.processing.btn_inspect_xmld.click()
 
-        # Cursor A on the phase map (its window opened for it) and the
+        # Cursor A on the angle map (its window opened for it) and the
         # Interactive fit window.
         [fit_window] = self.window.xmld_fit_windows
-        display = self.window.stack_display_windows[phase.item_id]
+        display = self.window.stack_display_windows[angle_map.item_id]
         self.assertIs(fit_window.display, display)
         self.assertEqual(fit_window.windowTitle(), "Interactive fit of angular-series")
         cursor = display._info_cursor
@@ -1105,8 +1191,10 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(record["source"]["system_path"], "/data/xmld.h5")
         self.assertEqual(record["fitted_dataset"], experiment.item_path(source_id))
         self.assertEqual(len(record["fit_maps"]), 5)
-        self.assertIn(experiment.item_path(phase.item_id), record["fit_maps"])
-        self.assertEqual(record["fit_function"], "K0 + K1*sin(2*(x + K2))")
+        self.assertIn(experiment.item_path(angle_map.item_id), record["fit_maps"])
+        self.assertEqual(record["fit_function"], "K0 + K1*cos(2*(x - K2))")
+        self.assertEqual(record["signal_at_angle"], "largest")
+        self.assertNotIn("fov_rotation_degrees", record)
         self.assertEqual(record["constraints"], "K1>1e-3\nK2>-pi/2\nK2<=pi/2")
         np.testing.assert_allclose(record["angles_degrees"], np.rad2deg(angles))
         self.assertEqual((record["pixel"]["p"], record["pixel"]["q"]), (2, 1))
@@ -1126,7 +1214,7 @@ class OperationsUITests(MainWindowTestCase):
         np.testing.assert_allclose(
             curve.profile.values,
             coefficients["K0"]
-            + coefficients["K1"] * np.sin(2.0 * (x + coefficients["K2"])),
+            + coefficients["K1"] * np.cos(2.0 * (x - coefficients["K2"])),
         )
 
         # Closing the window removes the cursor.
@@ -1163,20 +1251,20 @@ class OperationsUITests(MainWindowTestCase):
         np.testing.assert_array_equal(restored.values, curve.profile.values)
 
     def test_inspect_xmld_fit_reads_only_the_maps_as_the_fit_saved_them(self) -> None:
-        # A saved view of the phase map keeps the fit's record. It was taken
+        # A saved view of the K2 map keeps the fit's record. It was taken
         # for the K2 map, and the inspection stopped ("all input arrays must
         # have the same shape"). A map changed in place was read with its
         # new values. Both still tell which fit the user means.
         self._saved_xmld_fit()
-        phase = self._xmld_output("angular-series_xmld_phase")
-        display = self.window.display_experiment_item(phase.item_id)
+        angle_map = self._xmld_output("angular-series_xmld_angle")
+        display = self.window.display_experiment_item(angle_map.item_id)
         display.viewer.plot.vb.setRange(
             xRange=(0.6, 2.4), yRange=(-0.4, 0.4), padding=0.0
         )
         self.app.processEvents()
-        self.window._save_current_view(phase.item_id)
-        view = self._xmld_output("angular-series_xmld_phase_view")
-        self.assertLess(view.stack.data.size, phase.stack.data.size)
+        self.window._save_current_view(angle_map.item_id)
+        view = self._xmld_output("angular-series_xmld_angle_view")
+        self.assertLess(view.stack.data.size, angle_map.stack.data.size)
         display.close()
         self.app.processEvents()
         [entry] = self.window._available_xmld_fits().values()
@@ -1199,9 +1287,9 @@ class OperationsUITests(MainWindowTestCase):
         fit_window.display.close()
         self.app.processEvents()
 
-        # The phase map filtered in place: its backup keeps the fit's values.
-        self.window.display_experiment_item(phase.item_id)
-        self.window._set_active_window(phase.item_id)
+        # The angle map filtered in place: its backup keeps the fit's values.
+        self.window.display_experiment_item(angle_map.item_id)
+        self.window._set_active_window(angle_map.item_id)
         with patch("pyathina.app.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
@@ -1211,9 +1299,9 @@ class OperationsUITests(MainWindowTestCase):
             dialog.sigma.return_value = 1.0
             dialog.apply_all_layers.return_value = True
             self.window.processing.btn_filter_image.click()
-        phase.stack.data_array.values[0, 0, 0] = 77.0  # surely changed
-        self.assertIsNotNone(self.window.experiment.backup_for(phase.item_id))
-        tree.setCurrentItem(self.window.workspace._browser_items[phase.item_id])
+        angle_map.stack.data_array.values[0, 0, 0] = 77.0  # surely changed
+        self.assertIsNotNone(self.window.experiment.backup_for(angle_map.item_id))
+        tree.setCurrentItem(self.window.workspace._browser_items[angle_map.item_id])
         with patch("pyathina.app_xmld.QMessageBox.warning") as warning, patch(
             "pyathina.app.QInputDialog.getItem"
         ) as chooser:
@@ -1245,32 +1333,34 @@ class OperationsUITests(MainWindowTestCase):
         with patch(
             "pyathina.app.QInputDialog.getItem",
             return_value=(
-                "angular-series | fit fit-123 | K0 + K1*sin(2*(x + K2))",
+                "angular-series | fit fit-123 | K0 + K1*cos(2*(x - K2))",
                 True,
             ),
         ) as chooser:
             self.window.processing.btn_inspect_xmld.click()
         chooser.assert_called_once()
         [fit_window] = self.window.xmld_fit_windows
-        phase = self._xmld_output("angular-series_xmld_phase")
+        angle_map = self._xmld_output("angular-series_xmld_angle")
         self.assertIs(
-            fit_window.display, self.window.stack_display_windows[phase.item_id]
+            fit_window.display, self.window.stack_display_windows[angle_map.item_id]
         )
 
-    def test_xmld_dialog_turns_the_angles_by_the_fov_rotation(self) -> None:
-        # As athina's Igor dialog: the FoV rotation (0 by default) is added
-        # to every angle. No initial values to choose: the fit needs none.
+    def test_xmld_dialog_fits_at_the_angles_of_the_light(self) -> None:
+        # The light's angles in the lab, as they are, whatever the FoVRot:
+        # until 1.33 it was added to them, which puts no map in the image's
+        # frame (the camera's image is mirrored). Now it turns the stack. No
+        # initial values to choose: the fit needs none.
         dialog = XMLDFitDialog(self._angle_stack(np.arange(-90.0, 91.0, 30.0)))
         try:
-            self.assertEqual(dialog.spin_fov_rotation.value(), 0.0)
             dialog.spin_fov_rotation.setValue(12.5)
-            np.testing.assert_allclose(dialog.fit_angles(), np.arange(-90.0, 91.0, 30.0) + 12.5)
+            np.testing.assert_allclose(dialog.fit_angles(), np.arange(-90.0, 91.0, 30.0))
             settings = dialog.settings()
-            self.assertEqual(settings["fov_rotation_degrees"], 12.5)
-            np.testing.assert_allclose(settings["angles_degrees"], np.arange(-90.0, 91.0, 30.0) + 12.5)
+            self.assertEqual(settings["lab_turn"].fov_rotation, 12.5)
+            self.assertNotIn("fov_rotation_degrees", settings)
+            np.testing.assert_allclose(settings["angles_degrees"], np.arange(-90.0, 91.0, 30.0))
             dialog.chk_angle_list.setChecked(True)
             dialog.edit_angle_list.setText("0, 10, 20, 30, 40, 50, 70")
-            np.testing.assert_allclose(dialog.fit_angles(), [12.5, 22.5, 32.5, 42.5, 52.5, 62.5, 82.5])
+            np.testing.assert_allclose(dialog.fit_angles(), [0, 10, 20, 30, 40, 50, 70])
             labels = [label.text() for label in dialog.findChildren(QLabel)]
             self.assertIn("Constraints", labels)
             self.assertNotIn("ATH_Constraints", labels)
@@ -1280,8 +1370,8 @@ class OperationsUITests(MainWindowTestCase):
             dialog.close()
 
     def test_xmld_dialog_fit_angles_line_is_not_cut_off_on_the_mac(self) -> None:
-        # The user's dialog: first angle -90, step 30, FoV rotation 13. On
-        # the Mac, form fields keep the width they ask for; the wrapped
+        # The user's dialog: angles from -77 in steps of 30. On the Mac,
+        # form fields keep the width they ask for; the wrapped
         # label asked for two short lines but got one line's height, so the
         # text was cut off at the top and bottom.
         class MacForms(QProxyStyle):
@@ -1295,7 +1385,7 @@ class OperationsUITests(MainWindowTestCase):
             try:
                 if style is not None:
                     dialog.setStyle(style)
-                dialog.spin_fov_rotation.setValue(13.0)
+                dialog.spin_first_angle.setValue(-77.0)
                 dialog.show()
                 self.app.processEvents()
                 label = dialog.label_fit_angles
@@ -1314,44 +1404,6 @@ class OperationsUITests(MainWindowTestCase):
             finally:
                 dialog.close()
                 dialog.deleteLater()
-
-    def test_xmld_fit_with_a_fov_rotation(self) -> None:
-        # The polarization at (angle + rotation) in the image's frame: with
-        # the rotation given, the phase map is the true phase.
-        angles = np.arange(-90.0, 91.0, 30.0)
-        rotation = 20.0
-        values = np.stack(
-            [np.full((2, 3), 4.0 + np.sin(2.0 * (np.deg2rad(a + rotation) + 0.4))) for a in angles]
-        )
-        source_id = self.window.add_stack_to_experiment(
-            self._angle_stack(angles, values, name="rotated-fov")
-        )
-        dialog_init = XMLDFitDialog.__init__
-
-        def with_rotation(dialog, *args, **kwargs):
-            dialog_init(dialog, *args, **kwargs)
-            dialog.spin_fov_rotation.setValue(rotation)
-
-        with (
-            patch.object(self.window.workspace, "selected_item_ids", return_value=[source_id]),
-            patch("pyathina.app_xmld.XMLDFitDialog.exec", return_value=QDialog.DialogCode.Accepted),
-            patch("pyathina.app_xmld.XMLDFitDialog.__init__", with_rotation),
-        ):
-            self.window.fit_selected_xmld_map()
-        deadline = time.monotonic() + 30.0
-        while self.window._xmld_fit_thread is not None and time.monotonic() < deadline:
-            self.app.processEvents()
-            time.sleep(0.01)
-        phase = next(
-            item for item in self.window.experiment.items()
-            if item.name == "rotated-fov_xmld_phase"
-        )
-        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.4), atol=1e-8)
-        operation = phase.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
-        self.assertEqual(operation["fov_rotation_degrees"], rotation)
-        np.testing.assert_allclose(operation["angles_degrees"], angles + rotation)
-        for window in list(self.window.xmld_fit_windows):
-            window.close()
 
     @staticmethod
     def _angle_stack(angles_degrees, values=None, name="angles"):
@@ -1400,7 +1452,7 @@ class OperationsUITests(MainWindowTestCase):
     def test_xmld_fit_uses_the_uneven_angles_of_the_stack(self) -> None:
         angles = np.array([0.0, 45.0, 60.0, 90.0, 135.0, 180.0])
         values = np.stack(
-            [np.full((2, 3), 5.0 + 1.5 * np.sin(2.0 * (np.deg2rad(a) + 0.25))) for a in angles]
+            [np.full((2, 3), 5.0 + 1.5 * np.cos(2.0 * (np.deg2rad(a) - 0.25))) for a in angles]
         )
         source_id = self.window.add_stack_to_experiment(
             self._angle_stack(angles, values, name="uneven-angles")
@@ -1414,11 +1466,11 @@ class OperationsUITests(MainWindowTestCase):
         while self.window._xmld_fit_thread is not None and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.01)
-        phase = next(
+        angle_map = next(
             item for item in self.window.experiment.items()
-            if item.name == "uneven-angles_xmld_phase"
+            if item.name == "uneven-angles_lab_xmld_angle"
         )
-        np.testing.assert_allclose(phase.stack.data, np.rad2deg(0.25), atol=1e-8)
+        np.testing.assert_allclose(angle_map.stack.data, np.rad2deg(0.25), atol=1e-8)
         for window in list(self.window.xmld_fit_windows):
             window.close()
 
@@ -1534,6 +1586,18 @@ class OperationsUITests(MainWindowTestCase):
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
         self.assertEqual(operation["function"], "reverse_stack")
+
+    def test_rotate_axes_turns_every_chunk(self) -> None:
+        # With as many rows as columns only the chunk shown was turned, and
+        # the axes of all.
+        data = np.arange(3 * 2 * 4 * 4, dtype=np.float64).reshape(3, 2, 4, 4)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="run"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        with patch("pyathina.app.QInputDialog.getItem", return_value=("YXZ  (new X=Y, Y=X, Z=Z)", True)):
+            self.window.processing.btn_rotate_axes.click()
+        result = self.window.experiment.get(item_id).full_stack.data
+        np.testing.assert_array_equal(result, data.transpose(0, 1, 3, 2))
 
     def test_rotate_axes_is_in_place_and_records_provenance(self) -> None:
         stack = ImageStack(

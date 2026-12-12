@@ -63,6 +63,7 @@ from pyathina.ui_features import (
     CompactDoubleSpinBox,
     ElidedLabel,
     RefreshingComboBox,
+    set_spin_box_width,
 )
 
 
@@ -609,7 +610,7 @@ class ProcessingPanel(QWidget):
             self.spin_auto_roi_count,
         ):
             spin.setMinimumWidth(0)
-            spin.setFixedWidth(86)
+            set_spin_box_width(spin, 86)
             set_themed_style(spin, "disabled_spinbox")
         self.chk_alignment_roi = QCheckBox("Use ROI")
         self.chk_alignment_roi.setToolTip(
@@ -1423,8 +1424,9 @@ class ProcessingPanel(QWidget):
             expand=True,
         )
         self.btn_rotate_image_from_metadata.setToolTip(
-            "Flip the Y axis, then rotate the image by -FoVRot while "
-            "preserving calibrated X/Y distances."
+            "Turn the camera's image to the lab: flip its vertical axis, "
+            "then turn it by the FoVRot of its metadata (counter-clockwise "
+            "as seen). Every layer turns; the X/Y calibration stays."
         )
         measurement_group = QGroupBox("Measure")
         measurement_layout = QVBoxLayout(measurement_group)
@@ -1728,7 +1730,7 @@ class ProcessingPanel(QWidget):
             tooltip=(
                 "Arrows of an angle map on the front image window: the circular "
                 "mean of each block of N × N pixels, double arrows for 180° "
-                "(axes, such as the XMLD phase), arrows for 360°"
+                "(axes, such as the XMLD angle), arrows for 360°"
             ),
         )
         self.btn_angle_histogram = QPushButton("Angle histogram")
@@ -2802,38 +2804,38 @@ class OneDOperationsPanel(QWidget):
         self.spin_smoothing_window.setRange(3, 999)
         self.spin_smoothing_window.setSingleStep(2)
         self.spin_smoothing_window.setValue(5)
-        self.spin_smoothing_window.setFixedWidth(72)
+        set_spin_box_width(self.spin_smoothing_window, 72)
         self.spin_smoothing_passes = QSpinBox()
         self.spin_smoothing_passes.setRange(1, 50)
         self.spin_smoothing_passes.setValue(1)
-        self.spin_smoothing_passes.setFixedWidth(64)
+        set_spin_box_width(self.spin_smoothing_passes, 64)
         self.spin_smoothing_sigma = QDoubleSpinBox()
         self.spin_smoothing_sigma.setRange(0.01, 999.0)
         self.spin_smoothing_sigma.setDecimals(4)
         self.spin_smoothing_sigma.setSingleStep(0.25)
         self.spin_smoothing_sigma.setValue(1.0)
-        self.spin_smoothing_sigma.setFixedWidth(86)
+        set_spin_box_width(self.spin_smoothing_sigma, 86)
         self.spin_smoothing_percentile = QDoubleSpinBox()
         self.spin_smoothing_percentile.setRange(0.0, 100.0)
         self.spin_smoothing_percentile.setDecimals(2)
         self.spin_smoothing_percentile.setSingleStep(5.0)
         self.spin_smoothing_percentile.setValue(50.0)
-        self.spin_smoothing_percentile.setFixedWidth(82)
+        set_spin_box_width(self.spin_smoothing_percentile, 82)
         self.spin_smoothing_polynomial = QSpinBox()
         self.spin_smoothing_polynomial.setRange(0, 12)
         self.spin_smoothing_polynomial.setValue(2)
-        self.spin_smoothing_polynomial.setFixedWidth(64)
+        set_spin_box_width(self.spin_smoothing_polynomial, 64)
         self.spin_smoothing_span = QDoubleSpinBox()
         self.spin_smoothing_span.setRange(1.0, 100.0)
         self.spin_smoothing_span.setDecimals(2)
         self.spin_smoothing_span.setSingleStep(2.5)
         self.spin_smoothing_span.setSuffix(" %")
         self.spin_smoothing_span.setValue(15.0)
-        self.spin_smoothing_span.setFixedWidth(86)
+        set_spin_box_width(self.spin_smoothing_span, 86)
         self.spin_smoothing_robust = QSpinBox()
         self.spin_smoothing_robust.setRange(0, 10)
         self.spin_smoothing_robust.setValue(2)
-        self.spin_smoothing_robust.setFixedWidth(64)
+        set_spin_box_width(self.spin_smoothing_robust, 64)
         self.edit_smoothing_coefficients = QLineEdit("1, 2, 1")
         self.edit_smoothing_coefficients.setMinimumWidth(120)
         self.edit_smoothing_coefficients.setMaximumWidth(180)

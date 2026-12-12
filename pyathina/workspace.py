@@ -1674,19 +1674,20 @@ class WorkspaceDock(QWidget):
             if item.item_id == active_item_id
             else item.name
         )
-        tree_item.setText(0, label)
-        tree_item.setText(
-            1,
-            _item_shape_text(item),
-        )
-        _set_size_cell(tree_item, item)
-        _set_time_cells(tree_item, item)
-        tree_item.setText(_TYPE_COLUMN, _item_type_text(item))
-        _set_type_icon(tree_item, _item_type_icon(item))
-        tree_item.setToolTip(
-            0,
-            _item_source_path(item) or "In-memory dataset",
-        )
+        with signals_blocked(self.data_tree):  # a new name is no renaming
+            tree_item.setText(0, label)
+            tree_item.setText(
+                1,
+                _item_shape_text(item),
+            )
+            _set_size_cell(tree_item, item)
+            _set_time_cells(tree_item, item)
+            tree_item.setText(_TYPE_COLUMN, _item_type_text(item))
+            _set_type_icon(tree_item, _item_type_icon(item))
+            tree_item.setToolTip(
+                0,
+                _item_source_path(item) or "In-memory dataset",
+            )
 
         self._show_folder_sizes()
         target_folder.setExpanded(True)

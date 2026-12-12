@@ -25,10 +25,13 @@ from pyathina.experiment import (
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
+from pyathina.console_lines import step_moves_nothing
 from pyathina.models import ImageStack
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
 
+# The history of 4D data's chunks (pyathina.chunks).
+CHUNKS_METADATA_KEY = "pyathina_chunks"
 STACKED_DATA_METADATA_KEY = "StackedData"
 LOADED_DATA_METADATA_KEY = "LoadedData"
 IMAGE_OPERATIONS_METADATA_KEY = "pyathina_image_operations"
@@ -58,10 +61,14 @@ FOV_ROTATION_METADATA_KEYS = frozenset({"fovrot", "fovrotation"})
 # Units that make a map's values angles. Rotating or resampling such a map
 # interpolates no values, and binning takes the circular mean: an ordinary
 # mean or interpolation mixes angles across the wrap (179° and -179°, or
-# the axes 89° and -89° of an XMLD phase map, came out near 0°).
+# the axes 89° and -89° of an XMLD map, came out near 0°).
 DEGREE_UNITS = frozenset({"deg", "degree", "degrees", "°"})
 RADIAN_UNITS = frozenset({"rad", "radian", "radians"})
 ANGLE_UNITS = DEGREE_UNITS | RADIAN_UNITS
+# The map of an XMLD fit's K2: the light's angle with the largest (or the
+# smallest) signal, or a phase when the fit's formula puts K2 elsewhere (the
+# maps of athina until 1.33; pyathina.xmld_angle).
+XMLD_K2_QUANTITIES = ("XMLD angle", "XMLD phase")
 
 
 def parse_layer_selection(text: str, n_images: int) -> list[int]:
@@ -518,17 +525,19 @@ def rotate_axes(
 
 
 def fov_rotation_from_metadata(stack: ImageStack) -> float:
-    """Return one consistent FoV rotation value from dataset metadata."""
-    attrs = dict(stack.data_array.attrs)
-    values = _find_fov_rotation_values(attrs)
-    if not values:
+    """Return the one FoV rotation value of the images of ``stack`` (of 4D
+    data, of the chunk it is): of their metadata, or kept in its history."""
+    from pyathina.image_frame import image_fov_rotations, images_of  # it imports this module
+
+    finite = image_fov_rotations(stack)
+    if not finite:
         raise ValueError(
             "No FoVRot or FOV Rotation value was found in the dataset "
             "metadata."
         )
-    finite = [float(value) for value in values if np.isfinite(value)]
-    if not finite:
-        raise ValueError("The FoV rotation metadata is not a finite number.")
+    known = [image.fov_rotation is not None for image in images_of(stack)]
+    if any(known) and not all(known):
+        raise ValueError("The FoV rotation is not known of every image of the stack.")
     reference = finite[0]
     if not np.allclose(finite, reference, rtol=0.0, atol=1e-6):
         raise ValueError(
@@ -545,14 +554,15 @@ def _units(stack: ImageStack) -> str:
 
 def is_angle_map(stack: ImageStack) -> bool:
     """Whether a dataset's values are angles: its units are degrees or
-    radians (an XMLD phase map's are degrees)."""
+    radians (an XMLD angle map's are degrees)."""
     return _units(stack) in ANGLE_UNITS
 
 
-def is_xmld_phase(stack: ImageStack) -> bool:
-    """Whether a dataset is an XMLD phase map: the fit's record (kept by
-    the maps made from it) or its quantity says so."""
-    if str(stack.data_array.name or "") == "XMLD phase":
+def is_xmld_k2_map(stack: ImageStack) -> bool:
+    """Whether a dataset is the K2 map of an XMLD fit, an angle or a phase:
+    the fit's record (kept by the maps made from it) or its quantity says
+    so. θ and θ + 180° are the same either way."""
+    if str(stack.data_array.name or "") in XMLD_K2_QUANTITIES:
         return True
     history = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
     if isinstance(history, dict):
@@ -560,14 +570,14 @@ def is_xmld_phase(stack: ImageStack) -> bool:
     return isinstance(history, (list, tuple)) and any(
         isinstance(entry, dict)
         and entry.get("operation") == "xmld_map_fit"
-        and entry.get("output_quantity") == "XMLD phase"
+        and entry.get("output_quantity") in XMLD_K2_QUANTITIES
         for entry in history
     )
 
 
 def angle_period(stack: ImageStack) -> float | None:
     """The period of a map of angles in its own units: half a turn for an
-    XMLD phase map (axes: θ and θ + 180° are one), a whole turn for other
+    XMLD angle map (θ and θ + 180° are one axis), a whole turn for other
     angles (directions); None when the values are not angles."""
     units = _units(stack)
     if units in DEGREE_UNITS:
@@ -576,7 +586,7 @@ def angle_period(stack: ImageStack) -> float | None:
         turn = 2.0 * np.pi
     else:
         return None
-    return turn / 2.0 if is_xmld_phase(stack) else turn
+    return turn / 2.0 if is_xmld_k2_map(stack) else turn
 
 
 def period_text(stack: ImageStack) -> str:
@@ -629,7 +639,11 @@ def rotate_image_from_metadata(
     *,
     interpolation: str = "linear",
 ) -> tuple[ImageStack, float]:
-    """Flip Y, then rotate by -FoVRot while preserving physical distances."""
+    """The camera's image turned to the lab: its vertical axis flipped, then
+    turned by the FoVRot of its metadata, counter-clockwise as seen; the
+    pixel size stays. The camera did the same to the lab's view, so doing it
+    again undoes it. Returns the stack and -FoVRot, the turn counted
+    clockwise (as the records keep it)."""
     fov_rotation = fov_rotation_from_metadata(stack)
     applied_rotation = -float(fov_rotation)
     rotated = rotate_stack(
@@ -641,18 +655,43 @@ def rotate_image_from_metadata(
     return rotated, applied_rotation
 
 
+def _turn_color_wheels(attrs: dict[str, Any], angle: float, flip_y: bool, flip_x: bool) -> None:
+    """A color wheel of lab angles on the camera's image (athina 1.25 to 1.33
+    drew them, mirrored) turns with its image: in the lab it is an ordinary
+    one. The others show the map's values as they are, and stay."""
+    records = attrs.get(DRAWING_METADATA_KEY)
+    for record in records if isinstance(records, (list, tuple)) else ():
+        if not isinstance(record, dict) or record.get("kind") != "colorwheel" or record.get("frame") != "camera":
+            continue
+        # A value φ lies along turn - φ; a flip makes that φ - turn.
+        mirrored, turn = True, float(record.get("rotation", 0.0)) + float(record.get("fov_rotation", 0.0))
+        if flip_y:
+            mirrored, turn = not mirrored, -turn
+        if flip_x:
+            mirrored, turn = not mirrored, 180.0 - turn
+        turn = round(180.0 - (180.0 - turn - angle) % 360.0, 9) + 0.0
+        if mirrored:
+            record["rotation"], record["fov_rotation"] = 0.0, turn
+        else:
+            record["frame"], record["rotation"] = "image", turn
+            record.pop("fov_rotation", None)
+
+
 def rotate_stack(
     stack: ImageStack,
     angle: float,
     *,
     flip_y: bool = False,
+    flip_x: bool = False,
     interpolation: str = "linear",
 ) -> ImageStack:
     """Rotate every layer by ``angle`` degrees counter-clockwise as displayed.
 
     Displayed means row 0 at the top, as in the image windows (Igor's
-    ``ImageRotate/A=(-angle)`` on an image shown with ``NewImage``). With
-    ``flip_y`` the rows are reversed first (Igor athina's "Flip y-axis").
+    ``ImageRotate/A=(-angle)`` on an image shown with ``NewImage``), or at
+    the bottom when the y axis runs backwards, and the same for x. With
+    ``flip_y`` the rows are reversed first (Igor athina's "Flip y-axis"),
+    with ``flip_x`` the columns.
     The result grows to hold the whole rotated image; pixels outside the
     source are NaN. Physical pixel spacing and the image centre are kept.
     Complex values: their real and imaginary parts are rotated (never the
@@ -663,7 +702,7 @@ def rotate_stack(
     if complex_data.is_complex(stack):
         return complex_data.by_parts(
             lambda part: rotate_stack(
-                part, angle, flip_y=flip_y, interpolation=interpolation
+                part, angle, flip_y=flip_y, flip_x=flip_x, interpolation=interpolation
             ),
             stack,
         )
@@ -687,8 +726,10 @@ def rotate_stack(
     y_spacing = abs(y_step)
     # The sampling matrix maps output (row, column) to source positions:
     # a positive angle here turns the picture clockwise with row 0 at the
-    # top, so counter-clockwise rotation uses -angle.
-    radians = np.deg2rad(-angle)
+    # top, so counter-clockwise rotation uses -angle. With one axis running
+    # backwards the windows show the rows and columns mirrored, and what
+    # turns one way in the array turns the other way there.
+    radians = np.deg2rad(-angle if x_step * y_step > 0.0 else angle)
     cosine = float(np.cos(radians))
     sine = float(np.sin(radians))
     # Quarter turns exactly: cos and sin of 90 degrees are 6e-17 off.
@@ -735,6 +776,8 @@ def rotate_stack(
     source = np.asarray(stack.data, dtype=np.float64)
     if flip_y:
         source = np.flip(source, axis=1)
+    if flip_x:
+        source = np.flip(source, axis=2)
 
     # Where each output pixel comes from. Positions up to a millionth of a
     # pixel beyond the first or last pixel centre still count as the image:
@@ -806,6 +849,7 @@ def rotate_stack(
         attrs=deepcopy(dict(da.attrs)),
         name=da.name,
     )
+    _turn_color_wheels(result.attrs, angle, flip_y, flip_x)
     return ImageStack.from_xarray(
         result,
         name=stack.name,
@@ -848,23 +892,24 @@ def _outside_source(
 
 
 def _linear_axis_step(values: np.ndarray, axis: str) -> float:
+    """The step of an evenly spaced axis: every point within a fiftieth of a
+    step of its place, as single-precision coordinates are not exact. The
+    step may be as small as the axis's units make it (nanometres in m)."""
     if values.size <= 1:
         return 1.0
-    differences = np.diff(values)
-    step = float(np.mean(differences))
-    if (
-        not np.isfinite(step)
-        or np.isclose(step, 0.0)
-        or not np.allclose(differences, step, rtol=1e-6, atol=1e-12)
-    ):
-        raise ValueError(
-            f"The {axis} axis must have finite, evenly spaced coordinates."
-        )
-    return step
+    step = float((values[-1] - values[0]) / (values.size - 1))
+    if np.isfinite(step) and step != 0.0:
+        straight = values[0] + step * np.arange(values.size)
+        if np.max(np.abs(values - straight)) <= 0.02 * abs(step):
+            return step
+    raise ValueError(f"The {axis} axis must have finite, evenly spaced coordinates.")
 
 
 def _find_fov_rotation_values(value: Any) -> list[float]:
     if isinstance(value, Mapping):
+        # Not a color wheel's own FoVRot, drawn on the image (or on the
+        # stack a fit's map keeps the metadata of): that is no metadata.
+        value = {key: entry for key, entry in value.items() if key != DRAWING_METADATA_KEY}
         direct = []
         for key, entry in value.items():
             normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
@@ -1676,7 +1721,7 @@ def insert_stack_data(
         )
 
     addition_data = np.concatenate(
-        [np.asarray(stack.data) for stack in additions],
+        [np.asarray(stack.along(target).data) for stack in additions],
         axis=0,
     )
     data = np.concatenate(
@@ -2119,6 +2164,8 @@ def resample_stack(
 def layer_labels(stack: ImageStack, *, source_name: str) -> list[str]:
     """Return traceable labels for every stack layer."""
     attrs = stack.data_array.attrs
+    if not layers_known(attrs):
+        return _default_layer_labels(source_name, stack.n_images)
     for key in (STACKED_DATA_METADATA_KEY, STACKED_IMAGES_METADATA_KEY):
         value = attrs.get(key)
         if isinstance(value, (list, tuple)) and len(value) == stack.n_images:
@@ -2136,6 +2183,76 @@ def layer_labels(stack: ImageStack, *, source_name: str) -> list[str]:
                 labels.append(str(entry))
         return labels
     return _default_layer_labels(source_name, stack.n_images)
+
+
+def layer_images(stack: ImageStack, *, source_name: str) -> list[tuple[str, str]]:
+    """(name, path) of the image every layer of ``stack`` is: the dataset
+    stacked, with its path in the Data Browser then, or the file loaded.
+    ("<source_name>[layer]", "") when the stack does not say, or when its
+    layers may be others by now (:func:`layers_known`)."""
+    attrs, count = stack.data_array.attrs, stack.n_images
+    if layers_known(attrs):
+        return _layer_images(attrs, count, source_name)
+    return [(label, "") for label in _default_layer_labels(source_name, count)]
+
+
+def layers_known(attrs: Mapping) -> bool:
+    """Whether the images named in a dataset's metadata are its layers.
+    athina's commands take the names along with the layers. But 4D data, and
+    all that is made of them, have those of one stack for every chunk; and a
+    console line or a script can move the layers without them."""
+    history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    records = [history] if isinstance(history, Mapping) else history
+    return CHUNKS_METADATA_KEY not in attrs and not any(
+        "chunks" in record or not step_moves_nothing(record, layers=True)
+        for record in (records if isinstance(records, (list, tuple)) else ())
+        if isinstance(record, Mapping)
+    )
+
+
+def _layer_images(attrs: Mapping, count: int, source_name: str) -> list[tuple[str, str]]:
+    def of_each_layer(key: str) -> list | None:
+        value = attrs.get(key)
+        return list(value) if isinstance(value, (list, tuple)) and len(value) == count else None
+
+    # Not "source_files": those are the files read, whatever each held.
+    files = [
+        entry[1] if isinstance(entry, (list, tuple)) and len(entry) >= 2 else entry
+        for entry in of_each_layer(LOADED_DATA_METADATA_KEY) or []
+    ]
+    files = [(re.split(r"[\\/]", str(file))[-1], str(file)) for file in files]
+    names = of_each_layer(STACKED_DATA_METADATA_KEY) or of_each_layer(STACKED_IMAGES_METADATA_KEY)
+    if names is None:
+        return files or [(label, "") for label in _default_layer_labels(source_name, count)]
+    sources = of_each_layer(STACKED_IMAGE_SOURCES_METADATA_KEY)
+    if sources is not None:
+        paths = [str(entry.get("data_browser_path") or "") if isinstance(entry, Mapping) else "" for entry in sources]
+    else:  # files loaded as a stack, whose layers were chosen or turned over since
+        paths = [path if str(name) == file else "" for name, (file, path) in zip(names, files or [("", "")] * count)]
+    return [(str(name), path) for name, path in zip(names, paths)]
+
+
+def rearrange_layers(attrs: Mapping, indices: list[int] | None, *, n_images: int) -> dict[str, Any]:
+    """The metadata of a stack of ``n_images`` layers that were rearranged
+    outside athina's own commands (the console): what belongs to each layer
+    goes with it, ``indices`` being the old layer of every new one. None:
+    with layers that were none before, so nothing is known of any."""
+    if indices is not None:
+        named = any(
+            isinstance(attrs.get(key), (list, tuple)) and len(attrs[key]) == n_images for key in LAYER_METADATA_KEYS
+        )
+        result = subset_layer_metadata(dict(attrs), indices, n_images=n_images, source_name="")
+        if not named:  # no labels where there were none
+            result.pop(STACKED_DATA_METADATA_KEY, None)
+        return result
+    result = deepcopy(dict(attrs))
+    for key in LAYER_METADATA_KEYS:  # of whatever length: none fits the new layers
+        result.pop(key, None)
+    for key in (*PER_LAYER_METADATA_KEYS, "source_files"):
+        value = result.get(key)
+        if isinstance(value, (list, tuple, np.ndarray)) and len(value) == n_images:
+            result.pop(key)
+    return result
 
 
 def select_stack_layers(
@@ -2281,7 +2398,8 @@ def subset_layer_metadata(
         result[MEASUREMENT_METADATA_KEY] = _marks_on_layers(marks, indices)
 
     if not found_layer_metadata:
-        labels = _default_layer_labels(source_name, n_images)
+        # The files they were loaded from, or "<source>[layer]".
+        labels = [name for name, _path in _layer_images(attrs, n_images, source_name)]
         result[STACKED_DATA_METADATA_KEY] = [
             labels[index] for index in indices
         ]

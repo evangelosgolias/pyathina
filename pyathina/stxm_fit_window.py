@@ -50,7 +50,7 @@ from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.stxm import is_optical_density
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
-from pyathina.ui_features import CompactDoubleSpinBox, wrap_without_widening
+from pyathina.ui_features import CompactDoubleSpinBox, show_tick_boxes, wrap_without_widening
 
 KIND_LABELS = {"od1": "OD of 1 nm", "mass": "μ/ρ (cm²/g)", "od": "OD spectrum"}
 KIND_TIPS = {
@@ -199,6 +199,7 @@ class ReferenceFitWindow(QMainWindow):
         left = QVBoxLayout()
         left.setSpacing(6)
         self.table = QTableWidget(0, len(COLUMNS))
+        show_tick_boxes(self.table)
         self.table.setHorizontalHeaderLabels(list(COLUMNS))
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

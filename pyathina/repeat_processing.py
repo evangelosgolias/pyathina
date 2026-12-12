@@ -33,6 +33,7 @@ import numpy as np
 
 from pyathina import complex_data
 from pyathina import image_operations as ops
+from pyathina.image_frame import LAB_TURN, TURNED_AS_SEEN, image_frame
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 
@@ -198,10 +199,13 @@ def _rotate(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     # As the command: Rotate image… takes the default interpolation.
     angle = float(record["angle_degrees_counterclockwise"])
     flip_y = bool(record.get("vertical_flip", False))
-    result = ops.rotate_stack(stack, angle, flip_y=flip_y)
+    flip_x = bool(record.get("horizontal_flip", False))
+    result = ops.rotate_stack(stack, angle, flip_y=flip_y, flip_x=flip_x)
     return result, {
+        TURNED_AS_SEEN: True,
         "angle_degrees_counterclockwise": angle,
         "vertical_flip": flip_y,
+        **({"horizontal_flip": flip_x} if "horizontal_flip" in record else {}),
         "interpolation": ops.interpolation_for(stack),
         "outside_value": "NaN",
         "source_shape": _shape(stack),
@@ -210,13 +214,19 @@ def _rotate(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
 
 
 def _rotate_title(record: dict) -> str:
-    flip = " after flipping top to bottom" if record.get("vertical_flip") else ""
+    flips = [
+        text
+        for key, text in (("vertical_flip", "top to bottom"), ("horizontal_flip", "left to right"))
+        if record.get(key)
+    ]
+    flip = f" after flipping {' and '.join(flips)}" if flips else ""
     return f"Rotate {float(record['angle_degrees_counterclockwise']):g}°{flip}"
 
 
 def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     rotated, applied = ops.rotate_image_from_metadata(stack)
     return rotated, {
+        TURNED_AS_SEEN: True,
         "metadata_key": "FoVRot / FOV Rotation",
         "metadata_rotation_degrees": -applied,
         "applied_rotation_degrees": applied,
@@ -384,6 +394,8 @@ def steps_of(stack: ImageStack) -> list[Step]:
         reason = ""
         if repeat is None:
             reason = NOT_REPEATED.get(operation, DEFAULT_REASON)
+        elif record.get("made_for") == LAB_TURN:
+            reason = "Fit XMLD map turns each stack itself, by its own FoVRot"
         elif operation == "remove_phase_ramp" and isinstance(record.get("fit_region_px"), (list, tuple)):
             reason = "fitted in a region of that dataset's pixels"
         elif record.get("apply_to") == "current_layer" and "current_layer" not in record:
@@ -412,13 +424,17 @@ def steps_of(stack: ImageStack) -> list[Step]:
 
 def check_target(stack: ImageStack, records: list[dict]) -> None:
     """ValueError when ``stack``, before anything is repeated on it, rules
-    the steps ``records`` out: rotated by its FoVRot already, it would be
-    rotated by it again."""
+    the steps ``records`` out: turned to the lab already, Rotate by FoVRot
+    would turn it back to the camera's side."""
     rotation = "rotate_image_from_metadata"
-    if any(record.get("operation") == rotation for record in records) and any(
-        record.get("operation") == rotation for record in history(stack)
-    ):
-        raise ValueError("it is rotated by its FoVRot already")
+    if any(record.get("operation") == rotation for record in records):
+        frame = image_frame(stack)
+        if frame is None:  # not known how it lies: as until 1.33
+            turned = any(record.get("operation") == rotation for record in history(stack))
+        else:
+            turned = not frame.mirrored
+        if turned:
+            raise ValueError("it was turned already")
 
 
 def _with_layer(record: dict) -> dict:
@@ -500,6 +516,9 @@ def run_step(
         layer = int(record.get("current_layer", 0))
         if not 0 <= layer < stack.n_images:
             raise ValueError(f"it has no layer {layer} (the step acts on that layer only)")
+
+    if record.get("operation") == "rotate_image_from_metadata":
+        ops.fov_rotation_from_metadata(stack)  # one for all its chunks, or a ValueError
 
     details: list[dict] = []
 

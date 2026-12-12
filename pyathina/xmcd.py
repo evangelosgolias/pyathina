@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 from pyathina.theme import set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
@@ -146,7 +146,7 @@ def calculate_xmcd_stack(
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
     first = np.asarray(w1.data, dtype=np.float64)
-    second = float(factor) * np.asarray(w2.data, dtype=np.float64)
+    second = float(factor) * np.asarray(w2.along(w1).data, dtype=np.float64)
     denominator = first + second
     result = np.full(first.shape, np.nan, dtype=np.float64)
     np.divide(
@@ -534,7 +534,7 @@ def calculate_image_expression_stack(
 ) -> ImageStack:
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
-    result = evaluate_image_expression(expression, w1.data, w2.data)
+    result = evaluate_image_expression(expression, w1.data, w2.along(w1).data)
     # float64, or complex128 when the result is complex.
     dtype = complex_data.working_dtype(result.dtype)
     if result.shape == ():
@@ -855,7 +855,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self.item_id = ""
         self.current_index = 0
         self._w1 = w1.copy(deep=True)
-        self._w2_original = w2.copy(deep=True)
+        self._w2_original = w2.along(w1).copy(deep=True)
         self._w1_name = str(w1_name)
         self._w2_name = str(w2_name)
         # Align (click-to-align): w1 and w2 side by side with a crosshair
@@ -939,14 +939,14 @@ class InteractiveXMCDWindow(QMainWindow):
         self.spin_factor.setSingleStep(0.01)
         self.spin_factor.setValue(1.0)
         self.spin_factor.setKeyboardTracking(False)
-        self.spin_factor.setFixedWidth(50)
+        set_spin_box_width(self.spin_factor, 50)
         self.spin_drift = CompactDoubleSpinBox()
         self.spin_drift.setDecimals(6)
         self.spin_drift.setRange(0.000001, 1_000_000.0)
         self.spin_drift.setSingleStep(0.1)
         self.spin_drift.setValue(1.0)
         self.spin_drift.setKeyboardTracking(False)
-        self.spin_drift.setFixedWidth(50)
+        set_spin_box_width(self.spin_drift, 50)
         view_controls.addWidget(QLabel("Factor"))
         view_controls.addWidget(self.spin_factor)
         view_controls.addWidget(QLabel("Drift px"))

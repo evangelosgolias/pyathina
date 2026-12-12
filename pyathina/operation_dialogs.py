@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import angle_period, is_angle_map, is_xmld_phase, period_text
+from pyathina.image_operations import angle_period, is_angle_map, is_xmld_k2_map, period_text
 from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
@@ -40,6 +40,15 @@ from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
     parse_angle_list,
+)
+from pyathina.xmld_angle import (
+    FIT_FUNCTIONS,
+    LARGEST,
+    SMALLEST,
+    LabTurn,
+    k2_note,
+    lab_start,
+    signal_at_k2,
 )
 
 
@@ -103,8 +112,7 @@ class DatasetScalingDialog(QDialog):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             interval_count = max(0, int(data_array.sizes[axis]) - 1)
-            start = float(coords[0])
-            end = float(coords[-1])
+            start, end = (float(coords[0]), float(coords[-1])) if coords.size else (0.0, 0.0)
             step = 0.0 if interval_count == 0 else (
                 end - start
             ) / float(interval_count)
@@ -294,7 +302,7 @@ class BinningDialog(QDialog):
             self._spins[axis] = spin
             form.addRow(f"{axis.upper()} factor", spin)
         if angle_period(stack) is not None:
-            kind = " (an XMLD phase: axes)" if is_xmld_phase(stack) else ""
+            kind = " (XMLD: axes)" if is_xmld_k2_map(stack) else ""
             self.lbl_angles = QLabel(
                 f"A map of angles{kind}: each bin takes\n"
                 f"the circular mean of its angles, over {period_text(stack)},\n"
@@ -974,14 +982,22 @@ class XMCDSourceDialog(QDialog):
 
 
 class XMLDFitDialog(QDialog):
+    """Fit XMLD map: the light's angles, how the stack gets to the lab
+    (FoVRot, flips), which angle the map shows, and the fit function."""
+
+    # The FoVRot given for the last stack whose metadata had none: the next
+    # one starts with it.
+    last_fov_rotation: float | None = None
+
     def __init__(self, stack: ImageStack, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Fit XMLD Map - {stack.name}")
         self.resize(620, 520)
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Fit every pixel along the stack Z axis. Angles are entered in "
-            "degrees; the fit expression receives x in radians."
+            "Fit every pixel along the stack Z axis. The angles are those of "
+            "the light's polarization in the lab, in degrees; the fit "
+            "function receives x in radians."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -1031,18 +1047,69 @@ class XMLDFitDialog(QDialog):
             f"One angle per layer ({self._layer_count}), in degrees, separated "
             "by commas"
         )
-        self.spin_fov_rotation = QDoubleSpinBox()
-        self.spin_fov_rotation.setRange(-360.0, 360.0)
-        self.spin_fov_rotation.setDecimals(4)
-        self.spin_fov_rotation.setValue(0.0)
-        self.spin_fov_rotation.setToolTip(
-            "The rotation of the field of view (FoVRot in the metadata), "
-            "added to every angle: the phase map is then referred to the "
-            "image's x axis"
-        )
         # Wraps only in a narrow dialog (a plain wrapped label was cut off
         # at the top and bottom on the Mac).
         self.label_fit_angles = FormNoteLabel()
+        # The camera flips the vertical axis and turns every image by its
+        # FoVRot; the same done once more brings the stack to the lab.
+        start = self._lab_start = lab_start(stack, self.last_fov_rotation)
+        self.spin_fov_rotation = QDoubleSpinBox()
+        self.spin_fov_rotation.setRange(-360.0, 360.0)
+        self.spin_fov_rotation.setDecimals(4)
+        self.spin_fov_rotation.setValue(start.turn.fov_rotation)
+        self.spin_fov_rotation.setToolTip(
+            "The rotation of the field of view, from the images' metadata. "
+            "The stack is flipped, then turned by it (counter-clockwise as "
+            "seen), kept as <name>_lab and fitted: the map's angles are then "
+            "the directions you see"
+        )
+        self.chk_flip_y = QCheckBox("Flip y-axis")
+        self.chk_flip_x = QCheckBox("Flip x-axis")
+        self.chk_flip_y.setChecked(start.turn.flip_y)
+        self.chk_flip_x.setChecked(start.turn.flip_x)
+        self.chk_flip_y.setToolTip("Swap top and bottom before the turn: the camera's images are flipped so")
+        self.chk_flip_x.setToolTip("Swap left and right before the turn")
+        flip_row = QWidget()
+        flip_layout = QHBoxLayout(flip_row)
+        flip_layout.setContentsMargins(0, 0, 0, 0)
+        flip_layout.setSpacing(14)
+        for check in (self.chk_flip_y, self.chk_flip_x):
+            # The Mac lays check boxes out by a narrower rectangle than they
+            # draw in.
+            check.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            check.setMinimumWidth(check.sizeHint().width())
+            flip_layout.addWidget(check)
+        flip_layout.addStretch(1)
+        self.label_lab = FormNoteLabel()
+        # The choice writes the fit function; a function typed below shows
+        # its own choice here, or none.
+        self.radio_largest = QRadioButton("Largest signal")
+        self.radio_smallest = QRadioButton("Smallest signal")
+        self.radio_largest.setChecked(True)
+        self._signal_radios = {
+            LARGEST: self.radio_largest,
+            SMALLEST: self.radio_smallest,
+        }
+        self._signal_group = QButtonGroup(self)
+        signal_row = QWidget()
+        signal_layout = QHBoxLayout(signal_row)
+        signal_layout.setContentsMargins(0, 0, 0, 0)
+        signal_layout.setSpacing(14)
+        for signal, radio in self._signal_radios.items():
+            radio.setToolTip(
+                "The map shows, for each pixel, the light's angle where its "
+                f"signal is {signal}. The spin axis lies along one of the two "
+                "angles, 90° apart: which one depends on the sample (see the "
+                "manual)."
+            )
+            # The Mac lays radio buttons out by a narrower rectangle than
+            # they draw in.
+            radio.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            radio.setMinimumWidth(radio.sizeHint().width())
+            self._signal_group.addButton(radio)
+            signal_layout.addWidget(radio)
+            radio.clicked.connect(lambda _checked=False, signal=signal: self._choose_signal(signal))
+        signal_layout.addStretch(1)
         self.chk_angle_list.setChecked(bool(uneven))
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, min(256, stack.shape2d[0] * stack.shape2d[1])))
@@ -1051,14 +1118,21 @@ class XMLDFitDialog(QDialog):
         form.addRow("Angle step (deg)", self.spin_angle_step)
         form.addRow("", self.chk_angle_list)
         form.addRow("Angles (deg)", self.edit_angle_list)
-        form.addRow("FoV rotation (deg)", self.spin_fov_rotation)
         form.addRow("Fit angles", self.label_fit_angles)
+        form.addRow("FoVRot (deg)", self.spin_fov_rotation)
+        form.addRow("", flip_row)
+        form.addRow("", self.label_lab)
+        form.addRow("Map the angle of the", signal_row)
         form.addRow("Worker threads", self.spin_workers)
         layout.addLayout(form)
 
         layout.addWidget(QLabel("Fit function"))
         self.edit_fit_function = QLineEdit(DEFAULT_XMLD_FIT_FUNCTION)
         layout.addWidget(self.edit_fit_function)
+        self.label_k2 = QLabel()
+        self.label_k2.setWordWrap(True)
+        set_label_role(self.label_k2, "hint")
+        layout.addWidget(self.label_k2)
         layout.addWidget(QLabel("Constraints"))
         self.edit_constraints = QPlainTextEdit(DEFAULT_XMLD_CONSTRAINTS)
         self.edit_constraints.setMaximumHeight(120)
@@ -1085,8 +1159,15 @@ class XMLDFitDialog(QDialog):
         self.edit_angle_list.textChanged.connect(self._update_angles)
         self.spin_first_angle.valueChanged.connect(self._update_angles)
         self.spin_angle_step.valueChanged.connect(self._update_angles)
-        self.spin_fov_rotation.valueChanged.connect(self._update_angles)
+        self.spin_fov_rotation.valueChanged.connect(self._update_lab)
+        self.chk_flip_y.toggled.connect(self._update_lab)
+        self.chk_flip_x.toggled.connect(self._update_lab)
+        self.edit_fit_function.textChanged.connect(self._update_signal)
+        self.edit_constraints.textChanged.connect(self._update_signal)
+        self._offered_turn = self.lab_turn()
         self._update_angles()
+        self._update_lab()
+        self._update_signal()
 
     def _stepped_angles(self) -> np.ndarray:
         return float(self.spin_first_angle.value()) + float(
@@ -1095,13 +1176,53 @@ class XMLDFitDialog(QDialog):
 
     def fit_angles(self) -> np.ndarray:
         """The angles (degrees) the fit uses, one per layer: the list, or
-        the first angle and step, each turned by the FoV rotation.
-        ValueError for a list that is not one number per layer."""
+        the first angle and step. ValueError for a list that is not one
+        number per layer."""
         if self.chk_angle_list.isChecked():
-            angles = parse_angle_list(self.edit_angle_list.text(), self._layer_count)
-        else:
-            angles = self._stepped_angles()
-        return angles + float(self.spin_fov_rotation.value())
+            return parse_angle_list(self.edit_angle_list.text(), self._layer_count)
+        return self._stepped_angles()
+
+    def lab_turn(self) -> LabTurn:
+        """How the stack is brought to the lab before the fit."""
+        return LabTurn(
+            float(self.spin_fov_rotation.value()),
+            flip_y=self.chk_flip_y.isChecked(),
+            flip_x=self.chk_flip_x.isChecked(),
+        )
+
+    def _update_lab(self, *_args) -> None:
+        """Where the turn is from (lab_start), or what a change of it means.
+        Short: one line of the form (on the Mac a second one is cut off)."""
+        start, needed = self._lab_start, self.lab_turn().needed
+        text, warning = start.note, start.warning
+        if start.done and needed:
+            text, warning = "Turned already: turning it again leaves the lab.", True
+        elif start.turn.needed and not needed:
+            text, warning = "Not turned: right for a stack in the lab already.", True
+        elif self.lab_turn() != self._offered_turn:
+            text, warning = "As you set it: turned so before the fit.", False
+        self.label_lab.setText(text)
+        set_label_role(self.label_lab, "warning" if warning else "hint")
+
+    def _choose_signal(self, signal: str) -> None:
+        """Largest or Smallest signal was clicked: the formula that maps it
+        under the constraints as they are (K1 <= 0 exchanges the two)."""
+        constraints = self.edit_constraints.toPlainText().strip()
+        formulas = [f for f in FIT_FUNCTIONS.values() if signal_at_k2(f, constraints) == signal]
+        self.edit_fit_function.setText(formulas[0] if formulas else FIT_FUNCTIONS[signal])
+        self._update_signal()  # also when that was the text already
+
+    def _update_signal(self) -> None:
+        """What K2 is in the fit function, in words and as the choice ticked
+        (none for a function whose K2 is not the light's angle)."""
+        function = self.edit_fit_function.text().strip()
+        constraints = self.edit_constraints.toPlainText().strip()
+        self.label_k2.setText(k2_note(function, constraints))
+        radio = self._signal_radios.get(signal_at_k2(function, constraints))
+        self._signal_group.setExclusive(False)  # so that none can be ticked
+        for other in self._signal_radios.values():
+            other.setChecked(other is radio)
+        self._signal_group.setExclusive(True)
 
     def _update_angles(self, *_args) -> None:
         listed = self.chk_angle_list.isChecked()
@@ -1126,14 +1247,16 @@ class XMLDFitDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, "Fit XMLD map", str(exc))
             return
+        if self._lab_start.asks and self.lab_turn().needed:
+            XMLDFitDialog.last_fov_rotation = float(self.spin_fov_rotation.value()) - self._lab_start.by_hand
         super().accept()
 
     def settings(self) -> dict:
         return {
+            "lab_turn": self.lab_turn(),
             "first_angle_degrees": float(self.spin_first_angle.value()),
             "angle_step_degrees": float(self.spin_angle_step.value()),
             "angle_list": bool(self.chk_angle_list.isChecked()),
-            "fov_rotation_degrees": float(self.spin_fov_rotation.value()),
             "angles_degrees": self.fit_angles().tolist(),
             "fit_function": self.edit_fit_function.text().strip(),
             "constraints": self.edit_constraints.toPlainText().strip(),

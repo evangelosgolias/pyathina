@@ -35,6 +35,7 @@ from pyathina.figure_export import (
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
+from pyathina.ui_features import set_spin_box_width
 
 
 DATASET_IMAGE_EXPORT_FORMATS = {
@@ -434,7 +435,7 @@ class ExportGraphicsDialog(QDialog):
         spin.setDecimals(2)
         spin.setRange(0.01, 100000.0)
         spin.setKeyboardTracking(False)
-        spin.setFixedWidth(96)
+        set_spin_box_width(spin, 96)
         return spin
 
     # ------------------------------------------------------------ values

@@ -35,6 +35,7 @@ from pyathina.viewer import (
     install_layer_wheel_control,
     put_x_axis_on_top,
 )
+from pyathina.ui_features import set_spin_box_width
 
 # The slider moves in tenths of a degree.
 SLIDER_STEPS_PER_DEGREE = 10
@@ -114,7 +115,7 @@ class ImageRotationWindow(QMainWindow):
         self.spin_angle.setSingleStep(0.5)
         self.spin_angle.setSuffix("°")
         self.spin_angle.setKeyboardTracking(False)
-        self.spin_angle.setFixedWidth(92)
+        set_spin_box_width(self.spin_angle, 92)
         self.chk_flip = QCheckBox("Flip y-axis")
         self.chk_flip.setToolTip(
             "Reverse the rows before rotating (Igor athina's Flip y-axis)."

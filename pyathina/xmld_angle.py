@@ -1,0 +1,326 @@
+"""What the map of an XMLD fit holds, and how its stack gets to the lab.
+
+The light's angle x is the direction of its linear polarization in the lab,
+counted anticlockwise as the sample is seen from the light. Each pixel's
+signal is a wave in 2x, so the fit finds the light's angle where the signal
+is largest, and 90° from it the one where it is smallest. The map shows one
+of them, the largest unless the user asks for the other, and the formula
+says which: ``K0 + K1*cos(2*(x - K2))`` has its largest signal at x = K2,
+``K0 - K1*cos(2*(x - K2))`` its smallest. Both describe the same curve: the
+data cannot tell which of the two angles the spin axis is.
+
+The map's angles are the lab's, so the images must be too. The camera flips
+the vertical axis and turns every image by its FoVRot; the fit does the same
+once more (:class:`LabTurn`), which undoes it, and fits the turned stack.
+An angle of the map is then the direction seen on it.
+
+A formula can put K2 elsewhere on the curve. athina's until 1.33,
+``K0 + K1*sin(2*(x + K2))``, has its largest signal at x = 45° - K2: its map
+(a *phase* map) tells domains apart, but its values are no directions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+
+from pyathina.image_frame import (
+    NEGLIGIBLE_TURN,
+    Frame,
+    common_frame,
+    folded_turn,
+    image_fov_rotations,
+    images_of,
+    turn_left,
+    turn_to_lab,
+    turned_in_athina,
+)
+from pyathina.image_operations import XMLD_K2_QUANTITIES, rotate_stack
+from pyathina.models import ImageStack
+from pyathina.repeat_processing import history
+from pyathina.xmld import (
+    DEFAULT_XMLD_CONSTRAINTS,
+    XMLD_LARGEST_FIT_FUNCTION,
+    XMLD_SMALLEST_FIT_FUNCTION,
+    _two_fold_model_form,
+    compile_fit_function,
+    parse_constraints,
+)
+
+LARGEST, SMALLEST = "largest", "smallest"
+# The formula the fit's dialog writes for each choice.
+FIT_FUNCTIONS = {
+    LARGEST: XMLD_LARGEST_FIT_FUNCTION,
+    SMALLEST: XMLD_SMALLEST_FIT_FUNCTION,
+}
+
+
+# --------------------------------------------------------------- formulas
+def _folded(degrees):
+    """Angles of the polarization, in (-90, 90]: θ and θ + 180° are one."""
+    folded = 90.0 - np.mod(90.0 - np.asarray(degrees, dtype=np.float64), 180.0)
+    return float(folded) if folded.ndim == 0 else folded
+
+
+@lru_cache(maxsize=64)
+def _wave(fit_function: str) -> tuple[float, float] | None:
+    """(c, d) when ``fit_function`` is one wave in 2x whose phase K2 sets:
+    with K1 > 0 its signal is largest at the light's angle c·K2 + d (degrees,
+    d in (-90, 90]); None for any other formula."""
+    try:
+        model, names = compile_fit_function(fit_function)
+        form = _two_fold_model_form(model, names)
+    except (SyntaxError, ValueError):
+        return None
+    if form is None:
+        return None
+    # cos(2x + scale·K2 + phi) is 1 at x = -(scale·K2 + phi)/2.
+    return -0.5 * form.scale, _folded(-0.5 * np.degrees(form.phi))
+
+
+def is_wave(fit_function: str) -> bool:
+    """Whether ``fit_function`` is one wave in 2x with its phase set by K2:
+    then the exact fit solves it."""
+    return _wave(fit_function) is not None
+
+
+def _sign_of_k1(fit_function: str, constraints: str) -> int:
+    """1 when the constraints keep K1 >= 0, -1 when they keep it <= 0, else
+    0: then K2 can be either end of the wave."""
+    try:
+        _model, names = compile_fit_function(fit_function)
+        lower, upper = parse_constraints(constraints, names)
+    except (SyntaxError, ValueError):
+        return 0
+    if len(names) < 2:
+        return 0
+    return 1 if lower[1] >= 0.0 else -1 if upper[1] <= 0.0 else 0
+
+
+def _largest_at(fit_function: str, constraints: str) -> tuple[float, float] | None:
+    """(c, d): the signal is largest at the light's angle c·K2 + d, for the
+    K1 the constraints allow; None when the formula does not say."""
+    wave = _wave(fit_function)
+    sign = _sign_of_k1(fit_function, constraints)
+    if wave is None or sign == 0:
+        return None
+    c, d = wave
+    return (c, d) if sign > 0 else (c, _folded(d + 90.0))
+
+
+def signal_at_k2(fit_function: str, constraints: str = DEFAULT_XMLD_CONSTRAINTS) -> str:
+    """"largest" or "smallest" when K2 is the light's angle with the largest
+    or the smallest signal; "" when the formula puts it elsewhere."""
+    at = _largest_at(fit_function, constraints)
+    if at is None or at[0] != 1.0:
+        return ""
+    return {0.0: LARGEST, 90.0: SMALLEST}.get(at[1], "")
+
+
+def k2_note(fit_function: str, constraints: str = DEFAULT_XMLD_CONSTRAINTS) -> str:
+    """One sentence for the fit's dialog: what K2 is in this formula."""
+    signal = signal_at_k2(fit_function, constraints)
+    if signal:
+        return f"K2 is the light's angle where the signal is {signal}."
+    if _wave(fit_function) is None:
+        return "What K2 means is up to this formula."
+    at = _largest_at(fit_function, constraints)
+    if at is None:
+        return "Keep K1 >= 0: with K1 of either sign, K2 is not one angle."
+    return f"K2 is not the light's angle here: the signal is largest at {_angle_text(*at)}."
+
+
+def _angle_text(c: float, d: float) -> str:
+    """c·K2 + d as text: "45° − K2", "K2/2"."""
+    k2 = "K2" if abs(c) == 1.0 else "K2/2"
+    if d == 0.0:
+        return k2 if c > 0 else f"−{k2}"
+    if c < 0:
+        return f"{d:g}° − {k2}".replace("-", "−")
+    return f"{k2} {'+' if d > 0 else '−'} {abs(d):g}°"
+
+
+# -------------------------------------------------------------- saved maps
+# Steps after which every value is still an angle of the fit: they move, cut
+# out or merge pixels. After any other (a threshold, a formula in the console)
+# the values can be anything.
+_KEEP_ANGLES = frozenset({
+    "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
+    "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
+    "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
+    "extract_chunks", "split_chunks", "remove_chunks",
+})
+
+
+def fit_record(stack: ImageStack) -> dict | None:
+    """The record of the XMLD fit whose K2 map ``stack`` is, or is a part or
+    a turned copy of; None for other data."""
+    record = None
+    for entry in history(stack):
+        if entry.get("operation") == "xmld_map_fit":
+            record = entry if entry.get("output_quantity") in XMLD_K2_QUANTITIES else None
+        elif entry.get("operation") not in _KEEP_ANGLES:
+            record = None
+    return record
+
+
+def _added_angle(record: dict) -> float:
+    """The FoV rotation athina until 1.33 could add to the light's angles."""
+    try:
+        return float(record.get("fov_rotation_degrees", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def k2_meaning(stack: ImageStack) -> str:
+    """What the values of a fit's K2 map are: "angle" (the light's), or
+    "phase" when the formula, or an angle added to the light's (as athina
+    could until 1.33), puts K2 elsewhere on the wave. "" for other data, and
+    for a formula that does not say where K2 is."""
+    record = fit_record(stack)
+    if record is None:
+        return ""
+    formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))
+    if signal_at_k2(*formula) and _added_angle(record) == 0.0:
+        return "angle"
+    return "phase" if _largest_at(*formula) is not None else ""
+
+
+def value_directions(stack: ImageStack) -> tuple[bool, float] | None:
+    """(anticlockwise, offset): on the image of a fit's K2 map the value v
+    stands for the light's angle that lies along v + offset there, or along
+    offset - v when not anticlockwise. The light's angle is the one the map
+    was asked for, or of the largest signal for a phase. None when the
+    formula, or how the image lies, does not say."""
+    record = fit_record(stack)
+    left = turn_left(stack)
+    if record is None or left is None:
+        return None
+    formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))
+    at = (1.0, 0.0) if signal_at_k2(*formula) else _largest_at(*formula)
+    if at is None or abs(at[0]) != 1.0:
+        return None
+    sense, offset = at[0], at[1] - _added_angle(record)
+    # What brings the image to the lab, undone: from the lab's angle to the
+    # direction on the image.
+    turn, flip_y = left
+    if flip_y:
+        return sense < 0.0, _folded(turn - offset)
+    return sense > 0.0, _folded(offset - turn)
+
+
+# -------------------------------------------------------------- to the lab
+@dataclass(frozen=True)
+class LabTurn:
+    """How a stack is brought from the camera's frame to the lab's before
+    the fit: flipped first, then turned by ``fov_rotation`` degrees,
+    counter-clockwise as seen."""
+
+    fov_rotation: float = 0.0
+    flip_y: bool = False
+    flip_x: bool = False
+
+    @property
+    def needed(self) -> bool:
+        return self.flip_y or self.flip_x or self.fov_rotation % 360.0 != 0.0
+
+    def apply(self, stack: ImageStack) -> ImageStack:
+        try:
+            return rotate_stack(stack, self.fov_rotation, flip_y=self.flip_y, flip_x=self.flip_x)
+        except ValueError as exc:
+            raise ValueError(
+                f"{stack.name} cannot be turned to the lab: {exc}\n\nWith FoVRot 0 and "
+                "no flip it is fitted as it is."
+            ) from exc
+
+    def record(self) -> dict:
+        """The settings the history keeps of the turn (as Rotate image…)."""
+        return {
+            "angle_degrees_counterclockwise": float(self.fov_rotation),
+            "vertical_flip": bool(self.flip_y),
+            "horizontal_flip": bool(self.flip_x),
+        }
+
+
+@dataclass(frozen=True)
+class LabStart:
+    """What the fit's dialog starts with: the turn, and a line on where it is
+    from (a ``warning`` when the user should look). ``done``: the stack is in
+    the lab already. ``asks``: the FoVRot is the user's to give; ``by_hand``
+    is the turn made with Rotate image… that the field holds besides it."""
+
+    turn: LabTurn
+    note: str
+    warning: bool = False
+    done: bool = False
+    asks: bool = False
+    by_hand: float = 0.0
+
+
+def _degrees(angle: float) -> str:
+    """"−13.21°": to a hundredth, without needless zeros."""
+    return f"{round(float(angle), 2) + 0.0:g}°".replace("-", "−")
+
+
+def lab_start(stack: ImageStack, last_fov_rotation: float | None = None) -> LabStart:
+    """The turn Fit XMLD map offers for ``stack``, by its history and the
+    FoVRot of its images: what is left to the lab (none when it is there),
+    Flip y-axis and the FoVRot for images as the camera took them. The notes
+    are short: a second line of the form is cut off on the Mac."""
+    images, values = images_of(stack), image_fov_rotations(stack)
+    if all(image.left == (0.0, False) for image in images):  # each by its own FoVRot
+        return LabStart(LabTurn(), "Turned already: fitted as it is.", done=True)
+    frame = common_frame([image.frame for image in images])
+    corners = empty_corners(stack) and not turned_in_athina(stack)
+    fov_rotation = float(np.median(values)) if values else 0.0
+    if frame is not None and (values or frame.of == "lab"):
+        turn, flip_y = turn_to_lab(frame, fov_rotation)
+        start = LabTurn(turn, flip_y=flip_y)
+        if frame.of == "camera" and max(values) - min(values) >= NEGLIGIBLE_TURN:
+            span = f"{_degrees(min(values))} to {_degrees(max(values))}"
+            return LabStart(start, f"The images differ in FoVRot: {span}.", warning=True)
+        if frame.of == "camera" and any(image.fov_rotation is None for image in images):
+            return LabStart(start, "FoVRot is not known of every image: check it.", warning=True)
+        if not frame.untouched:
+            return LabStart(start, "Rotated before: this is the turn left to the lab.")
+        if corners:
+            return LabStart(start, "From the metadata. Empty corners: turned already?", warning=True)
+        return LabStart(start, "FoVRot from the metadata.")
+    if values:
+        # Offered is what would be left if nothing unknown had turned them.
+        guessed = common_frame([image.frame for image in images_of(stack, guess=True)])
+        turn, flip_y = turn_to_lab(guessed or Frame(), fov_rotation)
+        return LabStart(
+            LabTurn(0.0 if abs(turn) < NEGLIGIBLE_TURN else turn, flip_y=flip_y),
+            "How the images lie is not known: check the turn.",
+            warning=True,
+        )
+    given = 0.0 if last_fov_rotation is None else float(last_fov_rotation)
+    if frame is not None and frame.flipped:
+        return LabStart(LabTurn(), "Turned by hand before: in the lab already?", warning=True)
+    if frame is not None and not frame.untouched:
+        turned = _degrees(frame.turn)
+        return LabStart(
+            LabTurn(folded_turn(given + frame.turn), flip_y=True),
+            f"Not in the metadata: give it plus the {turned} it was rotated." if last_fov_rotation is None
+            else f"The last FoVRot you gave, plus the {turned} it was rotated.",
+            warning=True, asks=True, by_hand=frame.turn,
+        )
+    if frame is None:
+        note = "Not in its history how the images lie: turned already?"
+    elif corners:
+        note = "Not in the metadata. Empty corners: turned already?"
+    elif last_fov_rotation is not None:
+        note = "Not in the metadata: the last one you gave."
+    else:
+        note = "Not in the metadata: give that of the images."
+    return LabStart(LabTurn(given, flip_y=True), note, warning=True, asks=True)
+
+
+def empty_corners(stack: ImageStack) -> bool:
+    """Whether all four corners of the images are empty (NaN) in every
+    layer, as after a turn: a hint that another program turned them."""
+    corners = np.asarray(stack.data)[:, (0, 0, -1, -1), (0, -1, 0, -1)]
+    return bool(np.isnan(corners).all())
