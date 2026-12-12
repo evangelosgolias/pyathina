@@ -16,7 +16,7 @@ from unittest.mock import patch
 import numpy as np
 from PyQt6.QtCore import QEventLoop, Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QPushButton
 
 from pyathina import app as app_module
 from pyathina.background_run import GRACE_S, WorkProgressDialog, run_with_progress
@@ -65,6 +65,37 @@ def slow(step):
     return slowed
 
 
+def during(action) -> threading.Event:
+    """Run ``action`` in the GUI thread once a dialog is up; the event
+    returned is set after it (see ``waiting``)."""
+    acted = threading.Event()
+
+    def act() -> None:
+        try:
+            action()
+        finally:
+            acted.set()
+
+    when(dialog_up, act)
+    return acted
+
+
+def waiting(acted: threading.Event, step):
+    """``step``, which first waits (at most 5 s) until ``acted`` is set: the
+    run cannot end before what happens during it, however busy the
+    machine."""
+    def waited(*args, **kwargs):
+        acted.wait(5)
+        return step(*args, **kwargs)
+    return waited
+
+
+def open_dialogs() -> list:
+    """The progress dialogs on screen, of whatever Python class: one that
+    comes back after deleteLater() is a plain QProgressDialog."""
+    return [w for w in QApplication.topLevelWidgets() if isinstance(w, QProgressDialog) and w.isVisible()]
+
+
 class RunWithProgressTests(MainWindowTestCase):
     def test_the_work_runs_in_a_worker_thread_while_events_go_on(self) -> None:
         self.assertLess(GRACE_S, 4 * STEP_S)
@@ -96,7 +127,13 @@ class RunWithProgressTests(MainWindowTestCase):
         handled = []
         QTimer.singleShot(0, lambda: handled.append(True))
         dialog = WorkProgressDialog("Working…", 1)
-        result = run_with_progress(lambda progress: "quick", dialog, stop_reason)
+
+        def quick(progress):
+            time.sleep(0.1)
+            return "quick"
+
+        with patch("pyathina.background_run.GRACE_S", 5.0):
+            result = run_with_progress(quick, dialog, stop_reason)
         self.assertEqual(result, "quick")
         self.assertEqual(handled, [])
         self.assertFalse(dialog.isVisible())
@@ -105,10 +142,16 @@ class RunWithProgressTests(MainWindowTestCase):
 
     def test_the_dialog_is_up_before_the_first_event(self) -> None:
         first = []
+        handled = threading.Event()
+
+        def note() -> None:
+            first.append(QApplication.activeModalWidget())
+            handled.set()
+
         dialog = WorkProgressDialog("Working…", 4)
-        QTimer.singleShot(0, lambda: first.append(QApplication.activeModalWidget()))
-        run_with_progress(slow(lambda progress: time.sleep(2 * STEP_S)), dialog, stop_reason)
-        self.assertIs(first[0], dialog)
+        QTimer.singleShot(0, note)
+        run_with_progress(lambda progress: handled.wait(5), dialog, stop_reason)
+        self.assertEqual(first, [dialog])
         dialog.finish()
 
     def test_errors_come_back_to_the_gui_thread(self) -> None:
@@ -122,20 +165,20 @@ class RunWithProgressTests(MainWindowTestCase):
 
     def test_cancel_stops_the_work_at_its_next_step_and_keeps_the_dialog(self) -> None:
         dialog = WorkProgressDialog("Working…", 8, stopping_text="Stopping after this chunk…")
+        button = dialog.findChild(QPushButton)
+        pressed = during(button.click)
         steps = []
 
         def work(progress):
             for step in range(1, 9):
-                time.sleep(STEP_S)
+                pressed.wait(5)
                 steps.append(step)
                 progress(step, 8)
             return "done"
 
-        button = dialog.findChild(QPushButton)
-        when(dialog.isVisible, button.click)
-        with self.assertRaisesRegex(ChunkRunCancelled, r"Cancelled after \d of 8"):
+        with self.assertRaisesRegex(ChunkRunCancelled, "Cancelled after 1 of 8"):
             run_with_progress(work, dialog, stop_reason)
-        self.assertLess(len(steps), 8)
+        self.assertEqual(steps, [1])
         # The dialog stays, blocking the windows, until the work stopped;
         # its caller ends it.
         self.assertTrue(dialog.isVisible())
@@ -165,6 +208,34 @@ class RunWithProgressTests(MainWindowTestCase):
                 self.assertTrue(dialog.stop.is_set())
                 self.assertTrue(dialog.isVisible())
                 dialog.finish()
+
+    def test_a_loop_ended_from_outside_stops_the_work(self) -> None:
+        # athina quitting, say: the work stops at its next step, and the
+        # GUI thread does not wait for all of it.
+        loops = []
+
+        class Loop(QEventLoop):
+            def __init__(self) -> None:
+                super().__init__()
+                loops.append(self)
+
+        steps = []
+        ended = during(lambda: loops[0].exit(0))
+
+        def work(progress):
+            for step in range(1, 9):
+                ended.wait(5)
+                time.sleep(0.05)  # so that the loop's end is seen before this step ends
+                steps.append(step)
+                progress(step, 8)
+            return "done"
+
+        dialog = WorkProgressDialog("Working…", 8)
+        with patch("pyathina.background_run.QEventLoop", Loop):
+            with self.assertRaises(ChunkRunCancelled):
+                run_with_progress(work, dialog, stop_reason)
+        self.assertLess(len(steps), 8)
+        dialog.finish()
 
     def test_a_cancel_after_the_last_step_still_cancels(self) -> None:
         dialog = WorkProgressDialog("Working…", 1)
@@ -236,13 +307,18 @@ class ChunkRunWindowTests(MainWindowTestCase):
             display.close()
         super().tearDown()
 
-    def flip(self) -> object:
-        """Flip Stack on every chunk, each chunk slow; the warning shown."""
+    def flip(self, acted: threading.Event) -> object:
+        """Flip Stack on every chunk, each waiting for ``acted``; the
+        warning shown."""
         real = app_module.reverse_stack
-        with patch.object(app_module, "reverse_stack", slow(real)), \
+        with patch.object(app_module, "reverse_stack", waiting(acted, real)), \
                 patch.object(QMessageBox, "warning") as warning:
             self.window.flip_active_stack()
         return warning
+
+    def changed(self) -> ImageStack:
+        """Data a drift correction ending during a run would store."""
+        return ImageStack(np.full((4, 3, 6, 8), 7.0, np.float32), name="series")
 
     def test_every_chunk_runs_in_a_worker_thread_with_the_same_result(self) -> None:
         threads = set()
@@ -264,7 +340,7 @@ class ChunkRunWindowTests(MainWindowTestCase):
         def fail(stack: ImageStack) -> ImageStack:
             raise ValueError("no")
 
-        visible = []
+        came_back = []
         outer = QEventLoop()
 
         def command() -> None:
@@ -275,53 +351,69 @@ class ChunkRunWindowTests(MainWindowTestCase):
             box = QEventLoop()  # as the command's message box
             QTimer.singleShot(700, box.quit)
             box.exec()
-            visible.extend(d for d in self.window.findChildren(WorkProgressDialog) if d.isVisible())
+            came_back.extend([QApplication.activeModalWidget(), *open_dialogs()])
             outer.quit()
 
         QTimer.singleShot(0, command)
         outer.exec()
-        self.assertEqual(visible, [])
+        self.assertEqual(came_back, [None])
 
     def test_the_dialog_goes_when_the_run_ends(self) -> None:
-        self.window._per_chunk(self.item, slow(lambda stack: stack))
-        self.assertFalse([d for d in self.window.findChildren(WorkProgressDialog) if d.isVisible()])
+        self.window._per_chunk(self.item, waiting(during(lambda: None), lambda stack: stack))
+        self.assertIsNone(QApplication.activeModalWidget())
+        self.assertEqual(open_dialogs(), [])
 
     def test_command_keys_wait_for_the_run(self) -> None:
         with patch.object(self.window, "run_command") as run_command:
-            when(dialog_up, lambda: QTest.keyClick(self.display, Qt.Key.Key_A))
-            self.window._per_chunk(self.item, slow(lambda stack: stack))
+            pressed = during(lambda: QTest.keyClick(self.display, Qt.Key.Key_A))
+            self.window._per_chunk(self.item, waiting(pressed, lambda stack: stack))
             run_command.assert_not_called()
             QTest.keyClick(self.display, Qt.Key.Key_A)  # works again
             run_command.assert_called_once_with("average")
 
     def test_closing_waits_for_the_run(self) -> None:
         closed = []
-        when(dialog_up, lambda: closed.append(self.window.close()))
-        self.window._per_chunk(self.item, slow(lambda stack: stack))
+        asked = during(lambda: closed.append(self.window.close()))
+        self.window._per_chunk(self.item, waiting(asked, lambda stack: stack))
         self.assertEqual(closed, [False])
 
     def test_autosave_waits_while_the_chunks_run(self) -> None:
         busy = []
-        when(dialog_up, lambda: busy.append(self.window._long_processing_running()))
-        self.window._per_chunk(self.item, slow(lambda stack: stack))
+        asked = during(lambda: busy.append(self.window._long_processing_running()))
+        self.window._per_chunk(self.item, waiting(asked, lambda stack: stack))
         self.assertEqual(busy, [True])
         self.assertFalse(self.window._long_processing_running())
 
     def test_a_dataset_changed_during_the_run_keeps_its_change(self) -> None:
         # A drift correction ending then, say: the flipped data, made from
         # the data before it, would undo it silently.
-        changed = ImageStack(np.full((4, 3, 6, 8), 7.0, np.float32), name="series")
-        when(dialog_up, lambda: self.window.experiment.update_stack(self.item_id, changed, whole=True))
-        warning = self.flip()
+        changed = self.changed()
+        warning = self.flip(during(
+            lambda: self.window.experiment.update_stack(self.item_id, changed, whole=True)
+        ))
         self.assertIn("was changed while its chunks were processed", warning.call_args[0][2])
         np.testing.assert_array_equal(self.window.experiment.get(self.item_id).full_stack.data, changed.data)
 
+    def test_average_and_delete_keeps_a_dataset_changed_during_the_run(self) -> None:
+        # The average, made from the data before, and the change would both
+        # be lost with the stack it deletes.
+        changed = self.changed()
+        acted = during(lambda: self.window.experiment.update_stack(self.item_id, changed, whole=True))
+        with patch.object(app_module, "average_stack", waiting(acted, app_module.average_stack)), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(QMessageBox, "warning") as warning:
+            self.window.average_and_delete_active_stack()
+        self.assertIn("was changed while its chunks were processed", warning.call_args[0][2])
+        kept = self.window.experiment.get(self.item_id)
+        self.assertIsNotNone(kept)
+        np.testing.assert_array_equal(kept.full_stack.data, changed.data)
+
     def test_a_cancelled_command_says_so_and_changes_nothing(self) -> None:
         before = np.array(self.item.full_stack.data, copy=True)
-        when(dialog_up, lambda: QApplication.activeModalWidget().canceled.emit())
-        warning = self.flip()  # before 1.32.3, the Cancel went on as an "Unexpected error"
+        warning = self.flip(during(lambda: QApplication.activeModalWidget().canceled.emit()))
+        # (The Cancel used to go on as an "Unexpected error".)
         self.assertEqual(warning.call_args[0][1], "Flip stack")
-        self.assertRegex(warning.call_args[0][2], r"Cancelled after \d of 4 chunks; series is unchanged\.")
+        self.assertIn("Cancelled after 1 of 4 chunks; series is unchanged.", warning.call_args[0][2])
         np.testing.assert_array_equal(self.window.experiment.get(self.item_id).full_stack.data, before)
         self.assertNotIn("flip_stack", str(self.item.full_stack.data_array.attrs))
 
@@ -401,16 +493,22 @@ class ChunkOperationSourceTests(unittest.TestCase):
     def test_the_layer_is_read_once_before_the_run(self) -> None:
         # What the history records is the layer the run worked on.
         problems = []
+        found = []
         for function in self.functions:
             reads = [node for node in function.body
-                     if isinstance(node, ast.Assign) and ast.unparse(node) == "layer = display.current_index"]
+                     if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "layer"
+                     and ast.unparse(node.value) in {"display.current_index", "int(display.current_index)"}]
             if not reads:
                 continue
+            found.append(function.name)
             problems += [
                 f"line {node.lineno} in {function.name}" for node in ast.walk(function)
                 if isinstance(node, ast.Attribute) and ast.unparse(node) == "display.current_index"
                 and node.lineno > reads[0].lineno
             ]
+        # The tools that run on one layer of every chunk: filters, background
+        # removal, Flatten, Threshold, Edges, Remove phase ramp.
+        self.assertGreaterEqual(len(found), 6, found)
         self.assertEqual(problems, [])
 
     def test_a_cancelled_run_is_always_caught(self) -> None:
