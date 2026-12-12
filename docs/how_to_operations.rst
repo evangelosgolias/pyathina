@@ -506,9 +506,12 @@ Opened with **Window > Panels > 4D Data Processing**; its commands are also in *
 the front image window (:doc:`basics/four_d`); the processing operations above
 work on the chunk shown, or on every chunk with **All chunks** in the image
 window, which the experiment file keeps. Every chunk is worked on in the
-background, behind a progress dialog: the windows keep showing, and no
-window takes clicks until the run has ended. **Cancel** stops it after the
-chunk being worked on and leaves the dataset as it was.
+background, behind a progress dialog (a run shorter than 0.3 s shows none):
+the windows keep showing, and none takes clicks or keys until the run has
+ended. **Cancel** stops it after the chunk being worked on and leaves the
+dataset as it was. A dataset changed meanwhile, by a drift correction that
+ends, keeps the change: the run's result is not applied, and a message
+says so.
 
 ``Extract chunk`` and ``Split to folder``
    Copy chunks into a new dataset, or every chunk into its own stack in a

@@ -5442,6 +5442,7 @@ class MainWindow(
                 item,
                 lambda stack: average_stack(stack),
                 all_chunks=True,
+                source_goes=True,
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Average and delete stack", str(exc))
@@ -6144,10 +6145,11 @@ class MainWindow(
             return
         assert item.stack is not None
         assert reference.stack is not None
+        reference_stack = reference.stack  # read here: the chunks may run in a worker thread
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: normalize_stack_by_image(stack, reference.stack),
+                lambda stack: normalize_stack_by_image(stack, reference_stack),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot normalise by image", str(exc))
@@ -6262,12 +6264,13 @@ class MainWindow(
         )
         if not accepted:
             return
+        reference_stack = reference.stack  # read here: the chunks may run in a worker thread
         try:
-            layers = parse_reference_layers(text, reference.stack.n_images)
+            layers = parse_reference_layers(text, reference_stack.n_images)
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_stack(
-                    stack, reference.stack, layers=layers
+                    stack, reference_stack, layers=layers
                 ),
             )
         except ValueError as exc:
@@ -6495,7 +6498,7 @@ class MainWindow(
             "apply_to": (
                 "all_layers" if apply_all else "current_layer"
             ),
-            "current_layer": int(display.current_index),
+            "current_layer": int(layer),
         }
         if line_details is not None:
             details["line_roi"] = line_details
@@ -6580,7 +6583,7 @@ class MainWindow(
                     "array_size": size,
                     "passes": passes,
                     "apply_to": "all_layers" if apply_all else "current_layer",
-                    "current_layer": int(display.current_index),
+                    "current_layer": int(layer),
                 },
             )
             return
@@ -6607,7 +6610,7 @@ class MainWindow(
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
-            current_layer=int(display.current_index),
+            current_layer=int(layer),
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
@@ -6906,7 +6909,7 @@ class MainWindow(
             "passes": passes,
             **({"sigma": sigma} if method in {"bilateral", "unsharp"} else {}),
             "apply_to": "all_layers" if apply_all else "current_layer",
-            "current_layer": int(display.current_index),
+            "current_layer": int(layer),
         }
         if (
             method not in LINEAR_IMAGE_FILTERS
@@ -6941,7 +6944,7 @@ class MainWindow(
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
-            current_layer=int(display.current_index),
+            current_layer=int(layer),
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
@@ -6987,7 +6990,7 @@ class MainWindow(
                     "polarity": polarity,
                     "output": output,
                     "apply_to": "all_layers" if apply_all else "current_layer",
-                    "current_layer": int(display.current_index),
+                    "current_layer": int(layer),
                 },
             )
             return
@@ -7010,7 +7013,7 @@ class MainWindow(
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
-            current_layer=int(display.current_index),
+            current_layer=int(layer),
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
@@ -7266,7 +7269,7 @@ class MainWindow(
                     "passes": passes,
                     "thresholds": {"low": low, "high": high},
                     "apply_to": "all_layers" if apply_all else "current_layer",
-                    "current_layer": int(display.current_index),
+                    "current_layer": int(layer),
                 },
             )
             return
@@ -7289,7 +7292,7 @@ class MainWindow(
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
-            current_layer=int(display.current_index),
+            current_layer=int(layer),
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
@@ -7614,6 +7617,7 @@ class MainWindow(
         *,
         in_place: bool = False,
         all_chunks: bool | None = None,
+        source_goes: bool = False,
     ) -> ImageStack:
         """Run a 3D image operation on a dataset.
 
@@ -7626,7 +7630,10 @@ class MainWindow(
         On every chunk, ``operation`` runs in a worker thread
         (:meth:`_map_chunks_with_progress`): it must not touch Qt, so read
         what it needs from windows and dialogs before (the shown layer, a
-        selection), as tests/test_background_run.py checks.
+        selection), as tests/test_background_run.py checks. A dataset
+        changed during such a run (a drift correction that ends) keeps the
+        change: a result to replace it (``in_place``), or made before it is
+        deleted (``source_goes``), raises a ValueError.
         """
         full = item.full_stack
         if full is None or not full.is_4d:
@@ -7638,9 +7645,15 @@ class MainWindow(
             if not in_place or result.data.shape == item.stack.data.shape:
                 return result
             first = result
-        return self._map_chunks_with_progress(
+        result = self._map_chunks_with_progress(
             full, operation, primary=item.current_chunk, first=first
         )
+        if (in_place or source_goes) and item.full_stack is not full:
+            raise ValueError(
+                f"{item.name} was changed while its chunks were processed; "
+                "the result was not applied. Run the command again."
+            )
+        return result
 
     def _map_chunks_with_progress(
         self,
@@ -7651,10 +7664,11 @@ class MainWindow(
         first: ImageStack | None = None,
     ) -> ImageStack:
         """``full.map_chunks`` in a worker thread, behind a progress dialog
-        that can cancel (:func:`pyathina.background_run.run_with_progress`):
-        the windows keep responding while a chunk is worked on, and none
-        takes clicks or keys until the run has ended. ``operation`` must
-        not touch Qt. Autosave waits meanwhile."""
+        that can cancel (:func:`pyathina.background_run.run_with_progress`;
+        a run shorter than its GRACE_S shows none): the windows keep
+        responding while a chunk is worked on, and none takes clicks or keys
+        until the run has ended. ``operation`` must not touch Qt. Autosave
+        and closing athina wait meanwhile."""
         total = full.n_chunks
         dialog = WorkProgressDialog(
             f"Processing {total} chunks of {full.name}…",
@@ -7663,8 +7677,6 @@ class MainWindow(
             stopping_text="Stopping after this chunk…",
         )
         dialog.setWindowTitle("All chunks")
-        dialog.setMinimumDuration(400)
-        dialog.setValue(0)
 
         def run(chunk: ImageStack) -> ImageStack:
             if first is not None and chunk.chunk_info is not None and chunk.chunk_info.index == primary:
@@ -12652,7 +12664,7 @@ class MainWindow(
         return self._confirm_unsaved_experiment_changes("closing")
 
     def closeEvent(self, event) -> None:
-        if self._saving:
+        if self._saving or self._chunk_runs:  # behind its own dialog
             event.ignore()
             return
         if (self._alignment_running or self._xmld_fit_thread is not None

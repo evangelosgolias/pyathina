@@ -31,14 +31,18 @@ Changed
 * Processing every chunk of 4D data (**All chunks**) runs in the
   background: athina's windows no longer freeze while a chunk is worked on
   (a 5×5 median filter takes seconds a chunk), and **Cancel** answers at
-  once, stopping after the chunk being worked on. No window takes clicks
-  until the run has ended, so no other command can start on the same data.
+  once, stopping after the chunk being worked on. No window takes clicks or
+  keys until the run has ended, so no other command can start on the same
+  data, and a result made from data that changed meanwhile (a drift
+  correction that ended) is not applied over the change.
 
 Fixed
 ~~~~~
 
 * Binning every chunk of 4D data recorded the layers, rows and columns
   binned in the wrong order in the dataset's history.
+* Command keys (**A**, **Shift+B**…) no longer start their command behind
+  an open dialog, such as a message or "Save changes?".
 * Cancelling Flip Stack, Average, Average and delete, Rotate axes or an
   XMC(L)D calculation on every chunk of 4D data showed an "Unexpected
   error"; it now says it was cancelled and that the dataset is unchanged.

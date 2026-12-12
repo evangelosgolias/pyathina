@@ -155,6 +155,11 @@ class CommandsMixin:
     def _handle_command_shortcut(self, watched, event) -> bool:
         if event.isAutoRepeat():
             return False
+        if QApplication.activeModalWidget() is not None:
+            # The application's event filter sees the keys of a dialog too:
+            # "A" in a message box, or during an All chunks run, would start
+            # a command behind it.
+            return False
         focus = QApplication.focusWidget()
         if self._shortcut_focus_is_editing(focus):
             return False
