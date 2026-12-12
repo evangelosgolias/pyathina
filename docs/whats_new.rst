@@ -22,7 +22,8 @@ Added
   are shown greyed, with why. On complex datasets it repeats extracting a
   part (magnitude, phase…) and Remove phase ramp, and offers the complex
   datasets for them. Each new dataset's history records the steps as made
-  on it (its sizes, layers, FoVRot, fits).
+  on it (its sizes, layers, FoVRot, fits). It runs in the background, with
+  **Cancel**.
 
 Changed
 ~~~~~~~
@@ -41,6 +42,8 @@ Changed
 Fixed
 ~~~~~
 
+* XMC(L)D combinations on a complex stack ended in an "Unexpected error";
+  it now says, as the other XMC(L)D tools, that it needs intensities.
 * Binning every chunk of 4D data recorded the layers, rows and columns
   binned in the wrong order in the dataset's history.
 * Command keys (**A**, **Shift+B**…) no longer start their command behind

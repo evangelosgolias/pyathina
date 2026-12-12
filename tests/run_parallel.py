@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # no SIGKILL on Windows
 TIMEOUT_S = 900  # a module that takes longer is stopped and fails
 # In the child: run one module, as run_module says.
 BOOTSTRAP = "import sys; from tests.run_parallel import run_module; sys.exit(run_module(sys.argv[1]))"
@@ -90,10 +91,13 @@ class Runs:
         self.stopped.set()
         with self.lock:
             for process in self.processes:
-                _signal_group(process, signal.SIGKILL)
+                _signal_group(process, KILL)
 
 
 def _signal_group(process: subprocess.Popen, number: int) -> None:
+    if not hasattr(os, "killpg"):  # Windows: no groups, no signals
+        process.kill()
+        return
     try:
         os.killpg(process.pid, number)
     except (ProcessLookupError, PermissionError):
@@ -131,7 +135,7 @@ def run(module: str, runs: Runs, timeout: float) -> tuple[str, int | None, str, 
             try:
                 output, _ = process.communicate(timeout=15)
             except subprocess.TimeoutExpired:
-                _signal_group(process, signal.SIGKILL)
+                _signal_group(process, KILL)
                 output, _ = process.communicate()
             code, note = None, f"\nstopped after {timeout:.0f} s"
         finally:

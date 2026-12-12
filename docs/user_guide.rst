@@ -179,11 +179,11 @@ magnitude, phase or another part (the steps are in the history of the
 dataset extracted), Remove phase ramp (each dataset's own fit), and tools
 run on the part a window showed; the list then holds the complex datasets,
 since that is what the first step takes. Tick the datasets under **Repeat
-them on** (the
-Data Browser's selection is ticked). Each gets a new dataset beside it, named
-with **New names end with** (``_proc``), with the steps made in order and on
-every chunk of 4D data; the datasets themselves do not change. A step made on
-one layer acts on the same layer number; complex datasets are left out.
+them on** (the Data Browser's selection is ticked). Each gets a new dataset
+beside it, named with **New names end with** (``_proc``), with the steps made
+in order and on every chunk of 4D data; the datasets themselves do not
+change. A step made on one layer acts on the same layer number. **Cancel**
+stops after the step being made, and then no dataset is made.
 
 .. list-table:: Choose the operation for your task
    :header-rows: 1

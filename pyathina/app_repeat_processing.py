@@ -9,10 +9,12 @@ from __future__ import annotations
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import complex_data
+from pyathina.background_run import WorkProgressDialog, run_with_progress
+from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
-
 from pyathina.experiment import ExperimentItem
-from pyathina.repeat_processing import history, run_step, steps_of
+from pyathina.models import ImageStack
+from pyathina.repeat_processing import check_target, history, run_step, steps_of
 from pyathina.repeat_processing_dialog import DEFAULT_SUFFIX, TITLE, RepeatProcessingDialog
 
 SETTINGS_SUFFIX = "repeat_processing/suffix"
@@ -34,9 +36,15 @@ class RepeatProcessingMixin:
         """Datasets steps can be repeated on (id, name, holds complex
         values); the dialog shows those the chosen steps can start from."""
         return [
-            (item.item_id, item.name, complex_data.is_complex(item.full_stack.data))
+            (item.item_id, self._repeat_label(item), complex_data.is_complex(item.full_stack.data))
             for item in self._repeat_images()
         ]
+
+    def _repeat_label(self, item: ExperimentItem) -> str:
+        """A dataset's name in the dialog, with its folder when another
+        image dataset has the same name."""
+        same = sum(other.name == item.name for other in self._repeat_images())
+        return self.experiment.item_path(item.item_id) if same > 1 else item.name
 
     def _repeat_sources(self) -> list[ExperimentItem]:
         return [item for item in self._repeat_images() if any(
@@ -68,7 +76,7 @@ class RepeatProcessingMixin:
             (item_id for item_id in [front, *selected] if item_id in source_ids), source_ids[0]
         )
         dialog = RepeatProcessingDialog(
-            [(item.item_id, item.name, steps_of(item.full_stack)) for item in sources],
+            [(item.item_id, self._repeat_label(item), steps_of(item.full_stack)) for item in sources],
             self._repeat_targets(),
             source_id=source_id,
             selected_ids=[item_id for item_id in selected if item_id != source_id],
@@ -93,46 +101,83 @@ class RepeatProcessingMixin:
             return []
         steps = {step.index: step for step in steps_of(source.full_stack)}
         chosen = [steps[index] for index in indexes if index in steps and steps[index].repeatable]
+        targets = [self.experiment.get(str(target_id)) for target_id in target_ids]
+        targets = [
+            target for target in targets
+            if target is not None and target.full_stack is not None and target.item_id != source.item_id
+        ]
         made: list[str] = []
         failed: list[str] = []
-        if not chosen:
+        if not chosen or not targets:
             return made
+        total = len(chosen) * len(targets)
+
+        def work(progress) -> list[tuple[ExperimentItem, ImageStack]]:
+            # In a worker thread: no Qt. A cancelled run makes no dataset.
+            results = []
+            for number, target in enumerate(targets):
+                stack = target.full_stack
+                try:
+                    check_target(stack, [step.record for step in chosen])
+                    for place, step in enumerate(chosen):
+                        done = number * len(chosen) + place
+                        # The record is the step's there (its sizes, layers,
+                        # FoVRot), not the source's.
+                        stack, details = run_step(
+                            stack, step.record, after_chunk=lambda *_chunks: progress(done, total)
+                        )
+                        self._record_image_operation(
+                            stack,
+                            target,
+                            str(step.record.get("operation", "")),
+                            function_name=str(step.record.get("function", "")),
+                            **details,
+                            repeated_from={"dataset": source.name, "step": step.index + 1},
+                        )
+                        progress(done + 1, total)
+                except ChunkRunCancelled:
+                    raise
+                except ValueError as exc:
+                    failed.append(f"{self._repeat_label(target)}: {exc}")
+                    continue
+                except Exception as exc:  # noqa: BLE001 (memory, …): the others go on
+                    failed.append(f"{self._repeat_label(target)}: {type(exc).__name__}: {exc}")
+                    continue
+                results.append((target, stack))
+            return results
+
+        count = len(targets)
+        dialog = WorkProgressDialog(
+            f"Repeating {len(chosen)} step{'' if len(chosen) == 1 else 's'} "
+            f"on {count} dataset{'' if count == 1 else 's'}…",
+            total,
+            self,
+            stopping_text="Stopping after this step…",
+        )
+        dialog.setWindowTitle(TITLE)
         QApplication.setOverrideCursor(wait_cursor())
+        self._chunk_runs += 1  # autosave and closing athina wait
         try:
-            with self.one_browser_refresh():
-                for target_id in target_ids:
-                    target = self.experiment.get(str(target_id))
-                    if target is None or target.full_stack is None or target.item_id == source.item_id:
-                        continue
-                    stack = target.full_stack
-                    try:
-                        for step in chosen:
-                            # The record is the step's there (its sizes,
-                            # layers, FoVRot), not the source's.
-                            stack, details = run_step(stack, step.record)
-                            self._record_image_operation(
-                                stack,
-                                target,
-                                str(step.record.get("operation", "")),
-                                function_name=str(step.record.get("function", "")),
-                                **details,
-                                repeated_from={"dataset": source.name, "step": step.index + 1},
-                            )
-                    except ValueError as exc:
-                        failed.append(f"{target.name}: {exc}")
-                        continue
-                    except Exception as exc:  # noqa: BLE001 (memory, …): the others go on
-                        failed.append(f"{target.name}: {type(exc).__name__}: {exc}")
-                        continue
-                    name = f"{target.name}{suffix}"
-                    stack.name = name
-                    item = self.experiment.add_stack(
-                        stack, name=name, kind="processed", derived=True, parent_id=target.parent_id
-                    )
-                    made.append(item.item_id)
-                self._refresh_browser(select_id=made[-1] if made else None)
+            results = run_with_progress(
+                work, dialog, lambda _done, _total: ChunkRunCancelled("Cancelled: no dataset was made.")
+            )
+        except ChunkRunCancelled as exc:
+            self.notify(str(exc))
+            return made
         finally:
+            self._chunk_runs -= 1
             QApplication.restoreOverrideCursor()
+            dialog.finish()
+        with self.one_browser_refresh():
+            while results:
+                target, stack = results.pop(0)
+                name = f"{target.name}{suffix}"
+                stack.name = name
+                item = self.experiment.add_stack(
+                    stack, name=name, kind="processed", derived=True, parent_id=target.parent_id
+                )
+                made.append(item.item_id)
+            self._refresh_browser(select_id=made[-1] if made else None)
         if made:
             self._mark_experiment_dirty("repeat_processing")
             count = len(made)

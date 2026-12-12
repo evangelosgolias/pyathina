@@ -6,6 +6,7 @@ ones as they were."""
 from __future__ import annotations
 
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -17,7 +18,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import complex_data
@@ -25,6 +26,7 @@ from pyathina import image_operations as ops
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import (
+    check_target,
     Step,
     fitting,
     history,
@@ -230,6 +232,35 @@ class ComplexStepTests(unittest.TestCase):
         expected = run_step(complex_data.ShownPart("phase", degrees=True).stack(target), RECORDS["filter"])[0]
         same(self, run_step(target, record)[0], expected)
 
+    def test_linear_filters_repeat_on_complex_values(self) -> None:
+        # The command filters complex values in place (no complex_part).
+        target = waves(seed=6)
+        extract = {"operation": "extract_complex_part", "part": "magnitude"}
+        for method in ("average", "gaussian", "unsharp"):
+            with self.subTest(method):
+                record = dict(RECORDS["filter"], method=method, sigma=1.0)
+                made = steps_of(with_history(stack(), record, extract))
+                self.assertEqual(fitting(made), made)
+                self.assertEqual(start_values(made), "complex")
+                result = run_step(target, record)[0]
+                parts = [
+                    run_step(ImageStack(np.asarray(part), name="p"), record)[0].data
+                    for part in (target.data.real, target.data.imag)
+                ]
+                np.testing.assert_allclose(result.data, parts[0] + 1j * parts[1], rtol=1e-6)
+        median = steps_of(with_history(stack(), dict(RECORDS["filter"], method="median"), extract))
+        self.assertIsNotNone(misfit(median))
+
+    def test_old_resampling_records(self) -> None:
+        # The method chosen was not recorded: nearest may be a map of
+        # angles', whatever the dataset's units are by now.
+        old = {key: value for key, value in RECORDS["resampling"].items() if key != "requested_interpolation"}
+        later = with_history(stack(), dict(old, interpolation="nearest"))
+        self.assertFalse(steps_of(later)[0].repeatable)
+        angles = with_history(stack(), dict(old, interpolation="linear"))
+        angles.data_array.attrs["units"] = "°"
+        self.assertTrue(steps_of(angles)[0].repeatable)
+
     def test_steps_take_real_or_complex_values(self) -> None:
         extract = {"operation": "extract_complex_part", "part": "magnitude"}
         same(self, run_step(waves(), RECORDS["flip"])[0], ops.reverse_stack(waves(), source_name="wave"))
@@ -251,6 +282,12 @@ class ComplexStepTests(unittest.TestCase):
         step, values = misfit([each for each in made if each.repeatable])
         self.assertEqual((step.index, values), (2, "real"))
         self.assertEqual([each.index for each in fitting([each for each in made if each.repeatable])], [2, 3])
+        # Its fit names the layer (records before 1.33.0), also per chunk.
+        for fits in ([{"layer": 1}], [[{"layer": 1}], [{"layer": 1}]]):
+            old = steps(dict(ramp, apply_to="current_layer", fits=fits))[0]
+            self.assertTrue(old.repeatable)
+            self.assertIn("layer 1 only", old.title)
+            np.testing.assert_array_equal(run_step(waves(), old.record)[0].data[0], waves().data[0])
         # Not repeated: a fit in a region of that dataset, and one layer
         # whose number was not recorded (before 1.33.0).
         reasons = [each.reason for each in steps(
@@ -292,7 +329,7 @@ class ReviewFindingTests(unittest.TestCase):
         angles = stack()
         angles.data_array.attrs["units"] = "deg"
         angles.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [dict(RECORDS["resampling"], interpolation="nearest")]
-        self.assertIn("method chosen was not recorded", steps_of(angles)[0].reason)
+        self.assertIn("whatever method was chosen", steps_of(angles)[0].reason)
         self.assertEqual(steps_of(angles)[0].title, "Resampling ×2 (nearest)")
 
     def test_no_second_fovrot_rotation_and_no_one_layer_flip(self) -> None:
@@ -302,8 +339,11 @@ class ReviewFindingTests(unittest.TestCase):
         rotated.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
             {"operation": "rotate_image_from_metadata", **details}
         ]
+        rotation = {"operation": "rotate_image_from_metadata"}
         with self.assertRaisesRegex(ValueError, "rotated by its FoVRot already"):
-            run_step(rotated, {"operation": "rotate_image_from_metadata"})
+            check_target(rotated, [RECORDS["flip"], rotation])
+        check_target(rotated, [RECORDS["flip"]])
+        check_target(once, [rotation, rotation])  # the source was rotated twice
         with self.assertRaisesRegex(ValueError, "one layer"):
             run_step(stack((1, 8, 10)), RECORDS["flip"])
 
@@ -382,10 +422,10 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         ]
         real = run_step
 
-        def flaky(target, record):
+        def flaky(target, record, **options):
             if target.name == "first":
                 raise MemoryError("out of memory")
-            return real(target, record)
+            return real(target, record, **options)
 
         with patch("pyathina.app_repeat_processing.run_step", flaky), \
                 patch.object(QMessageBox, "warning") as warning:
@@ -406,6 +446,71 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertEqual([self.window.experiment.get(i).name for i in made], ["good_proc"])
         # (One layer: Flip Stack also takes complex values.)
         self.assertIn("waves: it has one layer: nothing to flip", warning.call_args[0][2])
+
+    def test_it_runs_in_a_worker_thread_and_can_be_cancelled(self) -> None:
+        source, first, second = self.add("source"), self.add("first", 2), self.add("second", 3)
+        self.window.experiment.get(source).full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            RECORDS["flip"]
+        ]
+        before = len(self.window.experiment)
+        threads, pressed = set(), threading.Event()
+
+        def waiting(*args, **kwargs):
+            threads.add(threading.current_thread())
+            pressed.wait(5)
+            return run_step(*args, **kwargs)
+
+        def press() -> None:
+            dialog = QApplication.activeModalWidget()
+            if dialog is None:
+                QTimer.singleShot(5, press)
+                return
+            self.assertTrue(self.window._long_processing_running())
+            dialog.canceled.emit()
+            pressed.set()
+
+        QTimer.singleShot(0, press)
+        with patch("pyathina.app_repeat_processing.run_step", waiting), \
+                patch.object(self.window, "notify") as notify:
+            self.assertEqual(self.window.repeat_steps(source, [0], [first, second]), [])
+        self.assertNotIn(threading.main_thread(), threads)
+        self.assertEqual(len(self.window.experiment), before)
+        notify.assert_called_once_with("Cancelled: no dataset was made.")
+        self.assertIsNone(QApplication.activeModalWidget())
+        self.assertFalse(self.window._long_processing_running())
+        self.assertEqual(len(self.window.repeat_steps(source, [0], [first, second])), 2)
+
+    def test_two_fovrot_rotations_are_repeated_as_made(self) -> None:
+        source, fresh, rotated = self.add("source"), self.add("fresh"), self.add("rotated")
+        rotation = {"operation": "rotate_image_from_metadata", "function": "rotate_image_from_metadata"}
+        for item_id, records in ((source, [rotation, rotation]), (fresh, []), (rotated, [rotation])):
+            item = self.window.experiment.get(item_id).full_stack
+            item.data_array.attrs["FoVRot"] = 30.0
+            with_history(item, *records)
+        start = self.window.experiment.get(fresh).full_stack
+        expected = ops.rotate_image_from_metadata(ops.rotate_image_from_metadata(start)[0])[0]
+        with patch.object(QMessageBox, "warning") as warning:
+            made = self.window.repeat_steps(source, [0, 1], [fresh, rotated])
+        self.assertEqual([self.window.experiment.get(i).name for i in made], ["fresh_proc"])
+        np.testing.assert_array_equal(self.window.experiment.get(made[0]).full_stack.data, expected.data)
+        self.assertIn("rotated: it is rotated by its FoVRot already", warning.call_args[0][2])
+
+    def test_xmcd_combinations_refuse_complex_values(self) -> None:
+        item_id = self.window.add_stack_to_experiment(waves(name="wave"))
+        self.window.workspace.select_datasets([item_id])
+        before = len(self.window.experiment)
+        with patch.object(QMessageBox, "information") as information:
+            self.window.calculate_xmcd_combinations()
+        self.assertIn("needs intensities", information.call_args[0][2])
+        self.assertEqual(len(self.window.experiment), before)
+
+    def test_datasets_of_one_name_show_their_folder(self) -> None:
+        self.add("scan")
+        folder = self.window.experiment.create_folder("run2")
+        self.window.experiment.add_stack(stack(name="scan"), name="scan", parent_id=folder.folder_id)
+        self.add("other")
+        names = sorted(name for _id, name, _complex in self.window._repeat_targets())
+        self.assertEqual(names, ["other", "root/run2/scan", "root/scan"])
 
     def test_an_extraction_repeats_as_the_command(self) -> None:
         first = self.window.add_stack_to_experiment(waves(name="first", seed=1))
@@ -508,6 +613,18 @@ class RepeatDialogTests(unittest.TestCase):
         self.assertEqual(dialog.target_ids(), [])
         dialog.list_steps.item(1).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(dialog.target_ids(), ["w1"])
+        dialog.deleteLater()
+
+    def test_a_target_tried_as_the_source_keeps_its_tick(self) -> None:
+        steps = steps_of(with_history(stack(), RECORDS["flip"]))
+        names = [("a", "A"), ("b", "B"), ("c", "C")]
+        dialog = RepeatProcessingDialog(
+            [("a", "A", steps), ("b", "B", steps)], names, source_id="a", selected_ids=["b", "c"]
+        )
+        dialog.cmb_source.setCurrentIndex(1)
+        self.assertEqual(dialog.target_ids(), ["c"])
+        dialog.cmb_source.setCurrentIndex(0)
+        self.assertEqual(dialog.target_ids(), ["b", "c"])
         dialog.deleteLater()
 
     def test_steps_that_do_not_fit_together_are_not_repeated(self) -> None:

@@ -61,7 +61,7 @@ class RepeatProcessingDialog(QDialog):
     def __init__(
         self,
         sources: Sequence[tuple[str, str, list[Step]]],
-        targets: Sequence[tuple[str, str]],
+        targets: Sequence[tuple[str, str] | tuple[str, str, bool]],
         *,
         source_id: str = "",
         selected_ids: Sequence[str] = (),
@@ -182,13 +182,6 @@ class RepeatProcessingDialog(QDialog):
             self.list_steps.addItem(entry)
         self.list_steps.blockSignals(False)
         self._skipped_text = _skipped_note(skipped)
-        # The source is not a target of its own steps.
-        source = self.source_id()
-        self.list_targets.blockSignals(True)
-        for row, target in enumerate(self.targets):
-            if target.item_id == source:
-                self.list_targets.item(row).setCheckState(Qt.CheckState.Unchecked)
-        self.list_targets.blockSignals(False)
         self._refresh()
 
     def _steps(self) -> list[Step]:
@@ -201,8 +194,8 @@ class RepeatProcessingDialog(QDialog):
         steps = [step for step in self._steps() if step.index in chosen]
         start = start_values(steps)
         found = misfit(steps)
-        # Datasets of the values the steps start from; a ticked one hidden
-        # for a while keeps its tick.
+        # Datasets of the values the steps start from, without the source; a
+        # ticked one hidden for a while keeps its tick.
         self.list_targets.blockSignals(True)
         for row, target in enumerate(self.targets):
             other = start != "any" and target.complex != (start == "complex")

@@ -12,7 +12,7 @@ reference, fits, a region or the values of one dataset) are listed with
 why, and not repeated.
 
 Each step takes real or complex values, or both (binning, flip, rotations,
-resampling), and leaves real or complex ones: :func:`start_values` says
+resampling, linear filters), and leaves real or complex ones: :func:`start_values` says
 what the steps chosen start from, :func:`misfit` which of them does not
 take what the ones before it leave.
 
@@ -100,7 +100,9 @@ def settings_of(record: dict) -> dict:
 
 def _layers(record: dict) -> str:
     if record.get("apply_to") == "current_layer":
-        return f", layer {int(record.get('current_layer', 0))} only"
+        if "current_layer" not in record:
+            return ", one layer only"
+        return f", layer {int(record['current_layer'])} only"
     return ""
 
 
@@ -213,8 +215,6 @@ def _rotate_title(record: dict) -> str:
 
 
 def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
-    if any(step.get("operation") == "rotate_image_from_metadata" for step in history(stack)):
-        raise ValueError("it is rotated by its FoVRot already")
     rotated, applied = ops.rotate_image_from_metadata(stack)
     return rotated, {
         "metadata_key": "FoVRot / FOV Rotation",
@@ -377,6 +377,7 @@ def steps_of(stack: ImageStack) -> list[Step]:
     """Every step of a stack's history, each with whether it is repeated."""
     steps = []
     for index, record in enumerate(history(stack)):
+        record = _with_layer(record)
         operation = str(record.get("operation", ""))
         repeat = REPEATS.get(operation)
         takes, leaves = _values(record, repeat)
@@ -390,11 +391,15 @@ def steps_of(stack: ImageStack) -> list[Step]:
         elif (
             operation == "image_resampling"
             and "requested_interpolation" not in record
-            and ops.is_angle_map(stack)
+            and str(record.get("interpolation", "")) == "nearest"
         ):
-            # Recorded before the method chosen was: a map of angles gets
-            # nearest pixels, whatever was chosen.
-            reason = "made on a map of angles; the method chosen was not recorded"
+            # Recorded before the method chosen was: a map of angles got
+            # nearest pixels, whatever was chosen, and what the dataset was
+            # at that step is not known (its units may have changed since).
+            reason = (
+                "recorded by an older athina as nearest pixels, which maps of "
+                "angles got whatever method was chosen"
+            )
         try:
             title = repeat.title(record) if repeat is not None else _plain_title(record)
             if "complex_part" in record:
@@ -405,12 +410,41 @@ def steps_of(stack: ImageStack) -> list[Step]:
     return steps
 
 
+def check_target(stack: ImageStack, records: list[dict]) -> None:
+    """ValueError when ``stack``, before anything is repeated on it, rules
+    the steps ``records`` out: rotated by its FoVRot already, it would be
+    rotated by it again."""
+    rotation = "rotate_image_from_metadata"
+    if any(record.get("operation") == rotation for record in records) and any(
+        record.get("operation") == rotation for record in history(stack)
+    ):
+        raise ValueError("it is rotated by its FoVRot already")
+
+
+def _with_layer(record: dict) -> dict:
+    """``record``, with the layer Remove phase ramp was run on when only its
+    fit names it (records of athina 1.32 and before)."""
+    if record.get("operation") != "remove_phase_ramp" or "current_layer" in record:
+        return record
+    if record.get("apply_to") != "current_layer":
+        return record
+    fits = record.get("fits")
+    while isinstance(fits, (list, tuple)) and fits:  # 4D data: a list per chunk
+        fits = fits[0]
+    if isinstance(fits, dict) and "layer" in fits:
+        return dict(record, current_layer=int(fits["layer"]))
+    return record
+
+
 def _values(record: dict, repeat: _Repeat | None) -> tuple[str, str]:
     """What a step takes and leaves (Step.takes, Step.leaves): a tool run on
     the part of complex values a window showed takes complex values and
-    leaves that part processed."""
+    leaves that part processed; a linear filter without such a part takes
+    both, as its command, which filters complex values in place."""
     if "complex_part" in record:
         return "complex", "real"
+    if record.get("operation") == "apply_image_filter" and record.get("method") in ops.LINEAR_IMAGE_FILTERS:
+        return "any", "same"
     if repeat is None:
         return "any", "same"
     return repeat.takes, repeat.leaves
@@ -445,10 +479,13 @@ def fitting(steps: list[Step]) -> list[Step]:
     return steps
 
 
-def run_step(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+def run_step(
+    stack: ImageStack, record: dict, *, after_chunk: Callable[[int, int], None] | None = None
+) -> tuple[ImageStack, dict]:
     """``stack`` with one recorded step made again (every chunk of 4D data),
     and the settings its record keeps there; ValueError says why it cannot
-    be."""
+    be. ``after_chunk(done, total)`` follows each chunk of 4D data and may
+    raise to stop."""
     repeat = REPEATS.get(str(record.get("operation", "")))
     if repeat is None:
         raise ValueError("This step cannot be repeated.")
@@ -475,7 +512,7 @@ def run_step(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
         details.append(dict(settings))
         return result
 
-    result = stack.map_chunks(one) if stack.is_4d else one(stack)
+    result = stack.map_chunks(one, progress=after_chunk) if stack.is_4d else one(stack)
     # The first chunk's (4D: the sizes are put right below); fits are each
     # chunk's own, in the order of the chunks, as the command records them.
     settings = details[0]

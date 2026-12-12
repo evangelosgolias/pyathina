@@ -8748,6 +8748,8 @@ class MainWindow(
                 "least two layers.",
             )
             return
+        if self._refuse_complex_intensity(source, "XMC(L)D combinations"):
+            return
         pair_count = (
             source.stack.n_images * (source.stack.n_images - 1) // 2
         )
