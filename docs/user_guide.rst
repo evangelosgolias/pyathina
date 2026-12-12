@@ -174,7 +174,12 @@ Steps that depend on more than their settings, such as a drift correction or
 a fit, are greyed (their tooltip says why), and a line below the list names
 them: the other steps are made on each dataset as it is. After such a step,
 a step made on one layer starts unticked, since its layer number may be
-another layer there. Tick the datasets under **Repeat them on** (the
+another layer there. Steps on complex values repeat too: extracting the
+magnitude, phase or another part (the steps are in the history of the
+dataset extracted), Remove phase ramp (each dataset's own fit), and tools
+run on the part a window showed; the list then holds the complex datasets,
+since that is what the first step takes. Tick the datasets under **Repeat
+them on** (the
 Data Browser's selection is ticked). Each gets a new dataset beside it, named
 with **New names end with** (``_proc``), with the steps made in order and on
 every chunk of 4D data; the datasets themselves do not change. A step made on

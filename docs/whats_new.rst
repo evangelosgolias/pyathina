@@ -19,8 +19,10 @@ Added
   into a new dataset beside it, so that the datasets chosen do not change.
   Each step calls what its menu command calls, with the recorded settings;
   steps that depend on more than their settings (a drift correction, fits)
-  are shown greyed, with why. Each new dataset's history records the steps
-  as made on it (its sizes, layers, FoVRot).
+  are shown greyed, with why. On complex datasets it repeats extracting a
+  part (magnitude, phase…) and Remove phase ramp, and offers the complex
+  datasets for them. Each new dataset's history records the steps as made
+  on it (its sizes, layers, FoVRot, fits).
 
 Changed
 ~~~~~~~

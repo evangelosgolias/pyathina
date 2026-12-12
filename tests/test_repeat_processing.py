@@ -20,10 +20,20 @@ import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
+from pyathina import complex_data
 from pyathina import image_operations as ops
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
-from pyathina.repeat_processing import history, run_step, settings_of, steps_of
+from pyathina.repeat_processing import (
+    Step,
+    fitting,
+    history,
+    misfit,
+    run_step,
+    settings_of,
+    start_values,
+    steps_of,
+)
 from pyathina.repeat_processing_dialog import RepeatProcessingDialog
 from tests.main_window_case import MainWindowTestCase
 
@@ -37,6 +47,20 @@ def stack(shape=(3, 12, 16), name="s", seed=0) -> ImageStack:
     if len(shape) == 4:
         coords["t"] = np.arange(shape[0], dtype=float)
     return ImageStack.from_xarray(xr.DataArray(values, dims=dims, coords=coords), name=name)
+
+
+def with_history(item: ImageStack, *records) -> ImageStack:
+    item.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = list(records)
+    return item
+
+
+def waves(shape=(2, 12, 16), name="wave", seed=0) -> ImageStack:
+    """Complex values: a magnitude about 2 and a phase ramp of its own."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:shape[-2], 0:shape[-1]]
+    ramp = np.exp(1j * ((0.3 + seed / 10) * x - 0.2 * y + 0.5))
+    values = (rng.normal(2.0, 0.2, shape) + 1j * rng.normal(0.0, 0.1, shape)) * ramp
+    return ImageStack(values.astype(np.complex64), name=name)
 
 
 def same(test: unittest.TestCase, a: ImageStack, b: ImageStack) -> None:
@@ -142,6 +166,98 @@ class RepeatStepTests(unittest.TestCase):
         self.assertEqual(steps[3].reason, "this step cannot be repeated yet")
         self.assertEqual(len(history(s)), 4)
         self.assertNotIn("operation", settings_of(RECORDS["binning"]))
+
+
+class ComplexStepTests(unittest.TestCase):
+    """Steps on complex values (the user: "I opened an imaginary wave and I
+    extracted the magnitude. This operation is not recorded for
+    repeating?", 2026-12-12)."""
+
+    def test_parts_of_complex_values(self) -> None:
+        for shape in ((2, 12, 16), (3, 2, 12, 16)):
+            target = waves(shape, seed=3)
+            z = np.asarray(target.data)
+            for record, by_hand in (
+                ({"part": "magnitude"}, np.abs(z)),
+                ({"part": "magnitude_squared"}, z.real**2 + z.imag**2),
+                ({"part": "real"}, z.real),
+                ({"part": "phase", "phase_units": "°", "unwrapped": False}, np.degrees(np.angle(z))),
+                ({"part": "phase", "phase_units": "rad", "unwrapped": False}, np.angle(z)),
+            ):
+                with self.subTest(shape=shape, **record):
+                    record = {"operation": "extract_complex_part", **record}
+                    result, details = run_step(target, record)
+                    np.testing.assert_allclose(np.asarray(result.data), by_hand, rtol=1e-5, atol=1e-5)
+                    self.assertEqual(details, {key: value for key, value in record.items() if key != "operation"})
+                    degrees = record.get("phase_units") == "°"
+                    command = target.map_chunks(
+                        lambda chunk: complex_data.extract_stack(chunk, record["part"], degrees=degrees)
+                    ) if target.is_4d else complex_data.extract_stack(target, record["part"], degrees=degrees)
+                    same(self, result, command)
+
+    def test_phase_ramp_is_fitted_on_the_dataset_repeated_on(self) -> None:
+        source, target = waves(seed=1), waves(seed=5)
+        _result, source_fits = complex_data.remove_phase_ramp_stack(source)
+        record = {
+            "operation": "remove_phase_ramp", "removed": "ramp and offset",
+            "weighted_by_magnitude": True, "fit_region_px": "whole image",
+            "apply_to": "all_layers", "current_layer": 0, "fits": source_fits,
+        }
+        self.assertTrue(steps_of(with_history(source, record))[0].repeatable)
+        result, details = run_step(target, record)
+        expected, target_fits = complex_data.remove_phase_ramp_stack(target)
+        same(self, result, expected)
+        self.assertEqual(details["fits"], target_fits)
+        self.assertNotEqual(target_fits[0]["a_rad_per_px"], source_fits[0]["a_rad_per_px"])
+        # One layer: only that one changes.
+        result, details = run_step(target, dict(record, apply_to="current_layer", current_layer=1))
+        np.testing.assert_array_equal(result.data[0], target.data[0])
+        np.testing.assert_array_equal(result.data[1], expected.data[1])
+        self.assertEqual([fit["layer"] for fit in details["fits"]], [1])
+        # 4D data: the fits of every chunk, in order.
+        series = waves((3, 2, 12, 16), seed=2)
+        _result, details = run_step(series, record)
+        self.assertEqual(
+            details["fits"],
+            [complex_data.remove_phase_ramp_stack(series.chunk(index))[1] for index in range(3)],
+        )
+
+    def test_tools_on_the_part_a_window_showed(self) -> None:
+        target = waves(seed=4)
+        record = dict(RECORDS["filter"], complex_part={"part": "phase", "phase_units": "°", "unwrapped": False})
+        self.assertEqual(steps_of(with_history(waves(), record))[0].title,
+                         f"{steps_of(with_history(stack(), RECORDS['filter']))[0].title}, on the phase (°)")
+        expected = run_step(complex_data.ShownPart("phase", degrees=True).stack(target), RECORDS["filter"])[0]
+        same(self, run_step(target, record)[0], expected)
+
+    def test_steps_take_real_or_complex_values(self) -> None:
+        extract = {"operation": "extract_complex_part", "part": "magnitude"}
+        same(self, run_step(waves(), RECORDS["flip"])[0], ops.reverse_stack(waves(), source_name="wave"))
+        with self.assertRaisesRegex(ValueError, "holds complex values: extract a part first"):
+            run_step(waves(), RECORDS["filter"])
+        with self.assertRaisesRegex(ValueError, "does not hold complex values"):
+            run_step(stack(), extract)
+
+        def steps(*records) -> list[Step]:
+            return steps_of(with_history(stack(), *records))
+
+        ramp = {"operation": "remove_phase_ramp", "removed": "offset", "weighted_by_magnitude": False,
+                "fit_region_px": "whole image", "apply_to": "all_layers"}
+        self.assertEqual(start_values(steps(RECORDS["flip"])), "any")
+        self.assertEqual(start_values(steps(RECORDS["flip"], RECORDS["filter"])), "real")
+        self.assertEqual(start_values(steps(RECORDS["flip"], extract, RECORDS["filter"])), "complex")
+        self.assertIsNone(misfit(steps(ramp, RECORDS["flip"], extract, RECORDS["filter"])))
+        made = steps(RECORDS["filter"], {"operation": "combine_as_complex"}, ramp, extract)
+        step, values = misfit([each for each in made if each.repeatable])
+        self.assertEqual((step.index, values), (2, "real"))
+        self.assertEqual([each.index for each in fitting([each for each in made if each.repeatable])], [2, 3])
+        # Not repeated: a fit in a region of that dataset, and one layer
+        # whose number was not recorded (before 1.33.0).
+        reasons = [each.reason for each in steps(
+            dict(ramp, fit_region_px=[1, 8, 1, 8]), dict(ramp, apply_to="current_layer"),
+        )]
+        self.assertIn("a region of that dataset's pixels", reasons[0])
+        self.assertIn("not recorded", reasons[1])
 
 
 class ReviewFindingTests(unittest.TestCase):
@@ -288,7 +404,37 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         with patch.object(QMessageBox, "warning") as warning:
             made = self.window.repeat_steps(source, [0], [complex_id, good])
         self.assertEqual([self.window.experiment.get(i).name for i in made], ["good_proc"])
-        self.assertIn("waves: complex values are not repeated on", warning.call_args[0][2])
+        # (One layer: Flip Stack also takes complex values.)
+        self.assertIn("waves: it has one layer: nothing to flip", warning.call_args[0][2])
+
+    def test_an_extraction_repeats_as_the_command(self) -> None:
+        first = self.window.add_stack_to_experiment(waves(name="first", seed=1))
+        second = self.window.add_stack_to_experiment(waves(name="second", seed=2))
+        third = self.window.add_stack_to_experiment(waves(name="third", seed=2))  # second's twin
+        from pyathina.complex_dialogs import ExtractComplexDialog
+
+        def extract(item_id: str) -> ImageStack:
+            self.window.display_experiment_item(item_id)
+            with patch.object(ExtractComplexDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                    patch.object(ExtractComplexDialog, "parts", return_value=["phase"]), \
+                    patch.object(ExtractComplexDialog, "degrees", return_value=True), \
+                    patch.object(ExtractComplexDialog, "unwrap", return_value=False):
+                made = self.window.extract_complex_parts(self.window.stack_display_windows[item_id])
+            return made[0].full_stack
+
+        magnitude = extract(first)
+        source = next(item for item in self.window.experiment.items() if item.full_stack is magnitude)
+        self.assertIn(source, self.window._repeat_sources())
+        made = self.window.repeat_steps(source.item_id, [len(history(magnitude)) - 1], [second])
+        repeated = self.window.experiment.get(made[0]).full_stack
+        command = extract(third)
+        np.testing.assert_array_equal(repeated.data, command.data)
+        self.assertEqual(repeated.data_array.attrs.get("units"), command.data_array.attrs.get("units"))
+        ours, theirs = history(repeated)[-1], history(command)[-1]
+        self.assertEqual(ours.pop("repeated_from"), {"dataset": source.name, "step": len(history(magnitude))})
+        for record in (ours, theirs):
+            record.pop("source", None)
+        self.assertEqual(ours, theirs)
 
     def test_the_command_and_its_dialog(self) -> None:
         source, other = self.add("source"), self.add("other", 2)
@@ -311,7 +457,10 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
             seen["button"] = dialog.btn_repeat.text()
             seen["greyed"] = dialog.list_steps.item(1).toolTip()
             seen["note"] = dialog.lbl_skipped.text()
-            seen["offered"] = [dialog.list_targets.item(row).text() for row in range(dialog.list_targets.count())]
+            seen["offered"] = [
+                entry.text() for entry in map(dialog.list_targets.item, range(dialog.list_targets.count()))
+                if not entry.isHidden()
+            ]
             return QDialog.DialogCode.Accepted
 
         with patch.object(RepeatProcessingDialog, "exec", accept):
@@ -322,7 +471,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertEqual(seen["button"], "Repeat on 1 Dataset")
         self.assertIn("not repeated", seen["note"])
         self.assertNotIn("not repeated", seen["greyed"])  # its tooltip says why
-        self.assertNotIn("waves", seen["offered"])  # complex: not repeated on
+        self.assertEqual(seen["offered"], ["other", "waves"])  # binning also takes complex values
         names = [item.name for item in self.window.experiment.items()]
         self.assertIn("other_proc", names)
 
@@ -331,6 +480,51 @@ class RepeatDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_only_datasets_the_steps_can_start_from_are_offered(self) -> None:
+        extract = {"operation": "extract_complex_part", "part": "magnitude"}
+        made = with_history(stack(), RECORDS["flip"], extract, RECORDS["filter"])
+        dialog = RepeatProcessingDialog(
+            [("m", "wave_magnitude", steps_of(made))],
+            [("m", "wave_magnitude"), ("w1", "wave1", True), ("w2", "wave2", True), ("r", "real1")],
+            source_id="m",
+        )
+        rows = {entry.text(): entry for entry in map(dialog.list_targets.item, range(4))}
+
+        def offered() -> list[str]:
+            return [name for name, entry in rows.items() if not entry.isHidden()]
+
+        self.assertEqual(dialog.step_indexes(), [0, 1, 2])
+        self.assertEqual(offered(), ["wave1", "wave2"])
+        self.assertIn("complex datasets", dialog.lbl_targets.text())
+        rows["wave1"].setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(dialog.target_ids(), ["w1"])
+        self.assertTrue(dialog.btn_repeat.isEnabled())
+        # Only the filter, on real values: the wave goes, with its tick.
+        for row in (0, 1):
+            dialog.list_steps.item(row).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual(offered(), ["real1"])
+        self.assertIn("real values", dialog.lbl_targets.text())
+        self.assertEqual(dialog.target_ids(), [])
+        dialog.list_steps.item(1).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(dialog.target_ids(), ["w1"])
+        dialog.deleteLater()
+
+    def test_steps_that_do_not_fit_together_are_not_repeated(self) -> None:
+        ramp = {"operation": "remove_phase_ramp", "removed": "ramp and offset",
+                "weighted_by_magnitude": True, "fit_region_px": "whole image", "apply_to": "all_layers"}
+        extract = {"operation": "extract_complex_part", "part": "magnitude"}
+        made = with_history(stack(), RECORDS["filter"], {"operation": "combine_as_complex"}, ramp, extract)
+        dialog = RepeatProcessingDialog(
+            [("m", "m", steps_of(made))], [("m", "m"), ("w", "wave", True), ("r", "real1")], source_id="m"
+        )
+        self.assertEqual(dialog.step_indexes(), [2, 3])  # from the complex dataset on
+        dialog.list_targets.item(1).setCheckState(Qt.CheckState.Checked)
+        self.assertTrue(dialog.btn_repeat.isEnabled())
+        dialog.list_steps.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertIn("takes complex values, but the steps ticked before it leave real ones", dialog.lbl_skipped.text())
+        self.assertFalse(dialog.btn_repeat.isEnabled())
+        dialog.deleteLater()
 
     def test_a_step_not_repeated_is_named_and_the_others_are_ticked(self) -> None:
         one_layer = dict(RECORDS["filter"], apply_to="current_layer", current_layer=1)

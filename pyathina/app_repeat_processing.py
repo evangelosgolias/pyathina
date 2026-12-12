@@ -30,10 +30,12 @@ class RepeatProcessingMixin:
             if item.is_image and item.full_stack is not None and item.kind != "backup"
         ]
 
-    def _repeat_targets(self) -> list[ExperimentItem]:
-        """Datasets steps can be repeated on: not complex ones."""
+    def _repeat_targets(self) -> list[tuple[str, str, bool]]:
+        """Datasets steps can be repeated on (id, name, holds complex
+        values); the dialog shows those the chosen steps can start from."""
         return [
-            item for item in self._repeat_images() if not complex_data.is_complex(item.full_stack.data)
+            (item.item_id, item.name, complex_data.is_complex(item.full_stack.data))
+            for item in self._repeat_images()
         ]
 
     def _repeat_sources(self) -> list[ExperimentItem]:
@@ -55,7 +57,8 @@ class RepeatProcessingMixin:
                 TITLE,
                 "No dataset has steps that can be repeated: binning, "
                 "resampling, Flip Stack, Rotate, filters, Flatten background, "
-                "Threshold or Edges.",
+                "Threshold, Edges, or on complex values Extract to dataset "
+                "and Remove phase ramp.",
             )
             return
         selected = [str(item_id) for item_id in self.workspace.selected_item_ids()]
@@ -66,7 +69,7 @@ class RepeatProcessingMixin:
         )
         dialog = RepeatProcessingDialog(
             [(item.item_id, item.name, steps_of(item.full_stack)) for item in sources],
-            [(item.item_id, item.name) for item in self._repeat_targets()],
+            self._repeat_targets(),
             source_id=source_id,
             selected_ids=[item_id for item_id in selected if item_id != source_id],
             suffix=str(self.settings.value(SETTINGS_SUFFIX, DEFAULT_SUFFIX)) or DEFAULT_SUFFIX,

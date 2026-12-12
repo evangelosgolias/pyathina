@@ -11603,6 +11603,7 @@ class MainWindow(
             weighted_by_magnitude=weighted,
             fit_region_px=list(region) if region is not None else "whole image",
             apply_to="all_layers" if all_layers else "current_layer",
+            current_layer=int(layer),
             fits=fits[0] if len(fits) == 1 else fits,
         )
         self._replace_active_processed_stack(item, display, result)

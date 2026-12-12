@@ -5,14 +5,21 @@ design review's suggestions).
 A repeatable step calls the very function its menu command calls, with the
 settings the history recorded: binning, resampling, Flip Stack, Rotate,
 Rotate by FoVRot (each dataset's own), filters, Flatten background,
-Threshold and Edges. Steps that depend on more than their settings (a drift
-correction and its reference, fits, a region or the values of one dataset,
-one part of complex values) are listed with why, and not repeated.
+Threshold, Edges, and on complex values extracting a part, Remove phase ramp
+(fitted anew on each dataset) and the tools run on the part a window showed.
+Steps that depend on more than their settings (a drift correction and its
+reference, fits, a region or the values of one dataset) are listed with
+why, and not repeated.
+
+Each step takes real or complex values, or both (binning, flip, rotations,
+resampling), and leaves real or complex ones: :func:`start_values` says
+what the steps chosen start from, :func:`misfit` which of them does not
+take what the ones before it leave.
 
 On 4D data each step runs on every chunk; a step made on the current layer
-only acts on the same layer number. Complex datasets are not repeated on.
-The record a repeat leaves is worked out on the dataset repeated on (its
-sizes, layers, FoVRot), as its command would record it there. This module
+only acts on the same layer number. The record a repeat leaves is worked
+out on the dataset repeated on (its sizes, layers, FoVRot, fits), as its
+command would record it there. This module
 has no Qt: the main window adds the results as new datasets
 (app_repeat_processing), so the datasets chosen never change.
 """
@@ -65,6 +72,8 @@ class Step:
     record: dict
     title: str
     reason: str = ""  # why it is not repeated; "" when it is
+    takes: str = "real"  # "real" or "complex" values, or "any"
+    leaves: str = "real"  # or "complex", or "same" as it takes
 
     @property
     def repeatable(self) -> bool:
@@ -283,21 +292,72 @@ def _edges(stack: ImageStack, record: dict) -> ImageStack:
     )
 
 
+def _part(record: dict) -> complex_data.ShownPart:
+    """The part of complex values a record names (extracted, or shown when
+    a tool ran on it)."""
+    return complex_data.ShownPart(
+        str(record["part"]),
+        degrees=record.get("phase_units") == complex_data.phase_units(True),
+        unwrap=bool(record.get("unwrapped", False)),
+    )
+
+
+def _extract(stack: ImageStack, record: dict) -> ImageStack:
+    part = _part(record)
+    return complex_data.extract_stack(
+        stack, part.part, degrees=part.degrees, unwrap=part.unwrap, source_name=stack.name
+    )
+
+
+def _remove_phase_ramp(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    """Each layer's own fit, as the command makes it (no region: see
+    :func:`steps_of`)."""
+    result, fits = complex_data.remove_phase_ramp_stack(
+        stack,
+        plane=record["removed"] == "ramp and offset",
+        weighted=bool(record["weighted_by_magnitude"]),
+        region=None,
+        **_layer_settings(record),
+    )
+    return result, dict(settings_of(record), fits=fits)
+
+
+def _remove_phase_ramp_title(record: dict) -> str:
+    what = "phase ramp" if record["removed"] == "ramp and offset" else "phase offset"
+    weighted = ", weighted" if record.get("weighted_by_magnitude") else ""
+    return f"Remove {what} (each dataset's own fit{weighted}){_layers(record)}"
+
+
 @dataclass(frozen=True)
 class _Repeat:
     run: Callable[[ImageStack, dict], object]
     title: Callable[[dict], str]
     layered: bool = False  # may act on one layer only
     records: bool = False  # run returns (stack, its record's settings)
+    takes: str = "real"  # see Step
+    leaves: str = "real"
 
 
 REPEATS: dict[str, _Repeat] = {
-    "image_binning": _Repeat(_binning, _binning_title, records=True),
-    "image_resampling": _Repeat(_resampling, _resampling_title, records=True),
-    "flip_stack": _Repeat(_flip, lambda record: "Flip stack (reverse the layer order)", records=True),
-    "rotate_image": _Repeat(_rotate, _rotate_title, records=True),
+    "image_binning": _Repeat(_binning, _binning_title, records=True, takes="any", leaves="same"),
+    "image_resampling": _Repeat(
+        _resampling, _resampling_title, records=True, takes="any", leaves="same"
+    ),
+    "flip_stack": _Repeat(
+        _flip, lambda record: "Flip stack (reverse the layer order)",
+        records=True, takes="any", leaves="same",
+    ),
+    "rotate_image": _Repeat(_rotate, _rotate_title, records=True, takes="any", leaves="same"),
     "rotate_image_from_metadata": _Repeat(
-        _rotate_by_fovrot, lambda record: "Rotate by FoVRot (each dataset's own)", records=True
+        _rotate_by_fovrot, lambda record: "Rotate by FoVRot (each dataset's own)",
+        records=True, takes="any", leaves="same",
+    ),
+    "extract_complex_part": _Repeat(
+        _extract, lambda record: f"Extract {_part(record).text()}", takes="complex", leaves="real"
+    ),
+    "remove_phase_ramp": _Repeat(
+        _remove_phase_ramp, _remove_phase_ramp_title, layered=True, records=True,
+        takes="complex", leaves="complex",
     ),
     "apply_image_filter": _Repeat(_filter, _filter_title, layered=True),
     "remove_background_by_flattening": _Repeat(_flatten, _flatten_title, layered=True),
@@ -319,11 +379,14 @@ def steps_of(stack: ImageStack) -> list[Step]:
     for index, record in enumerate(history(stack)):
         operation = str(record.get("operation", ""))
         repeat = REPEATS.get(operation)
+        takes, leaves = _values(record, repeat)
         reason = ""
-        if "complex_part" in record:
-            reason = "made on one part of complex values"
-        elif repeat is None:
+        if repeat is None:
             reason = NOT_REPEATED.get(operation, DEFAULT_REASON)
+        elif operation == "remove_phase_ramp" and isinstance(record.get("fit_region_px"), (list, tuple)):
+            reason = "fitted in a region of that dataset's pixels"
+        elif record.get("apply_to") == "current_layer" and "current_layer" not in record:
+            reason = "made on one layer, which was not recorded"
         elif (
             operation == "image_resampling"
             and "requested_interpolation" not in record
@@ -334,9 +397,51 @@ def steps_of(stack: ImageStack) -> list[Step]:
             reason = "made on a map of angles; the method chosen was not recorded"
         try:
             title = repeat.title(record) if repeat is not None else _plain_title(record)
+            if "complex_part" in record:
+                title = f"{title}, on the {_part(record['complex_part']).text()}"
         except (KeyError, TypeError, ValueError):
             title, reason = _plain_title(record), reason or "its record is incomplete"
-        steps.append(Step(index, record, title, reason))
+        steps.append(Step(index, record, title, reason, takes, leaves))
+    return steps
+
+
+def _values(record: dict, repeat: _Repeat | None) -> tuple[str, str]:
+    """What a step takes and leaves (Step.takes, Step.leaves): a tool run on
+    the part of complex values a window showed takes complex values and
+    leaves that part processed."""
+    if "complex_part" in record:
+        return "complex", "real"
+    if repeat is None:
+        return "any", "same"
+    return repeat.takes, repeat.leaves
+
+
+def start_values(steps: list[Step]) -> str:
+    """What values ``steps``, made in order, start from: "real", "complex",
+    or "any" when each of them takes both."""
+    return next((step.takes for step in steps if step.takes != "any"), "any")
+
+
+def misfit(steps: list[Step]) -> tuple[Step, str] | None:
+    """The first of ``steps``, made in order, that does not take the values
+    the ones before it leave, and what those are; None when all fit."""
+    values = "any"
+    for step in steps:
+        if step.takes != "any":
+            if values not in ("any", step.takes):
+                return step, values
+            values = step.takes
+        if step.leaves != "same":
+            values = step.leaves
+    return None
+
+
+def fitting(steps: list[Step]) -> list[Step]:
+    """``steps`` without those before the last misfit: what can be repeated
+    as the history has it (a dataset made from two others, then worked on,
+    is repeated from there)."""
+    while (found := misfit(steps)) is not None:
+        steps = steps[steps.index(found[0]):]
     return steps
 
 
@@ -345,10 +450,15 @@ def run_step(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     and the settings its record keeps there; ValueError says why it cannot
     be."""
     repeat = REPEATS.get(str(record.get("operation", "")))
-    if repeat is None or "complex_part" in record:
+    if repeat is None:
         raise ValueError("This step cannot be repeated.")
-    if complex_data.is_complex(stack.data):
-        raise ValueError("complex values are not repeated on")
+    takes, _leaves = _values(record, repeat)
+    is_complex = complex_data.is_complex(stack.data)
+    if takes == "complex" and not is_complex:
+        raise ValueError("it does not hold complex values")
+    if takes == "real" and is_complex:
+        raise ValueError("it holds complex values: extract a part first")
+    part = _part(record["complex_part"]) if "complex_part" in record else None
     if repeat.layered and record.get("apply_to") == "current_layer":
         layer = int(record.get("current_layer", 0))
         if not 0 <= layer < stack.n_images:
@@ -358,16 +468,19 @@ def run_step(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
 
     def one(chunk: ImageStack) -> ImageStack:
         try:
-            made = repeat.run(chunk, record)
+            made = repeat.run(chunk if part is None else part.stack(chunk), record)
         except (KeyError, TypeError) as exc:
             raise ValueError(f"the step's record is incomplete ({exc})") from None
         result, settings = made if repeat.records else (made, settings_of(record))
-        if not details:  # the first chunk's (4D: the sizes are put right below)
-            details.append(dict(settings))
+        details.append(dict(settings))
         return result
 
     result = stack.map_chunks(one) if stack.is_4d else one(stack)
+    # The first chunk's (4D: the sizes are put right below); fits are each
+    # chunk's own, in the order of the chunks, as the command records them.
     settings = details[0]
+    if "fits" in settings and len(details) > 1:
+        settings["fits"] = [each["fits"] for each in details]
     for key, value in (("source_shape", stack), ("target_shape", result), ("result_shape", result)):
         if key in settings:
             settings[key] = _shape(value)

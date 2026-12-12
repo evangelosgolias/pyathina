@@ -2,7 +2,8 @@
 
 From: a dataset whose history records steps; its steps, the repeatable
 ones ticked, the others greyed with why (as a tooltip); To: the datasets to
-repeat them on (the Data Browser's selection ticked); the name each new
+repeat them on (the Data Browser's selection ticked), of the values the
+first step takes: complex ones for an extraction; the name each new
 dataset gets (the dataset's name and a suffix). Nothing chosen changes:
 each gets a new dataset beside it.
 """
@@ -10,6 +11,7 @@ each gets a new dataset beside it.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -25,7 +27,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from pyathina.repeat_processing import Step
+from pyathina.repeat_processing import Step, fitting, misfit, start_values
 from pyathina.theme import set_label_role
 
 TITLE = "Repeat Processing"
@@ -45,9 +47,16 @@ def _skipped_note(skipped) -> str:
     return f"{which}: the steps ticked are made on each dataset as it is."
 
 
+class Target(NamedTuple):
+    item_id: str
+    name: str
+    complex: bool = False  # holds complex values
+
+
 class RepeatProcessingDialog(QDialog):
     """``sources``: (id, name, steps) of datasets with a history;
-    ``targets``: (id, name) of the datasets steps can be repeated on."""
+    ``targets``: (id, name, holds complex values) of the datasets steps can
+    be repeated on."""
 
     def __init__(
         self,
@@ -62,7 +71,7 @@ class RepeatProcessingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(TITLE)
         self.sources = list(sources)
-        self.targets = list(targets)
+        self.targets = [Target(*target) for target in targets]
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.cmb_source = QComboBox()
@@ -81,10 +90,11 @@ class RepeatProcessingDialog(QDialog):
         self.lbl_skipped.setWordWrap(True)
         layout.addWidget(self.lbl_skipped)
 
-        layout.addWidget(QLabel("Repeat them on:"))
+        self.lbl_targets = QLabel("Repeat them on:")
+        layout.addWidget(self.lbl_targets)
         self.list_targets = QListWidget()
         self.list_targets.setMinimumHeight(120)
-        for item_id, name in self.targets:
+        for item_id, name, _complex in self.targets:
             entry = QListWidgetItem(name)
             entry.setData(Qt.ItemDataRole.UserRole, item_id)
             entry.setFlags(entry.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -119,6 +129,7 @@ class RepeatProcessingDialog(QDialog):
         buttons.addWidget(self.btn_repeat)
         layout.addLayout(buttons)
 
+        self._skipped_text = ""  # which steps are not repeated
         index = max(0, self.cmb_source.findData(source_id))
         self.cmb_source.setCurrentIndex(index)
         self._fill_steps()
@@ -132,8 +143,16 @@ class RepeatProcessingDialog(QDialog):
     def _fill_steps(self, *_args) -> None:
         self.list_steps.blockSignals(True)
         self.list_steps.clear()
-        steps = self.sources[self.cmb_source.currentIndex()][2] if self.sources else []
+        steps = self._steps()
         skipped = []  # the steps before that are not repeated
+        candidates = []
+        for step in steps:
+            if not step.repeatable:
+                skipped.append(step)
+            elif not (skipped and step.one_layer):
+                candidates.append(step)
+        fits = {step.index for step in fitting(candidates)}
+        skipped = []
         for step in steps:
             text = f"{step.index + 1}. {step.title}"
             entry = QListWidgetItem(text)
@@ -154,28 +173,61 @@ class RepeatProcessingDialog(QDialog):
                     f"{text}\nMade on one layer, whose number may be another "
                     "layer in the other datasets: tick it if it fits."
                 )
+            elif step.index not in fits:
+                entry.setCheckState(Qt.CheckState.Unchecked)
+                entry.setToolTip(
+                    f"{text}\nIt takes {step.takes} values, and the steps "
+                    "after it others: untick them to repeat it."
+                )
             self.list_steps.addItem(entry)
         self.list_steps.blockSignals(False)
-        self.lbl_skipped.setText(_skipped_note(skipped))
-        self.lbl_skipped.setVisible(bool(skipped))
+        self._skipped_text = _skipped_note(skipped)
         # The source is not a target of its own steps.
         source = self.source_id()
         self.list_targets.blockSignals(True)
-        for row in range(self.list_targets.count()):
-            entry = self.list_targets.item(row)
-            own = entry.data(Qt.ItemDataRole.UserRole) == source
-            entry.setHidden(own)
-            if own:
-                entry.setCheckState(Qt.CheckState.Unchecked)
+        for row, target in enumerate(self.targets):
+            if target.item_id == source:
+                self.list_targets.item(row).setCheckState(Qt.CheckState.Unchecked)
         self.list_targets.blockSignals(False)
         self._refresh()
+
+    def _steps(self) -> list[Step]:
+        return self.sources[self.cmb_source.currentIndex()][2] if self.sources else []
 
     def _refresh(self, *_args) -> None:
         if not hasattr(self, "btn_repeat"):
             return
+        chosen = set(self.step_indexes())
+        steps = [step for step in self._steps() if step.index in chosen]
+        start = start_values(steps)
+        found = misfit(steps)
+        # Datasets of the values the steps start from; a ticked one hidden
+        # for a while keeps its tick.
+        self.list_targets.blockSignals(True)
+        for row, target in enumerate(self.targets):
+            other = start != "any" and target.complex != (start == "complex")
+            self.list_targets.item(row).setHidden(target.item_id == self.source_id() or other)
+        self.list_targets.blockSignals(False)
+        if start == "complex":
+            self.lbl_targets.setText("Repeat them on (complex datasets):")
+        elif start == "real" and any(target.complex for target in self.targets):
+            self.lbl_targets.setText("Repeat them on (datasets of real values):")
+        else:
+            self.lbl_targets.setText("Repeat them on:")
+        notes = [self._skipped_text]
+        if found is not None:
+            step, values = found
+            notes.append(
+                f"Step {step.index + 1} ({step.title}) takes {step.takes} values, "
+                f"but the steps ticked before it leave {values} ones."
+            )
+        self.lbl_skipped.setText("\n".join(note for note in notes if note))
+        self.lbl_skipped.setVisible(bool(self.lbl_skipped.text()))
         count = len(self.target_ids())
         self.btn_repeat.setText(f"Repeat on {count} Dataset{'' if count == 1 else 's'}")
-        self.btn_repeat.setEnabled(count > 0 and bool(self.step_indexes()) and bool(self.suffix()))
+        self.btn_repeat.setEnabled(
+            count > 0 and bool(steps) and found is None and bool(self.suffix())
+        )
 
     # ---------------------------------------------------------- choice
     def source_id(self) -> str:
