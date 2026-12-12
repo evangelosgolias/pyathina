@@ -70,6 +70,11 @@ class Step:
     def repeatable(self) -> bool:
         return not self.reason
 
+    @property
+    def one_layer(self) -> bool:
+        """Made on one layer (a number), not on all."""
+        return self.record.get("apply_to") == "current_layer"
+
 
 def history(stack: ImageStack) -> list[dict]:
     """The operations a stack's history records, oldest first."""

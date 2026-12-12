@@ -171,9 +171,10 @@ again on other datasets, such as a series of stacks. Choose the dataset under
 **From** and tick its steps: binning, resampling, Flip Stack, Rotate, Rotate by
 FoVRot (each dataset's own), filters, Flatten background, Threshold and Edges.
 Steps that depend on more than their settings, such as a drift correction or
-a fit, are greyed, with why; the steps after such a step start unticked,
-since they were made on what it left (tick them when they fit). Tick the
-datasets under **Repeat them on** (the
+a fit, are greyed (their tooltip says why), and a line below the list names
+them: the other steps are made on each dataset as it is. After such a step,
+a step made on one layer starts unticked, since its layer number may be
+another layer there. Tick the datasets under **Repeat them on** (the
 Data Browser's selection is ticked). Each gets a new dataset beside it, named
 with **New names end with** (``_proc``), with the steps made in order and on
 every chunk of 4D data; the datasets themselves do not change. A step made on

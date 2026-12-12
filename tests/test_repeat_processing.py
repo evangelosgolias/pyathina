@@ -309,7 +309,8 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
             seen["steps"] = dialog.step_indexes()
             seen["targets"] = dialog.target_ids()
             seen["button"] = dialog.btn_repeat.text()
-            seen["greyed"] = dialog.list_steps.item(1).text()
+            seen["greyed"] = dialog.list_steps.item(1).toolTip()
+            seen["note"] = dialog.lbl_skipped.text()
             seen["offered"] = [dialog.list_targets.item(row).text() for row in range(dialog.list_targets.count())]
             return QDialog.DialogCode.Accepted
 
@@ -319,7 +320,8 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.assertEqual(seen["steps"], [0])  # the drift correction is not offered
         self.assertEqual(seen["targets"], [other])
         self.assertEqual(seen["button"], "Repeat on 1 Dataset")
-        self.assertIn("not repeated", seen["greyed"])
+        self.assertIn("not repeated", seen["note"])
+        self.assertNotIn("not repeated", seen["greyed"])  # its tooltip says why
         self.assertNotIn("waves", seen["offered"])  # complex: not repeated on
         names = [item.name for item in self.window.experiment.items()]
         self.assertIn("other_proc", names)
@@ -330,16 +332,32 @@ class RepeatDialogTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_steps_after_one_not_repeated_are_not_ticked(self) -> None:
+    def test_a_step_not_repeated_is_named_and_the_others_are_ticked(self) -> None:
+        one_layer = dict(RECORDS["filter"], apply_to="current_layer", current_layer=1)
         s = stack()
         s.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
-            RECORDS["flip"], {"operation": "remove_images"}, RECORDS["filter"],
+            {"operation": "drift_correction"}, RECORDS["flip"], RECORDS["filter"], one_layer,
         ]
         dialog = RepeatProcessingDialog([("a", "A", steps_of(s))], [("a", "A"), ("b", "B")], source_id="a")
-        self.assertEqual(dialog.step_indexes(), [0])
-        self.assertIn("after a step not repeated", dialog.list_steps.item(2).text())
-        dialog.list_steps.item(2).setCheckState(Qt.CheckState.Checked)  # by choice
-        self.assertEqual(dialog.step_indexes(), [0, 2])
+        greyed = dialog.list_steps.item(0)
+        self.assertFalse(greyed.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertEqual(greyed.checkState(), Qt.CheckState.Unchecked)
+        self.assertFalse(dialog.lbl_skipped.isHidden())
+        self.assertRegex(
+            dialog.lbl_skipped.text(),
+            r"^Step 1 \(.+\) is not repeated: the steps ticked are made on each dataset as it is\.$",
+        )
+        # One layer's number may be another layer there: ticked by choice.
+        self.assertEqual(dialog.step_indexes(), [1, 2])
+        self.assertIn("another layer", dialog.list_steps.item(3).toolTip())
+        dialog.list_steps.item(3).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(dialog.step_indexes(), [1, 2, 3])
+        dialog.deleteLater()
+        # Nothing skipped: no note, and a one-layer step is ticked.
+        s.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [RECORDS["flip"], one_layer]
+        dialog = RepeatProcessingDialog([("a", "A", steps_of(s))], [("a", "A"), ("b", "B")], source_id="a")
+        self.assertTrue(dialog.lbl_skipped.isHidden())
+        self.assertEqual(dialog.step_indexes(), [0, 1])
         dialog.deleteLater()
 
     def test_the_source_is_not_among_the_targets(self) -> None:

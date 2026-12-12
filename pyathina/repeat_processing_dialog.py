@@ -32,6 +32,19 @@ TITLE = "Repeat Processing"
 DEFAULT_SUFFIX = "_proc"
 
 
+def _skipped_note(skipped) -> str:
+    """Which steps are not repeated, under the list of steps."""
+    if not skipped:
+        return ""
+    if len(skipped) == 1:
+        step = skipped[0]
+        which = f"Step {step.index + 1} ({step.title}) is not repeated"
+    else:
+        numbers = [str(step.index + 1) for step in skipped]
+        which = f"Steps {', '.join(numbers[:-1])} and {numbers[-1]} are not repeated"
+    return f"{which}: the steps ticked are made on each dataset as it is."
+
+
 class RepeatProcessingDialog(QDialog):
     """``sources``: (id, name, steps) of datasets with a history;
     ``targets``: (id, name) of the datasets steps can be repeated on."""
@@ -61,7 +74,12 @@ class RepeatProcessingDialog(QDialog):
         layout.addWidget(QLabel("Steps, in the order they were made:"))
         self.list_steps = QListWidget()
         self.list_steps.setMinimumHeight(120)
+        # A long step is shortened, with its whole text in its tooltip.
+        self.list_steps.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.list_steps)
+        self.lbl_skipped = QLabel()
+        self.lbl_skipped.setWordWrap(True)
+        layout.addWidget(self.lbl_skipped)
 
         layout.addWidget(QLabel("Repeat them on:"))
         self.list_targets = QListWidget()
@@ -115,28 +133,31 @@ class RepeatProcessingDialog(QDialog):
         self.list_steps.blockSignals(True)
         self.list_steps.clear()
         steps = self.sources[self.cmb_source.currentIndex()][2] if self.sources else []
-        skipped = False  # a step before was not repeated
+        skipped = []  # the steps before that are not repeated
         for step in steps:
-            entry = QListWidgetItem(f"{step.index + 1}. {step.title}")
+            text = f"{step.index + 1}. {step.title}"
+            entry = QListWidgetItem(text)
             entry.setData(Qt.ItemDataRole.UserRole, step.index)
-            if step.repeatable:
-                entry.setFlags(entry.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                # After a step that is not repeated (layers removed, a
-                # crop…), a step may not fit: ticked only by choice.
-                entry.setCheckState(Qt.CheckState.Unchecked if skipped else Qt.CheckState.Checked)
-                if skipped:
-                    entry.setText(f"{entry.text()} (after a step not repeated)")
-                    entry.setToolTip(
-                        "It was made on the data after the step not repeated: "
-                        "check that it fits before ticking it."
-                    )
-            else:
-                skipped = True
+            entry.setFlags(entry.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            entry.setCheckState(Qt.CheckState.Checked)
+            entry.setToolTip(text)
+            if not step.repeatable:
+                skipped.append(step)
+                entry.setCheckState(Qt.CheckState.Unchecked)
                 entry.setFlags(entry.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                entry.setText(f"{entry.text()}: not repeated")
-                entry.setToolTip(step.reason[:1].upper() + step.reason[1:] + ".")
+                entry.setToolTip(f"{text}: {step.reason}.")
+            elif skipped and step.one_layer:
+                # After layers removed or a fit of one layer, the layer's
+                # number may be another layer there: ticked only by choice.
+                entry.setCheckState(Qt.CheckState.Unchecked)
+                entry.setToolTip(
+                    f"{text}\nMade on one layer, whose number may be another "
+                    "layer in the other datasets: tick it if it fits."
+                )
             self.list_steps.addItem(entry)
         self.list_steps.blockSignals(False)
+        self.lbl_skipped.setText(_skipped_note(skipped))
+        self.lbl_skipped.setVisible(bool(skipped))
         # The source is not a target of its own steps.
         source = self.source_id()
         self.list_targets.blockSignals(True)
